@@ -1,0 +1,89 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Shopping Cart — Dixlen (static preview)</title>
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<style>
+:root{--violet:#615DFA;--cyan:#23D2E2;--ink:#2E2E3A;--muted:#6B7280;--line:#E5E7EB;--bg:#F4F5FB;--card:#FFFFFF}
+*{box-sizing:border-box;margin:0;padding:0}
+body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;background:var(--bg);color:var(--ink);line-height:1.5}
+a{color:var(--violet);text-decoration:none}
+a:hover{text-decoration:underline}
+header{background:var(--violet);color:#fff;position:sticky;top:0;z-index:10}
+.head{max-width:1080px;margin:0 auto;display:flex;align-items:center;gap:20px;padding:0 16px;height:60px}
+.logo{display:flex;align-items:center;gap:10px;color:#fff;font-weight:800;font-size:20px}
+.logo .mark{width:36px;height:36px;background:#1BB3C2;border-radius:10px;display:flex;align-items:center;justify-content:center;font-size:22px;font-weight:900}
+nav{display:flex;gap:4px;margin-left:auto}
+nav a{color:rgba(255,255,255,.85);font-weight:600;font-size:14px;padding:8px 12px;border-radius:8px}
+nav a:hover{background:rgba(255,255,255,.15);color:#fff;text-decoration:none}
+nav a.active{background:rgba(255,255,255,.2);color:#fff}
+.notice{background:#FFF7E6;border-bottom:1px solid #F5D67B;color:#7A5B00;font-size:14px;text-align:center;padding:10px 16px}
+.wrap{max-width:720px;margin:0 auto;padding:24px 16px 64px}
+h1{font-size:24px}
+.sub{color:var(--muted);font-size:14px;margin:6px 0 20px}
+.cart{background:var(--card);border:1px solid var(--line);border-radius:16px;overflow:hidden}
+.item{display:flex;gap:16px;padding:20px;border-bottom:1px solid var(--line);align-items:center}
+.item:last-child{border-bottom:0}
+.thumb{width:72px;height:72px;border-radius:12px;flex:none;display:flex;align-items:center;justify-content:center;color:rgba(255,255,255,.92);font-size:22px;font-weight:800}
+.info{flex:1;min-width:0}
+.name{font-weight:700;font-size:15px}
+.name .tag{display:inline-block;background:#F4F4FE;color:var(--violet);font-size:11px;font-weight:700;border-radius:999px;padding:2px 8px;margin-left:6px;vertical-align:1px}
+.lic{color:var(--muted);font-size:13px;margin-top:2px}
+.price{font-weight:800;font-size:15px;font-variant-numeric:tabular-nums;white-space:nowrap}
+.qty{color:var(--muted);font-size:13px;margin-top:2px}
+.total{display:flex;justify-content:space-between;align-items:center;padding:20px;border-top:1px solid var(--line);background:#F8F9FC}
+.total .label{font-weight:700}
+.total .value{font-weight:800;font-size:20px;color:var(--violet);font-variant-numeric:tabular-nums}
+.actions{display:flex;gap:12px;margin-top:20px;flex-wrap:wrap}
+.btn{border:0;border-radius:10px;padding:12px 20px;font-weight:700;font-size:15px;cursor:pointer;text-decoration:none;text-align:center}
+.btn.violet{background:var(--violet);color:#fff}
+.btn.violet:hover{background:#5753E4;text-decoration:none}
+.btn.cyan{background:var(--cyan);color:#fff}
+.btn.cyan:hover{background:#1BC5D4;text-decoration:none}
+.btn.ghost{background:var(--card);border:1px solid var(--line);color:var(--ink)}
+.checkout-note{display:none;margin-top:16px;background:#FFF7E6;border:1px solid #F5D67B;border-radius:12px;padding:14px 16px;font-size:14px;color:#7A5B00}
+.note{margin-top:24px;background:var(--card);border:1px solid var(--line);border-radius:16px;padding:16px 20px;font-size:14px;color:var(--muted)}
+footer{border-top:1px solid var(--line);color:var(--muted);font-size:13px;text-align:center;padding:24px 16px}
+@media(max-width:720px){.head{flex-wrap:wrap;height:auto;padding:10px 12px;gap:8px}.head nav{margin-left:0;overflow-x:auto;max-width:100%;scrollbar-width:none}.head nav a{white-space:nowrap;padding:8px 10px}.actions .btn{flex:1}}
+</style>
+</head>
+<body>
+<header><div class="head">
+  <a class="logo" href="index.html"><span class="mark">D</span>Dixlen</a>
+  <nav><a href="index.html">Feed</a><a href="demo-groups.html">Groups</a><a href="demo-members.html">Members</a><a href="messages.html">Messages</a><a class="active" href="marketplace.html">Marketplace</a><a href="https://github.com/MrtinMlr/Dixlen">GitHub</a></nav>
+</div></header>
+<div class="notice"><b>Static preview.</b> This cart is a demo — buying and checkout need the <a href="https://github.com/MrtinMlr/Dixlen">live server</a>.</div>
+<div class="wrap">
+  <h1>Shopping Cart <span style="color:var(--violet)">3</span></h1>
+  <p class="sub">3 items in your cart.</p>
+  <div class="cart">
+    <div class="item">
+      <div class="thumb" style="background:linear-gradient(120deg,hsl(262 75% 62%),hsl(190 75% 55%))">TU</div>
+      <div class="info"><div class="name">Twitch Stream UI Pack</div><div class="lic">Regular License</div><div class="qty">$12.00 × 1</div></div>
+      <div class="price">$12.00</div>
+    </div>
+    <div class="item">
+      <div class="thumb" style="background:linear-gradient(120deg,hsl(35 75% 60%),hsl(20 70% 48%))">GB</div>
+      <div class="info"><div class="name">Gaming Coin Badges Pack</div><div class="lic">Regular License</div><div class="qty">$6.00 × 1</div></div>
+      <div class="price">$6.00</div>
+    </div>
+    <div class="item">
+      <div class="thumb" style="background:linear-gradient(120deg,hsl(190 75% 55%),hsl(150 70% 45%))">TP</div>
+      <div class="info"><div class="name">Twitch Stream UI Pack <span class="tag">Pro</span></div><div class="lic">Regular License</div><div class="qty">$26.00 × 1</div></div>
+      <div class="price">$26.00</div>
+    </div>
+    <div class="total"><span class="label">Total:</span><span class="value">$60.00</span></div>
+  </div>
+  <div class="actions">
+    <a class="btn violet" href="marketplace-cart.html">Shopping Cart</a>
+    <button class="btn cyan" type="button" onclick="document.getElementById('checkout-note').style.display='block'">Go to Checkout</button>
+    <a class="btn ghost" href="marketplace.html">Continue shopping</a>
+  </div>
+  <p class="checkout-note" id="checkout-note"><b>Checkout is disabled in this static preview.</b> Payments need the live server — the full Dixlen app is open source at <a href="https://github.com/MrtinMlr/Dixlen">github.com/MrtinMlr/Dixlen</a>.</p>
+  <div class="note"><b>Honest note:</b> this is a static preview of the cart. Items, totals and checkout run on the live server.</div>
+</div>
+<footer>Dixlen — open source under the AGPLv3 · <a href="https://github.com/MrtinMlr/Dixlen">github.com/MrtinMlr/Dixlen</a></footer>
+</body>
+</html>

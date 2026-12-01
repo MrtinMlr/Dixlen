@@ -5,13 +5,80 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, shrink-to-fit=no">
   <!-- bootstrap 4.3.1 -->
     <!-- styles -->
-  <link rel="stylesheet" href="demo-styles.min.css">
+  <link rel="stylesheet" href="demo-styles.min.css?v=2">
+<style data-dixlen-critical>
+/* Critical demo fixes — kept inline so menus stay hidden even if the cached stylesheet is stale. */
+.simple-dropdown,.dropdown-box,.reaction-options{display:none}
+.simple-dropdown.open{display:block}
+.dropdown-box.open{display:block}
+.reaction-options.open{display:flex}
+.navigation-widget-mobile.hidden{transform:translate(-100%)}
+#navigation-widget.hidden{transform:translate(-100%)}
+.content-grid{margin-left:auto;margin-right:auto}
+.stats-box-slider .stats-box{background:#615dfa}
+</style>
   <!-- simplebar styles -->
     <!-- favicon -->
-  <link rel="icon" href="img/favicon.ico">
+  <link rel="icon" href="favicon.svg" type="image/svg+xml">
   <title>Dixlen | Groups</title>
 </head>
 <body>
+<svg aria-hidden="true" style="position:absolute;width:0;height:0;overflow:hidden" xmlns="http://www.w3.org/2000/svg">
+<symbol id="svg-magnifying-glass" viewBox="0 0 24 24"><path d="M15.5 14h-.79l-.28-.27C15.41 12.59 16 11.11 16 9.5 16 5.91 13.09 3 9.5 3S3 5.91 3 9.5 5.91 16 9.5 16c1.61 0 3.09-.59 4.23-1.57l.27.28v.79l5 4.99L20.49 19l-4.99-5zm-6 0C7.01 14 5 11.99 5 9.5S7.01 5 9.5 5 14 7.01 14 9.5 11.99 14 9.5 14z"/></symbol>
+<symbol id="svg-shopping-bag" viewBox="0 0 24 24"><path d="M18 6h-2c0-2.21-1.79-4-4-4S8 3.79 8 6H6c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h12c1.1 0 2-.9 2-2V8c0-1.1-.9-2-2-2zm-6-2c1.1 0 2 .9 2 2h-4c0-1.1.9-2 2-2zm6 16H6V8h2v2c0 .55.45 1 1 1s1-.45 1-1V8h4v2c0 .55.45 1 1 1s1-.45 1-1V8h2v12z"/></symbol>
+<symbol id="svg-friend" viewBox="0 0 24 24"><path d="M12 12c2.21 0 4-1.79 4-4s-1.79-4-4-4-4 1.79-4 4 1.79 4 4 4zm0 2c-2.67 0-8 1.34-8 4v2h16v-2c0-2.66-5.33-4-8-4z"/></symbol>
+<symbol id="svg-add-friend" viewBox="0 0 24 24"><path d="M15 12c2.21 0 4-1.79 4-4s-1.79-4-4-4-4 1.79-4 4 1.79 4 4 4zm-9-2V7H4v3H1v2h3v3h2v-3h3v-2H6zm9 4c-2.67 0-8 1.34-8 4v2h16v-2c0-2.66-5.33-4-8-4z"/></symbol>
+<symbol id="svg-remove-friend" viewBox="0 0 24 24"><path d="M12 12c2.21 0 4-1.79 4-4s-1.79-4-4-4-4 1.79-4 4 1.79 4 4 4zm-9-2v-2h8v2H3zm9 4c-2.67 0-8 1.34-8 4v2h16v-2c0-2.66-5.33-4-8-4z"/></symbol>
+<symbol id="svg-messages" viewBox="0 0 24 24"><path d="M20 4H4c-1.1 0-1.99.9-1.99 2L2 18c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V6c0-1.1-.9-2-2-2zm0 4l-8 5-8-5V6l8 5 8-5v2z"/></symbol>
+<symbol id="svg-comment" viewBox="0 0 24 24"><path d="M20 2H4c-1.1 0-2 .9-2 2v18l4-4h14c1.1 0 2-.9 2-2V4c0-1.1-.9-2-2-2z"/></symbol>
+<symbol id="svg-notification" viewBox="0 0 24 24"><path d="M12 22c1.1 0 2-.9 2-2h-4c0 1.1.89 2 2 2zm6-6v-5c0-3.07-1.64-5.64-4.5-6.32V4c0-.83-.67-1.5-1.5-1.5s-1.5.67-1.5 1.5v.68C7.63 5.36 6 7.92 6 11v5l-2 2v1h16v-1l-2-2z"/></symbol>
+<symbol id="svg-settings" viewBox="0 0 24 24"><path d="M19.14 12.94c.04-.3.06-.61.06-.94 0-.32-.02-.64-.07-.94l2.03-1.58c.18-.14.23-.41.12-.61l-1.92-3.32c-.12-.22-.37-.29-.59-.22l-2.39.96c-.5-.38-1.03-.7-1.62-.94l-.36-2.54c-.04-.24-.24-.41-.48-.41h-3.84c-.24 0-.43.17-.47.41l-.36 2.54c-.59.24-1.13.57-1.62.94l-2.39-.96c-.22-.08-.47 0-.59.22L2.74 8.87c-.12.21-.08.47.12.61l2.03 1.58c-.05.3-.09.63-.09.94s.02.64.07.94l-2.03 1.58c-.18.14-.23.41-.12.61l1.92 3.32c.12.22.37.29.59.22l2.39-.96c.5.38 1.03.7 1.62.94l.36 2.54c.05.24.24.41.48.41h3.84c.24 0 .44-.17.47-.41l.36-2.54c.59-.24 1.13-.56 1.62-.94l2.39.96c.22.08.47 0 .59-.22l1.92-3.32c.12-.22.07-.47-.12-.61l-2.01-1.58zM12 15.6c-1.98 0-3.6-1.62-3.6-3.6s1.62-3.6 3.6-3.6 3.6 1.62 3.6 3.6-1.62 3.6-3.6 3.6z"/></symbol>
+<symbol id="svg-marketplace" viewBox="0 0 24 24"><path d="M20 4H4v2h16V4zm1 10v-2l-1-5H4l-1 5v2h1v6h10v-6h4v6h2v-6h1zm-9 4H6v-4h6v4z"/></symbol>
+<symbol id="svg-thumbs-up" viewBox="0 0 24 24"><path d="M1 21h4V9H1v12zm22-11c0-1.1-.9-2-2-2h-6.31l.95-4.57.03-.32c0-.41-.17-.79-.44-1.06L14.17 1 7.59 7.59C7.22 7.95 7 8.45 7 9v10c0 1.1.9 2 2 2h9c.83 0 1.54-.5 1.84-1.22l3.02-7.05c.09-.23.14-.47.14-.73v-2z"/></symbol>
+<symbol id="svg-share" viewBox="0 0 24 24"><path d="M18 16.08c-.76 0-1.44.3-1.96.77L8.91 12.7c.05-.23.09-.46.09-.7s-.04-.47-.09-.7l7.05-4.11c.54.5 1.25.81 2.04.81 1.66 0 3-1.34 3-3s-1.34-3-3-3-3 1.34-3 3c0 .24.04.47.09.7L8.04 9.81C7.5 9.31 6.79 9 6 9c-1.66 0-3 1.34-3 3s1.34 3 3 3c.79 0 1.5-.31 2.04-.81l7.12 4.16c-.05.21-.08.43-.08.65 0 1.61 1.31 2.92 2.92 2.92 1.61 0 2.92-1.31 2.92-2.92s-1.31-2.92-2.92-2.92z"/></symbol>
+<symbol id="svg-delete" viewBox="0 0 24 24"><path d="M6 19c0 1.1.9 2 2 2h8c1.1 0 2-.9 2-2V7H6v12zM19 4h-3.5l-1-1h-5l-1 1H5v2h14V4z"/></symbol>
+<symbol id="svg-back-arrow" viewBox="0 0 24 24"><path d="M20 11H7.83l5.59-5.59L12 4l-8 8 8 8 1.41-1.41L7.83 13H20v-2z"/></symbol>
+<symbol id="svg-cross" viewBox="0 0 24 24"><path d="M19 6.41L17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/></symbol>
+<symbol id="svg-cross-thin" viewBox="0 0 24 24"><path d="M19 6.41L17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/></symbol>
+<symbol id="svg-grid" viewBox="0 0 24 24"><path d="M3 3v8h8V3H3zm6 6H5V5h4v4zm-6 6v8h8v-8H3zm6 6H5v-4h4v4zm4-14v8h8V3h-8zm6 6h-4V5h4v4zm-6 6v8h8v-8h-8zm6 6h-4v-4h4v4z"/></symbol>
+<symbol id="svg-big-grid-view" viewBox="0 0 24 24"><path d="M4 11h5V5H4v6zm0 7h5v-6H4v6zm6 0h5v-6h-5v6zm6 0h5v-6h-5v6zm-6-7h5V5h-5v6zm6-6v6h5V5h-5z"/></symbol>
+<symbol id="svg-small-grid-view" viewBox="0 0 24 24"><path d="M3 3v8h8V3H3zm6 6H5V5h4v4zm-6 6v8h8v-8H3zm6 6H5v-4h4v4zm4-14v8h8V3h-8zm6 6h-4V5h4v4zm-6 6v8h8v-8h-8zm6 6h-4v-4h4v4z"/></symbol>
+<symbol id="svg-list-grid-view" viewBox="0 0 24 24"><path d="M4 14h2v-2H4v2zm0 4h2v-2H4v2zm0-8h2V8H4v2zm0-6h2V4H4v2zM8 16h12v-2H8v2zm0-4h12v-2H8v2zm0-4h12V6H8v2z"/></symbol>
+<symbol id="svg-newsfeed" viewBox="0 0 24 24"><path d="M3 13h2v-2H3v2zm0 4h2v-2H3v2zm0-8h2V7H3v2zm4 4h14v-2H7v2zm0 4h14v-2H7v2zM7 7v2h14V7H7z"/></symbol>
+<symbol id="svg-overview" viewBox="0 0 24 24"><path d="M3 13h8V3H3v10zm0 8h8v-6H3v6zm10 0h8V11h-8v10zm0-18v6h8V3h-8z"/></symbol>
+<symbol id="svg-group" viewBox="0 0 24 24"><path d="M16 11c1.66 0 3-1.34 3-3s-1.34-3-3-3-3 1.34-3 3 1.34 3 3 3zm-8 0c1.66 0 3-1.34 3-3S9.66 5 8 5 5 6.34 5 8s1.34 3 3 3zm0 2c-2.33 0-7 1.17-7 3.5V19h14v-2.5c0-2.33-4.67-3.5-7-3.5zm8 0c-.29 0-.62.02-.97.05 1.16.84 1.97 1.97 1.97 3.45V19h6v-2.5c0-2.33-4.67-3.5-7-3.5z"/></symbol>
+<symbol id="svg-members" viewBox="0 0 24 24"><path d="M9 11c1.66 0 3-1.34 3-3s-1.34-3-3-3-3 1.34-3 3 1.34 3 3 3zm6 0c1.66 0 3-1.34 3-3s-1.34-3-3-3-3 1.34-3 3 1.34 3 3 3zM3 19v-1c0-2.33 3.5-3.5 6-3.5 1.2 0 2.4.3 3.3.9-.5.6-.8 1.3-.8 2.1v1.5H3zm12 0v-1.5c0-.8-.3-1.5-.8-2.1.9-.6 2.1-.9 3.3-.9 2.5 0 6 1.17 6 3.5v1h-8.5z"/></symbol>
+<symbol id="svg-join-group" viewBox="0 0 24 24"><path d="M8 12c1.66 0 3-1.34 3-3s-1.34-3-3-3-3 1.34-3 3 1.34 3 3 3zm0 2c-2.33 0-7 1.17-7 3.5V19h14v-2.5c0-2.33-4.67-3.5-7-3.5zm8.5-6.5L20 11l-3.5 3.5V12h-5V9h5V7.5z"/></symbol>
+<symbol id="svg-leave-group" viewBox="0 0 24 24"><path d="M10.09 15.59L11.5 17l5-5-5-5-1.41 1.41L12.67 11H3v2h9.67l-2.58 2.59zM19 3H5c-1.11 0-2 .9-2 2v4h2V5h14v14H5v-4H3v4c0 1.1.89 2 2 2h14c1.1 0 2-.9 2-2V5c0-1.1-.9-2-2-2z"/></symbol>
+<symbol id="svg-send-message" viewBox="0 0 24 24"><path d="M2.01 21L23 12 2.01 3 2 10l15 2-15 2z"/></symbol>
+<symbol id="svg-badges" viewBox="0 0 24 24"><path d="M12 2l8 3v6c0 5-3.5 9.3-8 11-4.5-1.7-8-6-8-11V5l8-3zm-1.2 14.6l5.2-5.2-1.4-1.4-3.8 3.8-1.9-1.9-1.4 1.4 3.3 3.3z" fill-rule="evenodd"/></symbol>
+<symbol id="svg-quests" viewBox="0 0 24 24"><path d="M19 5h-2V3H7v2H5c-1.1 0-2 .9-2 2v1c0 2.55 1.92 4.63 4.39 4.94.63 1.5 1.98 2.63 3.61 2.96V19H7v2h10v-2h-4v-3.1c1.63-.33 2.98-1.46 3.61-2.96C19.08 12.63 21 10.55 21 8V7c0-1.1-.9-2-2-2zM5 8V7h2v3.82C5.84 10.4 5 9.3 5 8zm14 0c0 1.3-.84 2.4-2 2.82V7h2v1z"/></symbol>
+<symbol id="svg-streams" viewBox="0 0 24 24"><path d="M17 10.5V7c0-.55-.45-1-1-1H4c-.55 0-1 .45-1 1v10c0 .55.45 1 1 1h12c.55 0 1-.45 1-1v-3.5l4 4v-11l-4 4z"/></symbol>
+<symbol id="svg-events" viewBox="0 0 24 24"><path d="M19 3h-1V1h-2v2H8V1H6v2H5c-1.11 0-1.99.9-1.99 2L3 19c0 1.1.89 2 2 2h14c1.1 0 2-.9 2-2V5c0-1.1-.9-2-2-2zm0 16H5V8h14v11zM7 10h5v5H7z"/></symbol>
+<symbol id="svg-forums" viewBox="0 0 24 24"><path d="M20 2H4c-1.1 0-2 .9-2 2v18l4-4h14c1.1 0 2-.9 2-2V4c0-1.1-.9-2-2-2zM6 9h12v2H6V9zm8 5H6v-2h8v2zm4-6H6V6h12v2z"/></symbol>
+<symbol id="svg-blog-posts" viewBox="0 0 24 24"><path d="M19 3H5c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h14c1.1 0 2-.9 2-2V5c0-1.1-.9-2-2-2zm-5 14H7v-2h7v2zm3-4H7v-2h10v2zm0-4H7V7h10v2z"/></symbol>
+<symbol id="svg-camera" viewBox="0 0 24 24"><path d="M9 2L7.17 4H4c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V6c0-1.1-.9-2-2-2h-3.17L15 2H9zm3 15c-2.76 0-5-2.24-5-5s2.24-5 5-5 5 2.24 5 5-2.24 5-5 5z"/></symbol>
+<symbol id="svg-gif" viewBox="0 0 24 24"><path d="M4 5h16a1 1 0 0 1 1 1v12a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1zm2 3v2h1.5V8H6zm3.5 0v2H11V8H9.5zm3.5 0v2h1.5V8H13zm3.5 0v2H18V8h-1.5zM6 16v-2h1.5v2H6zm3.5 0v-2H11v2H9.5zm3.5 0v-2h1.5v2H13zm3.5 0v-2H18v2h-1.5z" fill-rule="evenodd"/></symbol>
+<symbol id="svg-poll" viewBox="0 0 24 24"><path d="M19 3H5c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h14c1.1 0 2-.9 2-2V5c0-1.1-.9-2-2-2zM9 17H7v-7h2v7zm4 0h-2V7h2v10zm4 0h-2v-4h2v4z"/></symbol>
+<symbol id="svg-quote" viewBox="0 0 24 24"><path d="M6 17h3l2-4V7H5v6h3zm8 0h3l2-4V7h-6v6h3z"/></symbol>
+<symbol id="svg-status" viewBox="0 0 24 24"><path d="M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20zM8.5 9a1.5 1.5 0 1 1 0 3 1.5 1.5 0 0 1 0-3zm7 0a1.5 1.5 0 1 1 0 3 1.5 1.5 0 0 1 0-3zM12 17.5c2.3 0 4.3-1.4 5.1-3.5H6.9c.8 2.1 2.8 3.5 5.1 3.5z" fill-rule="evenodd"/></symbol>
+<symbol id="svg-tags" viewBox="0 0 24 24"><path d="M21.41 11.58l-9-9C12.05 2.22 11.55 2 11 2H4c-1.1 0-2 .9-2 2v7c0 .55.22 1.05.59 1.42l9 9c.36.36.86.58 1.41.58.55 0 1.05-.22 1.41-.59l7-7c.37-.36.59-.86.59-1.41 0-.55-.23-1.06-.59-1.42zM5.5 7C4.67 7 4 6.33 4 5.5S4.67 4 5.5 4 7 4.67 7 5.5 6.33 7 5.5 7z" fill-rule="evenodd"/></symbol>
+<symbol id="svg-private" viewBox="0 0 24 24"><path d="M18 8h-1V6c0-2.76-2.24-5-5-5S7 3.24 7 6v2H6c-1.1 0-2 .9-2 2v10c0 1.1.9 2 2 2h12c1.1 0 2-.9 2-2V10c0-1.1-.9-2-2-2zm-6 9c-1.1 0-2-.9-2-2s.9-2 2-2 2 .9 2 2-.9 2-2 2zm3.1-9H8.9V6c0-1.71 1.39-3.1 3.1-3.1 1.71 0 3.1 1.39 3.1 3.1v2z" fill-rule="evenodd"/></symbol>
+<symbol id="svg-public" viewBox="0 0 24 24"><path d="M11.99 2C6.47 2 2 6.48 2 12s4.47 10 9.99 10C17.52 22 22 17.52 22 12S17.52 2 11.99 2zm6.93 6h-2.95c-.32-1.25-.78-2.45-1.38-3.56 1.84.63 3.37 1.91 4.33 3.56zM12 4.04c.83 1.2 1.48 2.53 1.91 3.96h-3.82c.43-1.43 1.08-2.76 1.91-3.96zM4.26 14C4.1 13.36 4 12.69 4 12s.1-1.36.26-2h3.38c-.08.66-.14 1.32-.14 2 0 .68.06 1.34.14 2H4.26zm.82 2h2.95c.32 1.25.78 2.45 1.38 3.56-1.84-.63-3.37-1.9-4.33-3.56zm2.95-8H5.08c.96-1.66 2.49-2.93 4.33-3.56C8.81 5.55 8.35 6.75 8.03 8zM12 19.96c-.83-1.2-1.48-2.53-1.91-3.96h3.82c-.43 1.43-1.08 2.76-1.91 3.96zM13.34 14H10.66c-.09-.66-.16-1.32-.16-2 0-.68.07-1.35.16-2h2.68c.09.65.16 1.32.16 2 0 .68-.07 1.35-.16 2zm.25 5.56c.6-1.11 1.06-2.31 1.38-3.56h2.95c-.96 1.65-2.49 2.93-4.33 3.56zM16.36 14c.08-.66.14-1.32.14-2 0-.68-.06-1.34-.14-2h3.38c.16.64.26 1.31.26 2s-.1 1.36-.26 2h-3.38z"/></symbol>
+<symbol id="svg-facebook" viewBox="0 0 24 24"><path d="M18 2h-3a5 5 0 0 0-5 5v3H7v4h3v8h4v-8h3l1-4h-4V7a1 1 0 0 1 1-1h3z"/></symbol>
+<symbol id="svg-twitter" viewBox="0 0 24 24"><path d="M18.9 2H22l-6.77 7.74L23.2 22h-6.24l-4.89-6.4L6.47 22H3.34l7.24-8.28L2.8 2h6.4l4.42 5.85L18.9 2zm-1.1 18.1h1.73L7.28 3.8H5.41L17.8 20.1z"/></symbol>
+<symbol id="svg-instagram" viewBox="0 0 24 24"><path d="M12 2.2c3.2 0 3.6 0 4.9.07 3.25.15 4.77 1.7 4.92 4.92.06 1.27.07 1.65.07 4.85s-.01 3.58-.07 4.85c-.15 3.23-1.66 4.77-4.92 4.92-1.3.06-1.64.07-4.9.07s-3.6-.01-4.9-.07c-3.26-.15-4.77-1.7-4.92-4.92C2.01 15.58 2 15.2 2 12s.01-3.58.07-4.85C2.22 3.92 3.73 2.38 6.99 2.23 8.32 2.2 8.66 2.2 12 2.2zm0 3.68a6.12 6.12 0 1 0 0 12.24 6.12 6.12 0 0 0 0-12.24zm0 10.1a3.98 3.98 0 1 1 0-7.96 3.98 3.98 0 0 1 0 7.96zm6.36-11.85a1.43 1.43 0 1 0 0 2.86 1.43 1.43 0 0 0 0-2.86z" fill-rule="evenodd"/></symbol>
+<symbol id="svg-twitch" viewBox="0 0 24 24"><path d="M11.57 2L2.4 6.57v14.57h5.14V24h3.43l2.57-2.86h4.29L24 14.86V2H11.57zM21.86 14.29l-3.43 3.43h-5.14l-2.57 2.57v-2.57H6.86V5.43h15v8.86zM18.86 8v5.14h-2.29V8h2.29zm-5.14 0v5.14h-2.29V8h2.29z" fill-rule="evenodd"/></symbol>
+<symbol id="svg-discord" viewBox="0 0 24 24"><path d="M18.6 5.3A16 16 0 0 0 14.7 4l-.5 1a14 14 0 0 0-4.4 0L9.3 4a16 16 0 0 0-3.9 1.3C2.9 9 2.3 12.6 2.6 16.1A16 16 0 0 0 7.5 19l1-1.6a10 10 0 0 1-1.7-.8l.4-.3a11 11 0 0 0 9.6 0l.4.3c-.5.3-1.1.6-1.7.8l1 1.6a16 16 0 0 0 4.9-2.9c.4-4-.6-7.5-2.8-10.8zM9.7 14.2c-.9 0-1.6-.8-1.6-1.8s.7-1.8 1.6-1.8 1.6.8 1.6 1.8-.7 1.8-1.6 1.8zm4.6 0c-.9 0-1.6-.8-1.6-1.8s.7-1.8 1.6-1.8 1.6.8 1.6 1.8-.7 1.8-1.6 1.8z" fill-rule="evenodd"/></symbol>
+<symbol id="svg-youtube" viewBox="0 0 24 24"><path d="M23.5 6.19a3.02 3.02 0 0 0-2.12-2.14C19.5 3.55 12 3.55 12 3.55s-7.5 0-9.38.5A3.02 3.02 0 0 0 .5 6.19C0 8.07 0 12 0 12s0 3.93.5 5.81a3.02 3.02 0 0 0 2.12 2.14c1.88.5 9.38.5 9.38.5s7.5 0 9.38-.5a3.02 3.02 0 0 0 2.12-2.14C24 15.93 24 12 24 12s0-3.93-.5-5.81zM9.55 15.57V8.43L15.82 12l-6.27 3.57z" fill-rule="evenodd"/></symbol>
+<symbol id="svg-patreon" viewBox="0 0 24 24"><path d="M0 1h5v22H0V1zm8 4h6.2c3.6 0 5.8 2.4 5.8 5.8 0 3.4-2.2 5.7-5.8 5.7H10.5V23H8V5zm2.5 2.4v6.7h3.7c2 0 3.3-1.4 3.3-3.4 0-1.9-1.3-3.3-3.3-3.3h-3.7zm2 2h1.7c1 0 1.6.7 1.6 1.5s-.6 1.5-1.6 1.5h-1.7V9.4z" fill-rule="evenodd"/></symbol>
+<symbol id="svg-artstation" viewBox="0 0 24 24"><path d="M12 1l8.5 22h-4.3l-1.7-4.4H9.5L7.8 23H3.5L12 1zm0 8.4L9.9 14.4h4.2L12 9.4z" fill-rule="evenodd"/></symbol>
+<symbol id="svg-more-dots" viewBox="0 0 22 6"><circle cx="3" cy="3" r="1.6"/><circle cx="11" cy="3" r="1.6"/><circle cx="19" cy="3" r="1.6"/></symbol>
+<symbol id="svg-dots" viewBox="0 0 10 2"><circle cx="1.6" cy="1" r="0.9"/><circle cx="5" cy="1" r="0.9"/><circle cx="8.4" cy="1" r="0.9"/></symbol>
+<symbol id="svg-small-arrow" viewBox="0 0 6 8"><path d="M3 8L0 1h6z"/></symbol>
+<symbol id="svg-plus-small" viewBox="0 0 6 6"><path d="M2.5 0h1v2.5H6v1H3.5V6h-1V3.5H0v-1h2.5z"/></symbol>
+<symbol id="svg-minus-small" viewBox="0 0 6 6"><path d="M0 2.5h6v1H0z"/></symbol>
+</svg>
 <svg width="0" height="0" style="position:absolute" aria-hidden="true"><defs>
 <symbol id="rx-like" viewBox="0 0 24 24"><path d="M14 9V5a3 3 0 0 0-3-3l-4 9v11h11.28a2 2 0 0 0 2-1.7l1.38-9a2 2 0 0 0-2-2.3zM7 22H4a2 2 0 0 1-2-2v-7a2 2 0 0 1 2-2h3" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></symbol>
 <symbol id="rx-dislike" viewBox="0 0 24 24"><path d="M10 15v4a3 3 0 0 0 3 3l4-9V2H5.72a2 2 0 0 0-2 1.7l-1.38 9a2 2 0 0 0 2 2.3zm7-13h2.67A2.31 2.31 0 0 1 22 4v7a2 2 0 0 1-2 2h-3" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></symbol>
@@ -33,7 +100,7 @@
   <!-- NAVIGATION WIDGET -->
   <nav id="navigation-widget-small" class="navigation-widget navigation-widget-desktop closed sidebar left delayed">
     <!-- USER AVATAR -->
-    <a class="user-avatar small no-outline online" href="profile-timeline.html">
+    <a class="user-avatar small no-outline online" href="demo-members.html">
       <!-- USER AVATAR CONTENT -->
       <div class="user-avatar-content">
         <!-- HEXAGON -->
@@ -103,7 +170,7 @@
       <!-- MENU ITEM -->
       <li class="menu-item">
         <!-- MENU ITEM LINK -->
-        <a class="menu-item-link text-tooltip-tfr" href="overview.html" data-title="Overview">
+        <a class="menu-item-link text-tooltip-tfr" href="index.html" data-title="Overview">
           <!-- MENU ITEM LINK ICON -->
           <svg class="menu-item-link-icon icon-overview">
             <use xlink:href="#svg-overview"></use>
@@ -145,7 +212,7 @@
       <!-- MENU ITEM -->
       <li class="menu-item">
         <!-- MENU ITEM LINK -->
-        <a class="menu-item-link text-tooltip-tfr" href="badges.html" data-title="Badges">
+        <a class="menu-item-link text-tooltip-tfr" href="demo-members.html" data-title="Badges">
           <!-- MENU ITEM LINK ICON -->
           <svg class="menu-item-link-icon icon-badges">
             <use xlink:href="#svg-badges"></use>
@@ -159,7 +226,7 @@
       <!-- MENU ITEM -->
       <li class="menu-item">
         <!-- MENU ITEM LINK -->
-        <a class="menu-item-link text-tooltip-tfr" href="quests.html" data-title="Quests">
+        <a class="menu-item-link text-tooltip-tfr" href="demo-members.html" data-title="Quests">
           <!-- MENU ITEM LINK ICON -->
           <svg class="menu-item-link-icon icon-quests">
             <use xlink:href="#svg-quests"></use>
@@ -173,7 +240,7 @@
       <!-- MENU ITEM -->
       <li class="menu-item">
         <!-- MENU ITEM LINK -->
-        <a class="menu-item-link text-tooltip-tfr" href="streams.html" data-title="Streams">
+        <a class="menu-item-link text-tooltip-tfr" href="index.html" data-title="Streams">
           <!-- MENU ITEM LINK ICON -->
           <svg class="menu-item-link-icon icon-streams">
             <use xlink:href="#svg-streams"></use>
@@ -187,7 +254,7 @@
       <!-- MENU ITEM -->
       <li class="menu-item">
         <!-- MENU ITEM LINK -->
-        <a class="menu-item-link text-tooltip-tfr" href="events.html" data-title="Events">
+        <a class="menu-item-link text-tooltip-tfr" href="demo-groups.html" data-title="Events">
           <!-- MENU ITEM LINK ICON -->
           <svg class="menu-item-link-icon icon-events">
             <use xlink:href="#svg-events"></use>
@@ -201,7 +268,7 @@
       <!-- MENU ITEM -->
       <li class="menu-item">
         <!-- MENU ITEM LINK -->
-        <a class="menu-item-link text-tooltip-tfr" href="forums.html" data-title="Forums">
+        <a class="menu-item-link text-tooltip-tfr" href="demo-groups.html" data-title="Forums">
           <!-- MENU ITEM LINK ICON -->
           <svg class="menu-item-link-icon icon-forums">
             <use xlink:href="#svg-forums"></use>
@@ -234,14 +301,14 @@
   <nav id="navigation-widget" class="navigation-widget navigation-widget-desktop sidebar left hidden" data-simplebar>
     <!-- NAVIGATION WIDGET COVER -->
     <figure class="navigation-widget-cover liquid">
-      <span class="dixlen-cover" aria-hidden="true"><svg class="dixlen-cover-icon" viewBox="0 0 24 24"><use href="#ic-image"/></svg></span>
+      <span class="dixlen-cover" aria-hidden="true"><span class="dixlen-cover-mono" aria-hidden="true">D</span></span>
     </figure>
     <!-- /NAVIGATION WIDGET COVER -->
 
     <!-- USER SHORT DESCRIPTION -->
     <div class="user-short-description">
       <!-- USER SHORT DESCRIPTION AVATAR -->
-      <a class="user-short-description-avatar user-avatar medium" href="profile-timeline.html">
+      <a class="user-short-description-avatar user-avatar medium" href="demo-members.html">
         <!-- USER AVATAR BORDER -->
         <div class="user-avatar-border">
           <!-- HEXAGON -->
@@ -301,7 +368,7 @@
       <!-- /USER SHORT DESCRIPTION AVATAR -->
 
       <!-- USER SHORT DESCRIPTION TITLE -->
-      <p class="user-short-description-title"><a href="profile-timeline.html">Marina Valentine</a></p>
+      <p class="user-short-description-title"><a href="demo-members.html">Marina Valentine</a></p>
       <!-- /USER SHORT DESCRIPTION TITLE -->
 
       <!-- USER SHORT DESCRIPTION TEXT -->
@@ -337,7 +404,7 @@
       <!-- /BADGE ITEM -->
 
       <!-- BADGE ITEM -->
-      <a class="badge-item" href="profile-badges.html">
+      <a class="badge-item" href="demo-members.html">
         <span class="dixlen-badge" aria-hidden="true">★</span>
         <!-- BADGE ITEM TEXT -->
         <p class="badge-item-text">+9</p>
@@ -407,7 +474,7 @@
       <!-- MENU ITEM -->
       <li class="menu-item">
         <!-- MENU ITEM LINK -->
-        <a class="menu-item-link" href="overview.html">
+        <a class="menu-item-link" href="index.html">
           <!-- MENU ITEM LINK ICON -->
           <svg class="menu-item-link-icon icon-overview">
             <use xlink:href="#svg-overview"></use>
@@ -452,7 +519,7 @@
       <!-- MENU ITEM -->
       <li class="menu-item">
         <!-- MENU ITEM LINK -->
-        <a class="menu-item-link" href="badges.html">
+        <a class="menu-item-link" href="demo-members.html">
           <!-- MENU ITEM LINK ICON -->
           <svg class="menu-item-link-icon icon-badges">
             <use xlink:href="#svg-badges"></use>
@@ -467,7 +534,7 @@
       <!-- MENU ITEM -->
       <li class="menu-item">
         <!-- MENU ITEM LINK -->
-        <a class="menu-item-link" href="quests.html">
+        <a class="menu-item-link" href="demo-members.html">
           <!-- MENU ITEM LINK ICON -->
           <svg class="menu-item-link-icon icon-quests">
             <use xlink:href="#svg-quests"></use>
@@ -482,7 +549,7 @@
       <!-- MENU ITEM -->
       <li class="menu-item">
         <!-- MENU ITEM LINK -->
-        <a class="menu-item-link" href="streams.html">
+        <a class="menu-item-link" href="index.html">
           <!-- MENU ITEM LINK ICON -->
           <svg class="menu-item-link-icon icon-streams">
             <use xlink:href="#svg-streams"></use>
@@ -497,7 +564,7 @@
       <!-- MENU ITEM -->
       <li class="menu-item">
         <!-- MENU ITEM LINK -->
-        <a class="menu-item-link" href="events.html">
+        <a class="menu-item-link" href="demo-groups.html">
           <!-- MENU ITEM LINK ICON -->
           <svg class="menu-item-link-icon icon-events">
             <use xlink:href="#svg-events"></use>
@@ -512,7 +579,7 @@
       <!-- MENU ITEM -->
       <li class="menu-item">
         <!-- MENU ITEM LINK -->
-        <a class="menu-item-link" href="forums.html">
+        <a class="menu-item-link" href="demo-groups.html">
           <!-- MENU ITEM LINK ICON -->
           <svg class="menu-item-link-icon icon-forums">
             <use xlink:href="#svg-forums"></use>
@@ -560,7 +627,7 @@
       <!-- NAVIGATION WIDGET INFO -->
       <div class="navigation-widget-info">
         <!-- USER AVATAR -->
-        <a class="user-avatar small no-outline" href="profile-timeline.html">
+        <a class="user-avatar small no-outline" href="demo-members.html">
           <!-- USER AVATAR CONTENT -->
           <div class="user-avatar-content">
             <!-- HEXAGON -->
@@ -612,7 +679,7 @@
         <!-- /USER AVATAR -->
 
         <!-- NAVIGATION WIDGET INFO TITLE -->
-        <p class="navigation-widget-info-title"><a href="profile-timeline.html">Marina Valentine</a></p>
+        <p class="navigation-widget-info-title"><a href="demo-members.html">Marina Valentine</a></p>
         <!-- /NAVIGATION WIDGET INFO TITLE -->
 
         <!-- NAVIGATION WIDGET INFO TEXT -->
@@ -651,7 +718,7 @@
       <!-- MENU ITEM -->
       <li class="menu-item">
         <!-- MENU ITEM LINK -->
-        <a class="menu-item-link" href="overview.html">
+        <a class="menu-item-link" href="index.html">
           <!-- MENU ITEM LINK ICON -->
           <svg class="menu-item-link-icon icon-overview">
             <use xlink:href="#svg-overview"></use>
@@ -696,7 +763,7 @@
       <!-- MENU ITEM -->
       <li class="menu-item">
         <!-- MENU ITEM LINK -->
-        <a class="menu-item-link" href="badges.html">
+        <a class="menu-item-link" href="demo-members.html">
           <!-- MENU ITEM LINK ICON -->
           <svg class="menu-item-link-icon icon-badges">
             <use xlink:href="#svg-badges"></use>
@@ -711,7 +778,7 @@
       <!-- MENU ITEM -->
       <li class="menu-item">
         <!-- MENU ITEM LINK -->
-        <a class="menu-item-link" href="quests.html">
+        <a class="menu-item-link" href="demo-members.html">
           <!-- MENU ITEM LINK ICON -->
           <svg class="menu-item-link-icon icon-quests">
             <use xlink:href="#svg-quests"></use>
@@ -726,7 +793,7 @@
       <!-- MENU ITEM -->
       <li class="menu-item">
         <!-- MENU ITEM LINK -->
-        <a class="menu-item-link" href="streams.html">
+        <a class="menu-item-link" href="index.html">
           <!-- MENU ITEM LINK ICON -->
           <svg class="menu-item-link-icon icon-streams">
             <use xlink:href="#svg-streams"></use>
@@ -741,7 +808,7 @@
       <!-- MENU ITEM -->
       <li class="menu-item">
         <!-- MENU ITEM LINK -->
-        <a class="menu-item-link" href="events.html">
+        <a class="menu-item-link" href="demo-groups.html">
           <!-- MENU ITEM LINK ICON -->
           <svg class="menu-item-link-icon icon-events">
             <use xlink:href="#svg-events"></use>
@@ -756,7 +823,7 @@
       <!-- MENU ITEM -->
       <li class="menu-item">
         <!-- MENU ITEM LINK -->
-        <a class="menu-item-link" href="forums.html">
+        <a class="menu-item-link" href="demo-groups.html">
           <!-- MENU ITEM LINK ICON -->
           <svg class="menu-item-link-icon icon-forums">
             <use xlink:href="#svg-forums"></use>
@@ -790,15 +857,15 @@
     <!-- /NAVIGATION WIDGET SECTION TITLE -->
 
     <!-- NAVIGATION WIDGET SECTION LINK -->
-    <a class="navigation-widget-section-link" href="hub-profile-info.html">Profile Info</a>
+    <a class="navigation-widget-section-link" href="demo-members.html">Profile Info</a>
     <!-- /NAVIGATION WIDGET SECTION LINK -->
 
     <!-- NAVIGATION WIDGET SECTION LINK -->
-    <a class="navigation-widget-section-link" href="hub-profile-social.html">Social &amp; Stream</a>
+    <a class="navigation-widget-section-link" href="demo-members.html">Social &amp; Stream</a>
     <!-- /NAVIGATION WIDGET SECTION LINK -->
 
     <!-- NAVIGATION WIDGET SECTION LINK -->
-    <a class="navigation-widget-section-link" href="hub-profile-notifications.html">Notifications</a>
+    <a class="navigation-widget-section-link" href="index.html">Notifications</a>
     <!-- /NAVIGATION WIDGET SECTION LINK -->
 
     <!-- NAVIGATION WIDGET SECTION LINK -->
@@ -806,7 +873,7 @@
     <!-- /NAVIGATION WIDGET SECTION LINK -->
 
     <!-- NAVIGATION WIDGET SECTION LINK -->
-    <a class="navigation-widget-section-link" href="hub-profile-requests.html">Friend Requests</a>
+    <a class="navigation-widget-section-link" href="demo-members.html">Friend Requests</a>
     <!-- /NAVIGATION WIDGET SECTION LINK -->
 
     <!-- NAVIGATION WIDGET SECTION TITLE -->
@@ -814,15 +881,15 @@
     <!-- /NAVIGATION WIDGET SECTION TITLE -->
 
     <!-- NAVIGATION WIDGET SECTION LINK -->
-    <a class="navigation-widget-section-link" href="hub-account-info.html">Account Info</a>
+    <a class="navigation-widget-section-link" href="demo-members.html">Account Info</a>
     <!-- /NAVIGATION WIDGET SECTION LINK -->
 
     <!-- NAVIGATION WIDGET SECTION LINK -->
-    <a class="navigation-widget-section-link" href="hub-account-password.html">Change Password</a>
+    <a class="navigation-widget-section-link" href="demo-members.html">Change Password</a>
     <!-- /NAVIGATION WIDGET SECTION LINK -->
 
     <!-- NAVIGATION WIDGET SECTION LINK -->
-    <a class="navigation-widget-section-link" href="hub-account-settings.html">General Settings</a>
+    <a class="navigation-widget-section-link" href="demo-members.html">General Settings</a>
     <!-- /NAVIGATION WIDGET SECTION LINK -->
 
     <!-- NAVIGATION WIDGET SECTION TITLE -->
@@ -830,11 +897,11 @@
     <!-- /NAVIGATION WIDGET SECTION TITLE -->
 
     <!-- NAVIGATION WIDGET SECTION LINK -->
-    <a class="navigation-widget-section-link" href="hub-group-management.html">Manage Groups</a>
+    <a class="navigation-widget-section-link" href="demo-groups.html">Manage Groups</a>
     <!-- /NAVIGATION WIDGET SECTION LINK -->
 
     <!-- NAVIGATION WIDGET SECTION LINK -->
-    <a class="navigation-widget-section-link" href="hub-group-invitations.html">Invitations</a>
+    <a class="navigation-widget-section-link" href="demo-groups.html">Invitations</a>
     <!-- /NAVIGATION WIDGET SECTION LINK -->
 
     <!-- NAVIGATION WIDGET SECTION TITLE -->
@@ -842,19 +909,19 @@
     <!-- /NAVIGATION WIDGET SECTION TITLE -->
 
     <!-- NAVIGATION WIDGET SECTION LINK -->
-    <a class="navigation-widget-section-link" href="hub-store-account.html">My Account <span class="highlighted">$250,32</span></a>
+    <a class="navigation-widget-section-link" href="marketplace.html">My Account <span class="highlighted">$250,32</span></a>
     <!-- /NAVIGATION WIDGET SECTION LINK -->
 
     <!-- NAVIGATION WIDGET SECTION LINK -->
-    <a class="navigation-widget-section-link" href="hub-store-statement.html">Sales Statement</a>
+    <a class="navigation-widget-section-link" href="marketplace.html">Sales Statement</a>
     <!-- /NAVIGATION WIDGET SECTION LINK -->
 
     <!-- NAVIGATION WIDGET SECTION LINK -->
-    <a class="navigation-widget-section-link" href="hub-store-items.html">Manage Items</a>
+    <a class="navigation-widget-section-link" href="marketplace.html">Manage Items</a>
     <!-- /NAVIGATION WIDGET SECTION LINK -->
 
     <!-- NAVIGATION WIDGET SECTION LINK -->
-    <a class="navigation-widget-section-link" href="hub-store-downloads.html">Downloads</a>
+    <a class="navigation-widget-section-link" href="marketplace-cart.html">Downloads</a>
     <!-- /NAVIGATION WIDGET SECTION LINK -->
 
     <!-- NAVIGATION WIDGET SECTION TITLE -->
@@ -2051,7 +2118,7 @@
           <!-- MENU MAIN ITEM -->
           <li class="menu-main-item">
             <!-- MENU MAIN ITEM LINK -->
-            <a class="menu-main-item-link" href="#">Home</a>
+            <a class="menu-main-item-link" href="index.html">Home</a>
             <!-- /MENU MAIN ITEM LINK -->
           </li>
           <!-- /MENU MAIN ITEM -->
@@ -2168,7 +2235,7 @@
         <!-- DROPDOWN BOX LIST -->
         <div class="dropdown-box-list small no-scroll">
           <!-- DROPDOWN BOX LIST ITEM -->
-          <a class="dropdown-box-list-item" href="profile-timeline.html">
+          <a class="dropdown-box-list-item" href="demo-members.html">
             <!-- USER STATUS -->
             <div class="user-status notification">
               <!-- USER STATUS AVATAR -->
@@ -2250,7 +2317,7 @@
           <!-- /DROPDOWN BOX LIST ITEM -->
     
           <!-- DROPDOWN BOX LIST ITEM -->
-          <a class="dropdown-box-list-item" href="profile-timeline.html">
+          <a class="dropdown-box-list-item" href="demo-members.html">
             <!-- USER STATUS -->
             <div class="user-status notification">
               <!-- USER STATUS AVATAR -->
@@ -2398,7 +2465,7 @@
         <!-- DROPDOWN BOX LIST -->
         <div class="dropdown-box-list small no-scroll">
           <!-- DROPDOWN BOX LIST ITEM -->
-          <a class="dropdown-box-list-item" href="marketplace-product.html">
+          <a class="dropdown-box-list-item" href="marketplace.html">
             <!-- USER STATUS -->
             <div class="user-status no-padding-top">
               <!-- USER STATUS AVATAR -->
@@ -2446,7 +2513,7 @@
         <!-- BAR PROGRESS WRAP -->
         <div class="bar-progress-wrap">
           <!-- BAR PROGRESS INFO -->
-          <p class="bar-progress-info">Next: <span class="bar-progress-text"></span></p>
+          <p class="bar-progress-info">Next: <span class="bar-progress-text">38 EXP</span></p>
           <!-- /BAR PROGRESS INFO -->
         </div>
         <!-- /BAR PROGRESS WRAP -->
@@ -2492,7 +2559,7 @@
                 <!-- CART ITEM PREVIEW -->
                 <div class="cart-item-preview">
                   <!-- CART ITEM PREVIEW IMAGE -->
-                  <a class="cart-item-preview-image" href="marketplace-product.html">
+                  <a class="cart-item-preview-image" href="marketplace.html">
                     <!-- PICTURE -->
                     <figure class="picture medium round liquid">
                       <span class="dixlen-thumb" aria-hidden="true">◆</span>
@@ -2502,7 +2569,7 @@
                   <!-- /CART ITEM PREVIEW IMAGE -->
               
                   <!-- CART ITEM PREVIEW TITLE -->
-                  <p class="cart-item-preview-title"><a href="marketplace-product.html">Twitch Stream UI Pack</a></p>
+                  <p class="cart-item-preview-title"><a href="marketplace.html">Twitch Stream UI Pack</a></p>
                   <!-- /CART ITEM PREVIEW TITLE -->
               
                   <!-- CART ITEM PREVIEW TEXT -->
@@ -2532,7 +2599,7 @@
                 <!-- CART ITEM PREVIEW -->
                 <div class="cart-item-preview">
                   <!-- CART ITEM PREVIEW IMAGE -->
-                  <a class="cart-item-preview-image" href="marketplace-product.html">
+                  <a class="cart-item-preview-image" href="marketplace.html">
                     <!-- PICTURE -->
                     <figure class="picture medium round liquid">
                       <span class="dixlen-thumb" aria-hidden="true">◆</span>
@@ -2542,7 +2609,7 @@
                   <!-- /CART ITEM PREVIEW IMAGE -->
               
                   <!-- CART ITEM PREVIEW TITLE -->
-                  <p class="cart-item-preview-title"><a href="marketplace-product.html">Gaming Coin Badges Pack</a></p>
+                  <p class="cart-item-preview-title"><a href="marketplace.html">Gaming Coin Badges Pack</a></p>
                   <!-- /CART ITEM PREVIEW TITLE -->
               
                   <!-- CART ITEM PREVIEW TEXT -->
@@ -2572,7 +2639,7 @@
                 <!-- CART ITEM PREVIEW -->
                 <div class="cart-item-preview">
                   <!-- CART ITEM PREVIEW IMAGE -->
-                  <a class="cart-item-preview-image" href="marketplace-product.html">
+                  <a class="cart-item-preview-image" href="marketplace.html">
                     <!-- PICTURE -->
                     <figure class="picture medium round liquid">
                       <span class="dixlen-thumb" aria-hidden="true">◆</span>
@@ -2582,7 +2649,7 @@
                   <!-- /CART ITEM PREVIEW IMAGE -->
               
                   <!-- CART ITEM PREVIEW TITLE -->
-                  <p class="cart-item-preview-title"><a href="marketplace-product.html">Twitch Stream UI Pack</a></p>
+                  <p class="cart-item-preview-title"><a href="marketplace.html">Twitch Stream UI Pack</a></p>
                   <!-- /CART ITEM PREVIEW TITLE -->
               
                   <!-- CART ITEM PREVIEW TEXT -->
@@ -2612,7 +2679,7 @@
                 <!-- CART ITEM PREVIEW -->
                 <div class="cart-item-preview">
                   <!-- CART ITEM PREVIEW IMAGE -->
-                  <a class="cart-item-preview-image" href="marketplace-product.html">
+                  <a class="cart-item-preview-image" href="marketplace.html">
                     <!-- PICTURE -->
                     <figure class="picture medium round liquid">
                       <span class="dixlen-thumb" aria-hidden="true">◆</span>
@@ -2622,7 +2689,7 @@
                   <!-- /CART ITEM PREVIEW IMAGE -->
               
                   <!-- CART ITEM PREVIEW TITLE -->
-                  <p class="cart-item-preview-title"><a href="marketplace-product.html">Generic Joystick Pack</a></p>
+                  <p class="cart-item-preview-title"><a href="marketplace.html">Generic Joystick Pack</a></p>
                   <!-- /CART ITEM PREVIEW TITLE -->
               
                   <!-- CART ITEM PREVIEW TEXT -->
@@ -2674,7 +2741,7 @@
               <!-- DROPDOWN BOX ACTION -->
               <div class="dropdown-box-action">
                 <!-- BUTTON -->
-                <a class="button primary" href="marketplace-checkout.html">Go to Checkout</a>
+                <a class="button primary" href="marketplace-cart.html">Go to Checkout</a>
                 <!-- /BUTTON -->
               </div>
               <!-- /DROPDOWN BOX ACTION -->
@@ -2726,7 +2793,7 @@
                 <!-- USER STATUS -->
                 <div class="user-status request">
                   <!-- USER STATUS AVATAR -->
-                  <a class="user-status-avatar" href="profile-timeline.html">
+                  <a class="user-status-avatar" href="demo-members.html">
                     <!-- USER AVATAR -->
                     <div class="user-avatar small no-outline">
                       <!-- USER AVATAR CONTENT -->
@@ -2782,7 +2849,7 @@
                   <!-- /USER STATUS AVATAR -->
               
                   <!-- USER STATUS TITLE -->
-                  <p class="user-status-title"><a class="bold" href="profile-timeline.html">Ginny Danvers</a></p>
+                  <p class="user-status-title"><a class="bold" href="demo-members.html">Ginny Danvers</a></p>
                   <!-- /USER STATUS TITLE -->
               
                   <!-- USER STATUS TEXT -->
@@ -2822,7 +2889,7 @@
                 <!-- USER STATUS -->
                 <div class="user-status request">
                   <!-- USER STATUS AVATAR -->
-                  <a class="user-status-avatar" href="profile-timeline.html">
+                  <a class="user-status-avatar" href="demo-members.html">
                     <!-- USER AVATAR -->
                     <div class="user-avatar small no-outline">
                       <!-- USER AVATAR CONTENT -->
@@ -2878,7 +2945,7 @@
                   <!-- /USER STATUS AVATAR -->
               
                   <!-- USER STATUS TITLE -->
-                  <p class="user-status-title"><a class="bold" href="profile-timeline.html">Paul Lang</a></p>
+                  <p class="user-status-title"><a class="bold" href="demo-members.html">Paul Lang</a></p>
                   <!-- /USER STATUS TITLE -->
               
                   <!-- USER STATUS TEXT -->
@@ -2918,7 +2985,7 @@
                 <!-- USER STATUS -->
                 <div class="user-status request">
                   <!-- USER STATUS AVATAR -->
-                  <a class="user-status-avatar" href="profile-timeline.html">
+                  <a class="user-status-avatar" href="demo-members.html">
                     <!-- USER AVATAR -->
                     <div class="user-avatar small no-outline">
                       <!-- USER AVATAR CONTENT -->
@@ -2974,7 +3041,7 @@
                   <!-- /USER STATUS AVATAR -->
               
                   <!-- USER STATUS TITLE -->
-                  <p class="user-status-title"><a class="bold" href="profile-timeline.html">Cassie May</a></p>
+                  <p class="user-status-title"><a class="bold" href="demo-members.html">Cassie May</a></p>
                   <!-- /USER STATUS TITLE -->
               
                   <!-- USER STATUS TEXT -->
@@ -3012,7 +3079,7 @@
             <!-- /DROPDOWN BOX LIST -->
         
             <!-- DROPDOWN BOX BUTTON -->
-            <a class="dropdown-box-button secondary" href="hub-profile-requests.html">View all Requests</a>
+            <a class="dropdown-box-button secondary" href="demo-members.html">View all Requests</a>
             <!-- /DROPDOWN BOX BUTTON -->
           </div>
           <!-- /DROPDOWN BOX -->
@@ -3562,7 +3629,7 @@
                 <!-- USER STATUS -->
                 <div class="user-status notification">
                   <!-- USER STATUS AVATAR -->
-                  <a class="user-status-avatar" href="profile-timeline.html">
+                  <a class="user-status-avatar" href="demo-members.html">
                     <!-- USER AVATAR -->
                     <div class="user-avatar small no-outline">
                       <!-- USER AVATAR CONTENT -->
@@ -3618,7 +3685,7 @@
                   <!-- /USER STATUS AVATAR -->
               
                   <!-- USER STATUS TITLE -->
-                  <p class="user-status-title"><a class="bold" href="profile-timeline.html">Nick Grissom</a> posted a comment on your <a class="highlighted" href="profile-timeline.html">status update</a></p>
+                  <p class="user-status-title"><a class="bold" href="demo-members.html">Nick Grissom</a> posted a comment on your <a class="highlighted" href="demo-members.html">status update</a></p>
                   <!-- /USER STATUS TITLE -->
               
                   <!-- USER STATUS TIMESTAMP -->
@@ -3644,7 +3711,7 @@
                 <!-- USER STATUS -->
                 <div class="user-status notification">
                   <!-- USER STATUS AVATAR -->
-                  <a class="user-status-avatar" href="profile-timeline.html">
+                  <a class="user-status-avatar" href="demo-members.html">
                     <!-- USER AVATAR -->
                     <div class="user-avatar small no-outline">
                       <!-- USER AVATAR CONTENT -->
@@ -3700,7 +3767,7 @@
                   <!-- /USER STATUS AVATAR -->
               
                   <!-- USER STATUS TITLE -->
-                  <p class="user-status-title"><a class="bold" href="profile-timeline.html">Sarah Diamond</a> left a like <svg class="reaction dixlen-reaction rx-like" viewBox="0 0 24 24" aria-hidden="true"><use href="#rx-like"/></svg> reaction on your <a class="highlighted" href="profile-timeline.html">status update</a></p>
+                  <p class="user-status-title"><a class="bold" href="demo-members.html">Sarah Diamond</a> left a like <svg class="reaction dixlen-reaction rx-like" viewBox="0 0 24 24" aria-hidden="true"><use href="#rx-like"/></svg> reaction on your <a class="highlighted" href="demo-members.html">status update</a></p>
                   <!-- /USER STATUS TITLE -->
               
                   <!-- USER STATUS TIMESTAMP -->
@@ -3726,7 +3793,7 @@
                 <!-- USER STATUS -->
                 <div class="user-status notification">
                   <!-- USER STATUS AVATAR -->
-                  <a class="user-status-avatar" href="profile-timeline.html">
+                  <a class="user-status-avatar" href="demo-members.html">
                     <!-- USER AVATAR -->
                     <div class="user-avatar small no-outline">
                       <!-- USER AVATAR CONTENT -->
@@ -3782,7 +3849,7 @@
                   <!-- /USER STATUS AVATAR -->
         
                   <!-- USER STATUS TITLE -->
-                  <p class="user-status-title"><a class="bold" href="profile-timeline.html">Destroy Dex</a> posted a comment on your <a class="highlighted" href="profile-photos.html">photo</a></p>
+                  <p class="user-status-title"><a class="bold" href="demo-members.html">Destroy Dex</a> posted a comment on your <a class="highlighted" href="demo-members.html">photo</a></p>
                   <!-- /USER STATUS TITLE -->
         
                   <!-- USER STATUS TIMESTAMP -->
@@ -3808,7 +3875,7 @@
                 <!-- USER STATUS -->
                 <div class="user-status notification">
                   <!-- USER STATUS AVATAR -->
-                  <a class="user-status-avatar" href="profile-timeline.html">
+                  <a class="user-status-avatar" href="demo-members.html">
                     <!-- USER AVATAR -->
                     <div class="user-avatar small no-outline">
                       <!-- USER AVATAR CONTENT -->
@@ -3864,7 +3931,7 @@
                   <!-- /USER STATUS AVATAR -->
         
                   <!-- USER STATUS TITLE -->
-                  <p class="user-status-title"><a class="bold" href="profile-timeline.html">The Green Goo</a> left a love <svg class="reaction dixlen-reaction rx-love" viewBox="0 0 24 24" aria-hidden="true"><use href="#rx-love"/></svg> reaction on your <a class="highlighted" href="profile-timeline.html">status update</a></p>
+                  <p class="user-status-title"><a class="bold" href="demo-members.html">The Green Goo</a> left a love <svg class="reaction dixlen-reaction rx-love" viewBox="0 0 24 24" aria-hidden="true"><use href="#rx-love"/></svg> reaction on your <a class="highlighted" href="demo-members.html">status update</a></p>
                   <!-- /USER STATUS TITLE -->
         
                   <!-- USER STATUS TIMESTAMP -->
@@ -3890,7 +3957,7 @@
                 <!-- USER STATUS -->
                 <div class="user-status notification">
                   <!-- USER STATUS AVATAR -->
-                  <a class="user-status-avatar" href="profile-timeline.html">
+                  <a class="user-status-avatar" href="demo-members.html">
                     <!-- USER AVATAR -->
                     <div class="user-avatar small no-outline">
                       <!-- USER AVATAR CONTENT -->
@@ -3946,7 +4013,7 @@
                   <!-- /USER STATUS AVATAR -->
         
                   <!-- USER STATUS TITLE -->
-                  <p class="user-status-title"><a class="bold" href="profile-timeline.html">Neko Bebop</a> posted a comment on your <a class="highlighted" href="profile-timeline.html">status update</a></p>
+                  <p class="user-status-title"><a class="bold" href="demo-members.html">Neko Bebop</a> posted a comment on your <a class="highlighted" href="demo-members.html">status update</a></p>
                   <!-- /USER STATUS TITLE -->
         
                   <!-- USER STATUS TIMESTAMP -->
@@ -3970,7 +4037,7 @@
             <!-- /DROPDOWN BOX LIST -->
         
             <!-- DROPDOWN BOX BUTTON -->
-            <a class="dropdown-box-button secondary" href="hub-profile-notifications.html">View all Notifications</a>
+            <a class="dropdown-box-button secondary" href="index.html">View all Notifications</a>
             <!-- /DROPDOWN BOX BUTTON -->
           </div>
           <!-- /DROPDOWN BOX -->
@@ -3998,7 +4065,7 @@
             <!-- USER STATUS -->
             <div class="user-status">
               <!-- USER STATUS AVATAR -->
-              <a class="user-status-avatar" href="profile-timeline.html">
+              <a class="user-status-avatar" href="demo-members.html">
                 <!-- USER AVATAR -->
                 <div class="user-avatar small no-outline">
                   <!-- USER AVATAR CONTENT -->
@@ -4058,7 +4125,7 @@
               <!-- /USER STATUS TITLE -->
           
               <!-- USER STATUS TEXT -->
-              <p class="user-status-text small"><a href="profile-timeline.html">@marinavalentine</a></p>
+              <p class="user-status-text small"><a href="demo-members.html">@marinavalentine</a></p>
               <!-- /USER STATUS TEXT -->
             </div>
             <!-- /USER STATUS -->
@@ -4070,15 +4137,15 @@
           <!-- /DROPDOWN NAVIGATION CATEGORY -->
       
           <!-- DROPDOWN NAVIGATION LINK -->
-          <a class="dropdown-navigation-link" href="hub-profile-info.html">Profile Info</a>
+          <a class="dropdown-navigation-link" href="demo-members.html">Profile Info</a>
           <!-- /DROPDOWN NAVIGATION LINK -->
       
           <!-- DROPDOWN NAVIGATION LINK -->
-          <a class="dropdown-navigation-link" href="hub-profile-social.html">Social &amp; Stream</a>
+          <a class="dropdown-navigation-link" href="demo-members.html">Social &amp; Stream</a>
           <!-- /DROPDOWN NAVIGATION LINK -->
       
           <!-- DROPDOWN NAVIGATION LINK -->
-          <a class="dropdown-navigation-link" href="hub-profile-notifications.html">Notifications</a>
+          <a class="dropdown-navigation-link" href="index.html">Notifications</a>
           <!-- /DROPDOWN NAVIGATION LINK -->
       
           <!-- DROPDOWN NAVIGATION LINK -->
@@ -4086,7 +4153,7 @@
           <!-- /DROPDOWN NAVIGATION LINK -->
       
           <!-- DROPDOWN NAVIGATION LINK -->
-          <a class="dropdown-navigation-link" href="hub-profile-requests.html">Friend Requests</a>
+          <a class="dropdown-navigation-link" href="demo-members.html">Friend Requests</a>
           <!-- /DROPDOWN NAVIGATION LINK -->
       
           <!-- DROPDOWN NAVIGATION CATEGORY -->
@@ -4094,15 +4161,15 @@
           <!-- /DROPDOWN NAVIGATION CATEGORY -->
       
           <!-- DROPDOWN NAVIGATION LINK -->
-          <a class="dropdown-navigation-link" href="hub-account-info.html">Account Info</a>
+          <a class="dropdown-navigation-link" href="demo-members.html">Account Info</a>
           <!-- /DROPDOWN NAVIGATION LINK -->
       
           <!-- DROPDOWN NAVIGATION LINK -->
-          <a class="dropdown-navigation-link" href="hub-account-password.html">Change Password</a>
+          <a class="dropdown-navigation-link" href="demo-members.html">Change Password</a>
           <!-- /DROPDOWN NAVIGATION LINK -->
       
           <!-- DROPDOWN NAVIGATION LINK -->
-          <a class="dropdown-navigation-link" href="hub-account-settings.html">General Settings</a>
+          <a class="dropdown-navigation-link" href="demo-members.html">General Settings</a>
           <!-- /DROPDOWN NAVIGATION LINK -->
       
           <!-- DROPDOWN NAVIGATION CATEGORY -->
@@ -4110,11 +4177,11 @@
           <!-- /DROPDOWN NAVIGATION CATEGORY -->
       
           <!-- DROPDOWN NAVIGATION LINK -->
-          <a class="dropdown-navigation-link" href="hub-group-management.html">Manage Groups</a>
+          <a class="dropdown-navigation-link" href="demo-groups.html">Manage Groups</a>
           <!-- /DROPDOWN NAVIGATION LINK -->
       
           <!-- DROPDOWN NAVIGATION LINK -->
-          <a class="dropdown-navigation-link" href="hub-group-invitations.html">Invitations</a>
+          <a class="dropdown-navigation-link" href="demo-groups.html">Invitations</a>
           <!-- /DROPDOWN NAVIGATION LINK -->
       
           <!-- DROPDOWN NAVIGATION CATEGORY -->
@@ -4122,19 +4189,19 @@
           <!-- /DROPDOWN NAVIGATION CATEGORY -->
       
           <!-- DROPDOWN NAVIGATION LINK -->
-          <a class="dropdown-navigation-link" href="hub-store-account.html">My Account <span class="highlighted">$250,32</span></a>
+          <a class="dropdown-navigation-link" href="marketplace.html">My Account <span class="highlighted">$250,32</span></a>
           <!-- /DROPDOWN NAVIGATION LINK -->
       
           <!-- DROPDOWN NAVIGATION LINK -->
-          <a class="dropdown-navigation-link" href="hub-store-statement.html">Sales Statement</a>
+          <a class="dropdown-navigation-link" href="marketplace.html">Sales Statement</a>
           <!-- /DROPDOWN NAVIGATION LINK -->
       
           <!-- DROPDOWN NAVIGATION LINK -->
-          <a class="dropdown-navigation-link" href="hub-store-items.html">Manage Items</a>
+          <a class="dropdown-navigation-link" href="marketplace.html">Manage Items</a>
           <!-- /DROPDOWN NAVIGATION LINK -->
       
           <!-- DROPDOWN NAVIGATION LINK -->
-          <a class="dropdown-navigation-link" href="hub-store-downloads.html">Downloads</a>
+          <a class="dropdown-navigation-link" href="marketplace-cart.html">Downloads</a>
           <!-- /DROPDOWN NAVIGATION LINK -->
       
           <!-- DROPDOWN NAVIGATION BUTTON -->
@@ -4158,7 +4225,7 @@
         <!-- BAR PROGRESS WRAP -->
         <div class="bar-progress-wrap">
           <!-- BAR PROGRESS INFO -->
-          <p class="bar-progress-info">Next: <span class="bar-progress-text"></span></p>
+          <p class="bar-progress-info">Next: <span class="bar-progress-text">38 EXP</span></p>
           <!-- /BAR PROGRESS INFO -->
         </div>
         <!-- /BAR PROGRESS WRAP -->
@@ -4186,7 +4253,7 @@
         <!-- /ACTION LIST ITEM -->
 
         <!-- ACTION LIST ITEM -->
-        <a class="action-list-item" href="hub-profile-requests.html">
+        <a class="action-list-item" href="demo-members.html">
           <!-- ACTION LIST ITEM ICON -->
           <svg class="action-list-item-icon icon-friend">
             <use xlink:href="#svg-friend"></use>
@@ -4206,7 +4273,7 @@
         <!-- /ACTION LIST ITEM -->
 
         <!-- ACTION LIST ITEM -->
-        <a class="action-list-item unread" href="hub-profile-notifications.html">
+        <a class="action-list-item unread" href="index.html">
           <!-- ACTION LIST ITEM ICON -->
           <svg class="action-list-item-icon icon-notification">
             <use xlink:href="#svg-notification"></use>
@@ -4218,7 +4285,7 @@
       <!-- /ACTION LIST -->
 
       <!-- ACTION ITEM WRAP -->
-      <a class="action-item-wrap" href="hub-profile-info.html">
+      <a class="action-item-wrap" href="demo-members.html">
         <!-- ACTION ITEM -->
         <div class="action-item dark">
           <!-- ACTION ITEM ICON -->
@@ -4369,7 +4436,7 @@
       <div class="user-preview">
         <!-- USER PREVIEW COVER -->
         <figure class="user-preview-cover liquid">
-          <span class="dixlen-cover" aria-hidden="true"><svg class="dixlen-cover-icon" viewBox="0 0 24 24"><use href="#ic-image"/></svg></span>
+          <span class="dixlen-cover" style="--ch:262;--ch2:190" aria-hidden="true"><span class="dixlen-cover-mono" aria-hidden="true">CW</span></span>
         </figure>
         <!-- /USER PREVIEW COVER -->
     
@@ -4560,7 +4627,7 @@
             <!-- /USER AVATAR -->
     
             <!-- USER AVATAR -->
-            <a class="user-avatar smaller no-stats" href="group-members.html">
+            <a class="user-avatar smaller no-stats" href="demo-members.html">
               <!-- USER AVATAR BORDER -->
               <div class="user-avatar-border">
                 <!-- HEXAGON -->
@@ -4620,7 +4687,7 @@
       <div class="user-preview">
         <!-- USER PREVIEW COVER -->
         <figure class="user-preview-cover liquid">
-          <span class="dixlen-cover" aria-hidden="true"><svg class="dixlen-cover-icon" viewBox="0 0 24 24"><use href="#ic-image"/></svg></span>
+          <span class="dixlen-cover" style="--ch:190;--ch2:150" aria-hidden="true"><span class="dixlen-cover-mono" aria-hidden="true">TS</span></span>
         </figure>
         <!-- /USER PREVIEW COVER -->
     
@@ -4811,7 +4878,7 @@
             <!-- /USER AVATAR -->
     
             <!-- USER AVATAR -->
-            <a class="user-avatar smaller no-stats" href="group-members.html">
+            <a class="user-avatar smaller no-stats" href="demo-members.html">
               <!-- USER AVATAR BORDER -->
               <div class="user-avatar-border">
                 <!-- HEXAGON -->
@@ -4871,7 +4938,7 @@
       <div class="user-preview">
         <!-- USER PREVIEW COVER -->
         <figure class="user-preview-cover liquid">
-          <span class="dixlen-cover" aria-hidden="true"><svg class="dixlen-cover-icon" viewBox="0 0 24 24"><use href="#ic-image"/></svg></span>
+          <span class="dixlen-cover" style="--ch:150;--ch2:262" aria-hidden="true"><span class="dixlen-cover-mono" aria-hidden="true">SD</span></span>
         </figure>
         <!-- /USER PREVIEW COVER -->
     
@@ -5062,7 +5129,7 @@
             <!-- /USER AVATAR -->
     
             <!-- USER AVATAR -->
-            <a class="user-avatar smaller no-stats" href="group-members.html">
+            <a class="user-avatar smaller no-stats" href="demo-members.html">
               <!-- USER AVATAR BORDER -->
               <div class="user-avatar-border">
                 <!-- HEXAGON -->
@@ -5122,7 +5189,7 @@
       <div class="user-preview">
         <!-- USER PREVIEW COVER -->
         <figure class="user-preview-cover liquid">
-          <span class="dixlen-cover" aria-hidden="true"><svg class="dixlen-cover-icon" viewBox="0 0 24 24"><use href="#ic-image"/></svg></span>
+          <span class="dixlen-cover" style="--ch:280;--ch2:330" aria-hidden="true"><span class="dixlen-cover-mono" aria-hidden="true">SA</span></span>
         </figure>
         <!-- /USER PREVIEW COVER -->
     
@@ -5313,7 +5380,7 @@
             <!-- /USER AVATAR -->
     
             <!-- USER AVATAR -->
-            <a class="user-avatar smaller no-stats" href="group-members.html">
+            <a class="user-avatar smaller no-stats" href="demo-members.html">
               <!-- USER AVATAR BORDER -->
               <div class="user-avatar-border">
                 <!-- HEXAGON -->
@@ -5373,7 +5440,7 @@
       <div class="user-preview">
         <!-- USER PREVIEW COVER -->
         <figure class="user-preview-cover liquid">
-          <span class="dixlen-cover" aria-hidden="true"><svg class="dixlen-cover-icon" viewBox="0 0 24 24"><use href="#ic-image"/></svg></span>
+          <span class="dixlen-cover" style="--ch:200;--ch2:262" aria-hidden="true"><span class="dixlen-cover-mono" aria-hidden="true">GW</span></span>
         </figure>
         <!-- /USER PREVIEW COVER -->
     
@@ -5564,7 +5631,7 @@
             <!-- /USER AVATAR -->
     
             <!-- USER AVATAR -->
-            <a class="user-avatar smaller no-stats" href="group-members.html">
+            <a class="user-avatar smaller no-stats" href="demo-members.html">
               <!-- USER AVATAR BORDER -->
               <div class="user-avatar-border">
                 <!-- HEXAGON -->
@@ -5624,7 +5691,7 @@
       <div class="user-preview">
         <!-- USER PREVIEW COVER -->
         <figure class="user-preview-cover liquid">
-          <span class="dixlen-cover" aria-hidden="true"><svg class="dixlen-cover-icon" viewBox="0 0 24 24"><use href="#ic-image"/></svg></span>
+          <span class="dixlen-cover" style="--ch:35;--ch2:20" aria-hidden="true"><span class="dixlen-cover-mono" aria-hidden="true">RA</span></span>
         </figure>
         <!-- /USER PREVIEW COVER -->
     
@@ -5655,7 +5722,7 @@
               <!-- USER AVATAR CONTENT -->
               <div class="user-avatar-content">
                 <!-- HEXAGON -->
-                <div class="hexagon-image-100-110 dixlen-avatar" style="--ah:280"><svg class="dixlen-avatar-svg" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-user"/></svg></div>
+                <div class="hexagon-image-100-110 dixlen-avatar" style="--ah:280;font-size:42px"><span>RA</span></div>
                 <!-- /HEXAGON -->
               </div>
               <!-- /USER AVATAR CONTENT -->
@@ -5815,7 +5882,7 @@
             <!-- /USER AVATAR -->
     
             <!-- USER AVATAR -->
-            <a class="user-avatar smaller no-stats" href="group-members.html">
+            <a class="user-avatar smaller no-stats" href="demo-members.html">
               <!-- USER AVATAR BORDER -->
               <div class="user-avatar-border">
                 <!-- HEXAGON -->
@@ -5875,7 +5942,7 @@
       <div class="user-preview">
         <!-- USER PREVIEW COVER -->
         <figure class="user-preview-cover liquid">
-          <span class="dixlen-cover" aria-hidden="true"><svg class="dixlen-cover-icon" viewBox="0 0 24 24"><use href="#ic-image"/></svg></span>
+          <span class="dixlen-cover" style="--ch:340;--ch2:280" aria-hidden="true"><span class="dixlen-cover-mono" aria-hidden="true">LJ</span></span>
         </figure>
         <!-- /USER PREVIEW COVER -->
     
@@ -5906,7 +5973,7 @@
               <!-- USER AVATAR CONTENT -->
               <div class="user-avatar-content">
                 <!-- HEXAGON -->
-                <div class="hexagon-image-100-110 dixlen-avatar" style="--ah:262"><svg class="dixlen-avatar-svg" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-user"/></svg></div>
+                <div class="hexagon-image-100-110 dixlen-avatar" style="--ah:262;font-size:42px"><span>LJ</span></div>
                 <!-- /HEXAGON -->
               </div>
               <!-- /USER AVATAR CONTENT -->
@@ -6066,7 +6133,7 @@
             <!-- /USER AVATAR -->
     
             <!-- USER AVATAR -->
-            <a class="user-avatar smaller no-stats" href="group-members.html">
+            <a class="user-avatar smaller no-stats" href="demo-members.html">
               <!-- USER AVATAR BORDER -->
               <div class="user-avatar-border">
                 <!-- HEXAGON -->
@@ -6131,28 +6198,33 @@
 (function(){function q(s){return Array.prototype.slice.call(document.querySelectorAll(s))}
 function closest(el,sel){while(el&&el!==document){if(el.matches&&el.matches(sel))return el;el=el.parentNode}return null}
 function findBox(trig,cls){var p=trig.parentNode;var b=p?p.querySelector('.'+cls):null;if(b)return b;var w=closest(trig,'.widget-box,.post-options,.header-actions,.action-list-item-wrap,.reaction-item');return w?w.querySelector('.'+cls):null}
-function closeAll(){q('.simple-dropdown.open,.dropdown-box.open,.reaction-options.open').forEach(function(el){el.classList.remove('open')})}
+function closeMenus(){q('.simple-dropdown.open,.dropdown-box.open,.reaction-options.open').forEach(function(el){el.classList.remove('open')})}
+function closeDrawers(){var m=document.querySelector('.navigation-widget-mobile');if(m)m.classList.add('hidden');var d=document.querySelector('#navigation-widget');if(d)d.classList.add('hidden');document.body.classList.remove('dixlen-drawer-open')}
+function closeAll(){closeMenus();closeDrawers()}
+function toggleMenu(box){var was=box.classList.contains('open');closeAll();if(!was)box.classList.add('open')}
 document.addEventListener('click',function(e){
-var t=e.target,box;
+var t=e.target;
 var ps=closest(t,'.widget-box-post-settings-dropdown-trigger');
-if(ps){box=findBox(ps,'simple-dropdown');if(box){box.classList.toggle('open')}return}
+if(ps){var b=findBox(ps,'simple-dropdown');if(b)toggleMenu(b);return}
 var hd=closest(t,'.header-dropdown-trigger');
-if(hd){box=findBox(hd,'dropdown-box');if(box){box.classList.toggle('open')}return}
+if(hd){var b2=findBox(hd,'dropdown-box');if(b2)toggleMenu(b2);return}
 var ro=closest(t,'.reaction-options-dropdown-trigger');
-if(ro){box=findBox(ro,'reaction-options');if(box){box.classList.toggle('open')}return}
+if(ro){var b3=findBox(ro,'reaction-options');if(b3)toggleMenu(b3);return}
 var ri=closest(t,'.reaction-item-dropdown-trigger');
-if(ri){box=findBox(ri,'reaction-item-dropdown');if(box){box.classList.toggle('open')}return}
+if(ri){var b4=findBox(ri,'reaction-item-dropdown');if(b4)toggleMenu(b4);return}
 var sb=closest(t,'.header-actions.search-bar input');
-if(sb){var sd=document.querySelector('.header-search-dropdown');if(sd){sd.classList.add('open')}return}
+if(sb){var sd=document.querySelector('.header-search-dropdown');if(sd)toggleMenu(sd);return}
+var st=closest(t,'.sidemenu-trigger');
+if(st){var dw=document.querySelector('#navigation-widget');if(dw){var was=dw.classList.contains('hidden');closeAll();if(was){dw.classList.remove('hidden');document.body.classList.add('dixlen-drawer-open')}}return}
 var mm=closest(t,'.mobilemenu-trigger');
-if(mm){var dw=document.querySelector('.navigation-widget-mobile');if(dw)dw.classList.remove('hidden');return}
+if(mm){var mw=document.querySelector('.navigation-widget-mobile');if(mw){var was2=mw.classList.contains('hidden');closeAll();if(was2)mw.classList.remove('hidden')}return}
 var cb=closest(t,'.navigation-widget-close-button');
-if(cb){var dw2=document.querySelector('.navigation-widget-mobile');if(dw2)dw2.classList.add('hidden');return}
-var dl=closest(t,'.navigation-widget-mobile a');
-if(dl){var dw3=document.querySelector('.navigation-widget-mobile');if(dw3)dw3.classList.add('hidden');return}
-if(!closest(t,'.simple-dropdown,.dropdown-box,.reaction-options')){closeAll()}
+if(cb){closeDrawers();return}
+var dl=closest(t,'.navigation-widget-mobile a,#navigation-widget a');
+if(dl){closeDrawers();return}
+if(!closest(t,'.simple-dropdown,.dropdown-box,.reaction-options,.navigation-widget,.navigation-widget-mobile,.sidemenu-trigger,.mobilemenu-trigger')){closeAll()}
 });
-document.addEventListener('keydown',function(e){if(e.key==='Escape'){closeAll()}});
+document.addEventListener('keydown',function(e){if(e.key==='Escape')closeAll()});
 })();
 </script>
 </body>
