@@ -52,9 +52,39 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   // one-tap "Enter the demo" button for that. No token lookup, no /me
   // round-trip on mount; IS_DEMO is inlined at build time, so the normal
   // build keeps the exact behaviour below.
-  const [user, setUser] = useState<MeView | null>(null);
-  const [token, setToken] = useState<string | null>(null);
-  const [loading, setLoading] = useState(!IS_DEMO);
+  //
+  // LAZY INIT (demo only): a saved demo token is read synchronously
+  // during render, so the first paint already knows the session — the
+  // mount effect below is only a fallback/refresh and must never clear
+  // it. This matters because child effects run before parent effects:
+  // the Shell guard (child of this provider) fires before the restore
+  // effect here would, and with loading=false + user=null on a fresh
+  // mount it bounces a valid session to /login — on every hard
+  // navigation the bounce repeats forever (the demo login loop).
+  // `loading` therefore starts true in BOTH modes and only flips false
+  // once the restore decision is made; the guard waits while it is
+  // true and never redirects on a first render where auth is unknown.
+  // The initializers return null on the server (no localStorage there),
+  // and while loading is true the shell renders the same "Loading…"
+  // placeholder on server and client, so there is no hydration
+  // mismatch from the synchronously restored user.
+  const [user, setUser] = useState<MeView | null>(() => {
+    if (!IS_DEMO) return null;
+    try {
+      return localStorage.getItem(TOKEN_KEY) ? DEMO_ME : null;
+    } catch {
+      return null;
+    }
+  });
+  const [token, setToken] = useState<string | null>(() => {
+    if (!IS_DEMO) return null;
+    try {
+      return localStorage.getItem(TOKEN_KEY);
+    } catch {
+      return null;
+    }
+  });
+  const [loading, setLoading] = useState(true);
 
   const clearSession = useCallback(() => {
     localStorage.removeItem(TOKEN_KEY);
@@ -81,13 +111,18 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     // Demo mode: restore a demo sign-in across reloads — the demo token
     // in localStorage means Marina is signed in. Fresh visitors have no
-    // token, so they start signed out at the login page.
+    // token, so they start signed out at the login page. The session is
+    // already restored synchronously by the lazy state initializers
+    // above; this only re-asserts it and — critically — flips loading
+    // false so the Shell guard can decide. It never clears a
+    // synchronously-restored session.
     if (IS_DEMO) {
       const t = localStorage.getItem(TOKEN_KEY);
       if (t) {
         setToken(t);
         setUser(DEMO_ME);
       }
+      setLoading(false);
       return;
     }
     // If localStorage was cleared but the plain cookie mirror from a

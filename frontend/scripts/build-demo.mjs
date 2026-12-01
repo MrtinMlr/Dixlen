@@ -126,6 +126,14 @@ try {
 
   // Deploy the export into docs/ (Pages source), keeping the reference
   // material and the docs that live there.
+  //
+  // NOTE: do NOT exclude the .txt files. In `output: 'export'` mode the
+  // client router fetches the RSC flight payload for a route as
+  // `<route>/index.txt` (see fetch-server-response.js in Next's client
+  // code); a 404 there forces a full page load instead of a client-side
+  // navigation. The root payload docs/index.txt was once lost this way
+  // and every demo login (which redirected to "/") hard-loaded, bounced
+  // off the login gate, and looped back to /login forever.
   run("rsync", [
     "-a",
     "--delete",
@@ -133,8 +141,6 @@ try {
     "--exclude=*.md",
     "--exclude=*.sql",
     "--exclude=.nojekyll",
-    "--exclude=__next.*.txt",
-    "--exclude=index.txt",
     `${outDir}/`,
     `${docsDir}/`,
   ]);

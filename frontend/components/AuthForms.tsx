@@ -306,7 +306,7 @@ export function DemoSignInForm({ next }: { next?: string }) {
   const formRef = useRef<HTMLFormElement>(null);
 
   const safeNext =
-    next && next.startsWith("/") && !next.startsWith("//") ? next : "/";
+    next && next.startsWith("/") && !next.startsWith("//") ? next : "/feed";
 
   useEffect(() => {
     if (!loading && user) router.replace(safeNext);
@@ -458,7 +458,7 @@ export function DemoRegisterForm() {
   const [busy, setBusy] = useState(false);
 
   useEffect(() => {
-    if (!loading && user) router.replace("/");
+    if (!loading && user) router.replace("/feed");
   }, [loading, user, router]);
 
   const submit = async (e: FormEvent<HTMLFormElement>) => {
@@ -485,7 +485,7 @@ export function DemoRegisterForm() {
     setBusy(true);
     try {
       await register(username, email, password);
-      router.push("/");
+      router.push("/feed");
     } catch {
       setError("Could not create your account. Please try again.");
     } finally {
