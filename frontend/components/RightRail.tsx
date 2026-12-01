@@ -6,7 +6,7 @@ import { api, type AuthorView } from "../lib/api";
 import { useAuth } from "../lib/auth";
 import { Avatar } from "./Avatar";
 
-// Vikinger right rail: a friends/chat avatar stack. Dixlen has no friends
+// Dixlen right rail: a friends/chat avatar stack. Dixlen has no friends
 // API yet, so the rail shows the authors of the most recent public posts
 // (real data from the public feed) with an online dot when their latest
 // post is less than a day old.

@@ -1,4 +1,4 @@
-// Floating-label input (Vikinger form-box style): the label sits on the
+// Floating-label input (Dixlen form-box style): the label sits on the
 // border once the field is focused or filled.
 //
 // Uncontrolled on purpose: the sign-in form must work before client JS

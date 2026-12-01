@@ -1,4 +1,4 @@
-// Outline SVG icons (Vikinger style: 20x20, outline, stroke currentColor).
+// Outline SVG icons (Dixlen style: 20x20, outline, stroke currentColor).
 // No emoji is used for UI icons.
 
 type IconProps = {

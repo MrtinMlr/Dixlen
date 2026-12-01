@@ -1,4 +1,4 @@
-// Honeycomb hexagon pattern (Vikinger banner background) drawn as an SVG
+// Honeycomb hexagon pattern (Dixlen banner background) drawn as an SVG
 // <pattern> of pointy-top hexagons. Used as a low-opacity white overlay on
 // the violet -> cyan banner gradients.
 

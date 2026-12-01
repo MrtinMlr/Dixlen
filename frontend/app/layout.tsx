@@ -7,7 +7,7 @@ import { Shell } from "../components/Shell";
 import { TokenSync } from "../components/TokenSync";
 import { AuthProvider } from "../lib/auth";
 
-// Vikinger typography: Rajdhani for almost everything, Titillium Web 900
+// Dixlen typography: Rajdhani for almost everything, Titillium Web 900
 // for the logo / landing title.
 const rajdhani = Rajdhani({
   variable: "--font-rajdhani",

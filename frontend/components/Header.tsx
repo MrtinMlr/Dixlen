@@ -71,7 +71,7 @@ function HeaderSearch() {
   );
 }
 
-// 2026 header: Vikinger violet (#615DFA), 64px, blurred slightly on
+// 2026 header: Dixlen violet (#615DFA), 64px, blurred slightly on
 // scroll with a hairline bottom edge. The violet is the brand — the
 // modern restyle is in the surface (blur, hairline, quiet icons), not
 // in removing the color. Search field is #4E4AC8, idle icons #8B88FF.

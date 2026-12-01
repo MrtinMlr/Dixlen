@@ -95,7 +95,7 @@ CREATE INDEX idx_posts_created        ON posts (created_at DESC);
 
 -- ------------------------------------------------------------------
 -- post_reactions: one reaction per user per post (changeable).
--- Vikinger-style: like, love, haha, wow, sad, angry.
+-- Reactions: like, love, haha, wow, sad, angry.
 -- ------------------------------------------------------------------
 CREATE TABLE post_reactions (
     id          UUID PRIMARY KEY DEFAULT gen_random_uuid(),

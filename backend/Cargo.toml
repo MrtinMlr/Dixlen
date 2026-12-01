@@ -2,7 +2,7 @@
 name = "dixlen-api"
 version = "0.1.0"
 edition = "2021"
-description = "Dixlen API — Vikinger-style social community backend (Axum)"
+description = "Dixlen API — social community backend (Axum)"
 
 [dependencies]
 axum = "0.8"

@@ -1,6 +1,6 @@
 import Image from "next/image";
 
-// Vikinger hexagon avatar: pointy-top hexagon (h/w = 1.1) with an optional
+// Dixlen hexagon avatar: pointy-top hexagon (h/w = 1.1) with an optional
 // gradient progress ring, a dark level badge (bottom-right) and an online
 // dot (top-left). The image/initials sit inside the hex.
 
