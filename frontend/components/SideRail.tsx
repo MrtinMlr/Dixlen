@@ -3,13 +3,21 @@
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useAuth } from "../lib/auth";
+import { IS_DEMO } from "../lib/demo";
+import { normalizePathname } from "../lib/pathname";
 import { useUnread } from "../lib/useUnread";
 import { Avatar } from "./Avatar";
 import {
   IconBell,
+  IconBook,
+  IconCalendar,
+  IconCart,
+  IconFilm,
   IconForum,
   IconHome,
+  IconList,
   IconLogin,
+  IconMedal,
   IconMessage,
   IconUser,
   IconUsers,
@@ -84,7 +92,7 @@ function RailItem({
 
 export function SideRail({ expanded }: { expanded: boolean }) {
   const { user, loading } = useAuth();
-  const pathname = usePathname();
+  const pathname = normalizePathname(usePathname());
   const { messages, notifications } = useUnread();
 
   const isActive = (href: string) =>
@@ -130,6 +138,44 @@ export function SideRail({ expanded }: { expanded: boolean }) {
       label: "Forums",
       icon: <IconForum className="h-5 w-5" />,
     },
+    // Demo-only sections (marketplace, gamification, events, blog,
+    // streams) — the real app has no backend for these yet, so they stay
+    // out of the nav until they launch. In the static demo they are the
+    // whole point, so they show here.
+    ...(IS_DEMO
+      ? [
+          {
+            href: "/marketplace",
+            label: "Marketplace",
+            icon: <IconCart className="h-5 w-5" />,
+          },
+          {
+            href: "/badges",
+            label: "Badges",
+            icon: <IconMedal className="h-5 w-5" />,
+          },
+          {
+            href: "/quests",
+            label: "Quests",
+            icon: <IconList className="h-5 w-5" />,
+          },
+          {
+            href: "/events",
+            label: "Events",
+            icon: <IconCalendar className="h-5 w-5" />,
+          },
+          {
+            href: "/streams",
+            label: "Streams",
+            icon: <IconFilm className="h-5 w-5" />,
+          },
+          {
+            href: "/blog",
+            label: "Blog",
+            icon: <IconBook className="h-5 w-5" />,
+          },
+        ]
+      : []),
   ];
 
   return (

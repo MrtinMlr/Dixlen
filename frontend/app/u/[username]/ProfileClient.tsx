@@ -59,6 +59,9 @@ export default function ProfileClient({ username }: { username: string }) {
   const [saving, setSaving] = useState(false);
   const [saved, setSaved] = useState(false);
   const [actionError, setActionError] = useState("");
+  // A cover image that fails to load hides instead of showing a broken
+  // image; the violet cover background behind it stays.
+  const [coverFailed, setCoverFailed] = useState(false);
 
   // Social state for other people's profiles
   const [following, setFollowing] = useState(false);
@@ -252,7 +255,7 @@ export default function ProfileClient({ username }: { username: string }) {
       {/* Profile header: cover + info bar */}
       <div className="overflow-hidden rounded-xl bg-white shadow-vk-card dark:bg-vk-dark-card">
         <div className="relative h-[200px] bg-vk-violet sm:h-[300px]">
-          {profile.cover_url && (
+          {profile.cover_url && !coverFailed && (
             <Image
               src={profile.cover_url}
               alt="Profile cover"
@@ -260,6 +263,7 @@ export default function ProfileClient({ username }: { username: string }) {
               sizes="(max-width: 896px) 100vw, 896px"
               className="object-cover"
               unoptimized
+              onError={() => setCoverFailed(true)}
             />
           )}
         </div>

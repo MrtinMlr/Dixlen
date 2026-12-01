@@ -35,6 +35,28 @@ export default function GroupClient({ slug }: { slug: string }) {
   const [postError, setPostError] = useState("");
   const [posting, setPosting] = useState(false);
 
+  // Discussions — forum topics for this group. The Rust API has no
+  // forum endpoints yet, so in the real app this 404s and the section
+  // stays hidden; in the demo it lists the group's topics.
+  const [topics, setTopics] = useState<
+    { id: string; title: string; author: string; replies: number; created_at: string }[] | null
+  >(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    api
+      .groupTopics(token, slug)
+      .then((res) => {
+        if (!cancelled) setTopics(res.topics);
+      })
+      .catch(() => {
+        if (!cancelled) setTopics(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [token, slug]);
+
   // Invite
   // Group invites do not exist in the API yet — members join from the
   // groups list or this page. (Kept out rather than a dead form.)
@@ -367,6 +389,37 @@ export default function GroupClient({ slug }: { slug: string }) {
               </p>
             )}
           </section>
+
+          {topics && topics.length > 0 && (
+            <section className="rounded-xl bg-white p-7 shadow-vk-card dark:bg-vk-dark-card">
+              <div className="flex items-baseline justify-between">
+                <h2 className="text-base font-semibold text-vk-text dark:text-vk-dark-text">
+                  Discussions
+                </h2>
+                <Link
+                  href="/forums"
+                  className="text-xs font-semibold text-vk-cyan-dark hover:underline"
+                >
+                  All forums
+                </Link>
+              </div>
+              <ul className="mt-4 space-y-3">
+                {topics.map((t) => (
+                  <li key={t.id}>
+                    <Link href={`/forums/${t.id}`} className="block">
+                      <span className="block text-sm font-semibold text-vk-text hover:underline dark:text-vk-dark-text">
+                        {t.title}
+                      </span>
+                      <span className="mt-0.5 block text-xs font-medium text-vk-text-alt">
+                        by {t.author} · {t.replies} repl{t.replies === 1 ? "y" : "ies"} ·{" "}
+                        {timeAgo(t.created_at)}
+                      </span>
+                    </Link>
+                  </li>
+                ))}
+              </ul>
+            </section>
+          )}
 
         </aside>
       </div>

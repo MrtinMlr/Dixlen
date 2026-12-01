@@ -357,6 +357,26 @@ export function IconWrench(p: IconProps) {
   );
 }
 
+export function IconCart(p: IconProps) {
+  return base(
+    p,
+    <>
+      <path d="M4 8h16l-1.2 11a2 2 0 0 1-2 1.8H7.2a2 2 0 0 1-2-1.8L4 8z" />
+      <path d="M8.5 10V6.5a3.5 3.5 0 0 1 7 0V10" />
+    </>,
+  );
+}
+
+export function IconCalendar(p: IconProps) {
+  return base(
+    p,
+    <>
+      <rect x="3.5" y="5" width="17" height="16" rx="2" />
+      <path d="M8 3v4M16 3v4M3.5 10h17" />
+    </>,
+  );
+}
+
 export function IconFilm(p: IconProps) {
   return base(
     p,

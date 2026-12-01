@@ -1,6 +1,8 @@
 import { redirect } from "next/navigation";
 import { FeedClient } from "../components/FeedClient";
 import type { FeedResponse } from "../lib/api";
+import { IS_DEMO } from "../lib/demo";
+import { demoFeedFirstPage } from "../lib/demo-data";
 import { validSessionToken } from "../lib/server-auth";
 
 // The feed is signed-in only (Martin, 2026-12-01): guests are redirected
@@ -32,6 +34,25 @@ export default async function Home({
 }: {
   searchParams: Promise<{ q?: string | string[] }>;
 }) {
+  // DEMO MODE: no gate, no API, no searchParams (a dynamic API the
+  // static export cannot use). The mock first page is rendered straight
+  // into the HTML, exactly like the server fetch below does live.
+  if (IS_DEMO) {
+    const feed = demoFeedFirstPage();
+    return (
+      <FeedClient
+        initialPosts={feed.posts}
+        initialCursor={
+          feed.next_before && feed.next_before_id
+            ? { before: feed.next_before, before_id: feed.next_before_id }
+            : null
+        }
+        initialError=""
+        q=""
+      />
+    );
+  }
+
   // Guests never get past this line: no token (or a stale one) means
   // /login, with no posts rendered.
   const token = await validSessionToken();

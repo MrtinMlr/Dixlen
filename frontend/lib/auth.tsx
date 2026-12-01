@@ -10,6 +10,8 @@ import {
   type ReactNode,
 } from "react";
 import { api, ApiError, type MeView } from "./api";
+import { IS_DEMO } from "./demo";
+import { DEMO_ME } from "./demo-data";
 
 const TOKEN_KEY = "dixlen_token";
 export const LAST_AUTH_KEY = "dixlen_last_auth_method";
@@ -44,9 +46,15 @@ interface AuthState {
 const AuthContext = createContext<AuthState | null>(null);
 
 export function AuthProvider({ children }: { children: ReactNode }) {
+  // Demo mode: the preview starts signed out, exactly like the real
+  // app — the login page is the entry, and signing in (any credentials)
+  // signs in as Marina, the demo persona. The demo login page offers a
+  // one-tap "Enter the demo" button for that. No token lookup, no /me
+  // round-trip on mount; IS_DEMO is inlined at build time, so the normal
+  // build keeps the exact behaviour below.
   const [user, setUser] = useState<MeView | null>(null);
   const [token, setToken] = useState<string | null>(null);
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(!IS_DEMO);
 
   const clearSession = useCallback(() => {
     localStorage.removeItem(TOKEN_KEY);
@@ -71,6 +79,17 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, [clearSession]);
 
   useEffect(() => {
+    // Demo mode: restore a demo sign-in across reloads — the demo token
+    // in localStorage means Marina is signed in. Fresh visitors have no
+    // token, so they start signed out at the login page.
+    if (IS_DEMO) {
+      const t = localStorage.getItem(TOKEN_KEY);
+      if (t) {
+        setToken(t);
+        setUser(DEMO_ME);
+      }
+      return;
+    }
     // If localStorage was cleared but the plain cookie mirror from a
     // client-side login is still there, restore the token from it. (The
     // httpOnly cookie from a server-action login is mirrored by
@@ -122,6 +141,17 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const login = useCallback(
     async (loginName: string, password: string) => {
+      // Demo mode: any credentials sign in as Marina (the preview has no
+      // real accounts). The mock login returns the demo token.
+      if (IS_DEMO) {
+        const { token: t } = await api.login({ login: loginName, password });
+        localStorage.setItem(TOKEN_KEY, t);
+        writeCookieToken(t);
+        localStorage.setItem(LAST_AUTH_KEY, "email");
+        setToken(t);
+        setUser(await api.me(t));
+        return;
+      }
       const { token: t } = await api.login({ login: loginName, password });
       localStorage.setItem(TOKEN_KEY, t);
       // Plain cookie mirror so the server-side login gate on / sees

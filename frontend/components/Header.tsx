@@ -4,12 +4,16 @@ import Link from "next/link";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { Suspense, useEffect, useState } from "react";
 import { useAuth } from "../lib/auth";
+import { normalizePathname } from "../lib/pathname";
 import { useUnread } from "../lib/useUnread";
+import { useCartCount } from "../lib/demo-cart";
+import { IS_DEMO } from "../lib/demo";
 import { nextRank, rankForPoints } from "../lib/rank";
 import { currentTheme, toggleTheme } from "../lib/theme";
 import { Avatar } from "./Avatar";
 import {
   IconBell,
+  IconCart,
   IconGrid,
   IconMessage,
   IconMoon,
@@ -22,6 +26,8 @@ const NAV_LINKS = [
   { href: "/groups", label: "Groups" },
   { href: "/members", label: "Members" },
   { href: "/friends", label: "Friends" },
+  // Demo only — the marketplace is not open in the real app yet.
+  ...(IS_DEMO ? [{ href: "/marketplace", label: "Marketplace" }] : []),
 ];
 
 function Badge({ count }: { count: number }) {
@@ -77,9 +83,10 @@ function HeaderSearch() {
 // in removing the color. Search field is #4E4AC8, idle icons #8B88FF.
 export function Header({ onToggleRail }: { onToggleRail: () => void }) {
   const { user, loading, logout } = useAuth();
-  const pathname = usePathname();
+  const pathname = normalizePathname(usePathname());
   const router = useRouter();
   const { messages, notifications } = useUnread();
+  const cartCount = useCartCount();
   const [theme, setThemeState] = useState<"dark" | "light">("light");
   const [menuOpen, setMenuOpen] = useState(false);
   const [scrolled, setScrolled] = useState(false);
@@ -243,6 +250,16 @@ export function Header({ onToggleRail }: { onToggleRail: () => void }) {
               <IconBell className="h-5 w-5" />
               <Badge count={notifications} />
             </Link>
+            {IS_DEMO && (
+              <Link
+                href="/marketplace/cart"
+                aria-label={`Shopping cart, ${cartCount} items`}
+                className="relative hidden h-10 w-10 items-center justify-center rounded-[10px] text-vk-header-icon transition-colors hover:bg-white/10 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-vk-cyan-light sm:flex"
+              >
+                <IconCart className="h-5 w-5" />
+                <Badge count={cartCount} />
+              </Link>
+            )}
             <div className="relative">
               <button
                 type="button"

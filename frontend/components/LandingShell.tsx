@@ -1,10 +1,18 @@
+"use client";
+
 import Image from "next/image";
 import Link from "next/link";
+import { useState } from "react";
 
 // Landing / sign-in shell: an asymmetric split. Left, the real photo —
 // five friends at golden hour, the one rich moment on the page. Right,
 // the plain form box on a quiet warm-neutral surface. No gradient
 // background, no hex pattern, no glow blobs, no marketing copy.
+//
+// If the photo fails to load (it is a static asset that may not be
+// deployed yet — e.g. the GitHub Pages demo before its binary upload),
+// fall back to a brand gradient so the page never shows a broken
+// image; the logo and tagline stay put.
 export function LandingShell({
   active,
   children,
@@ -12,18 +20,28 @@ export function LandingShell({
   active: "login" | "register";
   children: React.ReactNode;
 }) {
+  const [photoFailed, setPhotoFailed] = useState(false);
+
   return (
     <div className="grid min-h-screen bg-[#faf9f7] dark:bg-vk-dark-bg lg:grid-cols-[1.1fr_1fr]">
       {/* Photo side */}
       <div className="relative min-h-[280px] lg:min-h-screen">
-        <Image
-          src="/landing-community.jpg"
-          alt="Five friends laughing together on a grassy hill at sunset"
-          fill
-          sizes="(max-width: 1024px) 100vw, 55vw"
-          className="object-cover"
-          priority
-        />
+        {photoFailed ? (
+          <div
+            className="absolute inset-0 bg-gradient-to-br from-vk-violet via-vk-violet-dark to-vk-cyan"
+            aria-hidden="true"
+          />
+        ) : (
+          <Image
+            src="/landing-community.jpg"
+            alt="Five friends laughing together on a grassy hill at sunset"
+            fill
+            sizes="(max-width: 1024px) 100vw, 55vw"
+            className="object-cover"
+            priority
+            onError={() => setPhotoFailed(true)}
+          />
+        )}
         <div className="absolute left-6 top-6 flex items-center gap-2 lg:left-8 lg:top-8">
           <span className="hex-clip flex h-9 w-8 items-center justify-center bg-vk-violet font-display text-xl font-black text-white">
             D

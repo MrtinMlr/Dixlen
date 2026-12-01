@@ -7,6 +7,7 @@ import { Header } from "./Header";
 import { RightRail } from "./RightRail";
 import { SideRail } from "./SideRail";
 import { useAuth } from "../lib/auth";
+import { normalizePathname } from "../lib/pathname";
 
 // Shared shell: 64px violet header + 80px icon rails on desktop, bottom
 // nav on mobile. /login, /register, /privacy and /terms are bare — no
@@ -19,7 +20,7 @@ import { useAuth } from "../lib/auth";
 const PUBLIC_PATHS = ["/login", "/register", "/privacy", "/terms"];
 
 export function Shell({ children }: { children: React.ReactNode }) {
-  const pathname = usePathname();
+  const pathname = normalizePathname(usePathname());
   const router = useRouter();
   const { user, loading } = useAuth();
   const [railExpanded, setRailExpanded] = useState(false);

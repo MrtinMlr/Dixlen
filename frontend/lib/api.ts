@@ -2,6 +2,13 @@
 // API base: NEXT_PUBLIC_API_URL when set, otherwise the /api proxy on this
 // same server (see rewrites in next.config.ts) — so the browser never needs
 // a second public URL for the API.
+//
+// DEMO MODE (NEXT_PUBLIC_DEMO=1, static GitHub Pages preview): request()
+// answers from lib/demo-data.ts instead of the network — see mockRequest().
+// The real API never returns `media`/`poll`; those fields only exist on
+// demo posts, so PostCard renders them only when present.
+import { IS_DEMO, mockRequest } from "./demo-data";
+
 export const API_URL = process.env.NEXT_PUBLIC_API_URL ?? "/api";
 
 export class ApiError extends Error {
@@ -30,6 +37,19 @@ export interface PostView {
   my_reaction: string | null;
   comments_count: number;
   created_at: string;
+  // Demo-only rich media (video/GIF/photo tile). The real API never
+  // sends these; PostCard renders the tile only when present.
+  media?: {
+    kind: "video" | "gif" | "photo";
+    title: string;
+    url?: string | null;
+  } | null;
+  // Demo-only poll. Same rule: rendered only when present.
+  poll?: {
+    question: string;
+    options: { label: string; votes: number }[];
+    ends_at: string;
+  } | null;
 }
 
 export interface CommentView {
@@ -204,6 +224,10 @@ async function request<T>(
   path: string,
   options: { method?: string; body?: unknown; token?: string | null } = {},
 ): Promise<T> {
+  // Demo mode: no network — the mock world in lib/demo-data.ts answers.
+  // IS_DEMO is inlined at build time, so this branch is eliminated from
+  // the normal build entirely.
+  if (IS_DEMO) return (await mockRequest(path, options)) as T;
   const headers: Record<string, string> = {
     "Content-Type": "application/json",
   };
@@ -370,6 +394,12 @@ export const api = {
       `/groups/${encodeURIComponent(slug)}/members`,
       { token },
     ),
+  // -- Forum topics (demo only for now — the Rust API has no forum
+  // endpoints yet, so the real app gets a 404 and hides the section).
+  groupTopics: (token: string | null, slug: string) =>
+    request<{
+      topics: { id: string; title: string; author: string; replies: number; created_at: string }[];
+    }>(`/groups/${encodeURIComponent(slug)}/topics`, { token }),
   groupPosts: (
     token: string | null,
     slug: string,

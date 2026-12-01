@@ -14,7 +14,7 @@ import {
 } from "../lib/api";
 import { useAuth } from "../lib/auth";
 import { Avatar } from "./Avatar";
-import { IconComment, IconDots } from "./icons";
+import { IconComment, IconDots, IconImage } from "./icons";
 
 export const REACTIONS = [
   { key: "like", emoji: "👍", label: "Like" },
@@ -27,6 +27,122 @@ export const REACTIONS = [
 
 function totalReactions(counts: Record<string, number>): number {
   return Object.values(counts).reduce((a, b) => a + b, 0);
+}
+
+// Demo-only rich media tile (video / GIF / photo). No external embeds:
+// a video tile is a gradient card with a play mark that links out to
+// the video page; a GIF tile is a gradient card, never a dead embed.
+function MediaTile({
+  media,
+}: {
+  media: NonNullable<PostView["media"]>;
+}) {
+  const gradient =
+    media.kind === "video"
+      ? "from-vk-violet to-vk-cyan"
+      : media.kind === "gif"
+        ? "from-amber-500 to-rose-500"
+        : "from-sky-500 to-emerald-500";
+  const inner = (
+    <>
+      <span className="flex h-14 w-14 items-center justify-center rounded-full bg-white/20">
+        {media.kind === "video" ? (
+          <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" className="ml-1 h-7 w-7 text-white">
+            <path d="M8 5.5v13l11-6.5z" />
+          </svg>
+        ) : media.kind === "gif" ? (
+          <span className="text-base font-black tracking-wide text-white">GIF</span>
+        ) : (
+          <IconImage className="h-7 w-7 text-white" />
+        )}
+      </span>
+      <span className="mt-3 block max-w-full truncate px-4 text-center text-sm font-bold text-white">
+        {media.title}
+      </span>
+    </>
+  );
+  const cls = `mt-4 flex aspect-[16/9] w-full flex-col items-center justify-center overflow-hidden rounded-xl bg-gradient-to-br shadow-vk-card ${gradient}`;
+  if (media.kind === "video" && media.url) {
+    return (
+      <a href={media.url} target="_blank" rel="noreferrer" className={cls} aria-label={`Watch video: ${media.title}`}>
+        {inner}
+      </a>
+    );
+  }
+  return (
+    <div className={cls} role="img" aria-label={media.title}>
+      {inner}
+    </div>
+  );
+}
+
+// Demo-only poll box. Voting is local state (the real API has no poll
+// endpoint yet) — picking an option shows the results.
+function PollBox({ poll }: { poll: NonNullable<PostView["poll"]> }) {
+  const [voted, setVoted] = useState<number | null>(null);
+  const [options, setOptions] = useState(poll.options);
+  const total = options.reduce((a, o) => a + o.votes, 0);
+  const vote = (i: number) => {
+    if (voted !== null) return;
+    setVoted(i);
+    setOptions((prev) =>
+      prev.map((o, j) => (j === i ? { ...o, votes: o.votes + 1 } : o)),
+    );
+  };
+  return (
+    <div className="mt-4 rounded-xl border border-vk-border bg-vk-card-alt p-5 dark:border-vk-dark-border dark:bg-vk-dark-alt">
+      <p className="text-base font-bold text-vk-text dark:text-vk-dark-text">
+        {poll.question}
+      </p>
+      <p className="mt-0.5 text-xs font-bold text-vk-text-alt2">
+        Poll ends {timeAgo(poll.ends_at)}
+      </p>
+      <div className="mt-4 space-y-2.5">
+        {options.map((o, i) => {
+          const pct = total > 0 ? Math.round((o.votes / total) * 100) : 0;
+          const selected = voted === i;
+          return (
+            <button
+              key={o.label}
+              type="button"
+              onClick={() => vote(i)}
+              disabled={voted !== null}
+              className={`relative block w-full overflow-hidden rounded-[10px] border px-4 py-2.5 text-left text-sm font-bold transition-colors ${
+                selected
+                  ? "border-vk-violet bg-vk-violet/10 text-vk-violet dark:text-vk-cyan-light"
+                  : "border-vk-border bg-white text-vk-text hover:border-vk-violet dark:border-vk-dark-border dark:bg-vk-dark-card dark:text-vk-dark-text"
+              }`}
+            >
+              {voted !== null && (
+                <span
+                  aria-hidden="true"
+                  className="absolute inset-y-0 left-0 bg-vk-violet/10 dark:bg-vk-cyan/10"
+                  style={{ width: `${pct}%` }}
+                />
+              )}
+              <span className="relative flex items-center justify-between gap-2">
+                <span>{o.label}</span>
+                {voted !== null && (
+                  <span className="text-xs font-bold text-vk-text-alt2">
+                    {pct}% · {o.votes} vote{o.votes === 1 ? "" : "s"}
+                  </span>
+                )}
+              </span>
+            </button>
+          );
+        })}
+      </div>
+      {voted === null ? (
+        <p className="mt-3 text-xs font-bold text-vk-text-alt2">
+          Pick an option to see the results.
+        </p>
+      ) : (
+        <p className="mt-3 text-xs font-bold text-vk-cyan-dark">
+          Thanks for voting — {total} votes so far.
+        </p>
+      )}
+    </div>
+  );
 }
 
 export function PostCard({
@@ -49,6 +165,9 @@ export function PostCard({
   const [commentError, setCommentError] = useState("");
   const [commenting, setCommenting] = useState(false);
   const [reacting, setReacting] = useState(false);
+  // A post image that fails to load (e.g. a static asset not deployed
+  // yet in the Pages demo) hides instead of showing a broken image.
+  const [imageFailed, setImageFailed] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
   const [copied, setCopied] = useState(false);
   const menuRef = useRef<HTMLDivElement>(null);
@@ -209,7 +328,11 @@ export function PostCard({
         </div>
       </div>
 
-      {post.image_url && (
+      {post.media && <MediaTile media={post.media} />}
+
+      {post.poll && <PollBox poll={post.poll} />}
+
+      {post.image_url && !imageFailed && (
         <div className="relative mt-4 aspect-[16/9] w-full overflow-hidden rounded-xl bg-vk-highlight dark:bg-vk-dark-alt">
           <Image
             src={post.image_url}
@@ -218,6 +341,7 @@ export function PostCard({
             sizes="(max-width: 768px) 100vw, 640px"
             className="object-cover"
             unoptimized
+            onError={() => setImageFailed(true)}
           />
         </div>
       )}

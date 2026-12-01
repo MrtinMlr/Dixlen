@@ -6,6 +6,7 @@ import "./globals.css";
 import { Shell } from "../components/Shell";
 import { TokenSync } from "../components/TokenSync";
 import { AuthProvider } from "../lib/auth";
+import { IS_DEMO } from "../lib/demo";
 
 // Dixlen typography: Rajdhani for almost everything, Titillium Web 900
 // for the logo / landing title.
@@ -57,7 +58,11 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
 // layout (and the auto-generated /_not-found route) can still
 // prerender: <TokenSync> mirrors a server-action login into
 // localStorage for the API client.
+//
+// DEMO MODE: no cookie to read (cookies() is a dynamic API the static
+// export cannot use) — the demo user is already signed in client-side.
 async function TokenSyncServer() {
+  if (IS_DEMO) return null;
   const serverToken = (await cookies()).get("dixlen_token")?.value ?? null;
   return <TokenSync serverToken={serverToken} />;
 }
