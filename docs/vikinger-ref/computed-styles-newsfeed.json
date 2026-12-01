@@ -1,0 +1,119 @@
+{
+  "body": {
+    "bg": "rgb(248, 248, 251)",
+    "color": "rgb(33, 37, 41)",
+    "fontFamily": "-apple-system, BlinkMacSystemFont, \"Segoe UI\", Roboto, \"Helvetica Neue\", Arial, \"Noto Sans\", sans-serif, \"Apple Color Emoji\", \"Segoe UI Emoji\", \"Segoe UI Symbol\", \"Noto Color Emoji\"",
+    "fontSize": "16px",
+    "fontWeight": "400",
+    "radius": "0px",
+    "boxShadow": "none",
+    "height": 5915,
+    "width": 1440
+  },
+  "header": {
+    "bg": "rgb(97, 93, 250)",
+    "color": "rgb(33, 37, 41)",
+    "fontFamily": "-apple-system, BlinkMacSystemFont, \"Segoe UI\", Roboto, \"Helvetica Neue\", Arial, \"Noto Sans\", sans-serif, \"Apple Color Emoji\", \"Segoe UI Emoji\", \"Segoe UI Symbol\", \"Noto Color Emoji\"",
+    "fontSize": "16px",
+    "fontWeight": "400",
+    "radius": "0px",
+    "boxShadow": "none",
+    "height": 80,
+    "width": 1440
+  },
+  "headerSearch": null,
+  "widgetBox": {
+    "bg": "rgb(255, 255, 255)",
+    "color": "rgb(33, 37, 41)",
+    "fontFamily": "-apple-system, BlinkMacSystemFont, \"Segoe UI\", Roboto, \"Helvetica Neue\", Arial, \"Noto Sans\", sans-serif, \"Apple Color Emoji\", \"Segoe UI Emoji\", \"Segoe UI Symbol\", \"Noto Color Emoji\"",
+    "fontSize": "16px",
+    "fontWeight": "400",
+    "radius": "12px",
+    "boxShadow": "rgba(94, 92, 154, 0.06) 0px 0px 40px 0px",
+    "height": 532,
+    "width": 274
+  },
+  "sidebarBox": null,
+  "buttonPrimary": {
+    "bg": "rgb(35, 210, 226)",
+    "color": "rgb(255, 255, 255)",
+    "fontFamily": "Rajdhani, sans-serif",
+    "fontSize": "14px",
+    "fontWeight": "700",
+    "radius": "10px",
+    "boxShadow": "rgba(35, 210, 226, 0.2) 4px 7px 12px 0px",
+    "height": 48,
+    "width": 156
+  },
+  "buttonSecondary": {
+    "bg": "rgb(97, 93, 250)",
+    "color": "rgb(255, 255, 255)",
+    "fontFamily": "Rajdhani, sans-serif",
+    "fontSize": "12px",
+    "fontWeight": "700",
+    "radius": "10px",
+    "boxShadow": "rgba(97, 93, 250, 0.2) 4px 7px 12px 0px",
+    "height": 40,
+    "width": 140
+  },
+  "sectionTitle": null,
+  "sectionPretitle": null,
+  "contentGrid": {
+    "bg": "rgba(0, 0, 0, 0)",
+    "color": "rgb(33, 37, 41)",
+    "fontFamily": "-apple-system, BlinkMacSystemFont, \"Segoe UI\", Roboto, \"Helvetica Neue\", Arial, \"Noto Sans\", sans-serif, \"Apple Color Emoji\", \"Segoe UI Emoji\", \"Segoe UI Symbol\", \"Noto Color Emoji\"",
+    "fontSize": "16px",
+    "fontWeight": "400",
+    "radius": "0px",
+    "boxShadow": "none",
+    "height": 5915,
+    "width": 1142
+  },
+  "navWidget": {
+    "bg": "rgb(255, 255, 255)",
+    "color": "rgb(33, 37, 41)",
+    "fontFamily": "-apple-system, BlinkMacSystemFont, \"Segoe UI\", Roboto, \"Helvetica Neue\", Arial, \"Noto Sans\", sans-serif, \"Apple Color Emoji\", \"Segoe UI Emoji\", \"Segoe UI Symbol\", \"Noto Color Emoji\"",
+    "fontSize": "16px",
+    "fontWeight": "400",
+    "radius": "0px",
+    "boxShadow": "rgba(94, 92, 154, 0.06) 0px 0px 40px 0px",
+    "height": 900,
+    "width": 80
+  },
+  "navWidgetClosed": null,
+  "grid363": "273.922px 563.281px 273.922px",
+  "userAvatar": {
+    "bg": "rgba(0, 0, 0, 0)",
+    "color": "rgb(62, 63, 94)",
+    "fontFamily": "Rajdhani, sans-serif",
+    "fontSize": "12.8px",
+    "fontWeight": "400",
+    "radius": "0px",
+    "boxShadow": "none",
+    "height": 44,
+    "width": 40
+  },
+  "postPreview": {
+    "bg": "rgba(0, 0, 0, 0)",
+    "color": "rgb(33, 37, 41)",
+    "fontFamily": "-apple-system, BlinkMacSystemFont, \"Segoe UI\", Roboto, \"Helvetica Neue\", Arial, \"Noto Sans\", sans-serif, \"Apple Color Emoji\", \"Segoe UI Emoji\", \"Segoe UI Symbol\", \"Noto Color Emoji\"",
+    "fontSize": "16px",
+    "fontWeight": "400",
+    "radius": "0px",
+    "boxShadow": "none",
+    "height": 611,
+    "width": 563
+  },
+  "scrollH": 5915,
+  "h1": {
+    "bg": "rgba(0, 0, 0, 0)",
+    "color": "rgb(255, 255, 255)",
+    "fontFamily": "\"Titillium Web\", sans-serif",
+    "fontSize": "20px",
+    "fontWeight": "900",
+    "radius": "0px",
+    "boxShadow": "none",
+    "height": 0,
+    "width": 0
+  }
+}

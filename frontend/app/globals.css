@@ -1,0 +1,152 @@
+@import "tailwindcss";
+
+/* Class-based dark mode (toggled by adding `.dark` to <html>). */
+@custom-variant dark (&:where(.dark, .dark *));
+
+/* ------------------------------------------------------------------
+   Dixlen design tokens — 2026 refresh.
+   Vikinger structure kept (hex avatars, violet #615DFA accent, cyan
+   #23D2E2 highlights, 12px cards, 3-column feed), but the chrome is
+   quiet now: warm-neutral surfaces, hairline borders, soft neutral
+   shadows, no violet header band, no busy hex pattern. One accent,
+   used sparingly; cyan only for tiny highlights.
+   ------------------------------------------------------------------ */
+@theme {
+  --font-sans: var(--font-rajdhani), "Rajdhani", ui-sans-serif, system-ui, sans-serif;
+  --font-display: var(--font-titillium), "Titillium Web", var(--font-rajdhani), sans-serif;
+
+  /* Violet (the one accent) */
+  --color-vk-violet: #615dfa;
+  --color-vk-violet-hover: #5753e4;
+  --color-vk-violet-dark: #45437f;
+  /* Cyan (tiny highlights only) */
+  --color-vk-cyan: #23d2e2;
+  --color-vk-cyan-hover: #1bc5d4;
+  --color-vk-cyan-light: #41efff;
+  --color-vk-cyan-dark: #00a8b8;
+  /* Red (tertiary) */
+  --color-vk-red: #fd4350;
+  --color-vk-red-hover: #dd343f;
+  /* Surfaces — warm neutral, not violet-tinted */
+  --color-vk-bg: #f7f7f9;
+  --color-vk-card: #ffffff;
+  --color-vk-card-alt: #f4f4f6;
+  --color-vk-highlight: #f1f1f4;
+  --color-vk-hover: #ececef;
+  /* Text */
+  --color-vk-text: #23232e;
+  --color-vk-text-alt: #5f5f6e;
+  --color-vk-text-alt2: #8e8ea0;
+  /* Lines */
+  --color-vk-border: #e3e3e8;
+  --color-vk-divider: #ececf0;
+  /* Header */
+  --color-vk-header-input: #4e4ac8;
+  --color-vk-header-icon: #8b88ff;
+  --color-vk-header-divider: #7a77fd;
+  --color-vk-xp-track: #4a46c8;
+  /* Progress */
+  --color-vk-progress-track: #e7e8ee;
+  /* Status */
+  --color-vk-error: #e5484d;
+  --color-vk-online: #16a34a;
+  /* Social */
+  --color-vk-fb: #3763d2;
+  --color-vk-twitter: #1abcff;
+  --color-vk-ig: #f8468d;
+  --color-vk-twitch: #7b5dfa;
+  --color-vk-yt: #fd4350;
+  --color-vk-patreon: #ff7a51;
+  --color-vk-discord: #7289da;
+  /* Dark mode surfaces — restrained graphite, not violet */
+  --color-vk-dark-bg: #131316;
+  --color-vk-dark-card: #1c1c1f;
+  --color-vk-dark-alt: #26262b;
+  --color-vk-dark-border: #2e2e35;
+  --color-vk-dark-text: #ededed;
+  --color-vk-dark-muted: #a1a1aa;
+  --color-vk-dark-muted2: #71717a;
+
+  /* Shadows — soft and neutral, one small step for cards */
+  --shadow-vk-card: 0 1px 2px 0 rgba(16, 24, 40, 0.05);
+  --shadow-vk-over: 0 8px 24px 0 rgba(16, 24, 40, 0.08);
+  --shadow-vk-over-dark: 0 8px 24px 0 rgba(16, 24, 40, 0.1);
+  --shadow-vk-over-big: 0 16px 40px 0 rgba(16, 24, 40, 0.1);
+  --shadow-vk-btn-violet: 0 1px 2px 0 rgba(97, 93, 250, 0.25);
+  --shadow-vk-btn-cyan: 0 1px 2px 0 rgba(35, 210, 226, 0.25);
+  --shadow-vk-btn-red: 0 1px 2px 0 rgba(253, 67, 80, 0.25);
+  --shadow-vk-btn-dark: 0 1px 2px 0 rgba(35, 35, 46, 0.2);
+
+  --radius-vk-card: 12px;
+  --radius-vk-btn: 10px;
+}
+
+/* NOTE: body background/color come from the Tailwind classes on <body> in
+   layout.tsx — do NOT set them here. An unlayered `body { background: … }`
+   rule would beat Tailwind's layered dark: utilities and break dark mode. */
+body {
+  font-family: var(--font-rajdhani), "Rajdhani", ui-sans-serif, system-ui, sans-serif;
+  font-weight: 500;
+  font-size: 0.875rem;
+  line-height: 1.714em;
+}
+
+h1,
+h2,
+h3,
+h4,
+h5,
+h6 {
+  font-weight: 600;
+  line-height: 1.15em;
+}
+
+/* Every control says it can be used; disabled controls say they cannot. */
+button {
+  cursor: pointer;
+}
+button:disabled {
+  cursor: not-allowed;
+}
+
+a:focus-visible,
+button:focus-visible,
+input:focus-visible,
+textarea:focus-visible,
+select:focus-visible {
+  outline: 2px solid #615dfa;
+  outline-offset: 2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
+}
+
+::selection {
+  background: #23d2e2;
+  color: #fff;
+}
+
+/* Pointy-top hexagon clip (Vikinger avatars/badges, h/w = 1.1). */
+.hex-clip {
+  clip-path: polygon(50% 0%, 93.3% 25%, 93.3% 75%, 50% 100%, 6.7% 75%, 6.7% 25%);
+}
+
+/* Thin scrollbars that match the theme. */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: #adafca transparent;
+}
+*::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+*::-webkit-scrollbar-thumb {
+  background: #adafca;
+  border-radius: 3px;
+}

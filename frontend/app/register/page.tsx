@@ -1,0 +1,85 @@
+import { cookies } from "next/headers";
+import { redirect } from "next/navigation";
+import { LandingShell } from "../../components/LandingShell";
+import {
+  RegisterForm,
+  type AuthActionState,
+} from "../../components/AuthForms";
+import { validSessionToken } from "../../lib/server-auth";
+
+// Register page: same shell and artwork as the login page, same
+// dual path (client register → localStorage → /feed, or no-JS server
+// action → httpOnly cookie → /feed).
+export const instant = false;
+
+const API_BASE = process.env.DIXLEN_API_URL ?? "http://127.0.0.1:3001";
+
+async function registerAction(
+  _prev: AuthActionState,
+  formData: FormData,
+): Promise<AuthActionState> {
+  "use server";
+  const email = String(formData.get("email") ?? "").trim();
+  const username = String(formData.get("username") ?? "").trim();
+  const password = String(formData.get("password") ?? "");
+  const passwordRepeat = String(formData.get("password-repeat") ?? "");
+  if (!email || !username || !password) {
+    return { error: "Fill in every field." };
+  }
+  if (password.length < 8) {
+    return { error: "Password must be at least 8 characters." };
+  }
+  if (password !== passwordRepeat) {
+    return { error: "Passwords do not match." };
+  }
+  try {
+    const reg = await fetch(`${API_BASE}/auth/register`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ username, email, password }),
+      cache: "no-store",
+      signal: AbortSignal.timeout(10000),
+    });
+    if (!reg.ok) {
+      const data: unknown = await reg.json().catch(() => ({}));
+      const msg =
+        typeof data === "object" && data !== null && "error" in data
+          ? String((data as { error: unknown }).error)
+          : "Could not create your account.";
+      return { error: reg.status === 409 ? "That username or email is already taken." : msg };
+    }
+    // Register returns no token — sign in right away.
+    const loginRes = await fetch(`${API_BASE}/auth/login`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ login: username, password }),
+      cache: "no-store",
+      signal: AbortSignal.timeout(10000),
+    });
+    if (!loginRes.ok) {
+      return { error: "Account created — please sign in." };
+    }
+    const data = (await loginRes.json()) as { token: string };
+    (await cookies()).set("dixlen_token", data.token, {
+      httpOnly: true,
+      path: "/",
+      maxAge: 60 * 60 * 24 * 30,
+      sameSite: "lax",
+    });
+  } catch {
+    return { error: "Could not reach the server. Try again." };
+  }
+  redirect("/");
+}
+
+export default async function RegisterPage() {
+  // A valid session skips the form. A stale cookie does NOT redirect —
+  // the form renders so the user can create a new account.
+  const token = await validSessionToken();
+  if (token) redirect("/");
+  return (
+    <LandingShell active="register">
+      <RegisterForm action={registerAction} />
+    </LandingShell>
+  );
+}

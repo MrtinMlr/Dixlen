@@ -1,0 +1,11 @@
+target/
+node_modules/
+.next/
+.env
+*.log
+.DS_Store
+backups/
+# Local verification screenshots (not part of the app)
+verify-*.png
+preview-*.png
+verification-2026-12-01/

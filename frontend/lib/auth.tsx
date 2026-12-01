@@ -1,0 +1,163 @@
+"use client";
+
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useState,
+  type ReactNode,
+} from "react";
+import { api, ApiError, type MeView } from "./api";
+
+const TOKEN_KEY = "dixlen_token";
+export const LAST_AUTH_KEY = "dixlen_last_auth_method";
+
+function readCookieToken(): string | null {
+  if (typeof document === "undefined") return null;
+  const m = document.cookie.match(/(?:^|;\s*)dixlen_token=([^;]*)/);
+  return m ? decodeURIComponent(m[1]) : null;
+}
+
+function writeCookieToken(token: string | null) {
+  if (typeof document === "undefined") return;
+  document.cookie = token
+    ? `dixlen_token=${encodeURIComponent(token)}; path=/; max-age=${60 * 60 * 24 * 30}; SameSite=Lax`
+    : "dixlen_token=; path=/; max-age=0; SameSite=Lax";
+}
+
+interface AuthState {
+  user: MeView | null;
+  token: string | null;
+  loading: boolean;
+  login: (login: string, password: string) => Promise<void>;
+  register: (
+    username: string,
+    email: string,
+    password: string,
+  ) => Promise<void>;
+  logout: () => void;
+  refreshMe: () => Promise<void>;
+}
+
+const AuthContext = createContext<AuthState | null>(null);
+
+export function AuthProvider({ children }: { children: ReactNode }) {
+  const [user, setUser] = useState<MeView | null>(null);
+  const [token, setToken] = useState<string | null>(null);
+  const [loading, setLoading] = useState(true);
+
+  const clearSession = useCallback(() => {
+    localStorage.removeItem(TOKEN_KEY);
+    writeCookieToken(null);
+    setToken(null);
+    setUser(null);
+  }, []);
+
+  const refreshMe = useCallback(async () => {
+    const t = localStorage.getItem(TOKEN_KEY);
+    if (!t) {
+      setUser(null);
+      return;
+    }
+    try {
+      const me = await api.me(t);
+      setUser(me);
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 401) clearSession();
+      throw err;
+    }
+  }, [clearSession]);
+
+  useEffect(() => {
+    // If localStorage was cleared but the plain cookie mirror from a
+    // client-side login is still there, restore the token from it. (The
+    // httpOnly cookie from a server-action login is mirrored by
+    // <TokenSync> in the layout instead — JS cannot read httpOnly
+    // cookies.)
+    const cookieToken = readCookieToken();
+    const t = localStorage.getItem(TOKEN_KEY) ?? cookieToken;
+    if (!t) {
+      setLoading(false);
+      return;
+    }
+    if (!localStorage.getItem(TOKEN_KEY) && cookieToken) {
+      localStorage.setItem(TOKEN_KEY, cookieToken);
+    }
+    setToken(t);
+    // A slow/flaky tunnel must never log a valid user out: only a 401
+    // clears the session. Any other failure (network / 5xx) retries once
+    // after 1.5s; if it still fails, keep the token and stay signed out
+    // in the UI (user null) until the next refresh.
+    let cancelled = false;
+    (async () => {
+      try {
+        setUser(await api.me(t));
+      } catch (err) {
+        if (err instanceof ApiError && err.status === 401) {
+          if (!cancelled) clearSession();
+          return;
+        }
+        await new Promise((r) => setTimeout(r, 1500));
+        if (cancelled) return;
+        try {
+          setUser(await api.me(t));
+        } catch (err2) {
+          if (err2 instanceof ApiError && err2.status === 401) {
+            clearSession();
+          } else {
+            // Keep the token; a later refresh can still succeed.
+            setUser(null);
+          }
+        }
+      } finally {
+        if (!cancelled) setLoading(false);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [clearSession]);
+
+  const login = useCallback(
+    async (loginName: string, password: string) => {
+      const { token: t } = await api.login({ login: loginName, password });
+      localStorage.setItem(TOKEN_KEY, t);
+      // Plain cookie mirror so the server-side login gate on / sees
+      // client-side logins too (the server action sets an httpOnly one).
+      writeCookieToken(t);
+      localStorage.setItem(LAST_AUTH_KEY, "email");
+      setToken(t);
+      const me = await api.me(t);
+      setUser(me);
+    },
+    [],
+  );
+
+  const register = useCallback(
+    async (username: string, email: string, password: string) => {
+      await api.register({ username, email, password });
+      // Register returns no token — sign in right away for a smooth start.
+      await login(username, password);
+    },
+    [login],
+  );
+
+  const logout = useCallback(() => {
+    clearSession();
+  }, [clearSession]);
+
+  const value = useMemo<AuthState>(
+    () => ({ user, token, loading, login, register, logout, refreshMe }),
+    [user, token, loading, login, register, logout, refreshMe],
+  );
+
+  return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
+}
+
+export function useAuth(): AuthState {
+  const ctx = useContext(AuthContext);
+  if (!ctx) throw new Error("useAuth must be used inside <AuthProvider>");
+  return ctx;
+}

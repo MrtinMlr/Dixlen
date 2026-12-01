@@ -1,0 +1,86 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Dixlen — a community for people who share what they love</title>
+<style>
+:root{--violet:#615DFA;--violet-dark:#4E4AC8;--cyan:#23D2E2;--cyan-dark:#1BB3C2;--ink:#2E2E3A;--muted:#6B7280;--line:#E5E7EB;--bg:#F4F5FB;--card:#FFFFFF}
+*{box-sizing:border-box;margin:0;padding:0}
+body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;background:var(--bg);color:var(--ink);line-height:1.5}
+a{color:var(--violet);text-decoration:none}
+a:hover{text-decoration:underline}
+header{background:var(--violet);color:#fff;position:sticky;top:0;z-index:10}
+.head{max-width:1080px;margin:0 auto;display:flex;align-items:center;gap:20px;padding:0 16px;height:60px}
+.logo{display:flex;align-items:center;gap:10px;color:#fff;font-weight:800;font-size:20px}
+.logo .mark{width:36px;height:36px;background:var(--cyan-dark);border-radius:10px;display:flex;align-items:center;justify-content:center;font-size:22px;font-weight:900}
+nav{display:flex;gap:4px;margin-left:auto}
+nav a{color:rgba(255,255,255,.85);font-weight:600;font-size:14px;padding:8px 12px;border-radius:8px}
+nav a:hover{background:rgba(255,255,255,.15);color:#fff;text-decoration:none}
+.notice{background:#FFF7E6;border-bottom:1px solid #F5D67B;color:#7A5B00;font-size:14px;text-align:center;padding:10px 16px}
+.notice b{font-weight:700}
+.wrap{max-width:1080px;margin:0 auto;padding:32px 16px 64px}
+.hero{background:linear-gradient(120deg,var(--violet),#7C6CFF 55%,var(--cyan));border-radius:20px;color:#fff;padding:48px 40px}
+.hero h1{font-size:clamp(28px,5vw,44px);line-height:1.15;max-width:560px}
+.hero p{margin-top:12px;font-size:17px;opacity:.92;max-width:520px}
+.hero .cta{margin-top:24px;display:flex;gap:12px;flex-wrap:wrap}
+.btn{display:inline-block;background:#fff;color:var(--violet);font-weight:700;padding:12px 22px;border-radius:10px;font-size:15px}
+.btn.ghost{background:rgba(255,255,255,.15);color:#fff;border:1px solid rgba(255,255,255,.5)}
+.btn:hover{text-decoration:none;filter:brightness(.96)}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:16px;margin-top:24px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:20px}
+.card h3{font-size:16px;margin-bottom:6px}
+.card p{color:var(--muted);font-size:14px}
+.card .tag{display:inline-block;font-size:12px;font-weight:700;color:var(--violet);background:#EFEEFE;border-radius:999px;padding:3px 10px;margin-bottom:10px}
+.card a.btn2{display:inline-block;margin-top:12px;background:var(--violet);color:#fff;font-weight:700;font-size:14px;padding:10px 16px;border-radius:10px}
+.card a.btn2:hover{text-decoration:none;filter:brightness(1.08)}
+h2{font-size:22px;margin:40px 0 8px}
+.sub{color:var(--muted);font-size:15px}
+footer{border-top:1px solid var(--line);color:var(--muted);font-size:13px;text-align:center;padding:24px 16px}
+code{background:#EEF0F7;border-radius:6px;padding:2px 6px;font-size:13px}
+</style>
+</head>
+<body>
+<header><div class="head">
+  <a class="logo" href="index.html"><span class="mark">D</span>Dixlen</a>
+  <nav><a href="demo-newsfeed.html">Feed</a><a href="demo-groups.html">Groups</a><a href="demo-members.html">Members</a><a href="messages.html">Messages</a><a href="https://github.com/MrtinMlr/Dixlen">GitHub</a></nav>
+</div></header>
+<div class="notice"><b>Static preview.</b> These pages are a mock with sample data. Sign-in, posting, and messaging need the <a href="https://github.com/MrtinMlr/Dixlen">live server</a> — run it locally from the README.</div>
+<div class="wrap">
+  <section class="hero">
+    <h1>A community for people who share what they love.</h1>
+    <p>Profiles, a chronological feed, groups, friends, and messages — no algorithm deciding what you see. Dixlen is open source, server included, under the AGPLv3.</p>
+    <div class="cta">
+      <a class="btn" href="demo-newsfeed.html">Open the feed demo</a>
+      <a class="btn ghost" href="https://github.com/MrtinMlr/Dixlen">Run it locally</a>
+    </div>
+  </section>
+
+  <h2>Walk through the demo</h2>
+  <p class="sub">Full pages from the frontend, styled with the Vikinger reference stylesheet. Click around — feed, groups, and members are the complete pages.</p>
+  <div class="grid">
+    <div class="card"><span class="tag">Feed</span><h3>Newsfeed</h3><p>The three-column feed: composer, posts with reactions and comments, friends and groups on the sides.</p><a class="btn2" href="demo-newsfeed.html">Open feed →</a></div>
+    <div class="card"><span class="tag">Groups</span><h3>Groups</h3><p>Group directory and group pages — covers, member counts, join buttons, group feeds.</p><a class="btn2" href="demo-groups.html">Open groups →</a></div>
+    <div class="card"><span class="tag">Members</span><h3>Members</h3><p>The member directory: profiles, badges, ranks, friend and message actions.</p><a class="btn2" href="demo-members.html">Open members →</a></div>
+    <div class="card"><span class="tag">Messages</span><h3>Messages</h3><p>A sample private conversation thread. The live app has real 1:1 chats behind login.</p><a class="btn2" href="messages.html">Open messages →</a></div>
+  </div>
+
+  <h2>What it is</h2>
+  <p class="sub">A Vikinger-style social network, rebuilt from scratch in Rust and React. Small groups, customizable profiles, and a feed in time order — the parts the big networks stopped offering.</p>
+  <div class="grid">
+    <div class="card"><span class="tag">Feed</span><h3>Chronological, not algorithmic</h3><p>Posts from people and groups you follow, newest first. Reactions and one-level comments included.</p></div>
+    <div class="card"><span class="tag">Groups</span><h3>Small rooms, not a town square</h3><p>Public and private groups with their own feeds, members, and composers. Join, post, belong.</p></div>
+    <div class="card"><span class="tag">Friends</span><h3>Requests, not just follows</h3><p>Send a friend request, get a mutual friend. Following stays for lighter connections.</p></div>
+    <div class="card"><span class="tag">Messages</span><h3>Private conversations</h3><p>One-to-one chats with the people you actually know here.</p></div>
+    <div class="card"><span class="tag">Open source</span><h3>Server included, AGPLv3</h3><p>Read the code, run your own instance, audit the whole thing. The code is not the moat — the community is.</p></div>
+    <div class="card"><span class="tag">Gamification-lite</span><h3>Points, ranks, badges</h3><p>Posting and commenting earn points; ranks run from Newcomer to Legend.</p></div>
+  </div>
+
+  <h2>Stack</h2>
+  <p class="sub">Rust (Axum) API on <code>:3001</code> · Next.js 16 + React 19 frontend on <code>:3000</code> (dev) / <code>:3002</code> (prod) · PostgreSQL 16 · Argon2id + JWT auth · Tailwind CSS.</p>
+  <p class="sub" style="margin-top:12px">Status: in active development, no real users yet. Google/Apple sign-in buttons exist in the UI but are not connected yet (they need real OAuth setup). Direct messages are stored unencrypted for now — end-to-end encryption is planned, not present.</p>
+  <p class="sub" style="margin-top:12px">Demo note: the avatar, reaction, and badge images come from the Vikinger theme and are not included here, so some images show as broken — the layout and styling are intact. Links to profile, marketplace, and other pages that have no demo page yet lead nowhere; feed, groups, members, and messages above are the working demo pages.</p>
+</div>
+<footer>Dixlen — open source under the AGPLv3 · <a href="https://github.com/MrtinMlr/Dixlen">github.com/MrtinMlr/Dixlen</a> · eventually at dixlen.com</footer>
+</body>
+</html>
