@@ -14,6 +14,7 @@ import {
   type ProfileView,
 } from "../../../lib/api";
 import { useAuth } from "../../../lib/auth";
+import { assetUrl } from "../../../lib/asset";
 import { badgeArt } from "../../../lib/demo-art";
 import { levelForPoints, nextRank, rankForPoints } from "../../../lib/rank";
 import {
@@ -274,8 +275,8 @@ export default function ProfileClient({ username }: { username: string }) {
           <img
             src={
               profile.cover_url && !coverFailed
-                ? profile.cover_url
-                : "/vk/default-cover.png"
+                ? assetUrl(profile.cover_url)
+                : assetUrl("/vk/default-cover.png")
             }
             alt="Profile cover"
             className="h-full w-full object-cover"

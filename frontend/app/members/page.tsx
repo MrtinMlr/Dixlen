@@ -6,6 +6,7 @@ import { useCallback, useEffect, useState } from "react";
 import { Avatar } from "../../components/Avatar";
 import { api, ApiError, fmtK, type ProfileView } from "../../lib/api";
 import { useAuth } from "../../lib/auth";
+import { assetUrl } from "../../lib/asset";
 import { badgeArt } from "../../lib/demo-art";
 import { levelForPoints } from "../../lib/rank";
 import { BADGE_GOALS } from "../../components/badges";
@@ -198,7 +199,7 @@ function MemberRow({
     <article className="overflow-hidden rounded-xl bg-white shadow-vk-card dark:bg-vk-dark-card">
       <div className="relative h-24 overflow-hidden">
         <img
-          src={profile.cover_url ?? "/vk/default-cover.png"}
+          src={assetUrl(profile.cover_url ?? "/vk/default-cover.png")}
           alt=""
           aria-hidden="true"
           className="h-full w-full object-cover"

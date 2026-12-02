@@ -4,6 +4,7 @@ import Link from "next/link";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { Suspense, useEffect, useState } from "react";
 import { useAuth } from "../lib/auth";
+import { assetUrl } from "../lib/asset";
 import { normalizePathname } from "../lib/pathname";
 import { useUnread } from "../lib/useUnread";
 import { useCartCount } from "../lib/demo-cart";
@@ -132,7 +133,9 @@ export function Header({ onToggleRail }: { onToggleRail: () => void }) {
           className="flex h-full shrink-0 items-center"
         >
           <img
-            src="/vk/login/logo.png"
+            // The real file is /vk/logo.png — there is no /vk/login/
+            // directory. assetUrl() prefixes the demo basePath.
+            src={assetUrl("/vk/logo.png")}
             alt=""
             aria-hidden="true"
             className="h-[60px] w-[60px] object-contain min-[961px]:h-20 min-[961px]:w-20"

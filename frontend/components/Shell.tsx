@@ -6,6 +6,7 @@ import { useEffect, useState } from "react";
 import { Header } from "./Header";
 import { SideRail } from "./SideRail";
 import { useAuth } from "../lib/auth";
+import { assetUrl } from "../lib/asset";
 import { normalizePathname } from "../lib/pathname";
 
 // Shared shell: static violet header (80px / 60px mobile) + fixed 80px
@@ -78,10 +79,32 @@ export function Shell({ children }: { children: React.ReactNode }) {
 
   // Auth still unknown, or a guest on the way to /login: render nothing
   // from the app — no header, no feed, no flash.
+  //
+  // BRANDED LOADING STATE (not a bare "Loading…" line): on a cold
+  // load this is what the static HTML already contains, so it is the
+  // first paint — before any JS runs — and on a slow connection it is
+  // all the visitor sees for a while. It is pure static markup (logo
+  // image + CSS spinner, no client state), so it renders identically
+  // on the server and the client: no hydration mismatch. The logo src
+  // is baked in at build time with the demo basePath (assetUrl()).
   if (loading || !user) {
     return (
-      <div className="flex min-h-screen items-center justify-center">
-        <p className="text-sm font-medium text-vk-text-alt">Loading…</p>
+      <div className="flex min-h-screen flex-col items-center justify-center gap-4 bg-vk-bg px-4 dark:bg-vk-dark-bg">
+        <img
+          src={assetUrl("/vk/logo.png")}
+          alt="Dixlen"
+          className="h-20 w-20 object-contain"
+        />
+        <span className="font-display text-2xl font-black uppercase tracking-wide text-vk-text dark:text-vk-dark-text">
+          Dixlen
+        </span>
+        <span
+          aria-hidden="true"
+          className="h-6 w-6 animate-spin rounded-full border-[3px] border-vk-border border-t-vk-cyan dark:border-vk-dark-border dark:border-t-vk-cyan"
+        />
+        <p className="text-sm font-medium text-vk-text-alt dark:text-vk-dark-muted">
+          Loading your community…
+        </p>
       </div>
     );
   }
@@ -101,7 +124,9 @@ export function Shell({ children }: { children: React.ReactNode }) {
             <div className="lg:col-span-1">
               <Link href="/" className="flex items-center gap-2">
                 <img
-                  src="/vk/login/logo.png"
+                  // The real file is /vk/logo.png — there is no /vk/login/
+                  // directory. assetUrl() prefixes the demo basePath.
+                  src={assetUrl("/vk/logo.png")}
                   alt=""
                   aria-hidden="true"
                   className="h-10 w-10 object-contain"

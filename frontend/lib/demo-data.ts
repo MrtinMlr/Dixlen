@@ -17,6 +17,7 @@
 // `mockRequest()` behind `IS_DEMO`, and the demo-only pages render a
 // "not open yet" state when demo mode is off.
 import { ApiError } from "./api";
+import { assetUrl } from "./asset";
 import type {
   AuthorView,
   CommentView,
@@ -60,8 +61,11 @@ function profile(
     username,
     display_name: displayName,
     bio,
-    avatar_url: avatarUrl ?? null,
-    cover_url: coverUrl ?? null,
+    // Avatar/cover go through assetUrl() so the demo (basePath /Dixlen)
+    // requests them under the subpath; in the normal build assetUrl()
+    // is the identity function.
+    avatar_url: avatarUrl ? assetUrl(avatarUrl) : null,
+    cover_url: coverUrl ? assetUrl(coverUrl) : null,
     location: location ?? null,
     website: website ?? null,
     points,
@@ -297,7 +301,7 @@ export const DEMO_POSTS: PostView[] = [
       reaction_counts: { like: 8, haha: 12, love: 3 },
       comments_count: 1,
       shares_count: 2,
-      media: { kind: "gif", title: "Quest passed!", url: "/vk/forum/01.png" },
+      media: { kind: "gif", title: "Quest passed!", url: assetUrl("/vk/forum/01.png") },
     },
   ),
   post(
@@ -318,7 +322,7 @@ export const DEMO_POSTS: PostView[] = [
     "2026-12-01T12:30:00Z",
     {
       group_id: "g-cosplayers",
-      image_url: "/landing-community.jpg",
+      image_url: assetUrl("/landing-community.jpg"),
       reaction_counts: { like: 19, love: 12, wow: 6 },
       comments_count: 2,
       shares_count: 8,
@@ -490,7 +494,7 @@ export const DEMO_POSTS: PostView[] = [
     "2026-11-25T16:00:00Z",
     {
       activity_kind: "photo",
-      image_url: "/vk/login-background.jpg",
+      image_url: assetUrl("/vk/login-background.jpg"),
       reaction_counts: { like: 3 },
       comments_count: 0,
       shares_count: 1,

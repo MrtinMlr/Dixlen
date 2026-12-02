@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useAuth } from "../lib/auth";
+import { assetUrl } from "../lib/asset";
 import { IS_DEMO } from "../lib/demo";
 import { DEMO_BADGES } from "../lib/demo-data";
 import { badgeArt } from "../lib/demo-art";
@@ -138,7 +139,7 @@ export function SideRail({ expanded }: { expanded: boolean }) {
             {/* Cover strip (76px) + user, like .navigation-widget */}
             <div className="relative shrink-0">
               <img
-                src={user?.cover_url ?? "/vk/default-cover.png"}
+                src={assetUrl(user?.cover_url ?? "/vk/default-cover.png")}
                 alt=""
                 aria-hidden="true"
                 className="h-[76px] w-full object-cover"

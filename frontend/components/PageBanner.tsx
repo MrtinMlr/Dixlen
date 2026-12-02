@@ -1,4 +1,5 @@
 import type { ReactNode } from "react";
+import { assetUrl } from "../lib/asset";
 
 // Shared page banner — the template's .section-banner, 1:1:
 // background is the real banner-bg.png (violet→cyan gradient with the
@@ -19,14 +20,16 @@ export type BannerArtKind =
 
 // The template ships 11 section icons; there is no friends icon (use
 // the members icon) and no shop icon (use search = browsing).
+// Icons go through assetUrl() so the demo (basePath /Dixlen) requests
+// them under the subpath.
 const ART_ICON: Record<BannerArtKind, string> = {
-  feed: "/vk/banner/newsfeed-icon.png",
-  groups: "/vk/banner/groups-icon.png",
-  members: "/vk/banner/members-icon.png",
-  friends: "/vk/banner/members-icon.png",
-  forums: "/vk/banner/forums-icon.png",
-  shop: "/vk/banner/search-icon.png",
-  default: "/vk/banner/newsfeed-icon.png",
+  feed: assetUrl("/vk/banner/newsfeed-icon.png"),
+  groups: assetUrl("/vk/banner/groups-icon.png"),
+  members: assetUrl("/vk/banner/members-icon.png"),
+  friends: assetUrl("/vk/banner/members-icon.png"),
+  forums: assetUrl("/vk/banner/forums-icon.png"),
+  shop: assetUrl("/vk/banner/search-icon.png"),
+  default: assetUrl("/vk/banner/newsfeed-icon.png"),
 };
 
 export function PageBanner({
@@ -40,8 +43,18 @@ export function PageBanner({
   art?: BannerArtKind;
   action?: ReactNode;
 }) {
+  // Background via inline style, not a Tailwind arbitrary-value
+  // background class: a class string cannot carry the demo basePath,
+  // so the old arbitrary-value class compiled to a root-relative url()
+  // that 404s on Pages. assetUrl() bakes the right path in at build.
+  // (Do not write that old class name literally anywhere in this
+  // file — not even in a comment: Tailwind scans raw file text and
+  // would generate the broken utility from it.)
   return (
-    <section className="relative flex h-[86px] items-center rounded-xl bg-[url(/vk/banner-bg.png)] bg-cover bg-center bg-no-repeat pl-[108px] pr-7 min-[961px]:block min-[961px]:h-auto min-[961px]:min-h-[160px] min-[961px]:pb-0 min-[961px]:pl-[200px] min-[961px]:pr-[60px] min-[961px]:pt-[52px]">
+    <section
+      style={{ backgroundImage: `url(${assetUrl("/vk/banner-bg.png")})` }}
+      className="relative flex h-[86px] items-center rounded-xl bg-cover bg-center bg-no-repeat pl-[108px] pr-7 min-[961px]:block min-[961px]:h-auto min-[961px]:min-h-[160px] min-[961px]:pb-0 min-[961px]:pl-[200px] min-[961px]:pr-[60px] min-[961px]:pt-[52px]"
+    >
       <img
         src={ART_ICON[art]}
         alt=""

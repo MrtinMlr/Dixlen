@@ -3,6 +3,7 @@
 import Image from "next/image";
 import Link from "next/link";
 import { useState } from "react";
+import { assetUrl } from "../lib/asset";
 
 // Landing / sign-in shell: an asymmetric split. Left, the real photo —
 // five friends at golden hour, the one rich moment on the page. Right,
@@ -33,7 +34,9 @@ export function LandingShell({
           />
         ) : (
           <Image
-            src="/landing-community.jpg"
+            // next/image with `unoptimized` (demo config) passes src
+            // through untouched, so the basePath must be baked in here.
+            src={assetUrl("/landing-community.jpg")}
             alt="Five friends laughing together on a grassy hill at sunset"
             fill
             sizes="(max-width: 1024px) 100vw, 55vw"

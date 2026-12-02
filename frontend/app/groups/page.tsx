@@ -12,6 +12,7 @@ import {
   type GroupView,
 } from "../../lib/api";
 import { useAuth } from "../../lib/auth";
+import { assetUrl } from "../../lib/asset";
 import {
   IconGlobe,
   IconGrid,
@@ -310,7 +311,7 @@ export default function GroupsPage() {
               >
                 <div className="relative h-24 overflow-hidden">
                   <img
-                    src={g.cover_url ?? "/vk/default-cover.png"}
+                    src={assetUrl(g.cover_url ?? "/vk/default-cover.png")}
                     alt=""
                     aria-hidden="true"
                     className="h-full w-full object-cover"

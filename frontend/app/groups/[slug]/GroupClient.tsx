@@ -15,6 +15,7 @@ import {
   type PostView,
 } from "../../../lib/api";
 import { useAuth } from "../../../lib/auth";
+import { assetUrl } from "../../../lib/asset";
 import { IconGlobe, IconLock } from "../../../components/icons";
 
 export default function GroupClient({ slug }: { slug: string }) {
@@ -197,7 +198,7 @@ export default function GroupClient({ slug }: { slug: string }) {
       <section className="overflow-hidden rounded-xl bg-white shadow-vk-card dark:bg-vk-dark-card">
         <div className="relative h-32 overflow-hidden">
           <img
-            src="/vk/default-cover.png"
+            src={assetUrl(group.cover_url ?? "/vk/default-cover.png")}
             alt=""
             aria-hidden="true"
             className="h-full w-full object-cover"

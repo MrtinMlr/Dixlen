@@ -1,4 +1,5 @@
 import Image from "next/image";
+import { assetUrl } from "../lib/asset";
 
 // Dixlen hexagon avatar, copied from the 1.3.0 theme
 // (.user-avatar): pointy-top hexagon (h/w = 1.1) with an optional
@@ -63,7 +64,11 @@ export function Avatar({
   ring?: boolean;
 }) {
   const s = SIZES[size];
-  const src = avatarUrl ?? "/vk/default-avatar.jpg";
+  // Fallback goes through assetUrl() so the demo (basePath /Dixlen)
+  // requests it under the subpath; avatarUrl values already carry the
+  // prefix from their source (demo-data / API), and assetUrl() leaves
+  // already-prefixed and absolute URLs untouched.
+  const src = assetUrl(avatarUrl ?? "/vk/default-avatar.jpg");
   const dotColor =
     online === "online"
       ? "bg-vk-online"

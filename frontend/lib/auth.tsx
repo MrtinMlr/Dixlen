@@ -65,8 +65,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   // once the restore decision is made; the guard waits while it is
   // true and never redirects on a first render where auth is unknown.
   // The initializers return null on the server (no localStorage there),
-  // and while loading is true the shell renders the same "Loading…"
-  // placeholder on server and client, so there is no hydration
+  // and while loading is true the shell renders the same branded
+  // loading state on server and client (logo + spinner + one line,
+  // static markup, no client state), so there is no hydration
   // mismatch from the synchronously restored user.
   const [user, setUser] = useState<MeView | null>(() => {
     if (!IS_DEMO) return null;
