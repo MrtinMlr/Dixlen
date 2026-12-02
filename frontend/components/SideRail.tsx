@@ -4,32 +4,34 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useAuth } from "../lib/auth";
 import { IS_DEMO } from "../lib/demo";
+import { DEMO_BADGES } from "../lib/demo-data";
+import { badgeArt } from "../lib/demo-art";
 import { normalizePathname } from "../lib/pathname";
 import { useUnread } from "../lib/useUnread";
 import { Avatar } from "./Avatar";
 import {
   IconBell,
-  IconBook,
   IconCalendar,
   IconCart,
-  IconFilm,
   IconForum,
+  IconFriends,
   IconHome,
   IconList,
-  IconLogin,
   IconMedal,
+  IconMembers,
   IconMessage,
   IconUser,
   IconUsers,
-  IconUserPlus,
 } from "./icons";
 
-// Left rail (desktop): collapsed 80px icon rail below the header, expands
-// to 264px with labels from the header grid trigger. The active item is
-// the template's cyan tile (bg #23D2E2 + cyan shadow, white icon). Mobile:
-// flush full-width bottom nav with a hairline top border, safe-area
-// padding. Active item is cyan text with a small cyan indicator dot,
-// not a filled pill.
+// Left rail (desktop, >=1366px like the theme): the template's
+// #navigation-widget-small — a fixed 80px white rail, NO avatar on top,
+// NO badges, 11 outline-grey icons, active = cyan tile (bg #23D2E2 +
+// cyan shadow, white icon). The grid trigger expands it to the 300px
+// navigation widget: cover strip 76px (the user's cover), medium avatar
+// + name + @mention overlapping, badge hexes (max 4 + "+N"), user stats,
+// then the menu. Mobile: flush full-width bottom nav (Dixlen's own;
+// the template has a guest-only floaty bar instead — see the audit).
 
 function Badge({ count }: { count: number }) {
   if (count <= 0) return null;
@@ -45,14 +47,12 @@ function RailItem({
   label,
   active,
   expanded,
-  badge,
   children,
 }: {
   href: string;
   label: string;
   active: boolean;
   expanded: boolean;
-  badge?: number;
   children: React.ReactNode;
 }) {
   const cls = active
@@ -63,18 +63,12 @@ function RailItem({
       <Link
         href={href}
         aria-current={active ? "page" : undefined}
-        className={`relative flex items-center gap-3 rounded-[10px] px-3 py-2.5 text-sm font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-vk-cyan ${cls}`}
+        className={`flex items-center gap-3 rounded-[10px] px-[30px] py-3 text-sm font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-vk-cyan ${cls}`}
       >
-        <span className="relative flex h-6 w-6 items-center justify-center">
+        <span className="flex h-6 w-6 items-center justify-center">
           {children}
-          {badge ? <Badge count={badge} /> : null}
         </span>
         {label}
-        {badge ? (
-          <span className="ml-auto rounded-full bg-vk-red px-2 py-0.5 text-[11px] font-bold text-white">
-            {badge > 99 ? "99+" : badge}
-          </span>
-        ) : null}
       </Link>
     );
   }
@@ -82,12 +76,11 @@ function RailItem({
     <Link
       href={href}
       title={label}
-      aria-label={badge ? `${label}, ${badge} unread` : label}
+      aria-label={label}
       aria-current={active ? "page" : undefined}
-      className={`relative flex h-12 w-12 items-center justify-center rounded-[10px] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-vk-cyan ${cls}`}
+      className={`flex h-12 w-12 items-center justify-center rounded-[10px] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-vk-cyan ${cls}`}
     >
       {children}
-      {badge ? <Badge count={badge} /> : null}
     </Link>
   );
 }
@@ -103,162 +96,187 @@ export function SideRail({ expanded }: { expanded: boolean }) {
       : pathname === href || pathname.startsWith(`${href}/`);
 
   const items = [
-    {
-      href: "/",
-      label: "Feed",
-      icon: <IconHome className="h-5 w-5" />,
-    },
-    {
-      href: "/groups",
-      label: "Groups",
-      icon: <IconUsers className="h-5 w-5" />,
-    },
-    {
-      href: "/members",
-      label: "Members",
-      icon: <IconUserPlus className="h-5 w-5" />,
-    },
-    {
-      href: "/friends",
-      label: "Friends",
-      icon: <IconUser className="h-5 w-5" />,
-    },
-    {
-      href: "/messages",
-      label: "Messages",
-      icon: <IconMessage className="h-5 w-5" />,
-      badge: messages,
-    },
-    {
-      href: "/notifications",
-      label: "Notifications",
-      icon: <IconBell className="h-5 w-5" />,
-      badge: notifications,
-    },
-    {
-      href: "/forums",
-      label: "Forums",
-      icon: <IconForum className="h-5 w-5" />,
-    },
+    { href: "/", label: "Feed", icon: <IconHome className="h-5 w-5" /> },
+    { href: "/groups", label: "Groups", icon: <IconUsers className="h-5 w-5" /> },
+    { href: "/members", label: "Members", icon: <IconMembers className="h-5 w-5" /> },
+    { href: "/friends", label: "Friends", icon: <IconFriends className="h-5 w-5" /> },
+    { href: "/messages", label: "Messages", icon: <IconMessage className="h-5 w-5" /> },
+    { href: "/notifications", label: "Notifications", icon: <IconBell className="h-5 w-5" /> },
+    { href: "/forums", label: "Forums", icon: <IconForum className="h-5 w-5" /> },
     // Demo-only sections (marketplace, gamification, events, blog,
     // streams) — the real app has no backend for these yet, so they stay
     // out of the nav until they launch. In the static demo they are the
-    // whole point, so they show here.
+    // whole point, so they show here. Streams + Blog live in the header
+    // "More" dropdown and the footer, not the rail (11 icons, like the
+    // template's rail).
     ...(IS_DEMO
       ? [
-          {
-            href: "/marketplace",
-            label: "Marketplace",
-            icon: <IconCart className="h-5 w-5" />,
-          },
-          {
-            href: "/badges",
-            label: "Badges",
-            icon: <IconMedal className="h-5 w-5" />,
-          },
-          {
-            href: "/quests",
-            label: "Quests",
-            icon: <IconList className="h-5 w-5" />,
-          },
-          {
-            href: "/events",
-            label: "Events",
-            icon: <IconCalendar className="h-5 w-5" />,
-          },
-          {
-            href: "/streams",
-            label: "Streams",
-            icon: <IconFilm className="h-5 w-5" />,
-          },
-          {
-            href: "/blog",
-            label: "Blog",
-            icon: <IconBook className="h-5 w-5" />,
-          },
+          { href: "/marketplace", label: "Marketplace", icon: <IconCart className="h-5 w-5" /> },
+          { href: "/badges", label: "Badges", icon: <IconMedal className="h-5 w-5" /> },
+          { href: "/quests", label: "Quests", icon: <IconList className="h-5 w-5" /> },
+          { href: "/events", label: "Events", icon: <IconCalendar className="h-5 w-5" /> },
         ]
       : []),
   ];
+
+  const unlockedBadges = IS_DEMO
+    ? DEMO_BADGES.filter((b) => b.unlocked)
+    : [];
+  const shownBadges = unlockedBadges.slice(0, 4);
+  const moreBadges = unlockedBadges.length - shownBadges.length;
 
   return (
     <>
       {/* Desktop rail */}
       <aside
-        className={`fixed bottom-0 left-0 top-20 z-40 hidden flex-col border-r border-vk-divider bg-white transition-[width] duration-200 dark:border-vk-dark-border dark:bg-vk-dark-card lg:flex ${
-          expanded ? "w-[264px] px-4 py-5" : "w-20 items-center py-4"
+        className={`fixed bottom-0 left-0 top-20 z-40 hidden flex-col overflow-y-auto bg-white shadow-vk-over dark:bg-vk-dark-card min-[1366px]:flex ${
+          expanded ? "w-[300px]" : "w-20 items-center py-5"
         }`}
       >
-        <div className={expanded ? "mb-4 flex items-center gap-3 px-1" : "mb-4"}>
-          {loading ? (
-            <span className="block h-11 w-10 animate-pulse rounded-[10px] bg-vk-highlight dark:bg-vk-dark-alt" />
-          ) : user ? (
-            <Link href={`/u/${user.username}`} aria-label="My profile" className="block">
-              <Avatar
-                username={user.username}
-                displayName={user.display_name}
-                avatarUrl={user.avatar_url}
-                size="md"
+        {expanded ? (
+          <>
+            {/* Cover strip (76px) + user, like .navigation-widget */}
+            <div className="relative shrink-0">
+              <img
+                src={user?.cover_url ?? "/vk/default-cover.png"}
+                alt=""
+                aria-hidden="true"
+                className="h-[76px] w-full object-cover"
               />
-            </Link>
-          ) : (
-            <Link
-              href="/login"
-              title="Sign in"
-              aria-label="Sign in"
-              className="flex h-12 w-12 items-center justify-center rounded-[10px] text-vk-text-alt2 hover:bg-vk-highlight hover:text-vk-text dark:text-vk-dark-muted dark:hover:bg-vk-dark-alt"
-            >
-              <IconLogin className="h-5 w-5" />
-            </Link>
-          )}
-          {expanded && user && (
-            <span className="min-w-0">
-              <span className="block truncate text-sm font-semibold text-vk-text dark:text-vk-dark-text">
-                {user.display_name ?? user.username}
-              </span>
-              <span className="block text-xs font-medium text-vk-text-alt">
-                {user.points} points
-              </span>
-            </span>
-          )}
-        </div>
+              <div className="-mt-[54px] flex justify-center">
+                {loading ? (
+                  <span className="block h-[110px] w-[100px] animate-pulse bg-vk-highlight dark:bg-vk-dark-alt" />
+                ) : user ? (
+                  <Link href={`/u/${user.username}`} aria-label="My profile">
+                    <Avatar
+                      username={user.username}
+                      displayName={user.display_name}
+                      avatarUrl={user.avatar_url}
+                      size="lg"
+                    />
+                  </Link>
+                ) : null}
+              </div>
+              {user && (
+                <div className="px-4 pb-2 pt-3 text-center">
+                  <Link
+                    href={`/u/${user.username}`}
+                    className="block truncate text-base font-bold text-vk-text hover:underline dark:text-vk-dark-text"
+                  >
+                    {user.display_name ?? user.username}
+                  </Link>
+                  <span className="mt-0.5 block text-xs font-medium text-vk-text-alt">
+                    @{user.username}
+                  </span>
+                </div>
+              )}
+              {/* Badge hexes, max 4 + "+N" */}
+              {shownBadges.length > 0 && (
+                <div className="flex items-center justify-center gap-1.5 px-4 pb-3">
+                  {shownBadges.map((b) => (
+                    <Link key={b.id} href="/badges" title={b.name} aria-label={b.name}>
+                      <img
+                        src={badgeArt(b.id)}
+                        alt=""
+                        aria-hidden="true"
+                        className="h-[35px] w-8 object-contain"
+                      />
+                    </Link>
+                  ))}
+                  {moreBadges > 0 && (
+                    <Link
+                      href="/badges"
+                      aria-label={`${moreBadges} more badges`}
+                      className="hex-clip flex h-[35px] w-8 items-center justify-center bg-vk-highlight text-xs font-bold text-vk-text-alt2 dark:bg-vk-dark-alt"
+                    >
+                      +{moreBadges}
+                    </Link>
+                  )}
+                </div>
+              )}
+              {/* User stats: posts / friends / followers */}
+              {user && (
+                <div className="flex items-center justify-center px-4 pb-4">
+                  <div className="px-3 text-center">
+                    <p className="text-sm font-bold text-vk-text dark:text-vk-dark-text">
+                      {user.posts_count}
+                    </p>
+                    <p className="text-xs font-bold uppercase text-vk-text-alt2">
+                      Posts
+                    </p>
+                  </div>
+                  <span aria-hidden="true" className="h-5 w-px bg-vk-divider dark:bg-vk-dark-border" />
+                  <div className="px-3 text-center">
+                    <p className="text-sm font-bold text-vk-text dark:text-vk-dark-text">
+                      {user.following_count}
+                    </p>
+                    <p className="text-xs font-bold uppercase text-vk-text-alt2">
+                      Friends
+                    </p>
+                  </div>
+                  <span aria-hidden="true" className="h-5 w-px bg-vk-divider dark:bg-vk-dark-border" />
+                  <div className="px-3 text-center">
+                    <p className="text-sm font-bold text-vk-text dark:text-vk-dark-text">
+                      {user.followers_count}
+                    </p>
+                    <p className="text-xs font-bold uppercase text-vk-text-alt2">
+                      Followers
+                    </p>
+                  </div>
+                </div>
+              )}
+            </div>
 
-        <nav
-          className={`flex flex-col gap-1 ${expanded ? "w-full" : ""}`}
-          aria-label="Sections"
-        >
-          {items.map((item) => (
-            <RailItem
-              key={item.href}
-              href={item.href}
-              label={item.label}
-              active={isActive(item.href)}
-              expanded={expanded}
-              badge={item.badge}
+            <p className="px-[30px] pb-2 pt-1 text-xs font-bold uppercase text-vk-text-alt2">
+              Sections
+            </p>
+            <nav
+              className="flex w-full flex-col gap-1 px-0 pb-10"
+              aria-label="Sections"
             >
-              {item.icon}
-            </RailItem>
-          ))}
-        </nav>
+              {items.map((item) => (
+                <RailItem
+                  key={item.href}
+                  href={item.href}
+                  label={item.label}
+                  active={isActive(item.href)}
+                  expanded
+                >
+                  {item.icon}
+                </RailItem>
+              ))}
+            </nav>
+          </>
+        ) : (
+          <nav
+            className="mt-[26px] flex flex-col gap-2.5"
+            aria-label="Sections"
+          >
+            {items.map((item) => (
+              <RailItem
+                key={item.href}
+                href={item.href}
+                label={item.label}
+                active={isActive(item.href)}
+                expanded={false}
+              >
+                {item.icon}
+              </RailItem>
+            ))}
+          </nav>
+        )}
       </aside>
 
       {/* Mobile bottom nav — flush full-width bar with a hairline top
           border (Instagram/Telegram pattern), safe-area padding. */}
       <nav
-        className="fixed inset-x-0 bottom-0 z-40 flex min-h-16 items-stretch justify-around border-t border-vk-divider bg-white pb-[env(safe-area-inset-bottom)] dark:border-vk-dark-border dark:bg-vk-dark-card lg:hidden"
+        className="fixed inset-x-0 bottom-0 z-40 flex min-h-16 items-stretch justify-around border-t border-vk-divider bg-white pb-[env(safe-area-inset-bottom)] dark:border-vk-dark-border dark:bg-vk-dark-card min-[1366px]:hidden"
         aria-label="Sections"
       >
-        <BottomItem
-          href="/"
-          label="Feed"
-          active={pathname === "/"}
-        >
+        <BottomItem href="/" label="Feed" active={pathname === "/"}>
           <IconHome className="h-5 w-5" />
         </BottomItem>
-        <BottomItem
-          href="/groups"
-          label="Groups"
-          active={isActive("/groups")}
-        >
+        <BottomItem href="/groups" label="Groups" active={isActive("/groups")}>
           <IconUsers className="h-5 w-5" />
         </BottomItem>
         <BottomItem
@@ -287,7 +305,7 @@ export function SideRail({ expanded }: { expanded: boolean }) {
           </BottomItem>
         ) : (
           <BottomItem href="/login" label="Sign in" active={pathname === "/login"}>
-            <IconLogin className="h-5 w-5" />
+            <IconUser className="h-5 w-5" />
           </BottomItem>
         )}
       </nav>

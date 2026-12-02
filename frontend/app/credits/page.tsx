@@ -5,6 +5,7 @@
 import { useAuth } from "../../lib/auth";
 import { IS_DEMO } from "../../lib/demo";
 import { DEMO_CREDIT_LEDGER } from "../../lib/demo-data";
+import { creditArt } from "../../lib/demo-art";
 import { NotOpenYet, PageBanner } from "../../components/DemoSections";
 
 const EARN_RULES = [
@@ -38,10 +39,16 @@ export default function CreditsPage() {
 
       <div className="mt-4 grid gap-4 lg:grid-cols-[minmax(0,1fr)_340px]">
         <section className="space-y-4">
-          <article className="rounded-xl bg-vk-violet p-7 text-white shadow-vk-card">
-            <h2 className="text-sm font-bold text-white/80">Your balance</h2>
-            <p className="mt-1 text-5xl font-black tabular-nums">{balance}</p>
-            <p className="mt-2 text-sm font-semibold text-white/80">
+          <article className="relative overflow-hidden rounded-xl bg-vk-violet p-7 text-white shadow-vk-card">
+            <img
+              src={creditArt()}
+              alt=""
+              aria-hidden="true"
+              className="absolute -right-2 -top-2 h-24 w-24 object-contain opacity-40"
+            />
+            <h2 className="relative text-sm font-bold text-white/80">Your balance</h2>
+            <p className="relative mt-1 text-5xl font-black tabular-nums">{balance}</p>
+            <p className="relative mt-2 text-sm font-semibold text-white/80">
               points · worth nothing yet, worth everything later
             </p>
           </article>

@@ -1,6 +1,5 @@
 "use client";
 
-import Image from "next/image";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useState, type FormEvent } from "react";
@@ -9,15 +8,44 @@ import { PostCard } from "../../../components/PostCard";
 import {
   api,
   ApiError,
+  fmtK,
   timeAgo,
   type PostView,
   type ProfileView,
 } from "../../../lib/api";
 import { useAuth } from "../../../lib/auth";
+import { badgeArt } from "../../../lib/demo-art";
 import { levelForPoints, nextRank, rankForPoints } from "../../../lib/rank";
-import { IconMessage } from "../../../components/icons";
+import {
+  IconFriends,
+  IconMedal,
+  IconMessage,
+  IconTimeline,
+  IconUser,
+} from "../../../components/icons";
 import { BADGE_GOALS } from "../../../components/badges";
-import { HexPattern } from "../../../components/HexPattern";
+
+// The template's profile header shows the country as a fourth stat
+// (flag + name) next to Posts / Friends / Visits. Flags are emoji
+// stand-ins — the template uses flag images, which the zip doesn't ship.
+function countryOf(location: string | null): { flag: string; name: string } | null {
+  if (!location) return null;
+  const l = location.toLowerCase();
+  if (l.includes("japan")) return { flag: "🇯🇵", name: "Japan" };
+  if (l.includes("korea")) return { flag: "🇰🇷", name: "South Korea" };
+  if (l.includes("uk") || l.includes("london") || l.includes("united kingdom"))
+    return { flag: "🇬🇧", name: "UK" };
+  if (
+    l.includes("usa") ||
+    l.includes("united states") ||
+    l.includes(", tx") ||
+    l.includes(", or") ||
+    l.includes(", ca") ||
+    l.includes(", ny")
+  )
+    return { flag: "🇺🇸", name: "USA" };
+  return null;
+}
 
 const INPUT_CLS =
   "h-[54px] w-full rounded-xl border border-vk-border bg-vk-card-alt px-[18px] text-base font-semibold outline-none placeholder:text-sm placeholder:font-medium placeholder:text-vk-text-alt2 focus:border-vk-violet focus:bg-white dark:border-vk-dark-border dark:bg-vk-dark-alt dark:text-vk-dark-text dark:focus:bg-vk-dark-card";
@@ -195,8 +223,8 @@ export default function ProfileClient({ username }: { username: string }) {
 
   if (loading) {
     return (
-      <div className="mx-auto max-w-4xl">
-        <div className="h-[300px] animate-pulse rounded-xl bg-white shadow-vk-card dark:bg-vk-dark-card" />
+      <div>
+        <div className="h-[76px] animate-pulse rounded-xl bg-white shadow-vk-card min-[481px]:h-[200px] min-[1366px]:h-[300px] dark:bg-vk-dark-card" />
         <p className="mt-4 text-center text-sm font-medium text-vk-text-alt">
           Loading profile…
         </p>
@@ -229,29 +257,35 @@ export default function ProfileClient({ username }: { username: string }) {
       : `https://${profile.website}`
     : null;
 
+  const country = countryOf(profile.location);
+  const visits = profile.visits ?? 0;
+
   return (
-    <div className="mx-auto max-w-4xl">
-      {/* Profile header: cover + info bar */}
+    <div>
+      {/* Profile header, like the template's .profile-header: cover
+          300px (200px at <=1365px, 76px at <=480px), big hex avatar
+          148x164 centred overlapping, info bar 126px with stats
+          absolute left / buttons absolute top -40px right, name 24px
+          centred, website muted caps. No social squares: the template's
+          brand glyphs aren't in the zip and there's no social data in
+          the API. The bio lives in the About tab, like the template. */}
       <div className="overflow-hidden rounded-xl bg-white shadow-vk-card dark:bg-vk-dark-card">
-        <div className="relative h-[200px] overflow-hidden bg-gradient-to-r from-vk-violet to-vk-cyan sm:h-[300px]">
-          {profile.cover_url && !coverFailed ? (
-            <Image
-              src={profile.cover_url}
-              alt="Profile cover"
-              fill
-              sizes="(max-width: 896px) 100vw, 896px"
-              className="object-cover"
-              unoptimized
-              onError={() => setCoverFailed(true)}
-            />
-          ) : (
-            <HexPattern id={`profile-cover-${profile.id}`} opacity={0.14} />
-          )}
+        <div className="relative h-[76px] overflow-hidden min-[481px]:h-[200px] min-[1366px]:h-[300px]">
+          <img
+            src={
+              profile.cover_url && !coverFailed
+                ? profile.cover_url
+                : "/vk/default-cover.png"
+            }
+            alt="Profile cover"
+            className="h-full w-full object-cover"
+            onError={() => setCoverFailed(true)}
+          />
         </div>
 
-        <div className="relative px-7 pb-7">
+        <div className="relative px-7 pb-8 min-[1366px]:h-[126px] min-[1366px]:pb-0">
           {/* Big hex avatar, centered, overlapping the cover */}
-          <div className="relative z-10 -mt-20 flex justify-center">
+          <div className="relative z-10 -mt-[60px] flex justify-center min-[481px]:-mt-20 min-[1366px]:-mt-[116px]">
             <Avatar
               username={profile.username}
               displayName={profile.display_name}
@@ -261,13 +295,17 @@ export default function ProfileClient({ username }: { username: string }) {
             />
           </div>
 
-          {/* Action buttons */}
-          <div className="mt-5 flex flex-wrap justify-center gap-2 sm:absolute sm:right-7 sm:top-6 sm:mt-0">
+          {/* Action buttons: 180px wide, overlapping the cover's
+              bottom-right on desktop, centred below the avatar on
+              smaller screens. Follow / Send Message: Dixlen's model is
+              follow (there is no friend-request system in the API yet),
+              so the template's "Add Friend +" is "Follow" here. */}
+          <div className="mt-5 flex flex-wrap justify-center gap-4 min-[1366px]:absolute min-[1366px]:-top-10 min-[1366px]:right-8 min-[1366px]:mt-0">
             {isOwn && !editing && (
               <button
                 type="button"
                 onClick={() => setEditing(true)}
-                className="h-12 rounded-[10px] bg-vk-violet px-5 text-sm font-semibold text-white shadow-vk-btn-violet hover:bg-vk-violet-hover"
+                className="h-12 w-[114px] rounded-[10px] bg-vk-violet text-sm font-semibold text-white shadow-vk-btn-violet hover:bg-vk-violet-hover min-[481px]:w-[180px]"
               >
                 Edit profile
               </button>
@@ -278,7 +316,7 @@ export default function ProfileClient({ username }: { username: string }) {
                   type="button"
                   onClick={() => void onToggleFollow()}
                   disabled={actionBusy}
-                  className={`h-12 rounded-[10px] px-5 text-sm font-semibold transition-colors disabled:opacity-50 ${
+                  className={`h-12 w-[114px] rounded-[10px] text-sm font-semibold transition-colors disabled:opacity-50 min-[481px]:w-[180px] ${
                     following
                       ? "bg-vk-highlight text-vk-text dark:bg-vk-dark-alt dark:text-vk-dark-text"
                       : "bg-vk-violet text-white shadow-vk-btn-violet hover:bg-vk-violet-hover"
@@ -290,7 +328,7 @@ export default function ProfileClient({ username }: { username: string }) {
                   type="button"
                   onClick={() => void onMessage()}
                   disabled={actionBusy}
-                  className="flex h-12 items-center gap-2 rounded-[10px] bg-vk-cyan px-5 text-sm font-semibold text-white shadow-vk-btn-cyan hover:bg-vk-cyan-hover disabled:opacity-50"
+                  className="flex h-12 w-[114px] items-center justify-center gap-2 rounded-[10px] bg-vk-cyan text-sm font-semibold text-white shadow-vk-btn-cyan hover:bg-vk-cyan-hover disabled:opacity-50 min-[481px]:w-[180px]"
                 >
                   <IconMessage className="h-5 w-5" />
                   Send Message
@@ -304,47 +342,52 @@ export default function ProfileClient({ username }: { username: string }) {
             </p>
           )}
 
-          {/* Name + meta */}
-          <div className="mt-5 text-center">
-            <h1 className="text-2xl font-semibold text-vk-text dark:text-vk-dark-text">
+          {/* Name + @mention + website */}
+          <div className="mt-4 text-center min-[1366px]:mt-0">
+            <h1 className="text-2xl font-bold text-vk-text dark:text-vk-dark-text">
               {profile.display_name ?? profile.username}
             </h1>
-            <p className="mt-1 font-semibold text-vk-text-alt">@{profile.username}</p>
-            {profile.bio && (
-              <p className="mx-auto mt-3 max-w-2xl whitespace-pre-wrap text-sm font-medium leading-6 text-vk-text dark:text-vk-dark-text">
-                {profile.bio}
-              </p>
+            <p className="mt-1 text-xs font-medium text-vk-text-alt">@{profile.username}</p>
+            {websiteHref && (
+              <a
+                href={websiteHref}
+                target="_blank"
+                rel="noreferrer"
+                className="mt-1 block text-xs font-semibold uppercase text-vk-text-alt2 hover:underline"
+              >
+                {profile.website}
+              </a>
             )}
-            <div className="mt-3 flex flex-wrap justify-center gap-x-4 gap-y-1 text-sm font-medium text-vk-text-alt">
-              {profile.location && <span>{profile.location}</span>}
-              {websiteHref && (
-                <a
-                  href={websiteHref}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="font-semibold text-vk-cyan-dark hover:underline"
-                >
-                  {profile.website}
-                </a>
-              )}
-              <span>Joined {timeAgo(profile.created_at)}</span>
-            </div>
           </div>
 
-          {/* Stats row */}
-          <div className="mt-6 flex justify-center gap-6 border-t border-vk-divider pt-5 sm:gap-10 dark:border-vk-dark-border">
+          {/* Stats: POSTS / FRIENDS / VISITS (+ country). No visits data
+              in the real API yet, so real profiles show FOLLOWERS here. */}
+          <div className="mt-5 flex justify-center min-[1366px]:absolute min-[1366px]:left-10 min-[1366px]:top-[54px] min-[1366px]:mt-0">
             {[
-              { label: "Posts", value: profile.posts_count },
-              { label: "Followers", value: profile.followers_count },
-              { label: "Following", value: profile.following_count },
-              { label: "Points", value: profile.points },
-            ].map((s) => (
-              <span key={s.label} className="text-center">
-                <span className="block text-xl font-semibold tabular-nums text-vk-text dark:text-vk-dark-text">
-                  {s.value}
-                </span>
-                <span className="block text-xs font-semibold text-vk-text-alt2">
-                  {s.label}
+              { value: fmtK(profile.posts_count), label: "Posts" },
+              { value: fmtK(profile.following_count), label: "Friends" },
+              {
+                value: fmtK(visits > 0 ? visits : profile.followers_count),
+                label: visits > 0 ? "Visits" : "Followers",
+              },
+              ...(country
+                ? [{ value: country.flag, label: country.name }]
+                : []),
+            ].map((s, i) => (
+              <span key={s.label} className="flex items-center">
+                {i > 0 && (
+                  <span
+                    aria-hidden="true"
+                    className="h-5 w-px bg-vk-divider dark:bg-vk-dark-border"
+                  />
+                )}
+                <span className="px-3 text-center min-[1366px]:px-[30px]">
+                  <span className="block text-sm font-bold text-vk-text dark:text-vk-dark-text">
+                    {s.value}
+                  </span>
+                  <span className="block text-xs font-bold uppercase text-vk-text-alt2">
+                    {s.label}
+                  </span>
                 </span>
               </span>
             ))}
@@ -361,37 +404,46 @@ export default function ProfileClient({ username }: { username: string }) {
         </p>
       )}
 
-      {/* Tab slider — About / Timeline / Friends / Badges. The Friends
-          tab is own-profile only: the API exposes no public following
-          list for other people. */}
+      {/* Tab slider — icon-only, like the template's .section-navigation:
+          80px tall, 122px items, dividers, active border-bottom 4px
+          #23D2E2. The Friends tab is own-profile only: the API exposes
+          no public following list for other people. */}
       <div
         role="tablist"
         aria-label="Profile sections"
-        className="mt-4 flex gap-1 overflow-x-auto rounded-xl bg-white px-2 shadow-vk-card dark:bg-vk-dark-card"
+        className="mt-4 flex h-20 items-center overflow-x-auto rounded-xl bg-white px-[43px] shadow-vk-card dark:bg-vk-dark-card"
       >
         {(
           [
-            { key: "about", label: "About" },
-            { key: "timeline", label: "Timeline" },
+            { key: "about", label: "About", icon: <IconUser className="h-5 w-5" /> },
+            { key: "timeline", label: "Timeline", icon: <IconTimeline className="h-5 w-5" /> },
             ...(isOwn
-              ? [{ key: "friends", label: "Friends" } as const]
+              ? [{ key: "friends", label: "Friends", icon: <IconFriends className="h-5 w-5" /> } as const]
               : []),
-            { key: "badges", label: "Badges" },
+            { key: "badges", label: "Badges", icon: <IconMedal className="h-5 w-5" /> },
           ] as const
-        ).map((t) => (
+        ).map((t, i, arr) => (
           <button
             key={t.key}
             type="button"
             role="tab"
             aria-selected={tab === t.key}
+            aria-label={t.label}
+            title={t.label}
             onClick={() => setTab(t.key)}
-            className={`whitespace-nowrap border-b-2 px-3 py-3 text-sm font-bold transition-colors ${
+            className={`relative flex h-20 w-[122px] shrink-0 items-center justify-center border-b-4 transition-colors ${
               tab === t.key
-                ? "border-vk-cyan text-vk-cyan-dark"
-                : "border-transparent text-vk-text-alt hover:text-vk-text dark:text-vk-dark-muted dark:hover:text-vk-dark-text"
+                ? "border-vk-cyan text-vk-text dark:text-vk-dark-text"
+                : "border-transparent text-vk-text-alt2 hover:text-vk-text dark:text-vk-dark-muted dark:hover:text-vk-dark-text"
             }`}
           >
-            {t.label}
+            {t.icon}
+            {i < arr.length - 1 && (
+              <span
+                aria-hidden="true"
+                className="absolute right-0 top-1/2 h-5 w-px -translate-y-1/2 bg-vk-divider dark:bg-vk-dark-border"
+              />
+            )}
           </button>
         ))}
       </div>
@@ -456,7 +508,7 @@ export default function ProfileClient({ username }: { username: string }) {
                 <div className="mt-4">
                   <div className="h-2 overflow-hidden rounded-full bg-vk-progress-track dark:bg-vk-dark-alt">
                     <div
-                      className="h-full rounded-full bg-vk-violet transition-[width]"
+                      className="h-full rounded-full bg-gradient-to-r from-vk-violet to-vk-cyan-light transition-[width]"
                       style={{
                         width: `${Math.min(
                           100,
@@ -498,15 +550,15 @@ export default function ProfileClient({ username }: { username: string }) {
               });
               return (
                 <li key={b.name} className="flex items-center gap-3">
-                  <span
-                    className={`hex-clip flex h-11 w-10 shrink-0 items-center justify-center ${
-                      done
-                        ? "bg-amber-400 text-white"
-                        : "bg-vk-hover text-vk-text-alt2 opacity-60 grayscale dark:bg-vk-dark-alt"
+                  <img
+                    src={badgeArt(b.id)}
+                    alt=""
+                    aria-hidden="true"
+                    title={`${b.name} — ${b.desc}`}
+                    className={`h-12 w-11 shrink-0 object-contain ${
+                      done ? "" : "opacity-60 grayscale"
                     }`}
-                  >
-                    {b.icon}
-                  </span>
+                  />
                   <span className="min-w-0">
                     <span className="block text-sm font-semibold text-vk-text dark:text-vk-dark-text">
                       {b.name}{" "}

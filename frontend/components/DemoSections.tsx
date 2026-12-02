@@ -8,8 +8,8 @@
 import Link from "next/link";
 
 // The shared banner lives in ./PageBanner — same component the feed,
-// groups, members and friends pages use, so every page carries the same
-// gradient + hex-pattern + illustration moment.
+// groups, members and friends pages use, so every page carries the
+// template's real banner background + section icon.
 export { PageBanner } from "./PageBanner";
 
 export function NotOpenYet({

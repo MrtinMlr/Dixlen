@@ -1,66 +1,44 @@
 import Image from "next/image";
 
-// Dixlen hexagon avatar: pointy-top hexagon (h/w = 1.1) with an optional
-// gradient progress ring, a dark level badge (bottom-right) and an online
-// dot (top-left). The image/initials sit inside the hex.
-
-const GRADIENTS = [
-  "from-violet-500 to-fuchsia-500",
-  "from-sky-500 to-emerald-500",
-  "from-amber-500 to-rose-500",
-  "from-indigo-500 to-cyan-500",
-  "from-rose-500 to-orange-500",
-  "from-emerald-500 to-teal-500",
-];
-
-function gradientFor(key: string): string {
-  let h = 0;
-  for (let i = 0; i < key.length; i++) h = (h * 31 + key.charCodeAt(i)) >>> 0;
-  return GRADIENTS[h % GRADIENTS.length];
-}
+// Dixlen hexagon avatar, copied from the 1.3.0 theme
+// (.user-avatar): pointy-top hexagon (h/w = 1.1) with an optional
+// gradient progress ring (#615DFA→#41EFFF — the template draws a real
+// progress arc on canvas; we don't have per-avatar progress, so the
+// full ring is a known approximation), a dark CIRCULAR rank badge at
+// the bottom-right (the live demo shows a circle, not the 1.3.0 hex
+// badge) and a 12px online dot at the top-left. No photo → the
+// template's default-avatar.jpg, never gradient initials.
 
 export type AvatarSize = "sm" | "md" | "lg" | "xl";
 
-// Outer hex (w x h), inner image hex, badge hex, dot size.
+// Outer hex (w x h), inner image hex, badge circle, badge text.
 const SIZES: Record<
   AvatarSize,
-  { outer: string; inner: string; badge: string; badgeInner: string; dot: string; text: string; badgeText: string }
+  { outer: string; inner: string; badge: string; badgeText: string }
 > = {
   sm: {
     outer: "h-11 w-10",
     inner: "h-[36px] w-[32px]",
-    badge: "h-8 w-7",
-    badgeInner: "h-[26px] w-[22px]",
-    dot: "h-3 w-3",
-    text: "text-xs",
-    badgeText: "text-[11px]",
+    badge: "h-[22px] w-[22px]",
+    badgeText: "text-[10px]",
   },
   md: {
     outer: "h-14 w-[50px]",
     inner: "h-11 w-10",
-    badge: "h-8 w-7",
-    badgeInner: "h-[26px] w-[22px]",
-    dot: "h-3 w-3",
-    text: "text-sm",
-    badgeText: "text-[11px]",
+    badge: "h-[22px] w-[22px]",
+    badgeText: "text-[10px]",
   },
   lg: {
     outer: "h-[110px] w-[100px]",
     inner: "h-[92px] w-[84px]",
-    badge: "h-8 w-7",
-    badgeInner: "h-[26px] w-[22px]",
-    dot: "h-3.5 w-3.5",
-    text: "text-xl",
+    badge: "h-7 w-7",
     badgeText: "text-xs",
   },
   xl: {
     outer: "h-[164px] w-[148px]",
     inner: "h-[136px] w-[124px]",
-    badge: "h-8 w-7",
-    badgeInner: "h-[26px] w-[22px]",
-    dot: "h-4 w-4",
-    text: "text-3xl",
-    badgeText: "text-xs",
+    badge: "h-10 w-10",
+    badgeText: "text-base",
   },
 };
 
@@ -77,7 +55,7 @@ export function Avatar({
   displayName?: string | null;
   avatarUrl?: string | null;
   size?: AvatarSize;
-  /** Level number shown in the dark hex badge (bottom-right). */
+  /** Level number shown in the dark circular badge (bottom-right). */
   level?: number | null;
   /** Online dot (top-left): "online" green, "offline" red, "away" grey. */
   online?: "online" | "offline" | "away" | null;
@@ -85,7 +63,7 @@ export function Avatar({
   ring?: boolean;
 }) {
   const s = SIZES[size];
-  const initials = (displayName ?? username).slice(0, 2).toUpperCase();
+  const src = avatarUrl ?? "/vk/default-avatar.jpg";
   const dotColor =
     online === "online"
       ? "bg-vk-online"
@@ -95,23 +73,16 @@ export function Avatar({
           ? "bg-vk-text-alt2"
           : null;
 
-  const inner = avatarUrl ? (
+  const inner = (
     <span className={`hex-clip relative block overflow-hidden ${s.inner}`}>
       <Image
-        src={avatarUrl}
+        src={src}
         alt={displayName ?? username}
         fill
         sizes="164px"
         className="object-cover"
         unoptimized
       />
-    </span>
-  ) : (
-    <span
-      className={`hex-clip flex items-center justify-center bg-gradient-to-br font-bold text-white ${gradientFor(username)} ${s.inner} ${s.text}`}
-      aria-label={displayName ?? username}
-    >
-      {initials}
     </span>
   );
 
@@ -128,15 +99,15 @@ export function Avatar({
       )}
       {dotColor && (
         <span
-          className={`absolute left-0 top-0 rounded-full border-[3px] border-white dark:border-vk-dark-card ${dotColor} ${s.dot}`}
+          className={`absolute left-[-2px] top-[3px] h-3 w-3 rounded-full border-[3px] border-white dark:border-vk-dark-card ${dotColor}`}
         />
       )}
       {level !== null && level !== undefined && (
         <span
-          className={`hex-clip absolute -bottom-1 -right-1 flex items-center justify-center bg-white dark:bg-vk-dark-card ${s.badge}`}
+          className={`absolute -bottom-1 -right-1 flex items-center justify-center rounded-full bg-white p-[2px] dark:bg-vk-dark-card ${s.badge}`}
         >
           <span
-            className={`hex-clip flex items-center justify-center bg-vk-violet-dark font-bold text-white ${s.badgeInner} ${s.badgeText}`}
+            className={`flex h-full w-full items-center justify-center rounded-full bg-vk-violet-dark font-bold text-white ${s.badgeText}`}
           >
             {level}
           </span>

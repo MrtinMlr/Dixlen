@@ -50,13 +50,17 @@ function profile(
   location?: string,
   website?: string,
   coverUrl?: string | null,
+  // Real template artwork: the zip's cartoon avatars (150x150). Visits
+  // is the theme's profile stat (Marina 5.7K in the screenshots).
+  avatarUrl?: string | null,
+  visits?: number,
 ): ProfileView {
   return {
     id,
     username,
     display_name: displayName,
     bio,
-    avatar_url: null,
+    avatar_url: avatarUrl ?? null,
     cover_url: coverUrl ?? null,
     location: location ?? null,
     website: website ?? null,
@@ -64,6 +68,7 @@ function profile(
     followers_count: followers,
     following_count: following,
     posts_count: posts,
+    visits: visits ?? 0,
     created_at: "2025-06-14T10:00:00Z",
   };
 }
@@ -80,6 +85,8 @@ export const DEMO_MARINA = profile(
   "Tokyo, Japan",
   "marina.gg",
   "/landing-community.jpg",
+  "/vk/avatars/13.jpg",
+  5700,
 );
 
 export const DEMO_ME: MeView = { ...DEMO_MARINA, email: "marina@dixlen.demo" };
@@ -97,6 +104,9 @@ export const DEMO_USERS: ProfileView[] = [
     86,
     "Osaka, Japan",
     "neko.gg",
+    null,
+    "/vk/avatars/03.jpg",
+    18900,
   ),
   profile(
     "u-sarah",
@@ -109,6 +119,9 @@ export const DEMO_USERS: ProfileView[] = [
     64,
     "London, UK",
     "sarahdiamond.tv",
+    null,
+    "/vk/avatars/10.jpg",
+    12400,
   ),
   profile(
     "u-dex",
@@ -120,6 +133,10 @@ export const DEMO_USERS: ProfileView[] = [
     98,
     112,
     "Austin, TX",
+    undefined,
+    null,
+    "/vk/avatars/08.jpg",
+    9200,
   ),
   profile(
     "u-nick",
@@ -130,6 +147,11 @@ export const DEMO_USERS: ProfileView[] = [
     2100,
     76,
     45,
+    undefined,
+    undefined,
+    null,
+    "/vk/avatars/06.jpg",
+    3400,
   ),
   profile(
     "u-bearded",
@@ -141,6 +163,10 @@ export const DEMO_USERS: ProfileView[] = [
     145,
     58,
     "Portland, OR",
+    undefined,
+    null,
+    "/vk/avatars/01.jpg",
+    5100,
   ),
   profile(
     "u-tim",
@@ -152,6 +178,10 @@ export const DEMO_USERS: ProfileView[] = [
     210,
     19,
     "Seoul, South Korea",
+    undefined,
+    null,
+    "/vk/avatars/04.jpg",
+    1200,
   ),
   profile(
     "u-goo",
@@ -162,10 +192,17 @@ export const DEMO_USERS: ProfileView[] = [
     1100,
     60,
     33,
+    undefined,
+    undefined,
+    null,
+    "/vk/avatars/11.jpg",
+    2600,
   ),
-  profile("u-alice", "alice", "Alice", "Just exploring Dixlen.", 45, 12, 8, 3),
-  profile("u-bob", "bob", "Bob", "Bob.", 30, 9, 11, 2),
+  profile("u-alice", "alice", "Alice", "Just exploring Dixlen.", 45, 12, 8, 3, undefined, undefined, null, "/vk/avatars/02.jpg", 180),
+  profile("u-bob", "bob", "Bob", "Bob.", 30, 9, 11, 2, undefined, undefined, null, "/vk/avatars/12.jpg", 120),
 ];
+
+const VERIFIED = new Set(["marina", "neko", "sarah", "dex"]);
 
 export function demoAuthor(username: string): AuthorView {
   const u = DEMO_USERS.find((x) => x.username === username);
@@ -175,6 +212,9 @@ export function demoAuthor(username: string): AuthorView {
     username: u.username,
     display_name: u.display_name,
     avatar_url: u.avatar_url,
+    points: u.points,
+    verified: VERIFIED.has(username),
+    pro: username === "marina",
   };
 }
 
@@ -220,6 +260,7 @@ export const DEMO_POSTS: PostView[] = [
     {
       reaction_counts: { like: 14, love: 9, haha: 2, wow: 3 },
       comments_count: 2,
+      shares_count: 3,
       media: {
         kind: "video",
         title: "Dragon Ball Z: Kakarot — Opening Movie Trailer | PS4",
@@ -235,6 +276,7 @@ export const DEMO_POSTS: PostView[] = [
     {
       reaction_counts: { like: 11, love: 6, haha: 4 },
       comments_count: 1,
+      shares_count: 1,
       poll: {
         question: "What do you wanna see in my upcoming videos?",
         options: [
@@ -254,7 +296,8 @@ export const DEMO_POSTS: PostView[] = [
     {
       reaction_counts: { like: 8, haha: 12, love: 3 },
       comments_count: 1,
-      media: { kind: "gif", title: "Quest passed!" },
+      shares_count: 2,
+      media: { kind: "gif", title: "Quest passed!", url: "/vk/forum/01.png" },
     },
   ),
   post(
@@ -265,6 +308,7 @@ export const DEMO_POSTS: PostView[] = [
     {
       reaction_counts: { like: 22, love: 5, wow: 4 },
       comments_count: 3,
+      shares_count: 4,
     },
   ),
   post(
@@ -277,6 +321,7 @@ export const DEMO_POSTS: PostView[] = [
       image_url: "/landing-community.jpg",
       reaction_counts: { like: 19, love: 12, wow: 6 },
       comments_count: 2,
+      shares_count: 8,
     },
   ),
   post(
@@ -294,6 +339,7 @@ export const DEMO_POSTS: PostView[] = [
     {
       reaction_counts: { like: 17, love: 8, wow: 2 },
       comments_count: 4,
+      shares_count: 2,
     },
   ),
   post(
@@ -301,7 +347,7 @@ export const DEMO_POSTS: PostView[] = [
     "sarah",
     "Unboxing the new retro console tonight at 8pm. Bring snacks.",
     "2026-11-30T20:20:00Z",
-    { reaction_counts: { like: 9 }, comments_count: 1 },
+    { reaction_counts: { like: 9 }, comments_count: 1, shares_count: 1 },
   ),
   post(
     "p9",
@@ -312,6 +358,21 @@ export const DEMO_POSTS: PostView[] = [
       group_id: "g-indie-music",
       reaction_counts: { like: 13, love: 7 },
       comments_count: 2,
+      shares_count: 1,
+    },
+  ),
+  post(
+    "p12",
+    "dex",
+    "That explains it. I'll practice it anyway — even if it's not marathon-legal, it's fun.",
+    "2026-11-30T17:44:00Z",
+    {
+      activity_kind: "forum_reply",
+      activity_target: "Any% route discussion — new skip found?",
+      activity_target_href: "/forums/t3",
+      reaction_counts: { like: 11 },
+      comments_count: 2,
+      shares_count: 0,
     },
   ),
   post(
@@ -323,6 +384,127 @@ export const DEMO_POSTS: PostView[] = [
       group_id: "g-retro-gamers",
       reaction_counts: { like: 26, love: 4, wow: 8 },
       comments_count: 5,
+      shares_count: 5,
+    },
+  ),
+  post(
+    "p13",
+    "sarah",
+    "December playlist thread! One rule: at least one track has to be from a band with fewer than 1,000 listeners. Go.",
+    "2026-11-30T09:00:00Z",
+    {
+      group_id: "g-indie-music",
+      activity_kind: "forum_topic",
+      activity_target: "Share your December playlist",
+      activity_target_href: "/forums/t4",
+      reaction_counts: { like: 12, love: 3 },
+      comments_count: 2,
+      shares_count: 2,
+    },
+  ),
+  post(
+    "p14",
+    "nick",
+    "",
+    "2026-11-29T15:12:00Z",
+    {
+      activity_kind: "new_group",
+      activity_target: "Test Kitchen",
+      activity_target_href: "/groups/test-kitchen",
+      reaction_counts: { like: 5 },
+      comments_count: 0,
+      shares_count: 0,
+    },
+  ),
+  post(
+    "p11",
+    "marina",
+    "Foam for the big flat pieces, Worbla only for the details. My last set was 90% foam and nobody could tell.",
+    "2026-11-29T10:12:00Z",
+    {
+      activity_kind: "forum_reply",
+      activity_target: "Best fabric for armor builds?",
+      activity_target_href: "/forums/t1",
+      reaction_counts: { like: 6 },
+      comments_count: 1,
+      shares_count: 0,
+    },
+  ),
+  post(
+    "p15",
+    "tim",
+    "This speedrun deserves way more views. Sharing it for everyone who missed it.",
+    "2026-11-28T20:30:00Z",
+    {
+      activity_kind: "share",
+      activity_target: "Neko Bebop's video",
+      activity_target_href: "/u/neko",
+      reaction_counts: { like: 7 },
+      comments_count: 0,
+      shares_count: 6,
+    },
+  ),
+  post(
+    "p16",
+    "marina",
+    "",
+    "2026-11-28T12:00:00Z",
+    {
+      activity_kind: "friendship",
+      activity_target: "Sarah Diamond",
+      activity_target_href: "/u/sarah",
+      reaction_counts: { like: 9, love: 2 },
+      comments_count: 0,
+      shares_count: 0,
+    },
+  ),
+  post(
+    "p17",
+    "dex",
+    "",
+    "2026-11-27T18:45:00Z",
+    {
+      activity_kind: "joined_group",
+      activity_target: "Retro Gamers",
+      activity_target_href: "/groups/retro-gamers",
+      reaction_counts: { like: 4 },
+      comments_count: 0,
+      shares_count: 0,
+    },
+  ),
+  post(
+    "p18",
+    "alice",
+    "Just joined Dixlen — still finding my way around. What should I check out first?",
+    "2026-11-26T14:20:00Z",
+    {
+      reaction_counts: { like: 2 },
+      comments_count: 0,
+      shares_count: 0,
+    },
+  ),
+  post(
+    "p19",
+    "bob",
+    "Clear skies over the city tonight — took this from the rooftop.",
+    "2026-11-25T16:00:00Z",
+    {
+      activity_kind: "photo",
+      image_url: "/vk/login-background.jpg",
+      reaction_counts: { like: 3 },
+      comments_count: 0,
+      shares_count: 1,
+    },
+  ),
+  post(
+    "p20",
+    "goo",
+    "Professional lurker update: still lurking. The feed is too good to leave.",
+    "2026-11-25T10:15:00Z",
+    {
+      reaction_counts: { like: 3, haha: 5 },
+      comments_count: 0,
+      shares_count: 0,
     },
   ),
 ];
@@ -541,6 +723,7 @@ function group(
   membersCount: number,
   postsCount: number,
   isMember: boolean,
+  visits?: number,
 ): GroupView {
   return {
     id,
@@ -553,6 +736,7 @@ function group(
     owner: demoAuthor(ownerUsername),
     members_count: membersCount,
     posts_count: postsCount,
+    visits: visits ?? 0,
     is_member: isMember,
     created_at: "2025-08-02T10:00:00Z",
   };
@@ -567,9 +751,10 @@ export const DEMO_GROUPS: GroupView[] = [
     "Cosplay",
     "public",
     "neko",
-    139,
-    48,
+    5,
+    1,
     true,
+    7300,
   ),
   group(
     "g-retro-gamers",
@@ -579,9 +764,10 @@ export const DEMO_GROUPS: GroupView[] = [
     "Gaming",
     "public",
     "dex",
-    212,
-    96,
+    4,
+    1,
     false,
+    11200,
   ),
   group(
     "g-indie-music",
@@ -591,9 +777,10 @@ export const DEMO_GROUPS: GroupView[] = [
     "Music",
     "public",
     "sarah",
-    86,
-    31,
+    3,
+    2,
     false,
+    4100,
   ),
   group(
     "g-living-japan",
@@ -603,9 +790,10 @@ export const DEMO_GROUPS: GroupView[] = [
     "Travel",
     "public",
     "marina",
-    93,
-    22,
+    3,
+    0,
     true,
+    5200,
   ),
   group(
     "g-street-artists",
@@ -615,9 +803,10 @@ export const DEMO_GROUPS: GroupView[] = [
     "Art",
     "private",
     "bearded",
-    67,
-    18,
+    3,
+    0,
     false,
+    2900,
   ),
   group(
     "g-test-kitchen",
@@ -627,9 +816,10 @@ export const DEMO_GROUPS: GroupView[] = [
     "Cooking",
     "public",
     "marina",
-    54,
-    27,
+    3,
+    0,
     true,
+    3100,
   ),
 ];
 

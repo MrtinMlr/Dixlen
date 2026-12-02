@@ -5,7 +5,7 @@
 
 import { IS_DEMO } from "../../lib/demo";
 import { DEMO_QUESTS } from "../../lib/demo-data";
-import { IconCheck, IconList } from "../../components/icons";
+import { questArt } from "../../lib/demo-art";
 import { NotOpenYet, PageBanner } from "../../components/DemoSections";
 
 export default function QuestsPage() {
@@ -41,19 +41,12 @@ export default function QuestsPage() {
             >
               <div className="flex items-start justify-between gap-3">
                 <div className="flex items-start gap-4">
-                  <span
-                    className={`flex h-12 w-12 shrink-0 items-center justify-center rounded-full ${
-                      complete
-                        ? "bg-vk-cyan text-white"
-                        : "bg-vk-violet text-white"
-                    }`}
-                  >
-                    {complete ? (
-                      <IconCheck className="h-6 w-6" />
-                    ) : (
-                      <IconList className="h-6 w-6" />
-                    )}
-                  </span>
+                  <img
+                    src={questArt(q.id, complete ? 1 : 0)}
+                    alt=""
+                    aria-hidden="true"
+                    className="h-12 w-12 shrink-0 object-contain"
+                  />
                   <div>
                     <h2 className="text-base font-bold text-vk-text dark:text-vk-dark-text">
                       {q.name}

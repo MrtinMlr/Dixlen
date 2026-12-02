@@ -24,7 +24,25 @@ export interface AuthorView {
   username: string;
   display_name: string | null;
   avatar_url: string | null;
+  // Demo-only: the theme's post header shows the author's level badge,
+  // a verified tick and a "Pro Member" pill. The real API sends no
+  // points/verified/pro yet, so these are set by demoAuthor() only.
+  points?: number;
+  verified?: boolean;
+  pro?: boolean;
 }
+
+export type ActivityKind =
+  | "status"
+  | "video"
+  | "photo"
+  | "media"
+  | "share"
+  | "friendship"
+  | "new_group"
+  | "joined_group"
+  | "forum_topic"
+  | "forum_reply";
 
 export interface PostView {
   id: string;
@@ -37,6 +55,13 @@ export interface PostView {
   my_reaction: string | null;
   comments_count: number;
   created_at: string;
+  // Demo-only activity type + target (the theme's feed shows forum
+  // replies, group joins, shares, friendships — not just status posts).
+  // PostCard derives the action sentence from these; unset = status.
+  activity_kind?: ActivityKind;
+  activity_target?: string | null;
+  activity_target_href?: string | null;
+  shares_count?: number;
   // Demo-only rich media (video/GIF/photo tile). The real API never
   // sends these; PostCard renders the tile only when present.
   media?: {
@@ -74,6 +99,9 @@ export interface ProfileView {
   followers_count: number;
   following_count: number;
   posts_count: number;
+  // Demo-only: the theme's profile shows a visits count (5.7K for
+  // Marina). The real API has no visits column yet.
+  visits?: number;
   created_at: string;
 }
 
@@ -123,6 +151,8 @@ export interface GroupView {
   members_count: number;
   member_count?: number;
   posts_count?: number;
+  // Demo-only: the theme's group card shows a visits count.
+  visits?: number;
   is_member: boolean;
   my_role?: string | null;
   created_at: string;
@@ -545,6 +575,13 @@ export function displayNameOf(
     name: author.display_name ?? author.username,
     handle: `@${author.username}`,
   };
+}
+
+// The template's compact count: 5700 -> "5.7K", 930 -> "930".
+export function fmtK(n: number): string {
+  if (n < 1000) return String(n);
+  const v = (n / 1000).toFixed(1).replace(/\.0$/, "");
+  return `${v}K`;
 }
 
 // ---------------------------------------------------------------------

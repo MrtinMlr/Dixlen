@@ -195,10 +195,13 @@ export default function GroupClient({ slug }: { slug: string }) {
     <div>
       {/* Cover + header */}
       <section className="overflow-hidden rounded-xl bg-white shadow-vk-card dark:bg-vk-dark-card">
-        <div className="flex h-32 items-center justify-center bg-vk-violet/10 dark:bg-vk-violet/20">
-          <span aria-hidden="true" className="text-5xl font-semibold text-vk-violet dark:text-vk-cyan-light">
-            {group.name.charAt(0)}
-          </span>
+        <div className="relative h-32 overflow-hidden">
+          <img
+            src="/vk/default-cover.png"
+            alt=""
+            aria-hidden="true"
+            className="h-full w-full object-cover"
+          />
         </div>
         <div className="px-7 pb-7 pt-5">
           <div className="flex flex-wrap items-start justify-between gap-4">

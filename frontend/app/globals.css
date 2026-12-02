@@ -4,42 +4,50 @@
 @custom-variant dark (&:where(.dark, .dark *));
 
 /* ------------------------------------------------------------------
-   Dixlen design tokens — 2026 refresh.
-   Dixlen structure kept (hex avatars, violet #615DFA accent, cyan
-   #23D2E2 highlights, 12px cards, 3-column feed), but the chrome is
-   quiet now: warm-neutral surfaces, hairline borders, soft neutral
-   shadows, no violet header band, no busy hex pattern. One accent,
-   used sparingly; cyan only for tiny highlights.
+   Dixlen design tokens — copied 1:1 from the 1.3.0 theme
+   (style.css + includes/customizer/*-customizer-utils.php,
+   `custom` preset = `light` preset values). No invented values:
+   body #F8F8FB, text #3E3F5E, text-alt #8F91AC, text-alt-2 #ADAFCA,
+   border #DEDEEA, divider #EAEAF5, card-alt #FCFCFD, highlight
+   #F7F7FB, hover #F2F2F9, error #F9515C, online #1DF377, cyan-dark
+   #00C7D9, YouTube #FD434F. Shadows use rgb(94,92,154) = #5E5C9A:
+   card 0 0 40px rgba(94,92,154,.06), over-box 3px 5px 20px
+   rgba(94,92,154,.12), over-box-dark 0 0 40px rgba(94,92,154,.12),
+   over-box-big 3px 5px 40px rgba(94,92,154,.1), buttons
+   4px 7px 12px rgba(<colour>,.2), dark button 3px 5px 10px
+   rgba(62,63,94,.2). Dark-mode tokens below are Dixlen's own: the
+   theme has NO dark mode (its `dark` preset is a full token swap
+   with green primary #40D04F, not a darkened light theme).
    ------------------------------------------------------------------ */
 @theme {
   --font-sans: var(--font-rajdhani), "Rajdhani", ui-sans-serif, system-ui, sans-serif;
   --font-display: var(--font-titillium), "Titillium Web", var(--font-rajdhani), sans-serif;
 
-  /* Violet (the one accent) */
+  /* Violet (secondary in the theme) */
   --color-vk-violet: #615dfa;
   --color-vk-violet-hover: #5753e4;
   --color-vk-violet-dark: #45437f;
-  /* Cyan (tiny highlights only) */
+  /* Cyan (primary in the theme) */
   --color-vk-cyan: #23d2e2;
   --color-vk-cyan-hover: #1bc5d4;
   --color-vk-cyan-light: #41efff;
-  --color-vk-cyan-dark: #00a8b8;
-  /* Red (tertiary) */
+  --color-vk-cyan-dark: #00c7d9;
+  /* Red (tertiary in the theme) */
   --color-vk-red: #fd4350;
   --color-vk-red-hover: #dd343f;
-  /* Surfaces — warm neutral, not violet-tinted */
-  --color-vk-bg: #f7f7f9;
+  /* Surfaces */
+  --color-vk-bg: #f8f8fb;
   --color-vk-card: #ffffff;
-  --color-vk-card-alt: #f4f4f6;
-  --color-vk-highlight: #f1f1f4;
-  --color-vk-hover: #ececef;
+  --color-vk-card-alt: #fcfcfd;
+  --color-vk-highlight: #f7f7fb;
+  --color-vk-hover: #f2f2f9;
   /* Text */
-  --color-vk-text: #23232e;
-  --color-vk-text-alt: #5f5f6e;
-  --color-vk-text-alt2: #8e8ea0;
+  --color-vk-text: #3e3f5e;
+  --color-vk-text-alt: #8f91ac;
+  --color-vk-text-alt2: #adafca;
   /* Lines */
-  --color-vk-border: #e3e3e8;
-  --color-vk-divider: #ececf0;
+  --color-vk-border: #dedeea;
+  --color-vk-divider: #eaeaf5;
   /* Header */
   --color-vk-header-input: #4e4ac8;
   --color-vk-header-icon: #8b88ff;
@@ -48,17 +56,17 @@
   /* Progress */
   --color-vk-progress-track: #e7e8ee;
   /* Status */
-  --color-vk-error: #e5484d;
-  --color-vk-online: #16a34a;
+  --color-vk-error: #f9515c;
+  --color-vk-online: #1df377;
   /* Social */
   --color-vk-fb: #3763d2;
   --color-vk-twitter: #1abcff;
   --color-vk-ig: #f8468d;
   --color-vk-twitch: #7b5dfa;
-  --color-vk-yt: #fd4350;
+  --color-vk-yt: #fd434f;
   --color-vk-patreon: #ff7a51;
   --color-vk-discord: #7289da;
-  /* Dark mode surfaces — restrained graphite, not violet */
+  /* Dark mode surfaces — Dixlen's own (theme has no dark mode) */
   --color-vk-dark-bg: #131316;
   --color-vk-dark-card: #1c1c1f;
   --color-vk-dark-alt: #26262b;
@@ -67,15 +75,15 @@
   --color-vk-dark-muted: #a1a1aa;
   --color-vk-dark-muted2: #71717a;
 
-  /* Shadows — soft and neutral, one small step for cards */
-  --shadow-vk-card: 0 1px 2px 0 rgba(16, 24, 40, 0.05);
-  --shadow-vk-over: 0 8px 24px 0 rgba(16, 24, 40, 0.08);
-  --shadow-vk-over-dark: 0 8px 24px 0 rgba(16, 24, 40, 0.1);
-  --shadow-vk-over-big: 0 16px 40px 0 rgba(16, 24, 40, 0.1);
-  --shadow-vk-btn-violet: 0 1px 2px 0 rgba(97, 93, 250, 0.25);
-  --shadow-vk-btn-cyan: 0 1px 2px 0 rgba(35, 210, 226, 0.25);
-  --shadow-vk-btn-red: 0 1px 2px 0 rgba(253, 67, 80, 0.25);
-  --shadow-vk-btn-dark: 0 1px 2px 0 rgba(35, 35, 46, 0.2);
+  /* Shadows — rgb(94,92,154) = #5E5C9A in the theme */
+  --shadow-vk-card: 0 0 40px 0 rgba(94, 92, 154, 0.06);
+  --shadow-vk-over: 3px 5px 20px 0 rgba(94, 92, 154, 0.12);
+  --shadow-vk-over-dark: 0 0 40px 0 rgba(94, 92, 154, 0.12);
+  --shadow-vk-over-big: 3px 5px 40px 0 rgba(94, 92, 154, 0.1);
+  --shadow-vk-btn-violet: 4px 7px 12px 0 rgba(97, 93, 250, 0.2);
+  --shadow-vk-btn-cyan: 4px 7px 12px 0 rgba(35, 210, 226, 0.2);
+  --shadow-vk-btn-red: 4px 7px 12px 0 rgba(253, 67, 80, 0.2);
+  --shadow-vk-btn-dark: 3px 5px 10px 0 rgba(62, 63, 94, 0.2);
 
   --radius-vk-card: 12px;
   --radius-vk-btn: 10px;
@@ -97,11 +105,12 @@ h3,
 h4,
 h5,
 h6 {
-  /* Headings are 700 in the template — and this unlayered rule beats
-     Tailwind's layered font-bold utilities, so it must say 700 here or
-     every heading renders at 600 no matter what class it carries. */
+  /* Headings are 700 / line-height 1em in the template — and this
+     unlayered rule beats Tailwind's layered font-bold utilities, so it
+     must say 700 here or every heading renders at 600 no matter what
+     class it carries. */
   font-weight: 700;
-  line-height: 1.15em;
+  line-height: 1em;
 }
 
 /* Every control says it can be used; disabled controls say they cannot. */

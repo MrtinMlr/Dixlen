@@ -9,7 +9,7 @@ import { IS_DEMO } from "../../lib/demo";
 import { DEMO_USERS } from "../../lib/demo-data";
 import { RANKS, nextRank, rankForPoints } from "../../lib/rank";
 import { Avatar } from "../../components/Avatar";
-import { IconMedal } from "../../components/icons";
+import { rankArt } from "../../lib/demo-art";
 import { NotOpenYet, PageBanner } from "../../components/DemoSections";
 
 // Mock member counts per rank (the ladder itself comes from rank.ts).
@@ -62,15 +62,12 @@ export default function RanksPage() {
               >
                 <div className="flex items-center justify-between gap-3">
                   <div className="flex items-center gap-4">
-                    <span
-                      className={`flex h-12 w-12 items-center justify-center rounded-full ${
-                        current
-                          ? "bg-white/20 text-white"
-                          : "bg-vk-violet text-white"
-                      }`}
-                    >
-                      <IconMedal className="h-6 w-6" />
-                    </span>
+                    <img
+                      src={rankArt(r.name)}
+                      alt=""
+                      aria-hidden="true"
+                      className="h-12 w-12 shrink-0 object-contain"
+                    />
                     <div>
                       <h2
                         className={`text-base font-bold ${current ? "text-white" : "text-vk-text dark:text-vk-dark-text"}`}
