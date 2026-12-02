@@ -5,6 +5,7 @@ import { useEffect, useState } from "react";
 import { api, type AuthorView } from "../lib/api";
 import { useAuth } from "../lib/auth";
 import { Avatar } from "./Avatar";
+import { IconMessage } from "./icons";
 
 // Dixlen right rail: a friends/chat avatar stack. Dixlen has no friends
 // API yet, so the rail shows the authors of the most recent public posts
@@ -50,7 +51,7 @@ export function RightRail() {
   }, []);
 
   return (
-    <aside className="fixed bottom-0 right-0 top-16 z-40 hidden w-20 flex-col items-center gap-3 overflow-y-auto border-l border-vk-divider bg-white py-4 dark:border-vk-dark-border dark:bg-vk-dark-card lg:flex">
+    <aside className="fixed bottom-0 right-0 top-20 z-40 hidden w-20 flex-col items-center gap-3 overflow-y-auto border-l border-vk-divider bg-white py-4 dark:border-vk-dark-border dark:bg-vk-dark-card lg:flex">
       {user && (
         <Link href={`/u/${user.username}`} aria-label="My profile">
           <Avatar
@@ -92,6 +93,16 @@ export function RightRail() {
               </Link>
             );
           })}
+      {user && (
+        <Link
+          href="/messages"
+          title="Messages"
+          aria-label="Messages"
+          className="mt-auto flex h-12 w-12 shrink-0 items-center justify-center rounded-[10px] bg-vk-cyan text-white shadow-vk-btn-cyan transition-colors hover:bg-vk-cyan-hover"
+        >
+          <IconMessage className="h-5 w-5" />
+        </Link>
+      )}
       {loaded && members.length === 0 && !user && (
         <Link
           href="/register"

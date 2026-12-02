@@ -25,9 +25,11 @@ import {
 } from "./icons";
 
 // Left rail (desktop): collapsed 80px icon rail below the header, expands
-// to 264px with labels from the header grid trigger. The active item is a
-// quiet violet surface step, not a cyan tile. Mobile: fixed bottom nav,
-// 64px, five thumb-friendly items with unread badges.
+// to 264px with labels from the header grid trigger. The active item is
+// the template's cyan tile (bg #23D2E2 + cyan shadow, white icon). Mobile:
+// flush full-width bottom nav with a hairline top border, safe-area
+// padding. Active item is cyan text with a small cyan indicator dot,
+// not a filled pill.
 
 function Badge({ count }: { count: number }) {
   if (count <= 0) return null;
@@ -54,7 +56,7 @@ function RailItem({
   children: React.ReactNode;
 }) {
   const cls = active
-    ? "bg-vk-violet/10 text-vk-violet dark:bg-vk-violet/20 dark:text-vk-cyan-light"
+    ? "bg-vk-cyan text-white shadow-vk-btn-cyan"
     : "text-vk-text-alt2 hover:bg-vk-highlight hover:text-vk-text dark:text-vk-dark-muted dark:hover:bg-vk-dark-alt dark:hover:text-vk-dark-text";
   if (expanded) {
     return (
@@ -182,7 +184,7 @@ export function SideRail({ expanded }: { expanded: boolean }) {
     <>
       {/* Desktop rail */}
       <aside
-        className={`fixed bottom-0 left-0 top-16 z-40 hidden flex-col border-r border-vk-divider bg-white transition-[width] duration-200 dark:border-vk-dark-border dark:bg-vk-dark-card lg:flex ${
+        className={`fixed bottom-0 left-0 top-20 z-40 hidden flex-col border-r border-vk-divider bg-white transition-[width] duration-200 dark:border-vk-dark-border dark:bg-vk-dark-card lg:flex ${
           expanded ? "w-[264px] px-4 py-5" : "w-20 items-center py-4"
         }`}
       >
@@ -239,11 +241,10 @@ export function SideRail({ expanded }: { expanded: boolean }) {
         </nav>
       </aside>
 
-      {/* Mobile bottom nav — a floating bar: rounded 16px, hairline
-          border, soft neutral shadow, safe-area padding. Active item is
-          cyan text with a small cyan indicator dot, not a filled pill. */}
+      {/* Mobile bottom nav — flush full-width bar with a hairline top
+          border (Instagram/Telegram pattern), safe-area padding. */}
       <nav
-        className="fixed inset-x-3 bottom-3 z-40 flex min-h-16 items-stretch justify-around rounded-2xl border border-vk-divider bg-white pb-[env(safe-area-inset-bottom)] shadow-vk-over dark:border-vk-dark-border dark:bg-vk-dark-card lg:hidden"
+        className="fixed inset-x-0 bottom-0 z-40 flex min-h-16 items-stretch justify-around border-t border-vk-divider bg-white pb-[env(safe-area-inset-bottom)] dark:border-vk-dark-border dark:bg-vk-dark-card lg:hidden"
         aria-label="Sections"
       >
         <BottomItem

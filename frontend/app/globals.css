@@ -97,7 +97,10 @@ h3,
 h4,
 h5,
 h6 {
-  font-weight: 600;
+  /* Headings are 700 in the template — and this unlayered rule beats
+     Tailwind's layered font-bold utilities, so it must say 700 here or
+     every heading renders at 600 no matter what class it carries. */
+  font-weight: 700;
   line-height: 1.15em;
 }
 

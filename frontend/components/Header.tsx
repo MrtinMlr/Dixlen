@@ -77,10 +77,11 @@ function HeaderSearch() {
   );
 }
 
-// 2026 header: Dixlen violet (#615DFA), 64px, blurred slightly on
-// scroll with a hairline bottom edge. The violet is the brand — the
-// modern restyle is in the surface (blur, hairline, quiet icons), not
-// in removing the color. Search field is #4E4AC8, idle icons #8B88FF.
+// 2026 header: Dixlen violet (#615DFA), 80px desktop / 60px mobile,
+// blurred slightly on scroll with a hairline bottom edge. The violet is
+// the brand — the modern restyle is in the surface (blur, hairline,
+// quiet icons), not in removing the color. Search field is #4E4AC8,
+// idle icons #8B88FF.
 export function Header({ onToggleRail }: { onToggleRail: () => void }) {
   const { user, loading, logout } = useAuth();
   const pathname = normalizePathname(usePathname());
@@ -128,7 +129,7 @@ export function Header({ onToggleRail }: { onToggleRail: () => void }) {
 
   return (
     <header
-      className={`fixed inset-x-0 top-0 z-50 h-16 border-b border-white/15 transition-colors ${
+      className={`fixed inset-x-0 top-0 z-50 h-[60px] border-b border-white/15 transition-colors lg:h-20 ${
         scrolled ? "bg-vk-violet/90 backdrop-blur-md" : "bg-vk-violet"
       }`}
     >
@@ -139,7 +140,7 @@ export function Header({ onToggleRail }: { onToggleRail: () => void }) {
           aria-label="Dixlen home"
           className="flex shrink-0 items-center gap-2"
         >
-          <span className="hex-clip flex h-9 w-8 items-center justify-center bg-vk-cyan-dark font-display text-xl font-black text-white">
+          <span className="hex-clip flex h-9 w-8 items-center justify-center bg-vk-cyan-dark font-display text-xl font-black text-white lg:h-11 lg:w-10 lg:text-2xl">
             D
           </span>
           <span className="font-display text-xl font-bold tracking-tight text-white">

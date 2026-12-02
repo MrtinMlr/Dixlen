@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useEffect, useState } from "react";
-import { HexPattern } from "../../components/HexPattern";
+import { PageBanner } from "../../components/PageBanner";
 import {
   api,
   ApiError,
@@ -45,15 +45,11 @@ export default function ForumsPage() {
   return (
     <div>
       {/* Banner */}
-      <section className="relative min-h-[160px] overflow-hidden rounded-xl bg-gradient-to-r from-vk-violet to-vk-cyan px-8 py-8">
-        <HexPattern id="forums-banner-hex" opacity={0.14} />
-        <div className="relative">
-          <h1 className="text-2xl font-bold text-white sm:text-4xl">Forums</h1>
-          <p className="mt-2 hidden text-base font-medium text-white/90 sm:block">
-            Every group is a forum board — pick one and join the conversation.
-          </p>
-        </div>
-      </section>
+      <PageBanner
+        title="Forums"
+        subtitle="Every group is a forum board — pick one and join the conversation."
+        art="forums"
+      />
 
       {error && (
         <p

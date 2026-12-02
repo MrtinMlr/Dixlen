@@ -7,24 +7,10 @@
 // mock world from lib/demo-data.ts.
 import Link from "next/link";
 
-export function PageBanner({
-  title,
-  subtitle,
-}: {
-  title: string;
-  subtitle: string;
-}) {
-  return (
-    <section className="relative min-h-[160px] overflow-hidden rounded-xl bg-vk-violet px-8 py-8">
-      <div className="relative">
-        <h1 className="text-2xl font-semibold text-white sm:text-4xl">{title}</h1>
-        <p className="mt-2 hidden text-base font-medium text-white/90 sm:block">
-          {subtitle}
-        </p>
-      </div>
-    </section>
-  );
-}
+// The shared banner lives in ./PageBanner — same component the feed,
+// groups, members and friends pages use, so every page carries the same
+// gradient + hex-pattern + illustration moment.
+export { PageBanner } from "./PageBanner";
 
 export function NotOpenYet({
   title,

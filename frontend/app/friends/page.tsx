@@ -7,6 +7,7 @@ import { Avatar } from "../../components/Avatar";
 import { api, ApiError, type ProfileView } from "../../lib/api";
 import { useAuth } from "../../lib/auth";
 import { IconMessage } from "../../components/icons";
+import { PageBanner } from "../../components/PageBanner";
 
 // Friends on Dixlen are the people you follow (there is no separate
 // friend-request system in the API yet). This page lists who you follow
@@ -135,16 +136,11 @@ export default function FriendsPage() {
 
   return (
     <div>
-      <section className="relative min-h-[160px] overflow-hidden rounded-xl bg-vk-violet px-8 py-8">
-        <div className="relative">
-          <h1 className="text-2xl font-semibold text-white sm:text-4xl">
-            Friends
-          </h1>
-          <p className="mt-2 hidden text-base font-medium text-white/90 sm:block">
-            People you follow — and people following you.
-          </p>
-        </div>
-      </section>
+      <PageBanner
+        title="Friends"
+        subtitle="People you follow — and people following you."
+        art="friends"
+      />
 
       {error && (
         <p role="alert" className="mt-4 rounded-xl border border-vk-error/30 bg-red-50 px-4 py-3 text-sm font-semibold text-vk-error dark:bg-red-950/40">

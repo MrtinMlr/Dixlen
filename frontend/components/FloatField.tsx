@@ -42,7 +42,7 @@ export function FloatField({
       />
       <label
         htmlFor={id}
-        className="pointer-events-none absolute left-[14px] top-1/2 -translate-y-1/2 bg-white px-1 text-sm font-medium text-vk-text-alt2 transition-all peer-focus:top-0 peer-focus:text-xs peer-focus:font-semibold peer-focus:text-vk-violet peer-[:not(:placeholder-shown)]:top-0 peer-[:not(:placeholder-shown)]:text-xs peer-[:not(:placeholder-shown)]:font-semibold dark:bg-vk-dark-card"
+        className="pointer-events-none absolute left-[14px] top-1/2 -translate-y-1/2 bg-white px-1 text-sm font-medium text-vk-text-alt2 transition-[top,color,font-size] peer-focus:top-0 peer-focus:text-xs peer-focus:font-semibold peer-focus:text-vk-violet peer-[:not(:placeholder-shown)]:top-0 peer-[:not(:placeholder-shown)]:text-xs peer-[:not(:placeholder-shown)]:font-semibold dark:bg-vk-dark-card"
       >
         {label}
       </label>

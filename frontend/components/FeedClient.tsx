@@ -4,17 +4,12 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Composer } from "./Composer";
-import { PostCard } from "./PostCard";
+import { PostCard, REACTIONS } from "./PostCard";
 import { api, ApiError, groupMembersCount, type GroupView, type PostView } from "../lib/api";
 import { useAuth } from "../lib/auth";
 import { levelForPoints, nextRank, rankForPoints } from "../lib/rank";
-import { IconComment, IconPen } from "./icons";
-
-const BADGE_GOALS = [
-  { name: "First Post", desc: "Publish your first post", icon: <IconPen className="h-5 w-5" />, done: (p: { posts_count: number; points: number }) => p.posts_count >= 1 },
-  { name: "Century Club", desc: "Reach 100 points", icon: <span className="text-sm font-bold">100</span>, done: (p: { posts_count: number; points: number }) => p.points >= 100 },
-  { name: "Conversation Starter", desc: "Write 10 comments", icon: <IconComment className="h-5 w-5" />, done: () => false },
-];
+import { BADGE_GOALS, FeaturedBadges } from "./badges";
+import { PageBanner } from "./PageBanner";
 
 function ProfileRing({ percent }: { percent: number }) {
   const r = 52;
@@ -22,13 +17,19 @@ function ProfileRing({ percent }: { percent: number }) {
   return (
     <div className="relative mx-auto h-[120px] w-[120px]">
       <svg viewBox="0 0 120 120" className="h-full w-full -rotate-90">
+        <defs>
+          <linearGradient id="profile-ring-grad" x1="0" y1="0" x2="1" y2="1">
+            <stop offset="0%" stopColor="#615DFA" />
+            <stop offset="100%" stopColor="#23D2E2" />
+          </linearGradient>
+        </defs>
         <circle cx="60" cy="60" r={r} fill="none" stroke="#E7E8EE" strokeWidth="8" />
         <circle
           cx="60"
           cy="60"
           r={r}
           fill="none"
-          stroke="#615DFA"
+          stroke="url(#profile-ring-grad)"
           strokeWidth="8"
           strokeLinecap="round"
           strokeDasharray={c}
@@ -69,6 +70,11 @@ export function FeedClient({
   const [feedLoading, setFeedLoading] = useState(initialError !== "");
   const [feedError, setFeedError] = useState(initialError);
   const [loadingMore, setLoadingMore] = useState(false);
+  // Feed filter tabs (All Updates / Mentions / Friends / Groups).
+  // All four are real client-side filters; there is no Blog Posts tab
+  // because Dixlen has no blog-post type.
+  const [filter, setFilter] = useState<"all" | "mentions" | "friends" | "groups">("all");
+  const [followingNames, setFollowingNames] = useState<Set<string> | null>(null);
   // Real groups for the right rail (fetched from the API; hidden until
   // the backend serves them).
   const [trendingGroups, setTrendingGroups] = useState<GroupView[]>([]);
@@ -96,6 +102,23 @@ export function FeedClient({
     },
     [token],
   );
+
+  useEffect(() => {
+    if (!token) return;
+    let cancelled = false;
+    api
+      .followingList(token)
+      .then((res) => {
+        if (!cancelled)
+          setFollowingNames(new Set(res.following.map((p) => p.username)));
+      })
+      .catch(() => {
+        /* Friends filter falls back to showing everything */
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [token]);
 
   useEffect(() => {
     let cancelled = false;
@@ -198,29 +221,50 @@ export function FeedClient({
       ).length
     : 0;
 
-  const visiblePosts = q
-    ? posts.filter(
-        (p) =>
-          p.body.toLowerCase().includes(q.toLowerCase()) ||
-          (p.author.display_name ?? p.author.username)
-            .toLowerCase()
-            .includes(q.toLowerCase()),
+  // Reactions received across the loaded posts, for the right-rail
+  // widget. The four most-used reactions are shown, template-style.
+  const receivedCounts = REACTIONS.map((r) => ({
+    ...r,
+    count: posts.reduce((s, p) => s + (p.reaction_counts[r.key] ?? 0), 0),
+  }))
+    .sort((a, b) => b.count - a.count)
+    .slice(0, 4);
+  const totalReceived = receivedCounts.reduce((s, r) => s + r.count, 0);
+  const RECEIVED_COLORS: Record<string, string> = {
+    like: "bg-vk-cyan",
+    love: "bg-[#FD4350]",
+    haha: "bg-amber-400",
+    wow: "bg-vk-violet",
+    sad: "bg-sky-400",
+    angry: "bg-rose-500",
+  };
+
+  const visiblePosts = posts.filter((p) => {
+    if (
+      q &&
+      !(
+        p.body.toLowerCase().includes(q.toLowerCase()) ||
+        (p.author.display_name ?? p.author.username)
+          .toLowerCase()
+          .includes(q.toLowerCase())
       )
-    : posts;
+    )
+      return false;
+    if (filter === "friends")
+      return followingNames ? followingNames.has(p.author.username) : true;
+    if (filter === "groups") return p.group_id !== null;
+    if (filter === "mentions")
+      return user ? p.body.includes(`@${user.username}`) : false;
+    return true;
+  });
 
   return (
     <div>
-      {/* Banner — solid violet, no gradient */}
-      <section className="relative min-h-[160px] overflow-hidden rounded-xl bg-vk-violet px-8 py-8">
-        <div className="relative">
-          <h1 className="text-2xl font-semibold text-white sm:text-4xl">
-            Newsfeed
-          </h1>
-          <p className="mt-2 hidden text-base font-medium text-white/90 sm:block">
-            Check what your friends have been up to!
-          </p>
-        </div>
-      </section>
+      <PageBanner
+        title="Newsfeed"
+        subtitle="Check what your friends have been up to!"
+        art="feed"
+      />
 
       <div className="mt-4 grid gap-4 lg:grid-cols-[24%_minmax(0,1fr)_24%]">
         {/* Left column — signed in only; guests never reach the feed. */}
@@ -241,7 +285,7 @@ export function FeedClient({
                 </p>
                 <div className="mt-5 flex justify-center gap-8 border-t border-vk-divider pt-4 dark:border-vk-dark-border">
                   <span>
-                    <span className="block text-xl font-bold text-vk-text dark:text-vk-dark-text">
+                    <span className="block text-xl font-bold tabular-nums text-vk-text dark:text-vk-dark-text">
                       {badgesUnlocked}/3
                     </span>
                     <span className="block text-xs font-bold uppercase tracking-wide text-vk-text-alt2">
@@ -252,7 +296,7 @@ export function FeedClient({
                     </span>
                   </span>
                   <span>
-                    <span className="block text-xl font-bold text-vk-text dark:text-vk-dark-text">
+                    <span className="block text-xl font-bold tabular-nums text-vk-text dark:text-vk-dark-text">
                       {fieldsFilled}/6
                     </span>
                     <span className="block text-xs font-bold uppercase tracking-wide text-vk-text-alt2">
@@ -292,38 +336,43 @@ export function FeedClient({
                 </Link>
               </section>
 
-              <section className="rounded-xl bg-white p-7 shadow-vk-card dark:bg-vk-dark-card">
-                <h2 className="text-base font-bold text-vk-text dark:text-vk-dark-text">
-                  Your rank
-                </h2>
-                {rank && (
-                  <>
-                    <p className="mt-3">
-                      <span className="rounded-full bg-vk-violet/10 px-2.5 py-1 text-xs font-bold text-vk-violet dark:bg-vk-violet/20 dark:text-vk-cyan-light">
-                        {rank.name}
-                      </span>
-                      <span className="ml-2 text-sm font-bold text-vk-text dark:text-vk-dark-text">
-                        {user.points} points
-                      </span>
-                    </p>
-                    <p className="mt-2 text-sm font-medium leading-6 text-vk-text-alt">
-                      {rank.blurb}
-                    </p>
-                    {upcoming && (
-                      <p className="mt-2 text-xs font-bold text-vk-violet dark:text-vk-cyan-light">
-                        {upcoming.minPoints - user.points} points to{" "}
-                        {upcoming.name}
-                      </p>
-                    )}
-                  </>
-                )}
-              </section>
+              <FeaturedBadges postsCount={user.posts_count} points={user.points} />
             </>
           )}
         </aside>
 
         {/* Center — feed */}
         <main className="order-1 min-w-0 space-y-4 lg:order-2">
+          <div
+            role="tablist"
+            aria-label="Feed filter"
+            className="flex gap-1 overflow-x-auto rounded-xl bg-white px-2 shadow-vk-card dark:bg-vk-dark-card"
+          >
+            {(
+              [
+                { key: "all", label: "All Updates" },
+                { key: "mentions", label: "Mentions" },
+                { key: "friends", label: "Friends" },
+                { key: "groups", label: "Groups" },
+              ] as const
+            ).map((t) => (
+              <button
+                key={t.key}
+                type="button"
+                role="tab"
+                aria-selected={filter === t.key}
+                onClick={() => setFilter(t.key)}
+                className={`whitespace-nowrap border-b-2 px-3 py-3 text-sm font-bold transition-colors ${
+                  filter === t.key
+                    ? "border-vk-cyan text-vk-cyan-dark"
+                    : "border-transparent text-vk-text-alt hover:text-vk-text dark:text-vk-dark-muted dark:hover:text-vk-dark-text"
+                }`}
+              >
+                {t.label}
+              </button>
+            ))}
+          </div>
+
           <Composer onPosted={onPosted} />
 
           {q && (
@@ -358,12 +407,18 @@ export function FeedClient({
           {!feedLoading && !feedError && visiblePosts.length === 0 && (
             <div className="rounded-xl border border-dashed border-vk-border bg-white px-4 py-10 text-center shadow-vk-card dark:border-vk-dark-border dark:bg-vk-dark-card">
               <h2 className="mt-2 text-base font-bold text-vk-text dark:text-vk-dark-text">
-                {q ? "Nothing matches that search" : "The feed is quiet… for now"}
+                {q
+                  ? "Nothing matches that search"
+                  : filter !== "all"
+                    ? "Nothing in this filter yet"
+                    : "The feed is quiet… for now"}
               </h2>
               <p className="mx-auto mt-1 max-w-sm text-sm font-medium leading-6 text-vk-text-alt">
                 {q
                   ? "Try a different word or clear the search to see everything."
-                  : "No posts yet. Be the first to share a thought, a photo, or something you made — the first post earns 10 points."}
+                  : filter !== "all"
+                    ? "Try All Updates to see every post."
+                    : "No posts yet. Be the first to share a thought, a photo, or something you made — the first post earns 10 points."}
               </p>
             </div>
           )}
@@ -389,14 +444,14 @@ export function FeedClient({
             <section className="relative min-h-[220px] overflow-hidden rounded-xl bg-vk-violet p-7 text-white shadow-vk-card">
               <div className="relative">
                 <h2 className="text-base font-bold">Stats Box</h2>
-                <p className="mt-6 text-4xl font-bold">{user.points}</p>
+                <p className="mt-6 text-4xl font-bold tabular-nums">{user.points}</p>
                 <p className="mt-1 text-sm font-bold text-white/85">
                   Points
                   <span className="ml-2 text-xs font-medium text-white/70">
                     Level {levelForPoints(user.points)} · {rank.name}
                   </span>
                 </p>
-                <div className="mt-4 flex gap-5 text-sm">
+                <div className="mt-4 flex gap-5 text-sm tabular-nums">
                   <span>
                     <strong className="text-white">{user.posts_count}</strong>{" "}
                     <span className="font-medium text-white/75">Posts</span>
@@ -457,7 +512,7 @@ export function FeedClient({
                       href={`/groups/${g.slug}`}
                       className="flex items-center gap-3"
                     >
-                      <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-vk-violet/10 text-sm font-bold text-vk-violet dark:bg-vk-violet/20 dark:text-vk-cyan-light">
+                      <span className="hex-clip flex h-10 w-9 shrink-0 items-center justify-center bg-gradient-to-br from-vk-violet to-vk-cyan text-sm font-bold text-white">
                         {g.name.charAt(0)}
                       </span>
                       <span className="min-w-0">
@@ -475,21 +530,36 @@ export function FeedClient({
             </section>
           )}
 
-          <section className="rounded-xl border border-vk-border bg-vk-card-alt p-7 dark:border-vk-dark-border dark:bg-vk-dark-alt">
-            <h2 className="text-base font-bold text-vk-text dark:text-vk-dark-text">
-              Forums
-            </h2>
-            <p className="mt-2 text-sm font-medium leading-6 text-vk-text-alt">
-              Every group is a forum board. Browse the boards and join the
-              conversation.
-            </p>
-            <Link
-              href="/forums"
-              className="mt-4 block h-12 rounded-[10px] bg-vk-violet py-3 text-center text-sm font-bold text-white shadow-vk-btn-violet hover:bg-vk-violet-hover"
-            >
-              Browse forums
-            </Link>
-          </section>
+          {totalReceived > 0 && (
+            <section className="rounded-xl bg-white p-7 shadow-vk-card dark:bg-vk-dark-card">
+              <h2 className="text-base font-bold text-vk-text dark:text-vk-dark-text">
+                Reactions Received
+              </h2>
+              <div className="mt-4 grid grid-cols-2 gap-px overflow-hidden rounded-xl bg-vk-divider dark:bg-vk-dark-border">
+                {receivedCounts.map((r) => (
+                  <div
+                    key={r.key}
+                    className="flex items-center gap-3 bg-white px-4 py-3.5 dark:bg-vk-dark-card"
+                  >
+                    <span
+                      aria-hidden="true"
+                      className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-base ${RECEIVED_COLORS[r.key] ?? "bg-vk-violet"}`}
+                    >
+                      {r.emoji}
+                    </span>
+                    <span className="min-w-0">
+                      <span className="block text-base font-bold tabular-nums text-vk-text dark:text-vk-dark-text">
+                        {r.count}
+                      </span>
+                      <span className="block text-xs font-bold uppercase tracking-wide text-vk-text-alt2">
+                        {r.label}
+                      </span>
+                    </span>
+                  </div>
+                ))}
+              </div>
+            </section>
+          )}
         </aside>
       </div>
     </div>

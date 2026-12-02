@@ -396,3 +396,13 @@ export function IconEdit(p: IconProps) {
     </>,
   );
 }
+
+export function IconShare(p: IconProps) {
+  return base(
+    p,
+    <>
+      <path d="M12 15V3M8 7l4-4 4 4" />
+      <path d="M5 12v7a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-7" />
+    </>,
+  );
+}

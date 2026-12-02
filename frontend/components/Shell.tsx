@@ -9,9 +9,9 @@ import { SideRail } from "./SideRail";
 import { useAuth } from "../lib/auth";
 import { normalizePathname } from "../lib/pathname";
 
-// Shared shell: 64px violet header + 80px icon rails on desktop, bottom
-// nav on mobile. /login, /register, /privacy and /terms are bare — no
-// chrome. Every other page is signed-in only (Martin, 2026-12-01): the
+// Shared shell: 80px violet header (60px on mobile) + 80px icon rails
+// on desktop, flush bottom nav on mobile. /login, /register, /privacy
+// and /terms are bare — no chrome. Every other page is signed-in only (Martin, 2026-12-01): the
 // guard below renders a loading state until auth is known and sends
 // guests to /login?next=<path> before any app content renders, so a
 // guest never sees the feed or any app page, even for a frame. (The /
@@ -50,7 +50,7 @@ export function Shell({ children }: { children: React.ReactNode }) {
       <Header onToggleRail={() => setRailExpanded((v) => !v)} />
       <SideRail expanded={railExpanded} />
       <RightRail />
-      <div className="flex-1 pt-16 lg:pl-20 lg:pr-20">
+      <div className="flex-1 pt-[60px] lg:pl-20 lg:pr-20 lg:pt-20">
         <div className="mx-auto w-full max-w-[1184px] px-4 pb-[100px] pt-8">
           {children}
         </div>

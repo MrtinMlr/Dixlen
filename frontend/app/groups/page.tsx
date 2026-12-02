@@ -14,13 +14,16 @@ import {
   IconUsers,
 } from "../../components/icons";
 import { groupMembersCount, groupOwnerName, groupPostsCount } from "../../lib/api";
+import { PageBanner } from "../../components/PageBanner";
+import { HexPattern } from "../../components/HexPattern";
+import { gradientForKey } from "../../components/DemoSections";
 
 export default function GroupsPage() {
   const { token, user } = useAuth();
   const [groups, setGroups] = useState<GroupView[]>([]);
   const [query, setQuery] = useState("");
   const [appliedQuery, setAppliedQuery] = useState("");
-  const [sort, setSort] = useState<"new" | "az">("new");
+  const [sort, setSort] = useState<"new" | "members" | "az">("new");
   const [view, setView] = useState<"grid" | "list">("grid");
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
@@ -28,7 +31,7 @@ export default function GroupsPage() {
   const [unavailable, setUnavailable] = useState(false);
 
   const load = useCallback(
-    async (q: string, s: "new" | "az") => {
+    async (q: string, s: "new" | "members" | "az") => {
       setLoading(true);
       setError("");
       try {
@@ -84,17 +87,12 @@ export default function GroupsPage() {
 
   return (
     <div>
-      <section className="relative min-h-[160px] overflow-hidden rounded-xl bg-vk-violet px-8 py-8">
-        <div className="relative flex flex-wrap items-end justify-between gap-4">
-          <div>
-            <h1 className="text-2xl font-semibold text-white sm:text-4xl">
-              Groups
-            </h1>
-            <p className="mt-2 hidden text-base font-medium text-white/90 sm:block">
-              Find a group for your thing, or start one.
-            </p>
-          </div>
-          {user && (
+      <PageBanner
+        title="Groups"
+        subtitle="Find a group for your thing, or start one."
+        art="groups"
+        action={
+          user ? (
             <Link
               href="/groups/new"
               className="flex h-12 items-center gap-2 rounded-[10px] bg-white px-5 text-sm font-semibold text-vk-violet transition-colors hover:bg-white/90"
@@ -102,9 +100,9 @@ export default function GroupsPage() {
               <IconPlus className="h-5 w-5" />
               Create group
             </Link>
-          )}
-        </div>
-      </section>
+          ) : undefined
+        }
+      />
 
       <form
         onSubmit={search}
@@ -131,7 +129,8 @@ export default function GroupsPage() {
         <div className="flex items-center gap-1">
           {(
             [
-              { key: "new", label: "All Groups" },
+              { key: "new", label: "Newly Created" },
+              { key: "members", label: "Most Members" },
               { key: "az", label: "Alphabetical" },
             ] as const
           ).map((t) => (
@@ -255,10 +254,8 @@ export default function GroupsPage() {
               key={g.id}
               className="overflow-hidden rounded-xl bg-white shadow-vk-card dark:bg-vk-dark-card"
             >
-              <div className="relative flex h-24 items-center justify-center overflow-hidden bg-vk-violet/10 dark:bg-vk-violet/20">
-                <span aria-hidden="true" className="text-3xl font-semibold text-vk-violet dark:text-vk-cyan-light">
-                  {g.name.charAt(0)}
-                </span>
+              <div className={`relative h-24 overflow-hidden bg-gradient-to-r ${gradientForKey(g.slug)}`}>
+                <HexPattern id={`group-cover-${g.id}`} opacity={0.16} />
               </div>
               <div className="relative px-7 pb-7">
                 <div className="relative z-10 -mt-7 flex justify-center">
@@ -288,16 +285,24 @@ export default function GroupsPage() {
                     {g.tag}
                   </p>
                 )}
-                <p className="mt-1 text-center text-xs font-semibold text-vk-text-alt2">
-                  {g.visibility === "private" ? "Private" : "Public"} ·{" "}
-                  {groupMembersCount(g)} member{groupMembersCount(g) === 1 ? "" : "s"}
-                  {g.posts_count !== undefined && (
-                    <>
-                      {" · "}
-                      {groupPostsCount(g)} post{groupPostsCount(g) === 1 ? "" : "s"}
-                    </>
-                  )}
-                </p>
+                <div className="mt-3 flex justify-center gap-6 border-t border-vk-divider pt-3 text-center dark:border-vk-dark-border">
+                  <span>
+                    <span className="block text-base font-bold tabular-nums text-vk-text dark:text-vk-dark-text">
+                      {groupMembersCount(g)}
+                    </span>
+                    <span className="block text-[11px] font-bold uppercase tracking-wide text-vk-text-alt2">
+                      Member{groupMembersCount(g) === 1 ? "" : "s"}
+                    </span>
+                  </span>
+                  <span>
+                    <span className="block text-base font-bold tabular-nums text-vk-text dark:text-vk-dark-text">
+                      {groupPostsCount(g)}
+                    </span>
+                    <span className="block text-[11px] font-bold uppercase tracking-wide text-vk-text-alt2">
+                      Post{groupPostsCount(g) === 1 ? "" : "s"}
+                    </span>
+                  </span>
+                </div>
                 {g.description && (
                   <p className="mt-3 text-center text-sm font-medium leading-6 text-vk-text-alt">
                     {g.description}
@@ -346,30 +351,6 @@ export default function GroupsPage() {
           ))}
         </div>
       )}
-
-      <div className="mt-4 rounded-xl border border-dashed border-vk-border bg-white px-6 py-8 text-center shadow-vk-card dark:border-vk-dark-border dark:bg-vk-dark-card">
-        <h2 className="text-base font-bold text-vk-text dark:text-vk-dark-text">
-          Your thing is not listed?
-        </h2>
-        <p className="mx-auto mt-2 max-w-md text-sm font-medium leading-6 text-vk-text-alt">
-          Start a group for it — pick a name and write a short description.
-        </p>
-        {user ? (
-          <Link
-            href="/groups/new"
-            className="mt-4 inline-block h-12 rounded-[10px] bg-vk-violet px-5 py-3 text-sm font-bold text-white shadow-vk-btn-violet hover:bg-vk-violet-hover"
-          >
-            Create a group
-          </Link>
-        ) : (
-          <Link
-            href="/login"
-            className="mt-4 inline-block h-12 rounded-[10px] bg-vk-violet px-5 py-3 text-sm font-bold text-white shadow-vk-btn-violet hover:bg-vk-violet-hover"
-          >
-            Sign in to create a group
-          </Link>
-        )}
-      </div>
     </div>
   );
 }

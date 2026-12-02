@@ -14,7 +14,7 @@ import {
 } from "../lib/api";
 import { useAuth } from "../lib/auth";
 import { Avatar } from "./Avatar";
-import { IconComment, IconDots, IconImage } from "./icons";
+import { IconComment, IconDots, IconHeart, IconImage, IconShare } from "./icons";
 
 export const REACTIONS = [
   { key: "like", emoji: "👍", label: "Like" },
@@ -170,7 +170,10 @@ export function PostCard({
   const [imageFailed, setImageFailed] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
   const [copied, setCopied] = useState(false);
+  const [pickerOpen, setPickerOpen] = useState(false);
+  const [linkCopied, setLinkCopied] = useState(false);
   const menuRef = useRef<HTMLDivElement>(null);
+  const pickerRef = useRef<HTMLDivElement>(null);
 
   const author = displayNameOf(post.author);
 
@@ -183,15 +186,18 @@ export function PostCard({
   }, [initialPost]);
 
   useEffect(() => {
-    if (!menuOpen) return;
+    if (!menuOpen && !pickerOpen) return;
     const onDocClick = (e: MouseEvent) => {
       if (menuRef.current && !menuRef.current.contains(e.target as Node)) {
         setMenuOpen(false);
       }
+      if (pickerRef.current && !pickerRef.current.contains(e.target as Node)) {
+        setPickerOpen(false);
+      }
     };
     document.addEventListener("mousedown", onDocClick);
     return () => document.removeEventListener("mousedown", onDocClick);
-  }, [menuOpen]);
+  }, [menuOpen, pickerOpen]);
 
   const loadComments = useCallback(async () => {
     setCommentsLoading(true);
@@ -268,12 +274,32 @@ export function PostCard({
     }
   };
 
+  const sharePost = async () => {
+    try {
+      await navigator.clipboard.writeText(
+        `${window.location.origin}/posts/${post.id}`,
+      );
+      setLinkCopied(true);
+      window.setTimeout(() => setLinkCopied(false), 2000);
+    } catch {
+      /* clipboard unavailable — nothing to show */
+    }
+  };
+
   const topLevel = (comments ?? []).filter((c) => !c.parent_id);
   const repliesOf = (parentId: string) =>
     (comments ?? []).filter((c) => c.parent_id === parentId);
+  const total = totalReactions(post.reaction_counts);
+  const myReaction = REACTIONS.find((r) => r.key === post.my_reaction);
+  // The three most-used reactions, for the quiet summary line.
+  const topReactions = [...REACTIONS]
+    .map((r) => ({ ...r, count: post.reaction_counts[r.key] ?? 0 }))
+    .filter((r) => r.count > 0)
+    .sort((a, b) => b.count - a.count)
+    .slice(0, 3);
 
   return (
-    <article className="rounded-xl bg-white p-7 shadow-vk-card dark:bg-vk-dark-card">
+    <article className="rounded-xl bg-white p-5 shadow-vk-card sm:p-7 dark:bg-vk-dark-card">
       <div className="flex items-start gap-3">
         <Link href={`/u/${post.author.username}`} className="shrink-0">
           <Avatar
@@ -347,37 +373,90 @@ export function PostCard({
       )}
 
       <div className="mt-4 border-t border-vk-divider pt-4 dark:border-vk-dark-border">
-        <div className="flex flex-wrap items-center gap-1.5">
-          {REACTIONS.map((r) => {
-            const count = post.reaction_counts[r.key] ?? 0;
-            const active = post.my_reaction === r.key;
-            return (
-              <button
-                key={r.key}
-                type="button"
-                onClick={() => void onReact(r.key)}
-                title={token ? r.label : "Sign in to react"}
-                className={`flex items-center gap-1 rounded-full border px-2.5 py-1 text-sm font-bold transition-colors ${
-                  active
-                    ? "border-vk-cyan bg-vk-cyan text-white shadow-vk-btn-cyan"
-                    : "border-vk-border text-vk-text-alt hover:border-vk-text-alt2 hover:bg-vk-highlight dark:border-vk-dark-border dark:text-vk-dark-muted dark:hover:bg-vk-dark-alt"
-                }`}
-              >
-                <span aria-hidden="true">{r.emoji}</span>
-                {count > 0 && <span>{count}</span>}
-              </button>
-            );
-          })}
-          <span className="ml-1 text-xs font-bold text-vk-text-alt2">
-            {totalReactions(post.reaction_counts)} reactions
-          </span>
+        {total > 0 && (
+          <p className="text-xs font-bold text-vk-text-alt2">
+            <span aria-hidden="true" className="mr-1.5 text-sm">
+              {topReactions.map((r) => r.emoji).join(" ")}
+            </span>
+            {total} reaction{total === 1 ? "" : "s"}
+          </p>
+        )}
+        <div className="mt-3 flex flex-wrap items-center gap-1">
+          <div className="relative" ref={pickerRef}>
+            <button
+              type="button"
+              onClick={() => {
+                if (!token) {
+                  router.push(loginHref);
+                  return;
+                }
+                setPickerOpen((v) => !v);
+              }}
+              aria-label={
+                myReaction
+                  ? `Your reaction: ${myReaction.label}`
+                  : "React to this post"
+              }
+              aria-expanded={pickerOpen}
+              className={`flex items-center gap-1.5 rounded-full px-3 py-1.5 text-sm font-bold transition-colors ${
+                myReaction
+                  ? "text-vk-cyan-dark hover:bg-vk-highlight dark:text-vk-cyan-light dark:hover:bg-vk-dark-alt"
+                  : "text-vk-text-alt hover:bg-vk-highlight hover:text-vk-text dark:text-vk-dark-muted dark:hover:bg-vk-dark-alt"
+              }`}
+            >
+              {myReaction ? (
+                <>
+                  <span aria-hidden="true">{myReaction.emoji}</span>
+                  {myReaction.label}
+                </>
+              ) : (
+                <>
+                  <IconHeart className="h-5 w-5" />
+                  React
+                </>
+              )}
+            </button>
+            {pickerOpen && (
+              <div className="absolute bottom-full left-0 z-10 mb-2 flex gap-1 rounded-full bg-white p-1.5 shadow-vk-over-dark dark:bg-vk-dark-card">
+                {REACTIONS.map((r) => (
+                  <button
+                    key={r.key}
+                    type="button"
+                    title={r.label}
+                    aria-label={r.label}
+                    onClick={() => {
+                      setPickerOpen(false);
+                      void onReact(r.key);
+                    }}
+                    className={`flex h-9 w-9 items-center justify-center rounded-full text-lg transition-transform hover:scale-125 ${
+                      post.my_reaction === r.key
+                        ? "bg-vk-cyan/15 ring-2 ring-vk-cyan"
+                        : ""
+                    }`}
+                  >
+                    {r.emoji}
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
           <button
             type="button"
             onClick={() => setCommentsOpen((v) => !v)}
-            className="ml-auto flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-bold text-vk-text-alt transition-colors hover:bg-vk-highlight hover:text-vk-text dark:text-vk-dark-muted dark:hover:bg-vk-dark-alt"
+            className="flex items-center gap-1.5 rounded-full px-3 py-1.5 text-sm font-bold text-vk-text-alt transition-colors hover:bg-vk-highlight hover:text-vk-text dark:text-vk-dark-muted dark:hover:bg-vk-dark-alt"
           >
-            <IconComment className="h-4 w-4" />
-            {post.comments_count} comments
+            <IconComment className="h-5 w-5" />
+            {post.comments_count > 0
+              ? `${post.comments_count} comment${post.comments_count === 1 ? "" : "s"}`
+              : "Comment"}
+          </button>
+          <button
+            type="button"
+            onClick={() => void sharePost()}
+            className="flex items-center gap-1.5 rounded-full px-3 py-1.5 text-sm font-bold text-vk-text-alt transition-colors hover:bg-vk-highlight hover:text-vk-text dark:text-vk-dark-muted dark:hover:bg-vk-dark-alt"
+          >
+            <IconShare className="h-5 w-5" />
+            {linkCopied ? "Link copied" : "Share"}
           </button>
         </div>
 

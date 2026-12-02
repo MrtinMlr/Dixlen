@@ -125,6 +125,7 @@ export default function MarketplacePage() {
       <PageBanner
         title="Marketplace"
         subtitle="Digital goods from the community. Prices in USD, regular license."
+        art="shop"
       />
 
       <p

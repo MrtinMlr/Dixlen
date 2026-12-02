@@ -15,35 +15,9 @@ import {
 } from "../../../lib/api";
 import { useAuth } from "../../../lib/auth";
 import { levelForPoints, nextRank, rankForPoints } from "../../../lib/rank";
-import {
-  IconComment,
-  IconMessage,
-  IconPen,
-} from "../../../components/icons";
-
-// Badges are defined in the database, but the API does not expose a
-// "my badges" endpoint yet — so the profile shows the goals as locked
-// badges to unlock, not fake earned ones.
-const BADGE_GOALS = [
-  {
-    name: "First Post",
-    desc: "Publish your first post",
-    icon: <IconPen className="h-5 w-5" />,
-    unlocked: (p: ProfileView) => p.posts_count >= 1,
-  },
-  {
-    name: "Century Club",
-    desc: "Reach 100 points",
-    icon: <span className="text-sm font-bold">100</span>,
-    unlocked: (p: ProfileView) => p.points >= 100,
-  },
-  {
-    name: "Conversation Starter",
-    desc: "Write 10 comments",
-    icon: <IconComment className="h-5 w-5" />,
-    unlocked: () => false,
-  },
-];
+import { IconMessage } from "../../../components/icons";
+import { BADGE_GOALS } from "../../../components/badges";
+import { HexPattern } from "../../../components/HexPattern";
 
 const INPUT_CLS =
   "h-[54px] w-full rounded-xl border border-vk-border bg-vk-card-alt px-[18px] text-base font-semibold outline-none placeholder:text-sm placeholder:font-medium placeholder:text-vk-text-alt2 focus:border-vk-violet focus:bg-white dark:border-vk-dark-border dark:bg-vk-dark-alt dark:text-vk-dark-text dark:focus:bg-vk-dark-card";
@@ -60,7 +34,7 @@ export default function ProfileClient({ username }: { username: string }) {
   const [saved, setSaved] = useState(false);
   const [actionError, setActionError] = useState("");
   // A cover image that fails to load hides instead of showing a broken
-  // image; the violet cover background behind it stays.
+  // image; the gradient + hex-pattern cover behind it stays.
   const [coverFailed, setCoverFailed] = useState(false);
 
   // Social state for other people's profiles
@@ -70,6 +44,10 @@ export default function ProfileClient({ username }: { username: string }) {
   // Own profile extras
   const [myFriends, setMyFriends] = useState<ProfileView[]>([]);
   const [userPosts, setUserPosts] = useState<PostView[]>([]);
+  // Tab slider: About / Timeline / Friends (own profile only) / Badges.
+  const [tab, setTab] = useState<"about" | "timeline" | "friends" | "badges">(
+    "about",
+  );
 
   const [form, setForm] = useState({
     display_name: "",
@@ -121,11 +99,12 @@ export default function ProfileClient({ username }: { username: string }) {
     void loadSocial();
   }, [loadSocial]);
 
-  // Own profile: following list + recent posts (the feed is filtered
-  // client-side for now — there is no per-user posts endpoint yet).
+  // Following list (own profile) + recent posts for ANY profile — the
+  // feed is filtered client-side for now, there is no per-user posts
+  // endpoint yet. Other people's posts used to not load at all.
   useEffect(() => {
-    if (!isOwn || !profile) return;
-    if (token) {
+    if (!profile) return;
+    if (isOwn && token) {
       api
         .followingList(token)
         .then((res) => setMyFriends(res.following))
@@ -254,8 +233,8 @@ export default function ProfileClient({ username }: { username: string }) {
     <div className="mx-auto max-w-4xl">
       {/* Profile header: cover + info bar */}
       <div className="overflow-hidden rounded-xl bg-white shadow-vk-card dark:bg-vk-dark-card">
-        <div className="relative h-[200px] bg-vk-violet sm:h-[300px]">
-          {profile.cover_url && !coverFailed && (
+        <div className="relative h-[200px] overflow-hidden bg-gradient-to-r from-vk-violet to-vk-cyan sm:h-[300px]">
+          {profile.cover_url && !coverFailed ? (
             <Image
               src={profile.cover_url}
               alt="Profile cover"
@@ -265,6 +244,8 @@ export default function ProfileClient({ username }: { username: string }) {
               unoptimized
               onError={() => setCoverFailed(true)}
             />
+          ) : (
+            <HexPattern id={`profile-cover-${profile.id}`} opacity={0.14} />
           )}
         </div>
 
@@ -359,7 +340,7 @@ export default function ProfileClient({ username }: { username: string }) {
               { label: "Points", value: profile.points },
             ].map((s) => (
               <span key={s.label} className="text-center">
-                <span className="block text-xl font-semibold text-vk-text dark:text-vk-dark-text">
+                <span className="block text-xl font-semibold tabular-nums text-vk-text dark:text-vk-dark-text">
                   {s.value}
                 </span>
                 <span className="block text-xs font-semibold text-vk-text-alt2">
@@ -380,8 +361,43 @@ export default function ProfileClient({ username }: { username: string }) {
         </p>
       )}
 
-      {/* About / Rank / Badges */}
-      <div className="mt-4 grid gap-4 lg:grid-cols-3">
+      {/* Tab slider — About / Timeline / Friends / Badges. The Friends
+          tab is own-profile only: the API exposes no public following
+          list for other people. */}
+      <div
+        role="tablist"
+        aria-label="Profile sections"
+        className="mt-4 flex gap-1 overflow-x-auto rounded-xl bg-white px-2 shadow-vk-card dark:bg-vk-dark-card"
+      >
+        {(
+          [
+            { key: "about", label: "About" },
+            { key: "timeline", label: "Timeline" },
+            ...(isOwn
+              ? [{ key: "friends", label: "Friends" } as const]
+              : []),
+            { key: "badges", label: "Badges" },
+          ] as const
+        ).map((t) => (
+          <button
+            key={t.key}
+            type="button"
+            role="tab"
+            aria-selected={tab === t.key}
+            onClick={() => setTab(t.key)}
+            className={`whitespace-nowrap border-b-2 px-3 py-3 text-sm font-bold transition-colors ${
+              tab === t.key
+                ? "border-vk-cyan text-vk-cyan-dark"
+                : "border-transparent text-vk-text-alt hover:text-vk-text dark:text-vk-dark-muted dark:hover:text-vk-dark-text"
+            }`}
+          >
+            {t.label}
+          </button>
+        ))}
+      </div>
+
+      {tab === "about" && (
+        <div className="mt-4 grid gap-4 lg:grid-cols-2">
         <section className="rounded-xl bg-white p-7 shadow-vk-card dark:bg-vk-dark-card">
           <h2 className="text-base font-semibold text-vk-text dark:text-vk-dark-text">
             About Me
@@ -466,13 +482,20 @@ export default function ProfileClient({ username }: { username: string }) {
           )}
         </section>
 
-        <section className="rounded-xl bg-white p-7 shadow-vk-card dark:bg-vk-dark-card">
+      </div>
+      )}
+
+      {tab === "badges" && (
+        <section className="mt-4 rounded-xl bg-white p-7 shadow-vk-card dark:bg-vk-dark-card">
           <h2 className="text-base font-semibold text-vk-text dark:text-vk-dark-text">
             Badges
           </h2>
           <ul className="mt-4 space-y-3">
             {BADGE_GOALS.map((b) => {
-              const done = b.unlocked(profile);
+              const done = b.done({
+                posts_count: profile.posts_count,
+                points: profile.points,
+              });
               return (
                 <li key={b.name} className="flex items-center gap-3">
                   <span
@@ -506,10 +529,10 @@ export default function ProfileClient({ username }: { username: string }) {
             })}
           </ul>
         </section>
-      </div>
+      )}
 
       {/* Following (own profile) */}
-      {isOwn && (
+      {tab === "friends" && isOwn && (
         <section className="mt-4 rounded-xl bg-white p-7 shadow-vk-card dark:bg-vk-dark-card">
           <div className="flex items-baseline justify-between">
             <h2 className="text-base font-semibold text-vk-text dark:text-vk-dark-text">
@@ -556,24 +579,24 @@ export default function ProfileClient({ username }: { username: string }) {
       )}
 
       {/* Posts */}
-      <section className="mt-4">
-        <h2 className="text-base font-semibold text-vk-text dark:text-vk-dark-text">
-          Posts
-        </h2>
-        {userPosts.length === 0 ? (
-          <p className="mt-3 rounded-xl bg-white px-6 py-8 text-center text-sm font-medium text-vk-text-alt shadow-vk-card dark:bg-vk-dark-card">
-            {profile.posts_count > 0
-              ? "Recent posts are not shown here yet."
-              : "No posts yet."}
-          </p>
-        ) : (
-          <div className="mt-3 space-y-4">
-            {userPosts.map((p) => (
-              <PostCard key={p.id} post={p} />
-            ))}
-          </div>
-        )}
-      </section>
+      {tab === "timeline" && (
+        <section className="mt-4">
+          <h2 className="text-base font-semibold text-vk-text dark:text-vk-dark-text">
+            Posts
+          </h2>
+          {userPosts.length === 0 ? (
+            <p className="mt-3 rounded-xl bg-white px-6 py-8 text-center text-sm font-medium text-vk-text-alt shadow-vk-card dark:bg-vk-dark-card">
+              No posts yet.
+            </p>
+          ) : (
+            <div className="mt-3 space-y-4">
+              {userPosts.map((p) => (
+                <PostCard key={p.id} post={p} />
+              ))}
+            </div>
+          )}
+        </section>
+      )}
 
       {/* Edit form */}
       {isOwn && editing && (

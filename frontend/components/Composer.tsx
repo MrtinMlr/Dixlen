@@ -70,7 +70,7 @@ export function Composer({
         </span>
       </div>
 
-      <div className="p-7">
+      <div className="p-5 sm:p-7">
         <div className="flex gap-3">
           <Avatar
             username={user.username}
