@@ -1,7 +1,8 @@
 "use client";
 
 import Link from "next/link";
-import { usePathname } from "next/navigation";
+import { usePathname, useRouter } from "next/navigation";
+import { useState } from "react";
 import { useAuth } from "../lib/auth";
 import { assetUrl } from "../lib/asset";
 import { IS_DEMO } from "../lib/demo";
@@ -10,6 +11,7 @@ import { badgeArt } from "../lib/demo-art";
 import { normalizePathname } from "../lib/pathname";
 import { useUnread } from "../lib/useUnread";
 import { Avatar } from "./Avatar";
+import { Composer } from "./Composer";
 import {
   IconBell,
   IconCalendar,
@@ -17,12 +19,16 @@ import {
   IconForum,
   IconFriends,
   IconHome,
+  IconIgChat,
+  IconIgCreate,
+  IconIgHome,
+  IconIgSearch,
   IconList,
   IconMedal,
   IconMembers,
   IconMessage,
   IconUser,
-  IconUsers,
+  IconX,
 } from "./icons";
 
 // Left rail (desktop, >=1366px like the theme): the template's
@@ -89,7 +95,9 @@ function RailItem({
 export function SideRail({ expanded }: { expanded: boolean }) {
   const { user, loading } = useAuth();
   const pathname = normalizePathname(usePathname());
-  const { messages, notifications } = useUnread();
+  const router = useRouter();
+  const { messages } = useUnread();
+  const [createOpen, setCreateOpen] = useState(false);
 
   const isActive = (href: string) =>
     href === "/"
@@ -98,7 +106,8 @@ export function SideRail({ expanded }: { expanded: boolean }) {
 
   const items = [
     { href: "/", label: "Feed", icon: <IconHome className="h-5 w-5" /> },
-    { href: "/groups", label: "Groups", icon: <IconUsers className="h-5 w-5" /> },
+    // Groups are gone from navigation — they live inside chat now
+    // (Messages > Groups). The routes redirect to /messages.
     { href: "/members", label: "Members", icon: <IconMembers className="h-5 w-5" /> },
     { href: "/friends", label: "Friends", icon: <IconFriends className="h-5 w-5" /> },
     { href: "/messages", label: "Messages", icon: <IconMessage className="h-5 w-5" /> },
@@ -268,53 +277,111 @@ export function SideRail({ expanded }: { expanded: boolean }) {
         )}
       </aside>
 
-      {/* Mobile bottom nav — flush full-width bar with a hairline top
-          border (Instagram/Telegram pattern), safe-area padding. */}
+      {/* Mobile bottom nav — Instagram order, LTR left→right:
+          Home | Search | + (create) | Chat | Profile. Icons only, no
+          labels (like Instagram); the active tab shows the filled icon,
+          and the profile tab shows the user's real photo in a circle
+          with a ring when active. + opens the composer as a bottom
+          sheet. The template has a guest-only floaty bar instead — see
+          the audit — this is Dixlen's own nav. */}
       <nav
-        className="fixed inset-x-0 bottom-0 z-40 flex min-h-16 items-stretch justify-around border-t border-vk-divider bg-white pb-[env(safe-area-inset-bottom)] dark:border-vk-dark-border dark:bg-vk-dark-card min-[1366px]:hidden"
+        className="fixed inset-x-0 bottom-0 z-40 flex h-16 items-center justify-around border-t border-vk-divider bg-white pb-[env(safe-area-inset-bottom)] dark:border-vk-dark-border dark:bg-vk-dark-card min-[1366px]:hidden"
         aria-label="Sections"
       >
-        <BottomItem href="/" label="Feed" active={pathname === "/"}>
-          <IconHome className="h-5 w-5" />
-        </BottomItem>
-        <BottomItem href="/groups" label="Groups" active={isActive("/groups")}>
-          <IconUsers className="h-5 w-5" />
-        </BottomItem>
-        <BottomItem
+        <IgNavItem href="/" label="Home" active={pathname === "/"}>
+          <IconIgHome filled={pathname === "/"} className="h-6 w-6" />
+        </IgNavItem>
+        <IgNavItem
+          href="/search"
+          label="Search"
+          active={isActive("/search")}
+        >
+          <IconIgSearch filled={isActive("/search")} className="h-6 w-6" />
+        </IgNavItem>
+        <button
+          type="button"
+          onClick={() => setCreateOpen(true)}
+          aria-label="Create post"
+          className="flex h-12 w-12 items-center justify-center text-vk-text transition-colors hover:text-vk-violet focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-vk-cyan dark:text-vk-dark-text"
+        >
+          <IconIgCreate className="h-6 w-6" />
+        </button>
+        <IgNavItem
           href="/messages"
-          label="Messages"
+          label="Chat"
           active={isActive("/messages")}
           badge={messages}
         >
-          <IconMessage className="h-5 w-5" />
-        </BottomItem>
-        <BottomItem
-          href="/notifications"
-          label="Notifications"
-          active={isActive("/notifications")}
-          badge={notifications}
-        >
-          <IconBell className="h-5 w-5" />
-        </BottomItem>
+          <IconIgChat filled={isActive("/messages")} className="h-6 w-6" />
+        </IgNavItem>
         {user ? (
-          <BottomItem
+          <Link
             href={`/u/${user.username}`}
-            label="Profile"
-            active={pathname === `/u/${user.username}`}
+            aria-label="Profile"
+            aria-current={
+              pathname === `/u/${user.username}` ? "page" : undefined
+            }
+            className="flex h-12 w-12 items-center justify-center focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-vk-cyan"
           >
-            <IconUser className="h-5 w-5" />
-          </BottomItem>
+            {user.avatar_url ? (
+              <img
+                src={assetUrl(user.avatar_url)}
+                alt=""
+                aria-hidden="true"
+                className={`h-7 w-7 rounded-full object-cover ${
+                  pathname === `/u/${user.username}`
+                    ? "ring-2 ring-vk-text ring-offset-2 ring-offset-white dark:ring-white dark:ring-offset-vk-dark-card"
+                    : ""
+                }`}
+              />
+            ) : (
+              <IconUser className="h-6 w-6 text-vk-text-alt2 dark:text-vk-dark-muted" />
+            )}
+          </Link>
         ) : (
-          <BottomItem href="/login" label="Sign in" active={pathname === "/login"}>
-            <IconUser className="h-5 w-5" />
-          </BottomItem>
+          <IgNavItem href="/login" label="Sign in" active={pathname === "/login"}>
+            <IconUser className="h-6 w-6" />
+          </IgNavItem>
         )}
       </nav>
+
+      {/* Create sheet — the composer as a bottom sheet (mobile nav +). */}
+      {createOpen && (
+        <div className="fixed inset-0 z-[60] min-[1366px]:hidden" role="dialog" aria-label="Create post">
+          <button
+            type="button"
+            aria-label="Close"
+            onClick={() => setCreateOpen(false)}
+            className="absolute inset-0 cursor-default bg-black/60"
+          />
+          <div className="absolute inset-x-0 bottom-0 max-h-[85vh] overflow-y-auto rounded-t-3xl bg-white px-4 pb-[calc(1rem+env(safe-area-inset-bottom))] pt-3 shadow-vk-over-dark dark:bg-vk-dark-card">
+            <div className="flex items-center justify-between px-1 pb-3">
+              <h2 className="text-base font-bold text-vk-text dark:text-vk-dark-text">
+                Create post
+              </h2>
+              <button
+                type="button"
+                onClick={() => setCreateOpen(false)}
+                aria-label="Close create sheet"
+                className="flex h-10 w-10 items-center justify-center rounded-full text-vk-text-alt2 transition-colors hover:bg-vk-highlight dark:text-vk-dark-muted dark:hover:bg-vk-dark-alt"
+              >
+                <IconX className="h-5 w-5" />
+              </button>
+            </div>
+            <Composer
+              onPosted={() => {
+                setCreateOpen(false);
+                router.push("/");
+              }}
+            />
+          </div>
+        </div>
+      )}
     </>
   );
 }
 
-function BottomItem({
+function IgNavItem({
   href,
   label,
   active,
@@ -332,9 +399,9 @@ function BottomItem({
       href={href}
       aria-current={active ? "page" : undefined}
       aria-label={badge ? `${label}, ${badge} unread` : label}
-      className={`relative flex min-w-[64px] flex-1 flex-col items-center justify-center gap-0.5 py-2 text-[11px] font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-vk-cyan ${
+      className={`relative flex h-12 w-12 items-center justify-center focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-vk-cyan ${
         active
-          ? "text-vk-cyan-dark dark:text-vk-cyan-light"
+          ? "text-vk-text dark:text-white"
           : "text-vk-text-alt2 dark:text-vk-dark-muted"
       }`}
     >
@@ -342,13 +409,6 @@ function BottomItem({
         {children}
         {badge ? <Badge count={badge} /> : null}
       </span>
-      {label}
-      <span
-        aria-hidden="true"
-        className={`h-1 w-1 rounded-full ${
-          active ? "bg-vk-cyan" : "bg-transparent"
-        }`}
-      />
     </Link>
   );
 }

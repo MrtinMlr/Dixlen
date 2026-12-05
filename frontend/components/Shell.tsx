@@ -28,7 +28,7 @@ const FOOTER_COLS: { title: string; links: { href: string; label: string }[] }[]
     links: [
       { href: "/", label: "Feed" },
       { href: "/members", label: "Members" },
-      { href: "/groups", label: "Groups" },
+      { href: "/messages", label: "Messages" },
       { href: "/friends", label: "Friends" },
     ],
   },

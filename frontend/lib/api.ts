@@ -238,6 +238,8 @@ export interface MessageView {
   author?: AuthorView;
   body: string;
   created_at: string;
+  // Demo-only: channel posts carry a view count (Telegram-style).
+  views?: number;
 }
 
 // ---------------------------------------------------------------------
@@ -618,9 +620,10 @@ export function notificationBody(n: NotificationView): string {
 
 export function notificationTarget(n: NotificationView): string | null {
   if (n.post_id) return `/posts/${n.post_id}`;
-  if (n.group_slug) return `/groups/${n.group_slug}`;
+  // Groups live inside chat now — a group notification opens its chat.
+  if (n.group_slug) return `/messages/group-${n.group_slug}`;
   if (n.ref_type === "post" && n.ref_id) return `/posts/${n.ref_id}`;
-  if (n.ref_type === "group" && n.ref_id) return `/groups/${n.ref_id}`;
+  if (n.ref_type === "group" && n.ref_id) return `/messages/group-${n.ref_id}`;
   return null;
 }
 

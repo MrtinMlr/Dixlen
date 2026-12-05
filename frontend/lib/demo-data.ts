@@ -414,7 +414,7 @@ export const DEMO_POSTS: PostView[] = [
     {
       activity_kind: "new_group",
       activity_target: "Test Kitchen",
-      activity_target_href: "/groups/test-kitchen",
+      activity_target_href: "/messages/group-test-kitchen",
       reaction_counts: { like: 5 },
       comments_count: 0,
       shares_count: 0,
@@ -470,7 +470,7 @@ export const DEMO_POSTS: PostView[] = [
     {
       activity_kind: "joined_group",
       activity_target: "Retro Gamers",
-      activity_target_href: "/groups/retro-gamers",
+      activity_target_href: "/messages/group-retro-gamers",
       reaction_counts: { like: 4 },
       comments_count: 0,
       shares_count: 0,
@@ -713,6 +713,30 @@ export function demoPostDetail(id: string): PostDetailResponse {
 }
 
 // ---------------------------------------------------------------------
+// Stories (demo only, Instagram-style row on the home feed)
+// ---------------------------------------------------------------------
+
+export interface DemoStory {
+  id: string;
+  username: string;
+  /** Full-screen viewer image — a post photo or the member's avatar. */
+  image: string;
+  created_at: string;
+}
+
+export const DEMO_STORIES: DemoStory[] = [
+  { id: "st-marina", username: "marina", image: assetUrl("/landing-community.jpg"), created_at: "2026-12-05T08:40:00Z" },
+  { id: "st-neko", username: "neko", image: assetUrl("/vk/avatars/03.jpg"), created_at: "2026-12-05T08:12:00Z" },
+  { id: "st-sarah", username: "sarah", image: assetUrl("/vk/avatars/10.jpg"), created_at: "2026-12-05T07:48:00Z" },
+  { id: "st-dex", username: "dex", image: assetUrl("/vk/avatars/08.jpg"), created_at: "2026-12-05T07:20:00Z" },
+  { id: "st-nick", username: "nick", image: assetUrl("/vk/avatars/06.jpg"), created_at: "2026-12-05T06:55:00Z" },
+  { id: "st-tim", username: "tim", image: assetUrl("/vk/avatars/04.jpg"), created_at: "2026-12-05T06:30:00Z" },
+  { id: "st-bearded", username: "bearded", image: assetUrl("/vk/avatars/01.jpg"), created_at: "2026-12-05T06:05:00Z" },
+  { id: "st-goo", username: "goo", image: assetUrl("/vk/avatars/11.jpg"), created_at: "2026-12-05T05:40:00Z" },
+  { id: "st-bob", username: "bob", image: assetUrl("/vk/login-background.jpg"), created_at: "2026-12-05T05:15:00Z" },
+];
+
+// ---------------------------------------------------------------------
 // Groups
 // ---------------------------------------------------------------------
 
@@ -923,6 +947,44 @@ function msg(
   };
 }
 
+// AI chat partners have no profile in DEMO_USERS — they are not members,
+// they are assistants. Their avatar is a sparkle tile in the UI, not a
+// photo, so avatar_url stays null on purpose.
+export function aiAuthor(kind: "chatgpt" | "claude"): AuthorView {
+  return kind === "chatgpt"
+    ? {
+        id: "ai-chatgpt",
+        username: "chatgpt",
+        display_name: "ChatGPT",
+        avatar_url: null,
+      }
+    : {
+        id: "ai-claude",
+        username: "claude",
+        display_name: "Claude",
+        avatar_url: null,
+      };
+}
+
+function threadMsg(
+  id: string,
+  convId: string,
+  sender: AuthorView,
+  body: string,
+  createdAt: string,
+  views?: number,
+): MessageView {
+  return {
+    id,
+    conversation_id: convId,
+    sender_id: sender.id,
+    sender,
+    body,
+    created_at: createdAt,
+    views,
+  };
+}
+
 export const DEMO_MESSAGES: Record<string, MessageView[]> = {
   "conv-neko": [
     msg("m-n1", "conv-neko", "neko", "Hi Marina! It's been a long time!", "2026-12-01T16:02:00Z"),
@@ -942,6 +1004,170 @@ export const DEMO_MESSAGES: Record<string, MessageView[]> = {
     msg("m-d1", "conv-dex", "dex", "New personal best today. 1:42:37!", "2026-11-30T20:48:00Z"),
     msg("m-d2", "conv-dex", "marina", "That's unreal. When's the next attempt?", "2026-11-30T20:55:00Z"),
     msg("m-d3", "conv-dex", "dex", "Great! Then we'll meet with them at the party...", "2026-11-30T21:05:00Z"),
+  ],
+
+  // -- Group chats (Telegram-style: groups live inside Messages now) --
+  "group-cosplayers-of-the-world": [
+    msg("m-gc1", "group-cosplayers-of-the-world", "neko", "Sewing night is on for Friday — bring whatever you're working on.", "2026-12-05T07:10:00Z"),
+    msg("m-gc2", "group-cosplayers-of-the-world", "marina", "I'll bring the armor set. The shoulder pieces finally stopped falling off.", "2026-12-05T07:24:00Z"),
+    msg("m-gc3", "group-cosplayers-of-the-world", "tim", "Can someone bring a heat gun? Mine died mid-seam.", "2026-12-05T07:31:00Z"),
+  ],
+  "group-retro-gamers": [
+    msg("m-gr1", "group-retro-gamers", "dex", "New skip saves 40 seconds in world 3. Frame-perfect on hardware, easy on emulator.", "2026-12-05T06:50:00Z"),
+    msg("m-gr2", "group-retro-gamers", "nick", "So is it legal for the marathon or not?", "2026-12-05T07:02:00Z"),
+    msg("m-gr3", "group-retro-gamers", "dex", "Hardware only, so no. Still fun to practice though.", "2026-12-05T07:15:00Z"),
+  ],
+  "group-indie-music-club": [
+    msg("m-gi1", "group-indie-music-club", "sarah", "December playlist thread is open — one track from a band under 1,000 listeners.", "2026-12-04T20:10:00Z"),
+    msg("m-gi2", "group-indie-music-club", "tim", "My pick is a bedroom recording from Busan. 300 listeners.", "2026-12-04T20:26:00Z"),
+    msg("m-gi3", "group-indie-music-club", "marina", "Adding everything here to my queue for the listening party.", "2026-12-04T20:41:00Z"),
+  ],
+  "group-living-in-japan": [
+    msg("m-gj1", "group-living-in-japan", "marina", "Best konbini snack, go.", "2026-12-04T12:02:00Z"),
+    msg("m-gj2", "group-living-in-japan", "neko", "Onigiri. Salmon. No debate.", "2026-12-04T12:05:00Z"),
+    msg("m-gj3", "group-living-in-japan", "tim", "The egg sandwiches. I will not be taking questions.", "2026-12-04T12:11:00Z"),
+  ],
+  "group-street-artists": [
+    msg("m-gs1", "group-street-artists", "bearded", "New mural going up downtown this weekend — bring cameras.", "2026-12-03T18:00:00Z"),
+    msg("m-gs2", "group-street-artists", "goo", "What time? I'll bring the good lens.", "2026-12-03T18:14:00Z"),
+    msg("m-gs3", "group-street-artists", "sarah", "Saturday, 10am. The wall faces east so morning light is perfect.", "2026-12-03T18:22:00Z"),
+  ],
+  "group-test-kitchen": [
+    msg("m-gt1", "group-test-kitchen", "marina", "Testing the new recipe tonight. If it works, it's on the menu Friday.", "2026-12-03T17:30:00Z"),
+    msg("m-gt2", "group-test-kitchen", "nick", "I'll be the taste tester. It's a tough job but someone has to do it.", "2026-12-03T17:44:00Z"),
+    msg("m-gt3", "group-test-kitchen", "bearded", "Save me a plate. I'll bring bread.", "2026-12-03T17:52:00Z"),
+  ],
+
+  // -- Channels (one-way: announcements only, with view counts) -------
+  "channel-dixlen": [
+    threadMsg(
+      "m-ch1",
+      "channel-dixlen",
+      { id: "dixlen", username: "dixlen", display_name: "Dixlen", avatar_url: assetUrl("/vk/logo.png") },
+      "Welcome to Dixlen! This channel is where we post community news, new features and event announcements.",
+      "2026-12-01T09:00:00Z",
+      12400,
+    ),
+    threadMsg(
+      "m-ch2",
+      "channel-dixlen",
+      { id: "dixlen", username: "dixlen", display_name: "Dixlen", avatar_url: assetUrl("/vk/logo.png") },
+      "New: groups now live inside chat. Your groups are right here in Messages — no more switching tabs.",
+      "2026-12-05T08:00:00Z",
+      9800,
+    ),
+    threadMsg(
+      "m-ch3",
+      "channel-dixlen",
+      { id: "dixlen", username: "dixlen", display_name: "Dixlen", avatar_url: assetUrl("/vk/logo.png") },
+      "This weekend: the Retro Speedrun Marathon starts Saturday at 12:00 PM. Sign up in the Retro Gamers group chat.",
+      "2026-12-05T09:30:00Z",
+      7300,
+    ),
+  ],
+
+  // -- AI chats: talk to ChatGPT and Claude inside Dixlen -------------
+  "ai-chatgpt": [
+    threadMsg("m-ai1", "ai-chatgpt", demoAuthor("marina"), "Help me write a caption for my new cosplay post — something short, no cringe.", "2026-12-05T08:02:00Z"),
+    threadMsg("m-ai2", "ai-chatgpt", aiAuthor("chatgpt"), "How about: “Three weekends of sewing, one very patient cat, and it's finally done.” Want a version with hashtags?", "2026-12-05T08:02:00Z"),
+    threadMsg("m-ai3", "ai-chatgpt", demoAuthor("marina"), "Yes, add hashtags — cosplay and gaming ones.", "2026-12-05T08:05:00Z"),
+    threadMsg("m-ai4", "ai-chatgpt", aiAuthor("chatgpt"), "Here you go: “Three weekends of sewing, one very patient cat, and it's finally done. #cosplay #cosplayer #handmade #gaming” — I kept it to four so it doesn't look like spam.", "2026-12-05T08:05:00Z"),
+    threadMsg("m-ai5", "ai-chatgpt", demoAuthor("marina"), "Perfect. Can you also suggest a good time to post it?", "2026-12-05T08:09:00Z"),
+    threadMsg("m-ai6", "ai-chatgpt", aiAuthor("chatgpt"), "Your followers are most active 6–9pm your time. Post at 7pm and pin a comment with the build progress photos.", "2026-12-05T08:09:00Z"),
+    threadMsg("m-ai7", "ai-chatgpt", demoAuthor("marina"), "Done. You're officially my caption writer now.", "2026-12-05T08:12:00Z"),
+    threadMsg("m-ai8", "ai-chatgpt", aiAuthor("chatgpt"), "Deal. Bring me the next costume and I'll bring the words.", "2026-12-05T08:12:00Z"),
+  ],
+  "ai-claude": [
+    threadMsg("m-ac1", "ai-claude", demoAuthor("marina"), "Give me 3 ideas for a retro game stream this weekend.", "2026-12-05T07:40:00Z"),
+    threadMsg("m-ac2", "ai-claude", aiAuthor("claude"), "1. A “chat picks the game” poll stream. 2. Speedrun attempts with a 10-minute timer per try. 3. A blind playthrough of a game you've never touched. Which one sounds fun?", "2026-12-05T07:40:00Z"),
+    threadMsg("m-ac3", "ai-claude", demoAuthor("marina"), "The blind playthrough — but which game?", "2026-12-05T07:44:00Z"),
+    threadMsg("m-ac4", "ai-claude", aiAuthor("claude"), "Pick something short and weird — a 90s platformer with a cult following. Your reactions carry the stream, not the game. Want me to find three options under 2 hours?", "2026-12-05T07:44:00Z"),
+    threadMsg("m-ac5", "ai-claude", demoAuthor("marina"), "Yes please, under 2 hours, and nothing too scary.", "2026-12-05T07:48:00Z"),
+    threadMsg("m-ac6", "ai-claude", aiAuthor("claude"), "Here are three: a puzzle platformer (1h 20m), a cozy adventure (1h 45m), and a racing game with a great soundtrack (1h 30m). All cheap, all stream-friendly.", "2026-12-05T07:48:00Z"),
+    threadMsg("m-ac7", "ai-claude", demoAuthor("marina"), "I'll take the cozy adventure. Title ideas?", "2026-12-05T07:52:00Z"),
+    threadMsg("m-ac8", "ai-claude", aiAuthor("claude"), "“I've never played this — let's fix that.” Short, honest, and it tells viewers exactly what they're getting.", "2026-12-05T07:52:00Z"),
+  ],
+};
+
+// ---------------------------------------------------------------------
+// Chat registry: every non-DM thread in Messages (groups, channels, AI)
+// ---------------------------------------------------------------------
+
+export interface DemoChatMeta {
+  id: string;
+  kind: "group" | "channel" | "ai";
+  title: string;
+  subtitle: string;
+  unread: number;
+  /** Letter shown in the hex tile (groups/channels); AI uses a sparkle. */
+  initial: string;
+}
+
+export const DEMO_CHAT_THREADS: DemoChatMeta[] = [
+  ...DEMO_GROUPS.map((g) => ({
+    id: `group-${g.slug}`,
+    kind: "group" as const,
+    title: g.name,
+    subtitle: `${g.members_count} members`,
+    unread: g.slug === "cosplayers-of-the-world" ? 3 : g.slug === "retro-gamers" ? 1 : 0,
+    initial: g.name.charAt(0),
+  })),
+  {
+    id: "channel-dixlen",
+    kind: "channel",
+    title: "Dixlen",
+    subtitle: "12,400 subscribers",
+    unread: 1,
+    initial: "D",
+  },
+  {
+    id: "ai-chatgpt",
+    kind: "ai",
+    title: "ChatGPT",
+    subtitle: "AI assistant — ask me anything",
+    unread: 0,
+    initial: "",
+  },
+  {
+    id: "ai-claude",
+    kind: "ai",
+    title: "Claude",
+    subtitle: "AI assistant — ideas, writing, plans",
+    unread: 0,
+    initial: "",
+  },
+];
+
+export function demoChatMeta(id: string): DemoChatMeta | undefined {
+  return DEMO_CHAT_THREADS.find((t) => t.id === id);
+}
+
+/** Last seeded message of a thread, for the Messages list preview. */
+export function demoChatPreview(id: string): { body: string; at: string } | null {
+  const list = DEMO_MESSAGES[id];
+  if (!list || list.length === 0) return null;
+  const last = list[list.length - 1];
+  return { body: last.body, at: last.created_at };
+}
+
+/** Every thread id the static export must prerender under /messages/:id. */
+export const DEMO_THREAD_IDS: string[] = [
+  ...DEMO_CONVERSATIONS.map((c) => c.id),
+  ...DEMO_CHAT_THREADS.map((t) => t.id),
+];
+
+// Canned replies so an AI chat answers back in the demo (demo only —
+// the real AI backends are a separate track). Rotated by message count.
+export const DEMO_AI_REPLIES: Record<"chatgpt" | "claude", string[]> = {
+  chatgpt: [
+    "Good question — here's a short version: keep it simple, keep it yours, and post when your people are actually online.",
+    "I can draft that for you. Want it playful, or straight to the point?",
+    "Done — and if you want, I can make a shorter version for the caption and a longer one for the post itself.",
+  ],
+  claude: [
+    "Here's how I'd think about it: start with what your audience already loves, then add one new thing — not five.",
+    "I can sketch that out as a plan if you want — three steps, nothing overwhelming.",
+    "That works. Want me to turn it into a checklist you can tick off as you go?",
   ],
 };
 
@@ -1832,19 +2058,42 @@ export async function mockRequest(
   }
   if (parts[0] === "conversations" && parts[1] && parts[2] === "messages" && method === "POST") {
     const conv = liveConversations.find((c) => c.id === parts[1]);
-    if (!conv) notFound("conversation");
     const created: MessageView = {
       id: `msg-${Date.now()}`,
-      conversation_id: conv.id,
+      conversation_id: parts[1],
       sender_id: me.id,
       sender: demoAuthor(me.username),
       body: String(body.body ?? ""),
       created_at: now,
     };
-    (liveMessages[conv.id] ??= []).push(created);
-    conv.last_body = created.body;
-    conv.last_at = now;
-    conv.updated_at = now;
+    if (conv) {
+      (liveMessages[conv.id] ??= []).push(created);
+      conv.last_body = created.body;
+      conv.last_at = now;
+      conv.updated_at = now;
+      return created;
+    }
+    // Group / channel / AI threads are not DMs — they have no row in
+    // liveConversations, but they do have a seeded thread in
+    // liveMessages (see DEMO_MESSAGES). Sending into one appends here.
+    const meta = demoChatMeta(parts[1]);
+    if (!meta) notFound("conversation");
+    (liveMessages[parts[1]] ??= []).push(created);
+    // AI chats answer back in the demo (canned replies, rotated by
+    // message count — the real AI backends are a separate track).
+    if (meta.kind === "ai") {
+      const kind = parts[1] === "ai-chatgpt" ? "chatgpt" : "claude";
+      const replies = DEMO_AI_REPLIES[kind];
+      const reply: MessageView = {
+        id: `msg-${Date.now()}-ai`,
+        conversation_id: parts[1],
+        sender_id: aiAuthor(kind).id,
+        sender: aiAuthor(kind),
+        body: replies[(liveMessages[parts[1]].length - 1) % replies.length],
+        created_at: now,
+      };
+      liveMessages[parts[1]].push(reply);
+    }
     return created;
   }
 

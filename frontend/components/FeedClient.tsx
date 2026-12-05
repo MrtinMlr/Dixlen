@@ -21,6 +21,7 @@ import { levelForPoints } from "../lib/rank";
 import { Avatar } from "./Avatar";
 import { IconGlobe, IconLock } from "./icons";
 import { PageBanner } from "./PageBanner";
+import { StoriesRow } from "./Stories";
 
 // Feed, copied from the 1.3.0 theme's newsfeed
 // (buddypress/activity/index.php): banner → composer → filter tabs
@@ -368,6 +369,9 @@ export function FeedClient({
 
         {/* Center — feed */}
         <main className="order-1 min-w-0 space-y-6 lg:order-none lg:col-start-2 lg:row-start-1 lg:row-span-2 min-[1366px]:col-start-2 min-[1366px]:row-start-1 min-[1366px]:row-span-1">
+          {/* Stories row (demo only) — Instagram-style, above the composer. */}
+          {IS_DEMO && <StoriesRow />}
+
           <Composer onPosted={onPosted} />
 
           <div className="flex h-14 items-center justify-between rounded-xl bg-white px-7 shadow-vk-card dark:bg-vk-dark-card">
@@ -493,11 +497,11 @@ export function FeedClient({
         {/* Right column */}
         <aside className="order-3 space-y-6 lg:col-start-1 lg:row-start-2 min-[1366px]:col-start-3 min-[1366px]:row-start-1">
           {popularGroups.length > 0 && (
-            <Widget title="Popular Groups" href="/groups">
+            <Widget title="Popular Groups" href="/messages">
               <ul className="space-y-5">
                 {popularGroups.map((g) => (
                   <li key={g.id}>
-                    <Link href={`/groups/${g.slug}`} className="flex items-center gap-3">
+                    <Link href={`/messages/group-${g.slug}`} className="flex items-center gap-3">
                       <span className="hex-clip flex h-14 w-[50px] shrink-0 items-center justify-center bg-vk-violet text-base font-bold text-white">
                         {g.name.charAt(0)}
                       </span>

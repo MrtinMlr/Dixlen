@@ -34,7 +34,6 @@ import {
 
 const NAV_LINKS = [
   { href: "/", label: "Feed" },
-  { href: "/groups", label: "Groups" },
   { href: "/members", label: "Members" },
   { href: "/friends", label: "Friends" },
 ];

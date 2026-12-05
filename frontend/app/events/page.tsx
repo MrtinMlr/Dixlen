@@ -133,7 +133,7 @@ export default function EventsPage() {
             <p className="mt-3 text-sm font-medium text-vk-text-alt">
               Hosted by{" "}
               <Link
-                href={`/groups/${e.group_slug}`}
+                href={`/messages/group-${e.group_slug}`}
                 className="font-semibold text-vk-cyan-dark hover:underline"
               >
                 {e.group}

@@ -1021,3 +1021,127 @@ export function IconUserCheck(p: IconProps) {
     </>,
   );
 }
+
+// --- Instagram-style icons (mobile nav, Explore, stories) -------------
+// Drawn from Instagram's own icon set: 24x24, stroke 2 for outlines,
+// solid fill for the active state (Instagram shows the filled icon on
+// the active tab). No emoji.
+
+function igBase(p: IconProps, children: React.ReactNode) {
+  return (
+    <svg
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth={2}
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+      className={p.className ?? "h-6 w-6"}
+    >
+      {children}
+    </svg>
+  );
+}
+
+function igFill(p: IconProps, children: React.ReactNode) {
+  return (
+    <svg
+      viewBox="0 0 24 24"
+      fill="currentColor"
+      aria-hidden="true"
+      className={p.className ?? "h-6 w-6"}
+    >
+      {children}
+    </svg>
+  );
+}
+
+export function IconIgHome(p: IconProps & { filled?: boolean }) {
+  if (p.filled) {
+    return igFill(
+      p,
+      <path d="M12 2.5 2.8 10.2c-.3.25-.35.7-.1 1.05.25.3.7.35 1.05.1L5 10.4V21a1 1 0 0 0 1 1h4v-6.5h4V22h4a1 1 0 0 0 1-1v-10.6l1.25.95c.35.25.8.2 1.05-.1.25-.35.2-.8-.1-1.05L12 2.5z" />,
+    );
+  }
+  return igBase(
+    p,
+    <>
+      <path d="M3.5 10.5 12 3l8.5 7.5" />
+      <path d="M5.5 9.5V20a1 1 0 0 0 1 1H10v-6h4v6h3.5a1 1 0 0 0 1-1V9.5" />
+    </>,
+  );
+}
+
+export function IconIgSearch(p: IconProps & { filled?: boolean }) {
+  if (p.filled) {
+    return igFill(
+      p,
+      <>
+        <circle cx="10.8" cy="10.8" r="7.3" />
+        <path d="m16.2 16.2 5 5" stroke="currentColor" strokeWidth={2.6} strokeLinecap="round" />
+      </>,
+    );
+  }
+  return igBase(
+    p,
+    <>
+      <circle cx="11" cy="11" r="7" />
+      <path d="m16.2 16.2 4.8 4.8" />
+    </>,
+  );
+}
+
+export function IconIgCreate(p: IconProps) {
+  return igBase(
+    p,
+    <>
+      <rect x="3.5" y="3.5" width="17" height="17" rx="5" />
+      <path d="M12 8.5v7M8.5 12h7" />
+    </>,
+  );
+}
+
+export function IconIgChat(p: IconProps & { filled?: boolean }) {
+  if (p.filled) {
+    return igFill(
+      p,
+      <path d="M21.5 2.6 3.3 9.8c-.9.36-1.05 1.5-.3 2.1l6.7 4.4 4.4 6.7c.6.75 1.74.6 2.1-.3l7.2-18.2c.25-.75-.25-1.5-1.2-1.9h-.95z" />,
+    );
+  }
+  return igBase(
+    p,
+    <>
+      <path d="M21.5 3 3.5 10.2l7.2 2.8 2.8 7.2L21.5 3z" />
+      <path d="M21.5 3 10.7 13" />
+    </>,
+  );
+}
+
+export function IconIgBookmark(p: IconProps & { filled?: boolean }) {
+  if (p.filled) {
+    return igFill(p, <path d="M6 2.5h12a1 1 0 0 1 1 1V21a.75.75 0 0 1-1.2.6L12 17.2l-5.8 4.4A.75.75 0 0 1 5 21V3.5a1 1 0 0 1 1-1z" />);
+  }
+  return igBase(p, <path d="M6.5 3.5h11V21L12 16.8 6.5 21V3.5z" />);
+}
+
+export function IconIgPlay(p: IconProps) {
+  return igFill(p, <path d="M8 5.5v13l11-6.5-11-6.5z" />);
+}
+
+export function IconIgEye(p: IconProps) {
+  return igBase(
+    p,
+    <>
+      <path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12z" />
+      <circle cx="12" cy="12" r="2.8" />
+    </>,
+  );
+}
+
+export function IconSparkle(p: IconProps) {
+  return igFill(
+    p,
+    <path d="M12 2.5 13.9 9.1 20.5 11l-6.6 1.9L12 19.5l-1.9-6.6L3.5 11l6.6-1.9L12 2.5z" />,
+  );
+}
