@@ -1,8 +1,8 @@
 "use client";
 
 import Link from "next/link";
-import { usePathname, useRouter, useSearchParams } from "next/navigation";
-import { Suspense, useEffect, useState } from "react";
+import { usePathname, useRouter } from "next/navigation";
+import { useEffect, useState } from "react";
 import { useAuth } from "../lib/auth";
 import { assetUrl } from "../lib/asset";
 import { normalizePathname } from "../lib/pathname";
@@ -16,7 +16,6 @@ import {
   IconGrid,
   IconMessage,
   IconMoon,
-  IconSearch,
   IconSettings,
   IconSun,
 } from "./icons";
@@ -26,8 +25,9 @@ import {
 // NOT sticky, 80px desktop / 60px at <=960px, logo image + "DIXLEN"
 // brand text (Titillium 900, 1.25rem, uppercase), grid trigger cell,
 // nav links padding 0 24px / line-height 80px / 0.875rem 700 / hover
-// #41EFFF, search 30% with #4E4AC8 input, action cells 80x80 with
-// #8B88FF icons and #7A77FD dividers, settings gear with dropdown.
+// #41EFFF, action cells 80x80 with #8B88FF icons and #7A77FD dividers,
+// settings gear with dropdown. No search in the header (Martin,
+// 2026-12-05) — search lives on the Explore page.
 // The XP bar is dropped (live demo has none); the avatar lives in the
 // expanded rail, not the header. Nav is compact like the theme's:
 // Feed / Groups / Members / Friends + a "More" dropdown.
@@ -55,44 +55,6 @@ function Badge({ count }: { count: number }) {
     <span className="absolute -right-2 -top-2 flex h-4 min-w-4 items-center justify-center rounded-full bg-vk-red px-1 text-[10px] font-bold leading-none text-white">
       {count > 99 ? "99+" : count}
     </span>
-  );
-}
-
-function HeaderSearch() {
-  const router = useRouter();
-  const searchParams = useSearchParams();
-  const [value, setValue] = useState(searchParams.get("q") ?? "");
-
-  useEffect(() => {
-    setValue(searchParams.get("q") ?? "");
-  }, [searchParams]);
-
-  const submit = (e: React.FormEvent) => {
-    e.preventDefault();
-    const q = value.trim();
-    router.push(q ? `/search?q=${encodeURIComponent(q)}` : "/search");
-  };
-
-  return (
-    <form onSubmit={submit} role="search" className="min-w-0 flex-1">
-      <div className="relative">
-        <input
-          type="search"
-          value={value}
-          onChange={(e) => setValue(e.target.value)}
-          placeholder="Enter your search here…"
-          aria-label="Search Dixlen"
-          className="h-10 w-full rounded-[10px] border border-transparent bg-vk-header-input pl-4 pr-10 text-sm font-semibold text-white outline-none placeholder:font-medium placeholder:text-vk-header-icon focus:border-vk-cyan-light"
-        />
-        <button
-          type="submit"
-          aria-label="Search"
-          className="absolute right-1 top-1/2 flex h-8 w-8 -translate-y-1/2 items-center justify-center rounded-lg text-vk-header-icon transition-colors hover:text-white"
-        >
-          <IconSearch className="h-5 w-5" />
-        </button>
-      </div>
-    </form>
   );
 }
 
@@ -220,25 +182,6 @@ export function Header({ onToggleRail }: { onToggleRail: () => void }) {
             )}
           </div>
         </nav>
-
-        {/* Search: 30% of the header at >=1366px, flexible below */}
-        <div className="mx-2 hidden min-w-0 flex-1 justify-center sm:flex min-[1366px]:mx-0 min-[1366px]:w-[30%] min-[1366px]:flex-none min-[1366px]:justify-start min-[1366px]:px-0">
-          <Suspense
-            fallback={
-              <div className="h-10 w-full rounded-[10px] bg-vk-header-input" />
-            }
-          >
-            <HeaderSearch />
-          </Suspense>
-        </div>
-        <div className="flex-1 sm:hidden" />
-        <Link
-          href="/search"
-          aria-label="Search"
-          className="flex h-[60px] w-[60px] items-center justify-center text-vk-header-icon transition-colors hover:text-white min-[961px]:h-20 min-[961px]:w-20 sm:hidden"
-        >
-          <IconSearch className="h-5 w-5" />
-        </Link>
 
         {/* Right side: action cells 80x80 (>=961px), 60x60 below */}
         <div className="ml-auto flex h-full shrink-0 items-stretch">

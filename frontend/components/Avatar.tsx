@@ -1,56 +1,44 @@
 import Image from "next/image";
 import { assetUrl } from "../lib/asset";
 
-// Dixlen hexagon avatar, copied from the 1.3.0 theme
-// (.user-avatar): pointy-top hexagon (h/w = 1.1) with an optional
-// gradient progress ring (#615DFA→#41EFFF — the template draws a real
-// progress arc on canvas; we don't have per-avatar progress, so the
-// full ring is a known approximation), a dark CIRCULAR rank badge at
-// the bottom-right (the live demo shows a circle, not the 1.3.0 hex
-// badge) and a 12px online dot at the top-left. No photo → the
-// template's default-avatar.jpg, never gradient initials.
+// Dixlen avatar: a plain CIRCLE (Instagram-style — Martin, 2026-12-05:
+// all avatars are circles now, no more hexagon/diamond anywhere), with
+// an optional gradient ring (#615DFA→#23D2E2), a dark CIRCULAR rank
+// badge at the bottom-right and a 12px online dot at the top-left.
+// No photo → the template's default-avatar.jpg, never gradient
+// initials.
 
 export type AvatarSize = "sm" | "md" | "lg" | "xl";
 
-// Outer hex (w x h), inner image hex, badge circle, badge text.
+// Outer (incl. ring), inner image, badge circle, badge text.
 const SIZES: Record<
   AvatarSize,
   { outer: string; inner: string; badge: string; badgeText: string }
 > = {
   sm: {
-    outer: "h-11 w-10",
-    inner: "h-[36px] w-[32px]",
+    outer: "h-11 w-11",
+    inner: "h-[36px] w-[36px]",
     badge: "h-[22px] w-[22px]",
     badgeText: "text-[10px]",
   },
   md: {
-    outer: "h-14 w-[50px]",
-    inner: "h-11 w-10",
+    outer: "h-14 w-14",
+    inner: "h-11 w-11",
     badge: "h-[22px] w-[22px]",
     badgeText: "text-[10px]",
   },
   lg: {
-    outer: "h-[110px] w-[100px]",
-    inner: "h-[92px] w-[84px]",
+    outer: "h-[100px] w-[100px]",
+    inner: "h-[92px] w-[92px]",
     badge: "h-7 w-7",
     badgeText: "text-xs",
   },
   xl: {
-    outer: "h-[164px] w-[148px]",
-    inner: "h-[136px] w-[124px]",
+    outer: "h-[148px] w-[148px]",
+    inner: "h-[140px] w-[140px]",
     badge: "h-10 w-10",
     badgeText: "text-base",
   },
-};
-
-export type AvatarShape = "hex" | "circle";
-
-// Circle sizes (outer incl. ring, inner image) — same footprint as hex.
-const CIRCLE_SIZES: Record<AvatarSize, { outer: string; inner: string }> = {
-  sm: { outer: "h-11 w-11", inner: "h-[36px] w-[36px]" },
-  md: { outer: "h-14 w-14", inner: "h-11 w-11" },
-  lg: { outer: "h-[100px] w-[100px]", inner: "h-[92px] w-[92px]" },
-  xl: { outer: "h-[148px] w-[148px]", inner: "h-[140px] w-[140px]" },
 };
 
 export function Avatar({
@@ -61,7 +49,6 @@ export function Avatar({
   level,
   online,
   ring = true,
-  shape = "hex",
 }: {
   username: string;
   displayName?: string | null;
@@ -71,11 +58,8 @@ export function Avatar({
   level?: number | null;
   /** Online dot (top-left): "online" green, "offline" red, "away" grey. */
   online?: "online" | "offline" | "away" | null;
-  /** Gradient progress ring around the avatar. */
+  /** Gradient ring around the avatar. */
   ring?: boolean;
-  /** "hex" is the template default; "circle" is a plain round photo
-      (profile page only — hex stays everywhere else). */
-  shape?: AvatarShape;
 }) {
   const s = SIZES[size];
   // Fallback goes through assetUrl() so the demo (basePath /Dixlen)
@@ -123,44 +107,19 @@ export function Avatar({
       </span>
     );
 
-  if (shape === "circle") {
-    const c = CIRCLE_SIZES[size];
-    return (
-      <span className="relative inline-block shrink-0">
-        <span
-          className={`flex items-center justify-center rounded-full ${
-            ring ? "bg-gradient-to-br from-vk-violet to-vk-cyan p-1" : ""
-          } ${c.outer}`}
-        >
-          <span
-            className={`relative block overflow-hidden rounded-full ${c.inner}`}
-          >
-            {img}
-          </span>
-        </span>
-        {dot}
-        {badge}
-      </span>
-    );
-  }
-
-  const inner = (
-    <span className={`hex-clip relative block overflow-hidden ${s.inner}`}>
-      {img}
-    </span>
-  );
-
   return (
     <span className="relative inline-block shrink-0">
-      {ring ? (
+      <span
+        className={`flex items-center justify-center rounded-full ${
+          ring ? "bg-gradient-to-br from-vk-violet to-vk-cyan p-1" : ""
+        } ${s.outer}`}
+      >
         <span
-          className={`hex-clip flex items-center justify-center bg-gradient-to-br from-vk-violet to-vk-cyan-light p-1 ${s.outer}`}
+          className={`relative block overflow-hidden rounded-full ${s.inner}`}
         >
-          {inner}
+          {img}
         </span>
-      ) : (
-        inner
-      )}
+      </span>
       {dot}
       {badge}
     </span>

@@ -104,7 +104,7 @@ export default function ForumsPage() {
                 i > 0 ? "border-t border-vk-divider dark:border-vk-dark-border" : ""
               }`}
             >
-              <span className="hex-clip flex h-14 w-[50px] shrink-0 items-center justify-center bg-vk-violet text-xl font-bold text-white">
+              <span className="flex h-14 w-14 shrink-0 items-center justify-center rounded-full bg-vk-violet text-xl font-bold text-white">
                 {g.name.charAt(0)}
               </span>
               <span className="min-w-0 flex-1">

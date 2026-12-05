@@ -92,7 +92,16 @@ function RailItem({
   );
 }
 
-export function SideRail({ expanded }: { expanded: boolean }) {
+export function SideRail({
+  expanded,
+  hasHeader,
+}: {
+  expanded: boolean;
+  /** True on profile pages, where the header still exists — the rail
+      then starts below it (top-20); everywhere else it starts at the
+      very top (top-0). */
+  hasHeader: boolean;
+}) {
   const { user, loading } = useAuth();
   const pathname = normalizePathname(usePathname());
   const router = useRouter();
@@ -139,9 +148,9 @@ export function SideRail({ expanded }: { expanded: boolean }) {
     <>
       {/* Desktop rail */}
       <aside
-        className={`fixed bottom-0 left-0 top-20 z-40 hidden flex-col overflow-y-auto bg-white shadow-vk-over dark:bg-vk-dark-card min-[1366px]:flex ${
-          expanded ? "w-[300px]" : "w-20 items-center py-5"
-        }`}
+        className={`fixed bottom-0 left-0 z-40 hidden flex-col overflow-y-auto bg-white shadow-vk-over dark:bg-vk-dark-card min-[1366px]:flex ${
+          hasHeader ? "top-20" : "top-0"
+        } ${expanded ? "w-[300px]" : "w-20 items-center py-5"}`}
       >
         {expanded ? (
           <>

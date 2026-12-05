@@ -8,9 +8,11 @@ import { useAuth } from "../lib/auth";
 import { assetUrl } from "../lib/asset";
 import { normalizePathname } from "../lib/pathname";
 
-// Shared shell: static violet header (80px / 60px mobile) + fixed 80px
-// icon rail on desktop (>=1366px, like the template), flush bottom nav
-// on mobile, content-grid max-width 1184px centred in the full viewport
+// Shared shell: the violet header (80px / 60px mobile) exists ONLY on
+// profile pages (Martin, 2026-12-05); the fixed 80px icon rail on
+// desktop (>=1366px, like the template) starts at top-0 without it and
+// top-20 under it on profile pages; flush bottom nav on mobile,
+// content-grid max-width 1184px centred in the full viewport
 // (the template centres it; the fixed rail sits in the left margin).
 // No footer — removed entirely (Martin, 2026-12-05).
 // /login, /register, /privacy and /terms are bare — no chrome. Every
@@ -70,10 +72,19 @@ export function Shell({ children }: { children: React.ReactNode }) {
     );
   }
 
+  // The header lives ONLY on profile pages (Martin, 2026-12-05); every
+  // other app page has no header. The rail offset follows it (top-0
+  // without the header, top-20 under it on profile pages).
+  const isProfilePage =
+    pathname === "/u" ||
+    (pathname != null && pathname.startsWith("/u/"));
+
   return (
     <div className="flex min-h-full flex-col">
-      <Header onToggleRail={() => setRailExpanded((v) => !v)} />
-      <SideRail expanded={railExpanded} />
+      {isProfilePage && (
+        <Header onToggleRail={() => setRailExpanded((v) => !v)} />
+      )}
+      <SideRail expanded={railExpanded} hasHeader={isProfilePage} />
       <div className="flex-1">
         <div className="mx-auto w-full max-w-[1184px] px-4 pb-[100px] pt-8">
           {children}

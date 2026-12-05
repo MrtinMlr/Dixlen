@@ -491,7 +491,7 @@ export function FeedClient({
                 {popularGroups.map((g) => (
                   <li key={g.id}>
                     <Link href={`/messages/group-${g.slug}`} className="flex items-center gap-3">
-                      <span className="hex-clip flex h-14 w-[50px] shrink-0 items-center justify-center bg-vk-violet text-base font-bold text-white">
+                      <span className="flex h-14 w-14 shrink-0 items-center justify-center rounded-full bg-vk-violet text-base font-bold text-white">
                         {g.name.charAt(0)}
                       </span>
                       <span className="min-w-0 flex-1">

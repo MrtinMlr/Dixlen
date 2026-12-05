@@ -18,11 +18,7 @@ import { assetUrl } from "../../../lib/asset";
 import { badgeArt } from "../../../lib/demo-art";
 import { levelForPoints, nextRank, rankForPoints } from "../../../lib/rank";
 import {
-  IconFriends,
-  IconMedal,
   IconMessage,
-  IconTimeline,
-  IconUser,
 } from "../../../components/icons";
 import { BADGE_GOALS } from "../../../components/badges";
 
@@ -49,7 +45,7 @@ function countryOf(location: string | null): { flag: string; name: string } | nu
 }
 
 const INPUT_CLS =
-  "h-[54px] w-full rounded-xl border border-vk-border bg-vk-card-alt px-[18px] text-base font-semibold outline-none placeholder:text-sm placeholder:font-medium placeholder:text-vk-text-alt2 focus:border-vk-violet focus:bg-white dark:border-vk-dark-border dark:bg-vk-dark-alt dark:text-vk-dark-text dark:focus:bg-vk-dark-card";
+  "h-12 w-full rounded-xl border border-vk-border bg-vk-card-alt px-4 text-base font-semibold outline-none placeholder:text-sm placeholder:font-medium placeholder:text-vk-text-alt2 focus:border-vk-violet focus:bg-white dark:border-vk-dark-border dark:bg-vk-dark-alt dark:text-vk-dark-text dark:focus:bg-vk-dark-card";
 
 export default function ProfileClient({ username }: { username: string }) {
   const { user: me, token, refreshMe } = useAuth();
@@ -71,10 +67,9 @@ export default function ProfileClient({ username }: { username: string }) {
   const [actionBusy, setActionBusy] = useState(false);
 
   // Own profile extras
-  const [myFriends, setMyFriends] = useState<ProfileView[]>([]);
   const [userPosts, setUserPosts] = useState<PostView[]>([]);
-  // Tab slider: About / Timeline / Friends (own profile only) / Badges.
-  const [tab, setTab] = useState<"about" | "timeline" | "friends" | "badges">(
+  // Tab slider: About / Timeline / Badges — slim text tabs, X-style.
+  const [tab, setTab] = useState<"about" | "timeline" | "badges">(
     "about",
   );
 
@@ -128,17 +123,10 @@ export default function ProfileClient({ username }: { username: string }) {
     void loadSocial();
   }, [loadSocial]);
 
-  // Following list (own profile) + recent posts for ANY profile — the
-  // feed is filtered client-side for now, there is no per-user posts
-  // endpoint yet. Other people's posts used to not load at all.
+  // Recent posts for ANY profile — the feed is filtered client-side
+  // for now, there is no per-user posts endpoint yet.
   useEffect(() => {
     if (!profile) return;
-    if (isOwn && token) {
-      api
-        .followingList(token)
-        .then((res) => setMyFriends(res.following))
-        .catch(() => setMyFriends([]));
-    }
     api
       .feed(token, undefined)
       .then((res) =>
@@ -293,7 +281,6 @@ export default function ProfileClient({ username }: { username: string }) {
               displayName={profile.display_name}
               avatarUrl={profile.avatar_url}
               size="xl"
-              shape="circle"
               level={levelForPoints(profile.points)}
             />
           </div>
@@ -407,60 +394,47 @@ export default function ProfileClient({ username }: { username: string }) {
         </p>
       )}
 
-      {/* Tab slider — icon-only, like the template's .section-navigation:
-          80px tall, 122px items, dividers, active border-bottom 4px
-          #23D2E2. The Friends tab is own-profile only: the API exposes
-          no public following list for other people. */}
+      {/* Slim text tab row, X-style: 48px tall, visible labels, active
+          tab gets a cyan underline. No icon-only items, no dividers. */}
       <div
         role="tablist"
         aria-label="Profile sections"
-        className="mt-4 flex h-20 items-center overflow-x-auto rounded-xl bg-white px-[43px] shadow-vk-card dark:bg-vk-dark-card"
+        className="mt-4 flex h-12 items-stretch overflow-x-auto rounded-xl bg-white shadow-vk-card dark:bg-vk-dark-card"
       >
         {(
           [
-            { key: "about", label: "About", icon: <IconUser className="h-5 w-5" /> },
-            { key: "timeline", label: "Timeline", icon: <IconTimeline className="h-5 w-5" /> },
-            ...(isOwn
-              ? [{ key: "friends", label: "Friends", icon: <IconFriends className="h-5 w-5" /> } as const]
-              : []),
-            { key: "badges", label: "Badges", icon: <IconMedal className="h-5 w-5" /> },
+            { key: "about", label: "About" },
+            { key: "timeline", label: "Timeline" },
+            { key: "badges", label: "Badges" },
           ] as const
-        ).map((t, i, arr) => (
+        ).map((t) => (
           <button
             key={t.key}
             type="button"
             role="tab"
             aria-selected={tab === t.key}
-            aria-label={t.label}
-            title={t.label}
             onClick={() => setTab(t.key)}
-            className={`relative flex h-20 w-[122px] shrink-0 items-center justify-center border-b-4 transition-colors ${
+            className={`flex flex-1 items-center justify-center border-b-2 px-3 text-sm font-bold transition-colors ${
               tab === t.key
                 ? "border-vk-cyan text-vk-text dark:text-vk-dark-text"
-                : "border-transparent text-vk-text-alt2 hover:text-vk-text dark:text-vk-dark-muted dark:hover:text-vk-dark-text"
+                : "border-transparent text-vk-text-alt2 hover:bg-vk-highlight hover:text-vk-text dark:text-vk-dark-muted dark:hover:bg-vk-dark-alt dark:hover:text-vk-dark-text"
             }`}
           >
-            {t.icon}
-            {i < arr.length - 1 && (
-              <span
-                aria-hidden="true"
-                className="absolute right-0 top-1/2 h-5 w-px -translate-y-1/2 bg-vk-divider dark:bg-vk-dark-border"
-              />
-            )}
+            {t.label}
           </button>
         ))}
       </div>
 
       {tab === "about" && (
-        <div className="mt-4 grid gap-4 lg:grid-cols-2">
-        <section className="rounded-xl bg-white p-7 shadow-vk-card dark:bg-vk-dark-card">
-          <h2 className="text-base font-semibold text-vk-text dark:text-vk-dark-text">
+        <div className="mt-3 grid gap-3 lg:grid-cols-2">
+        <section className="rounded-xl bg-white p-5 shadow-vk-card dark:bg-vk-dark-card">
+          <h2 className="text-sm font-bold text-vk-text dark:text-vk-dark-text">
             About Me
           </h2>
-          <p className="mt-3 text-sm font-medium leading-6 text-vk-text dark:text-vk-dark-text">
+          <p className="mt-2 text-sm font-medium leading-6 text-vk-text dark:text-vk-dark-text">
             {profile.bio ?? "This member hasn't written a bio yet."}
           </p>
-          <dl className="mt-4 space-y-2 text-sm font-medium text-vk-text-alt">
+          <dl className="mt-3 space-y-1.5 text-sm font-medium text-vk-text-alt">
             <div className="flex justify-between gap-2">
               <dt className="font-semibold text-vk-text-alt2">Joined</dt>
               <dd>{timeAgo(profile.created_at)}</dd>
@@ -489,13 +463,13 @@ export default function ProfileClient({ username }: { username: string }) {
           </dl>
         </section>
 
-        <section className="rounded-xl bg-white p-7 shadow-vk-card dark:bg-vk-dark-card">
-          <h2 className="text-base font-semibold text-vk-text dark:text-vk-dark-text">
+        <section className="rounded-xl bg-white p-5 shadow-vk-card dark:bg-vk-dark-card">
+          <h2 className="text-sm font-bold text-vk-text dark:text-vk-dark-text">
             Rank
           </h2>
           {rank && (
             <>
-              <p className="mt-3">
+              <p className="mt-2">
                 <span className="rounded-full bg-vk-violet/10 px-2.5 py-1 text-xs font-semibold text-vk-violet dark:bg-vk-violet/20 dark:text-vk-cyan-light">
                   {rank.name}
                 </span>
@@ -504,11 +478,11 @@ export default function ProfileClient({ username }: { username: string }) {
                   points
                 </span>
               </p>
-              <p className="mt-3 text-sm font-medium leading-6 text-vk-text-alt">
+              <p className="mt-2 text-sm font-medium leading-6 text-vk-text-alt">
                 {rank.blurb}
               </p>
               {upcoming && (
-                <div className="mt-4">
+                <div className="mt-3">
                   <div className="h-2 overflow-hidden rounded-full bg-vk-progress-track dark:bg-vk-dark-alt">
                     <div
                       className="h-full rounded-full bg-gradient-to-r from-vk-violet to-vk-cyan-light transition-[width]"
@@ -530,7 +504,7 @@ export default function ProfileClient({ username }: { username: string }) {
                   </p>
                 </div>
               )}
-              <p className="mt-4 text-xs font-medium leading-5 text-vk-text-alt2">
+              <p className="mt-3 text-xs font-medium leading-5 text-vk-text-alt2">
                 Earn points: +10 for a post, +2 for a comment.
               </p>
             </>
@@ -541,11 +515,11 @@ export default function ProfileClient({ username }: { username: string }) {
       )}
 
       {tab === "badges" && (
-        <section className="mt-4 rounded-xl bg-white p-7 shadow-vk-card dark:bg-vk-dark-card">
-          <h2 className="text-base font-semibold text-vk-text dark:text-vk-dark-text">
+        <section className="mt-3 rounded-xl bg-white p-5 shadow-vk-card dark:bg-vk-dark-card">
+          <h2 className="text-sm font-bold text-vk-text dark:text-vk-dark-text">
             Badges
           </h2>
-          <ul className="mt-4 space-y-3">
+          <ul className="mt-3 space-y-2.5">
             {BADGE_GOALS.map((b) => {
               const done = b.done({
                 posts_count: profile.posts_count,
@@ -558,7 +532,7 @@ export default function ProfileClient({ username }: { username: string }) {
                     alt=""
                     aria-hidden="true"
                     title={`${b.name} — ${b.desc}`}
-                    className={`h-12 w-11 shrink-0 object-contain ${
+                    className={`h-10 w-9 shrink-0 object-contain ${
                       done ? "" : "opacity-60 grayscale"
                     }`}
                   />
@@ -586,57 +560,10 @@ export default function ProfileClient({ username }: { username: string }) {
         </section>
       )}
 
-      {/* Following (own profile) */}
-      {tab === "friends" && isOwn && (
-        <section className="mt-4 rounded-xl bg-white p-7 shadow-vk-card dark:bg-vk-dark-card">
-          <div className="flex items-baseline justify-between">
-            <h2 className="text-base font-semibold text-vk-text dark:text-vk-dark-text">
-              Following ({myFriends.length})
-            </h2>
-            <Link
-              href="/friends"
-              className="text-xs font-semibold text-vk-cyan-dark hover:underline"
-            >
-              See all
-            </Link>
-          </div>
-          {myFriends.length === 0 ? (
-            <p className="mt-3 text-sm font-medium text-vk-text-alt">
-              Not following anyone yet. Find people on the{" "}
-              <Link href="/members" className="font-semibold text-vk-violet hover:underline">
-                members page
-              </Link>{" "}
-              and follow them.
-            </p>
-          ) : (
-            <ul className="mt-4 grid gap-3 [grid-template-columns:repeat(auto-fit,minmax(220px,1fr))]">
-              {myFriends.slice(0, 8).map((f) => (
-                <li key={f.id} className="flex items-center gap-3">
-                  <Link href={`/u/${f.username}`} className="shrink-0">
-                    <Avatar
-                      username={f.username}
-                      displayName={f.display_name}
-                      avatarUrl={f.avatar_url}
-                      size="sm"
-                    />
-                  </Link>
-                  <Link
-                    href={`/u/${f.username}`}
-                    className="min-w-0 truncate text-sm font-semibold text-vk-text hover:underline dark:text-vk-dark-text"
-                  >
-                    {f.display_name ?? f.username}
-                  </Link>
-                </li>
-              ))}
-            </ul>
-          )}
-        </section>
-      )}
-
       {/* Posts */}
       {tab === "timeline" && (
-        <section className="mt-4">
-          <h2 className="text-base font-semibold text-vk-text dark:text-vk-dark-text">
+        <section className="mt-3">
+          <h2 className="text-sm font-bold text-vk-text dark:text-vk-dark-text">
             Posts
           </h2>
           {userPosts.length === 0 ? (
@@ -644,7 +571,7 @@ export default function ProfileClient({ username }: { username: string }) {
               No posts yet.
             </p>
           ) : (
-            <div className="mt-3 space-y-4">
+            <div className="mt-3 space-y-3">
               {userPosts.map((p) => (
                 <PostCard key={p.id} post={p} />
               ))}
@@ -655,11 +582,11 @@ export default function ProfileClient({ username }: { username: string }) {
 
       {/* Edit form */}
       {isOwn && editing && (
-        <section className="mt-4 rounded-xl bg-white p-7 shadow-vk-card dark:bg-vk-dark-card">
-          <h2 className="text-lg font-semibold text-vk-text dark:text-vk-dark-text">
+        <section className="mt-3 rounded-xl bg-white p-5 shadow-vk-card dark:bg-vk-dark-card">
+          <h2 className="text-base font-bold text-vk-text dark:text-vk-dark-text">
             Edit profile
           </h2>
-          <form onSubmit={saveProfile} className="mt-5 space-y-4">
+          <form onSubmit={saveProfile} className="mt-4 space-y-3">
             <Field
               label="Display name"
               value={form.display_name}

@@ -60,7 +60,7 @@ interface ChatItem {
 
 function GroupTile({ meta }: { meta: DemoChatMeta }) {
   return (
-    <span className="hex-clip flex h-14 w-[50px] shrink-0 items-center justify-center bg-vk-violet text-base font-bold text-white">
+    <span className="flex h-14 w-14 shrink-0 items-center justify-center rounded-full bg-vk-violet text-base font-bold text-white">
       {meta.initial}
     </span>
   );
@@ -68,7 +68,7 @@ function GroupTile({ meta }: { meta: DemoChatMeta }) {
 
 function ChannelTile() {
   return (
-    <span className="hex-clip flex h-14 w-[50px] shrink-0 items-center justify-center bg-white dark:bg-vk-dark-alt">
+    <span className="flex h-14 w-14 shrink-0 items-center justify-center rounded-full bg-white dark:bg-vk-dark-alt">
       <img
         src={assetUrl("/vk/logo.png")}
         alt=""

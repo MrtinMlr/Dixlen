@@ -12,7 +12,7 @@ import { demoChatMeta } from "../../../lib/demo-data";
 import { IconIgEye, IconSend } from "../../../components/icons";
 
 // Thread header for a group / channel / AI chat (demo threads from
-// DEMO_CHAT_THREADS): a hex tile — letter for groups, the Dixlen logo
+// DEMO_CHAT_THREADS): a circle tile — letter for groups, the Dixlen logo
 // for the channel — and the real brand logo on a white circle for AI.
 // DMs keep the old header (the other person's avatar + name).
 function ThreadTile({
@@ -40,7 +40,7 @@ function ThreadTile({
   }
   if (kind === "channel") {
     return (
-      <span className="hex-clip flex h-11 w-10 shrink-0 items-center justify-center bg-white dark:bg-vk-dark-alt">
+      <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-white dark:bg-vk-dark-alt">
         <img
           src={assetUrl("/vk/logo.png")}
           alt=""
@@ -51,14 +51,14 @@ function ThreadTile({
     );
   }
   return (
-    <span className="hex-clip flex h-11 w-10 shrink-0 items-center justify-center bg-vk-violet text-sm font-bold text-white">
+    <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-vk-violet text-sm font-bold text-white">
       {initial}
     </span>
   );
 }
 
 // Small avatar next to incoming messages — the real brand logo on a
-// white circle for AI senders, the person's hex avatar otherwise.
+// white circle for AI senders, the person's circle avatar otherwise.
 function MessageAvatar({ sender }: { sender?: AuthorView | null }) {
   const url = sender?.avatar_url ?? "";
   if (url.endsWith(".svg")) {

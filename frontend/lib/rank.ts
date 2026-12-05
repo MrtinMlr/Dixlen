@@ -48,7 +48,7 @@ export function rankForPoints(points: number): Rank {
   return current;
 }
 
-/** Level number (1-5) shown in the hex level badge. */
+/** Level number (1-5) shown in the circular level badge. */
 export function levelForPoints(points: number): number {
   return RANKS.indexOf(rankForPoints(points)) + 1;
 }

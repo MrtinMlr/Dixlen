@@ -1100,7 +1100,7 @@ export interface DemoChatMeta {
   title: string;
   subtitle: string;
   unread: number;
-  /** Letter shown in the hex tile (groups/channels); AI uses its logo. */
+  /** Letter shown in the circle tile (groups/channels); AI uses its logo. */
   initial: string;
   /** Muted thread — shows the mute icon in the chat list. */
   muted?: boolean;
