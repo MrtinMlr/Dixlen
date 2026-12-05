@@ -1,6 +1,5 @@
 "use client";
 
-import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
 import { Header } from "./Header";
@@ -12,54 +11,16 @@ import { normalizePathname } from "../lib/pathname";
 // Shared shell: static violet header (80px / 60px mobile) + fixed 80px
 // icon rail on desktop (>=1366px, like the template), flush bottom nav
 // on mobile, content-grid max-width 1184px centred in the full viewport
-// (the template centres it; the fixed rail sits in the left margin),
-// and the template's large white footer. /login, /register, /privacy
-// and /terms are bare — no chrome. Every other page is signed-in only
-// (Martin, 2026-12-01): the guard below renders a loading state until
-// auth is known and sends guests to /login?next=<path> before any app
-// content renders, so a guest never sees the feed or any app page, even
-// for a frame. (The / feed page has the same gate on the server, via the
-// session cookie, so guests never receive post HTML at all.)
+// (the template centres it; the fixed rail sits in the left margin).
+// No footer — removed entirely (Martin, 2026-12-05).
+// /login, /register, /privacy and /terms are bare — no chrome. Every
+// other page is signed-in only (Martin, 2026-12-01): the guard below
+// renders a loading state until auth is known and sends guests to
+// /login?next=<path> before any app content renders, so a guest never
+// sees the feed or any app page, even for a frame. (The / feed page has
+// the same gate on the server, via the session cookie, so guests never
+// receive post HTML at all.)
 const PUBLIC_PATHS = ["/login", "/register", "/privacy", "/terms"];
-
-const FOOTER_COLS: { title: string; links: { href: string; label: string }[] }[] = [
-  {
-    title: "Community",
-    links: [
-      { href: "/", label: "Feed" },
-      { href: "/members", label: "Members" },
-      { href: "/messages", label: "Messages" },
-      { href: "/friends", label: "Friends" },
-    ],
-  },
-  {
-    title: "Gamification",
-    links: [
-      { href: "/badges", label: "Badges" },
-      { href: "/quests", label: "Quests" },
-      { href: "/ranks", label: "Ranks" },
-      { href: "/credits", label: "Credits" },
-    ],
-  },
-  {
-    title: "Forums",
-    links: [
-      { href: "/forums", label: "Forums" },
-      { href: "/blog", label: "Blog" },
-      { href: "/events", label: "Events" },
-      { href: "/streams", label: "Streams" },
-    ],
-  },
-  {
-    title: "More Links",
-    links: [
-      { href: "/marketplace", label: "Marketplace" },
-      { href: "/privacy", label: "Privacy" },
-      { href: "/terms", label: "Terms" },
-      { href: "/settings", label: "Settings" },
-    ],
-  },
-];
 
 export function Shell({ children }: { children: React.ReactNode }) {
   const pathname = normalizePathname(usePathname());
@@ -118,69 +79,6 @@ export function Shell({ children }: { children: React.ReactNode }) {
           {children}
         </div>
       </div>
-      <footer className="border-t border-vk-divider bg-white dark:border-vk-dark-border dark:bg-vk-dark-card">
-        <div className="mx-auto w-full max-w-[1184px] px-4 py-10">
-          <div className="grid gap-8 sm:grid-cols-2 lg:grid-cols-5">
-            <div className="lg:col-span-1">
-              <Link href="/" className="flex items-center gap-2">
-                <img
-                  // The real file is /vk/logo.png — there is no /vk/login/
-                  // directory. assetUrl() prefixes the demo basePath.
-                  src={assetUrl("/vk/logo.png")}
-                  alt=""
-                  aria-hidden="true"
-                  className="h-10 w-10 object-contain"
-                />
-                <span className="font-display text-xl font-black uppercase tracking-wide text-vk-text dark:text-vk-dark-text">
-                  Dixlen
-                </span>
-              </Link>
-              <p className="mt-4 text-sm font-medium leading-6 text-vk-text-alt dark:text-vk-dark-muted">
-                A community for people who share what they love — games,
-                art, music and the things you make.
-              </p>
-            </div>
-            {FOOTER_COLS.map((col) => (
-              <nav key={col.title} aria-label={col.title}>
-                <h3 className="text-xs font-bold uppercase tracking-wide text-vk-text-alt2 dark:text-vk-dark-muted2">
-                  {col.title}
-                </h3>
-                <ul className="mt-4 space-y-2.5">
-                  {col.links.map((link) => (
-                    <li key={link.href}>
-                      <Link
-                        href={link.href}
-                        className="text-sm font-semibold text-vk-text-alt transition-colors hover:text-vk-violet dark:text-vk-dark-muted dark:hover:text-vk-dark-text"
-                      >
-                        {link.label}
-                      </Link>
-                    </li>
-                  ))}
-                </ul>
-              </nav>
-            ))}
-          </div>
-          <div className="mt-10 flex flex-wrap items-center justify-between gap-3 border-t border-vk-divider pt-6 dark:border-vk-dark-border">
-            <p className="text-xs font-medium text-vk-text-alt2 dark:text-vk-dark-muted2">
-              © 2026, Dixlen
-            </p>
-            <div className="flex items-center gap-5">
-              <Link
-                href="/privacy"
-                className="text-xs font-semibold text-vk-text-alt transition-colors hover:text-vk-violet dark:text-vk-dark-muted"
-              >
-                Privacy
-              </Link>
-              <Link
-                href="/terms"
-                className="text-xs font-semibold text-vk-text-alt transition-colors hover:text-vk-violet dark:text-vk-dark-muted"
-              >
-                Terms
-              </Link>
-            </div>
-          </div>
-        </div>
-      </footer>
     </div>
   );
 }

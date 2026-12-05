@@ -3,7 +3,6 @@
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Composer } from "./Composer";
 import { PostCard } from "./PostCard";
 import {
   api,
@@ -20,11 +19,10 @@ import { badgeArt, questArt } from "../lib/demo-art";
 import { levelForPoints } from "../lib/rank";
 import { Avatar } from "./Avatar";
 import { IconGlobe, IconLock } from "./icons";
-import { PageBanner } from "./PageBanner";
 import { StoriesRow } from "./Stories";
 
 // Feed, copied from the 1.3.0 theme's newsfeed
-// (buddypress/activity/index.php): banner → composer → filter tabs
+// (buddypress/activity/index.php): stories → filter tabs
 // (only "All Updates" + a "Show: Everything" dropdown) → posts, in a
 // 3-column grid (280px / 1fr / 280px, 24px gaps at >=1366px; 2 columns
 // 32.43% / 66.22% at 1024-1365px with the right column under the left;
@@ -134,7 +132,7 @@ export function FeedClient({
   initialError,
   q,
 }: FeedClientProps) {
-  const { user, token, loading, refreshMe } = useAuth();
+  const { user, token, loading } = useAuth();
   const router = useRouter();
   const [posts, setPosts] = useState<PostView[]>(initialPosts);
   const [cursor, setCursor] = useState<{ before: string; before_id: string } | null>(
@@ -257,11 +255,6 @@ export function FeedClient({
     }
   }, [loading, token, initialError, loadFeed]);
 
-  const onPosted = (post: PostView) => {
-    setPosts((prev) => [post, ...prev]);
-    void refreshMe();
-  };
-
   const loadMore = async () => {
     if (!cursor || loadingMore) return;
     setLoadingMore(true);
@@ -290,13 +283,9 @@ export function FeedClient({
 
   return (
     <div>
-      <PageBanner
-        title="Newsfeed"
-        subtitle="Check what your friends have been up to!"
-        art="feed"
-      />
-
-      <div className="mt-8 grid gap-6 lg:grid-cols-[32.43%_minmax(0,1fr)] min-[1366px]:grid-cols-[280px_minmax(0,1fr)_280px]">
+      {/* No Newsfeed banner — removed (Martin, 2026-12-05), so the
+          stories row is the first thing on the page. */}
+      <div className="grid gap-6 lg:grid-cols-[32.43%_minmax(0,1fr)] min-[1366px]:grid-cols-[280px_minmax(0,1fr)_280px]">
         {/* Left column */}
         <aside className="order-2 space-y-6 lg:order-none lg:col-start-1 lg:row-start-1 min-[1366px]:col-start-1 min-[1366px]:row-start-1">
           {newestMembers.length > 0 && (
@@ -369,10 +358,10 @@ export function FeedClient({
 
         {/* Center — feed */}
         <main className="order-1 min-w-0 space-y-6 lg:order-none lg:col-start-2 lg:row-start-1 lg:row-span-2 min-[1366px]:col-start-2 min-[1366px]:row-start-1 min-[1366px]:row-span-1">
-          {/* Stories row (demo only) — Instagram-style, above the composer. */}
+          {/* Stories row (demo only) — Instagram-style, at the very
+              top of the feed. No inline composer here anymore: posting
+              lives in the + sheet (mobile nav). */}
           {IS_DEMO && <StoriesRow />}
-
-          <Composer onPosted={onPosted} />
 
           <div className="flex h-14 items-center justify-between rounded-xl bg-white px-7 shadow-vk-card dark:bg-vk-dark-card">
             <button

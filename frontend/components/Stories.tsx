@@ -7,18 +7,18 @@ import { DEMO_STORIES, demoAuthor } from "../lib/demo-data";
 import { timeAgo } from "../lib/api";
 import { IconPlus, IconX } from "./icons";
 
-// Instagram-style stories: a horizontally scrolling row of circular
-// avatars with the gradient ring (yellow → pink → purple, Instagram's
-// own ring), "Your story" first with a blue + badge, names underneath.
-// Tapping a story opens a full-screen viewer — progress segments on
-// top, the image in the middle, tap left/right to move, auto-advance
-// after 5 seconds. Demo-only content: the stories come from
-// DEMO_STORIES (avatars + post photos), and the row only renders in
-// demo mode (see FeedClient).
+// Stories: a horizontally scrolling row of small circular avatars
+// with the SITE's gradient ring (violet #615DFA → cyan #23D2E2 — not
+// Instagram's pink-orange), "Your story" first with a blue + badge,
+// names underneath. The horizontal scrollbar is hidden (scrolling
+// still works). Tapping a story opens a full-screen viewer — progress
+// segments on top, the image in the middle, tap left/right to move,
+// auto-advance after 5 seconds. Demo-only content: the stories come
+// from DEMO_STORIES (avatars + post photos), and the row only renders
+// in demo mode (see FeedClient).
 
 const RING_VIEWED = "bg-vk-border dark:bg-vk-dark-border";
-const RING_UNVIEWED =
-  "bg-gradient-to-tr from-[#feda75] via-[#d62976] to-[#962fbf]";
+const RING_UNVIEWED = "bg-gradient-to-tr from-vk-violet to-vk-cyan";
 
 function StoryViewer({
   startIndex,
@@ -173,7 +173,7 @@ export function StoriesRow() {
   return (
     <>
       <div
-        className="flex gap-4 overflow-x-auto rounded-xl bg-white px-4 py-4 shadow-vk-card dark:bg-vk-dark-card [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+        className="flex gap-3 overflow-x-auto rounded-xl bg-white px-4 py-4 shadow-vk-card dark:bg-vk-dark-card [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
         role="list"
         aria-label="Stories"
       >
@@ -184,20 +184,20 @@ export function StoriesRow() {
             type="button"
             role="listitem"
             onClick={() => setOpenIndex(0)}
-            className="flex w-[72px] shrink-0 flex-col items-center gap-1.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-vk-cyan"
+            className="flex w-[60px] shrink-0 flex-col items-center gap-1.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-vk-cyan"
             aria-label="Your story"
           >
             <span className="relative">
-              <span className="block rounded-full bg-vk-border p-[3px] dark:bg-vk-dark-border">
+              <span className="block rounded-full bg-vk-border p-[2px] dark:bg-vk-dark-border">
                 <img
                   src={assetUrl(user.avatar_url ?? "/vk/default-avatar.jpg")}
                   alt=""
                   aria-hidden="true"
-                  className="h-16 w-16 rounded-full border-2 border-white object-cover dark:border-vk-dark-card"
+                  className="h-12 w-12 rounded-full border-2 border-white object-cover dark:border-vk-dark-card"
                 />
               </span>
-              <span className="absolute -bottom-0.5 -right-0.5 flex h-5 w-5 items-center justify-center rounded-full border-2 border-white bg-[#0095f6] text-white dark:border-vk-dark-card">
-                <IconPlus className="h-3 w-3" />
+              <span className="absolute -bottom-0.5 -right-0.5 flex h-4 w-4 items-center justify-center rounded-full border-2 border-white bg-[#0095f6] text-white dark:border-vk-dark-card">
+                <IconPlus className="h-2.5 w-2.5" />
               </span>
             </span>
             <span className="w-full truncate text-center text-[11px] font-medium text-vk-text-alt">
@@ -215,17 +215,17 @@ export function StoriesRow() {
               type="button"
               role="listitem"
               onClick={() => setOpenIndex(i)}
-              className="flex w-[72px] shrink-0 flex-col items-center gap-1.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-vk-cyan"
+              className="flex w-[60px] shrink-0 flex-col items-center gap-1.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-vk-cyan"
               aria-label={`${author.display_name}'s story${seen ? " (viewed)" : ""}`}
             >
               <span
-                className={`block rounded-full p-[3px] ${seen ? RING_VIEWED : RING_UNVIEWED}`}
+                className={`block rounded-full p-[2px] ${seen ? RING_VIEWED : RING_UNVIEWED}`}
               >
                 <img
                   src={assetUrl(author.avatar_url ?? "/vk/default-avatar.jpg")}
                   alt=""
                   aria-hidden="true"
-                  className="h-16 w-16 rounded-full border-2 border-white object-cover dark:border-vk-dark-card"
+                  className="h-12 w-12 rounded-full border-2 border-white object-cover dark:border-vk-dark-card"
                 />
               </span>
               <span className="w-full truncate text-center text-[11px] font-medium text-vk-text dark:text-vk-dark-text">

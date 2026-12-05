@@ -43,6 +43,16 @@ const SIZES: Record<
   },
 };
 
+export type AvatarShape = "hex" | "circle";
+
+// Circle sizes (outer incl. ring, inner image) — same footprint as hex.
+const CIRCLE_SIZES: Record<AvatarSize, { outer: string; inner: string }> = {
+  sm: { outer: "h-11 w-11", inner: "h-[36px] w-[36px]" },
+  md: { outer: "h-14 w-14", inner: "h-11 w-11" },
+  lg: { outer: "h-[100px] w-[100px]", inner: "h-[92px] w-[92px]" },
+  xl: { outer: "h-[148px] w-[148px]", inner: "h-[140px] w-[140px]" },
+};
+
 export function Avatar({
   username,
   displayName,
@@ -51,6 +61,7 @@ export function Avatar({
   level,
   online,
   ring = true,
+  shape = "hex",
 }: {
   username: string;
   displayName?: string | null;
@@ -60,8 +71,11 @@ export function Avatar({
   level?: number | null;
   /** Online dot (top-left): "online" green, "offline" red, "away" grey. */
   online?: "online" | "offline" | "away" | null;
-  /** Gradient progress ring around the hex. */
+  /** Gradient progress ring around the avatar. */
   ring?: boolean;
+  /** "hex" is the template default; "circle" is a plain round photo
+      (profile page only — hex stays everywhere else). */
+  shape?: AvatarShape;
 }) {
   const s = SIZES[size];
   // Fallback goes through assetUrl() so the demo (basePath /Dixlen)
@@ -78,16 +92,61 @@ export function Avatar({
           ? "bg-vk-text-alt2"
           : null;
 
+  const img = (
+    <Image
+      src={src}
+      alt={displayName ?? username}
+      fill
+      sizes="164px"
+      className="object-cover"
+      unoptimized
+    />
+  );
+
+  const dot = dotColor && (
+    <span
+      className={`absolute left-[-2px] top-[3px] h-3 w-3 rounded-full border-[3px] border-white dark:border-vk-dark-card ${dotColor}`}
+    />
+  );
+
+  const badge =
+    level !== null &&
+    level !== undefined && (
+      <span
+        className={`absolute -bottom-1 -right-1 flex items-center justify-center rounded-full bg-white p-[2px] dark:bg-vk-dark-card ${s.badge}`}
+      >
+        <span
+          className={`flex h-full w-full items-center justify-center rounded-full bg-vk-violet-dark font-bold text-white ${s.badgeText}`}
+        >
+          {level}
+        </span>
+      </span>
+    );
+
+  if (shape === "circle") {
+    const c = CIRCLE_SIZES[size];
+    return (
+      <span className="relative inline-block shrink-0">
+        <span
+          className={`flex items-center justify-center rounded-full ${
+            ring ? "bg-gradient-to-br from-vk-violet to-vk-cyan p-1" : ""
+          } ${c.outer}`}
+        >
+          <span
+            className={`relative block overflow-hidden rounded-full ${c.inner}`}
+          >
+            {img}
+          </span>
+        </span>
+        {dot}
+        {badge}
+      </span>
+    );
+  }
+
   const inner = (
     <span className={`hex-clip relative block overflow-hidden ${s.inner}`}>
-      <Image
-        src={src}
-        alt={displayName ?? username}
-        fill
-        sizes="164px"
-        className="object-cover"
-        unoptimized
-      />
+      {img}
     </span>
   );
 
@@ -102,22 +161,8 @@ export function Avatar({
       ) : (
         inner
       )}
-      {dotColor && (
-        <span
-          className={`absolute left-[-2px] top-[3px] h-3 w-3 rounded-full border-[3px] border-white dark:border-vk-dark-card ${dotColor}`}
-        />
-      )}
-      {level !== null && level !== undefined && (
-        <span
-          className={`absolute -bottom-1 -right-1 flex items-center justify-center rounded-full bg-white p-[2px] dark:bg-vk-dark-card ${s.badge}`}
-        >
-          <span
-            className={`flex h-full w-full items-center justify-center rounded-full bg-vk-violet-dark font-bold text-white ${s.badgeText}`}
-          >
-            {level}
-          </span>
-        </span>
-      )}
+      {dot}
+      {badge}
     </span>
   );
 }

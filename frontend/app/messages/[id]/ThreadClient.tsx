@@ -4,22 +4,37 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import { Avatar } from "../../../components/Avatar";
-import { api, ApiError, fmtK, timeAgo, type MessageView } from "../../../lib/api";
+import { api, ApiError, fmtK, timeAgo, type AuthorView, type MessageView } from "../../../lib/api";
 import { assetUrl } from "../../../lib/asset";
 import { useAuth } from "../../../lib/auth";
 import { IS_DEMO } from "../../../lib/demo";
 import { demoChatMeta } from "../../../lib/demo-data";
-import { IconIgEye, IconSend, IconSparkle } from "../../../components/icons";
+import { IconIgEye, IconSend } from "../../../components/icons";
 
 // Thread header for a group / channel / AI chat (demo threads from
 // DEMO_CHAT_THREADS): a hex tile — letter for groups, the Dixlen logo
-// for the channel, a sparkle for AI — plus the title, subtitle and an
-// AI badge. DMs keep the old header (the other person's avatar + name).
-function ThreadTile({ kind, initial }: { kind: "group" | "channel" | "ai"; initial: string }) {
+// for the channel — and the real brand logo on a white circle for AI.
+// DMs keep the old header (the other person's avatar + name).
+function ThreadTile({
+  kind,
+  initial,
+  id,
+}: {
+  kind: "group" | "channel" | "ai";
+  initial: string;
+  id?: string;
+}) {
   if (kind === "ai") {
     return (
-      <span className="hex-clip flex h-11 w-10 shrink-0 items-center justify-center bg-gradient-to-br from-vk-violet to-vk-cyan-light text-white">
-        <IconSparkle className="h-4 w-4" />
+      <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-white shadow-vk-card">
+        <img
+          src={assetUrl(
+            id === "ai-claude" ? "/ai/claude.svg" : "/ai/chatgpt.svg",
+          )}
+          alt=""
+          aria-hidden="true"
+          className="h-7 w-7 object-contain"
+        />
       </span>
     );
   }
@@ -39,6 +54,33 @@ function ThreadTile({ kind, initial }: { kind: "group" | "channel" | "ai"; initi
     <span className="hex-clip flex h-11 w-10 shrink-0 items-center justify-center bg-vk-violet text-sm font-bold text-white">
       {initial}
     </span>
+  );
+}
+
+// Small avatar next to incoming messages — the real brand logo on a
+// white circle for AI senders, the person's hex avatar otherwise.
+function MessageAvatar({ sender }: { sender?: AuthorView | null }) {
+  const url = sender?.avatar_url ?? "";
+  if (url.endsWith(".svg")) {
+    return (
+      <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-white shadow-vk-card">
+        <img
+          src={assetUrl(url)}
+          alt=""
+          aria-hidden="true"
+          className="h-6 w-6 object-contain"
+        />
+      </span>
+    );
+  }
+  return (
+    <Avatar
+      username={sender?.username ?? "user"}
+      displayName={sender?.display_name}
+      avatarUrl={sender?.avatar_url}
+      size="sm"
+      ring={false}
+    />
   );
 }
 
@@ -139,7 +181,7 @@ export default function ThreadClient({ id }: { id: string }) {
         </Link>
         {meta ? (
           <>
-            <ThreadTile kind={meta.kind} initial={meta.initial} />
+            <ThreadTile kind={meta.kind} initial={meta.initial} id={meta.id} />
             <span className="min-w-0 flex-1">
               <span className="flex items-center gap-2 truncate text-sm font-semibold text-vk-text dark:text-vk-dark-text">
                 {meta.title}
@@ -197,7 +239,11 @@ export default function ThreadClient({ id }: { id: string }) {
           {messages.map((m) => {
             const mine = m.sender_id === user.id;
             return (
-              <div key={m.id} className={`flex ${mine ? "justify-end" : "justify-start"}`}>
+              <div
+                key={m.id}
+                className={`flex items-end gap-2 ${mine ? "justify-end" : "justify-start"}`}
+              >
+                {!mine && <MessageAvatar sender={m.sender ?? m.author} />}
                 <div
                   className={`max-w-[80%] rounded-2xl px-4 py-2.5 ${
                     mine

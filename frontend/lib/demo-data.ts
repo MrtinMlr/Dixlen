@@ -948,21 +948,22 @@ function msg(
 }
 
 // AI chat partners have no profile in DEMO_USERS — they are not members,
-// they are assistants. Their avatar is a sparkle tile in the UI, not a
-// photo, so avatar_url stays null on purpose.
+// they are assistants. Their avatars are the real brand logos
+// (/ai/chatgpt.svg, /ai/claude.svg), shown as circles in the chat list,
+// thread headers and message avatars.
 export function aiAuthor(kind: "chatgpt" | "claude"): AuthorView {
   return kind === "chatgpt"
     ? {
         id: "ai-chatgpt",
         username: "chatgpt",
         display_name: "ChatGPT",
-        avatar_url: null,
+        avatar_url: assetUrl("/ai/chatgpt.svg"),
       }
     : {
         id: "ai-claude",
         username: "claude",
         display_name: "Claude",
-        avatar_url: null,
+        avatar_url: assetUrl("/ai/claude.svg"),
       };
 }
 
@@ -1099,8 +1100,10 @@ export interface DemoChatMeta {
   title: string;
   subtitle: string;
   unread: number;
-  /** Letter shown in the hex tile (groups/channels); AI uses a sparkle. */
+  /** Letter shown in the hex tile (groups/channels); AI uses its logo. */
   initial: string;
+  /** Muted thread — shows the mute icon in the chat list. */
+  muted?: boolean;
 }
 
 export const DEMO_CHAT_THREADS: DemoChatMeta[] = [
@@ -1111,6 +1114,7 @@ export const DEMO_CHAT_THREADS: DemoChatMeta[] = [
     subtitle: `${g.members_count} members`,
     unread: g.slug === "cosplayers-of-the-world" ? 3 : g.slug === "retro-gamers" ? 1 : 0,
     initial: g.name.charAt(0),
+    muted: g.slug === "living-in-japan",
   })),
   {
     id: "channel-dixlen",
@@ -1119,6 +1123,7 @@ export const DEMO_CHAT_THREADS: DemoChatMeta[] = [
     subtitle: "12,400 subscribers",
     unread: 1,
     initial: "D",
+    muted: true,
   },
   {
     id: "ai-chatgpt",
@@ -1142,12 +1147,21 @@ export function demoChatMeta(id: string): DemoChatMeta | undefined {
   return DEMO_CHAT_THREADS.find((t) => t.id === id);
 }
 
-/** Last seeded message of a thread, for the Messages list preview. */
-export function demoChatPreview(id: string): { body: string; at: string } | null {
+/** Last seeded message of a thread, for the Messages list preview —
+    including the sender, so group rows can prefix it ("Neko: …"). */
+export function demoChatPreview(id: string): {
+  body: string;
+  at: string;
+  sender: string | null;
+} | null {
   const list = DEMO_MESSAGES[id];
   if (!list || list.length === 0) return null;
   const last = list[list.length - 1];
-  return { body: last.body, at: last.created_at };
+  return {
+    body: last.body,
+    at: last.created_at,
+    sender: last.sender?.display_name ?? last.sender?.username ?? null,
+  };
 }
 
 /** Every thread id the static export must prerender under /messages/:id. */

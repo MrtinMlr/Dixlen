@@ -174,10 +174,14 @@ function ExploreTileView({
   tile,
   saved,
   onToggleSave,
+  showSaveButton,
 }: {
   tile: ExploreTile;
   saved: boolean;
   onToggleSave: (id: string) => void;
+  /** Show the bookmark button (Saved view only — the Explore grid has
+      no per-tile save buttons). */
+  showSaveButton?: boolean;
 }) {
   return (
     <Link
@@ -234,18 +238,20 @@ function ExploreTileView({
           {money(tile.price ?? 0)}
         </span>
       )}
-      <button
-        type="button"
-        onClick={(e) => {
-          // Inside a Link: preventDefault stops the navigation.
-          e.preventDefault();
-          onToggleSave(tile.id);
-        }}
-        aria-label={saved ? `Remove ${tile.title} from saved` : `Save ${tile.title}`}
-        className="absolute right-1.5 top-1.5 flex h-7 w-7 items-center justify-center rounded-full bg-black/40 text-white transition-colors hover:bg-black/60"
-      >
-        <IconIgBookmark filled={saved} className="h-4 w-4" />
-      </button>
+      {showSaveButton && (
+        <button
+          type="button"
+          onClick={(e) => {
+            // Inside a Link: preventDefault stops the navigation.
+            e.preventDefault();
+            onToggleSave(tile.id);
+          }}
+          aria-label={`Remove ${tile.title} from saved`}
+          className="absolute right-1.5 top-1.5 flex h-7 w-7 items-center justify-center rounded-full bg-black/40 text-white transition-colors hover:bg-black/60"
+        >
+          <IconIgBookmark filled={saved} className="h-4 w-4" />
+        </button>
+      )}
     </Link>
   );
 }
@@ -345,7 +351,6 @@ function SearchInner() {
             onChange={(e) => setInput(e.target.value)}
             placeholder="Search"
             aria-label="Search Dixlen"
-            autoFocus
             className="h-12 w-full rounded-full bg-[#efefef] pl-11 pr-4 text-sm font-semibold text-vk-text outline-none placeholder:text-vk-text-alt2 focus:ring-2 focus:ring-vk-violet/30 dark:bg-vk-dark-alt dark:text-vk-dark-text"
           />
           <span className="absolute left-3.5 top-1/2 -translate-y-1/2 text-vk-text-alt2">
@@ -380,7 +385,7 @@ function SearchInner() {
               </h1>
               {savedTiles.length === 0 ? (
                 <p className="mt-8 text-center text-sm font-medium text-vk-text-alt">
-                  Nothing saved yet — tap the bookmark on a tile to save it.
+                  Nothing saved yet.
                 </p>
               ) : (
                 <div className="mt-3 grid grid-cols-3 gap-[2px]">
@@ -390,6 +395,7 @@ function SearchInner() {
                       tile={t}
                       saved={saved.has(t.id)}
                       onToggleSave={toggleSave}
+                      showSaveButton
                     />
                   ))}
                 </div>

@@ -264,8 +264,8 @@ export default function ProfileClient({ username }: { username: string }) {
   return (
     <div>
       {/* Profile header, like the template's .profile-header: cover
-          300px (200px at <=1365px, 76px at <=480px), big hex avatar
-          148x164 centred overlapping, info bar 126px with stats
+          300px (200px at <=1365px, 76px at <=480px), big CIRCLE avatar
+          148px centred overlapping, info bar 126px with stats
           absolute left / buttons absolute top -40px right, name 24px
           centred, website muted caps. No social squares: the template's
           brand glyphs aren't in the zip and there's no social data in
@@ -285,13 +285,15 @@ export default function ProfileClient({ username }: { username: string }) {
         </div>
 
         <div className="relative px-7 pb-8 min-[1366px]:h-[126px] min-[1366px]:pb-0">
-          {/* Big hex avatar, centered, overlapping the cover */}
+          {/* Big circle avatar, centered, overlapping the cover —
+              plain circle, not the hex (Martin, 2026-12-05). */}
           <div className="relative z-10 -mt-[60px] flex justify-center min-[481px]:-mt-20 min-[1366px]:-mt-[116px]">
             <Avatar
               username={profile.username}
               displayName={profile.display_name}
               avatarUrl={profile.avatar_url}
               size="xl"
+              shape="circle"
               level={levelForPoints(profile.points)}
             />
           </div>
