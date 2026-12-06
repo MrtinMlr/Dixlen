@@ -380,18 +380,22 @@ export default function ProfileClient({ username }: { username: string }) {
             />
           </div>
 
-          {/* Action buttons: 180px wide, centred on the solid surface
+          {/* Action buttons: two equal-width buttons sharing the row
               below the avatar at every width — never overlapping the
-              cover. Follow / Send Message: Dixlen's model is follow
-              (there is no friend-request system in the API yet), so
-              the template's "Add Friend +" is "Follow" here. */}
+              cover. On narrow phones (<481px) they are flex-1 with
+              no-wrap labels and shrink-proof icons, so "Close Friends"
+              / "Send Message" fit on one line; from 481px up they are
+              the fixed 180px buttons. Follow / Send Message: Dixlen's
+              model is follow (there is no friend-request system in the
+              API yet), so the template's "Add Friend +" is "Follow"
+              here. */}
           <div className="mt-4 flex flex-wrap justify-center gap-3">
             {isOwn && !editing && (
               <>
                 <button
                   type="button"
                   onClick={() => setEditing(true)}
-                  className="h-12 w-[114px] rounded-[10px] bg-vk-violet text-sm font-semibold text-white shadow-vk-btn-violet hover:bg-vk-violet-hover min-[481px]:w-[180px]"
+                  className="h-12 min-w-0 flex-1 whitespace-nowrap rounded-[10px] bg-vk-violet px-2 text-[13px] font-semibold text-white shadow-vk-btn-violet hover:bg-vk-violet-hover min-[481px]:w-[180px] min-[481px]:flex-none min-[481px]:px-0 min-[481px]:text-sm"
                 >
                   Edit profile
                 </button>
@@ -399,9 +403,9 @@ export default function ProfileClient({ username }: { username: string }) {
                   type="button"
                   onClick={() => setCloseFriendsOpen((v) => !v)}
                   aria-expanded={closeFriendsOpen}
-                  className="flex h-12 w-[114px] items-center justify-center gap-2 rounded-[10px] bg-vk-highlight text-sm font-semibold text-vk-text hover:bg-vk-border min-[481px]:w-[180px] dark:bg-vk-dark-alt dark:text-vk-dark-text"
+                  className="flex h-12 min-w-0 flex-1 items-center justify-center gap-1.5 whitespace-nowrap rounded-[10px] bg-vk-highlight px-2 text-[13px] font-semibold text-vk-text hover:bg-vk-border min-[481px]:w-[180px] min-[481px]:flex-none min-[481px]:gap-2 min-[481px]:px-0 min-[481px]:text-sm dark:bg-vk-dark-alt dark:text-vk-dark-text"
                 >
-                  <IconUsers className="h-5 w-5" />
+                  <IconUsers className="h-4 w-4 shrink-0 min-[481px]:h-5 min-[481px]:w-5" />
                   Close Friends
                 </button>
               </>
@@ -412,7 +416,7 @@ export default function ProfileClient({ username }: { username: string }) {
                   type="button"
                   onClick={() => void onToggleFollow()}
                   disabled={actionBusy}
-                  className={`h-12 w-[114px] rounded-[10px] text-sm font-semibold transition-colors disabled:opacity-50 min-[481px]:w-[180px] ${
+                  className={`h-12 min-w-0 flex-1 whitespace-nowrap rounded-[10px] px-2 text-[13px] font-semibold transition-colors disabled:opacity-50 min-[481px]:w-[180px] min-[481px]:flex-none min-[481px]:px-0 min-[481px]:text-sm ${
                     following
                       ? "bg-vk-highlight text-vk-text dark:bg-vk-dark-alt dark:text-vk-dark-text"
                       : "bg-vk-violet text-white shadow-vk-btn-violet hover:bg-vk-violet-hover"
@@ -424,9 +428,9 @@ export default function ProfileClient({ username }: { username: string }) {
                   type="button"
                   onClick={() => void onMessage()}
                   disabled={actionBusy}
-                  className="flex h-12 w-[114px] items-center justify-center gap-2 rounded-[10px] bg-vk-cyan text-sm font-semibold text-white shadow-vk-btn-cyan hover:bg-vk-cyan-hover disabled:opacity-50 min-[481px]:w-[180px]"
+                  className="flex h-12 min-w-0 flex-1 items-center justify-center gap-1.5 whitespace-nowrap rounded-[10px] bg-vk-cyan px-2 text-[13px] font-semibold text-white shadow-vk-btn-cyan hover:bg-vk-cyan-hover disabled:opacity-50 min-[481px]:w-[180px] min-[481px]:flex-none min-[481px]:gap-2 min-[481px]:px-0 min-[481px]:text-sm"
                 >
-                  <IconMessage className="h-5 w-5" />
+                  <IconMessage className="h-4 w-4 shrink-0 min-[481px]:h-5 min-[481px]:w-5" />
                   Send Message
                 </button>
               </>
@@ -450,7 +454,7 @@ export default function ProfileClient({ username }: { username: string }) {
                 href={websiteHref}
                 target="_blank"
                 rel="noreferrer"
-                className="mt-1 block text-xs font-semibold uppercase text-vk-text-alt2 hover:underline"
+                className="mt-1 block truncate text-xs font-semibold uppercase text-vk-text-alt2 hover:underline"
               >
                 {profile.website}
               </a>
@@ -489,7 +493,7 @@ export default function ProfileClient({ username }: { username: string }) {
                     className="h-5 w-px bg-vk-divider dark:bg-vk-dark-border"
                   />
                 )}
-                <span className="px-3 text-center min-[481px]:px-5">
+                <span className="px-2 text-center min-[481px]:px-5">
                   <span className="block text-sm font-bold text-vk-text dark:text-vk-dark-text">
                     {s.value}
                   </span>
@@ -594,7 +598,7 @@ export default function ProfileClient({ username }: { username: string }) {
             role="tab"
             aria-selected={tab === t.key}
             onClick={() => setTab(t.key)}
-            className={`flex flex-1 items-center justify-center gap-1 border-b-2 px-3 text-sm font-bold transition-colors ${
+            className={`flex flex-1 items-center justify-center gap-1 whitespace-nowrap border-b-2 px-2 text-[13px] font-bold transition-colors min-[481px]:px-3 min-[481px]:text-sm ${
               tab === t.key
                 ? "border-vk-cyan text-vk-text dark:text-vk-dark-text"
                 : "border-transparent text-vk-text-alt2 hover:bg-vk-highlight hover:text-vk-text dark:text-vk-dark-muted dark:hover:bg-vk-dark-alt dark:hover:text-vk-dark-text"
