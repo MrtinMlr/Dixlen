@@ -902,8 +902,43 @@ export default function GroupClient({ slug }: { slug: string }) {
           )}
         </main>
 
-        {/* Right rail: leaderboard, members by role, moderation. */}
+        {/* Right rail: rules, leaderboard, members by role, moderation. */}
         <aside className="space-y-4">
+          {/* Rules — published here, not just a count in the header:
+              every visitor can read them before joining, and the
+              header's "Read the rules" link scrolls to this section.
+              Joining still runs Rules Screening (accept + pick roles)
+              before a member can post. */}
+          <section
+            id="group-rules"
+            className="scroll-mt-20 rounded-xl bg-white p-7 shadow-vk-card dark:bg-vk-dark-card"
+          >
+            <h2 className="text-base font-semibold text-vk-text dark:text-vk-dark-text">
+              Group rules ({detail.rules.length})
+            </h2>
+            <p className="mt-1 text-xs font-medium leading-5 text-vk-text-alt">
+              Read them before you join — every member agrees to follow
+              them.
+            </p>
+            <ol className="mt-4 space-y-3">
+              {detail.rules.map((rule, i) => (
+                <li key={rule.id} className="flex gap-3">
+                  <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-vk-violet/10 text-xs font-bold text-vk-violet dark:bg-vk-violet/20 dark:text-vk-cyan-light">
+                    {i + 1}
+                  </span>
+                  <span>
+                    <span className="block text-sm font-semibold text-vk-text dark:text-vk-dark-text">
+                      {rule.title}
+                    </span>
+                    <span className="block text-sm font-medium leading-6 text-vk-text-alt">
+                      {rule.detail}
+                    </span>
+                  </span>
+                </li>
+              ))}
+            </ol>
+          </section>
+
           <GroupLeaderboard groupSlug={slug} />
 
           <section className="rounded-xl bg-white p-7 shadow-vk-card dark:bg-vk-dark-card">

@@ -345,14 +345,14 @@ export default function ProfileClient({ username }: { username: string }) {
 
   return (
     <div>
-      {/* Profile header, like the template's .profile-header: cover
-          300px (200px at <=1365px, 76px at <=480px), big CIRCLE avatar
-          148px centred overlapping, info bar 126px with stats
-          absolute left / buttons absolute top -40px right, name 24px
-          centred, website muted caps. No social squares: the template's
-          brand glyphs aren't in the zip and there's no social data in
-          the API. The bio lives under the name now (the old About tab
-          is gone — tabs are Posts / Media / Saved / Groups / Badges). */}
+      {/* Profile header — the cover is decorative ONLY. Everything
+          essential (avatar, buttons, name, bio, joined, stats) lives
+          on the solid card surface below it, in normal flow: no fixed
+          height, no absolute positioning, so nothing can be clipped
+          by the card's overflow or land on the cover photo. The avatar
+          (148px) overlaps the cover edge by exactly half (-74px at
+          desktop). The bio lives under the name (the old About tab is
+          gone — tabs are Posts / Media / Saved / Groups / Badges). */}
       <div className="overflow-hidden rounded-xl bg-white shadow-vk-card dark:bg-vk-dark-card">
         <div className="relative h-[76px] overflow-hidden min-[481px]:h-[200px] min-[1366px]:h-[300px]">
           <img
@@ -367,10 +367,10 @@ export default function ProfileClient({ username }: { username: string }) {
           />
         </div>
 
-        <div className="relative px-7 pb-8 min-[1366px]:h-[126px] min-[1366px]:pb-0">
-          {/* Big circle avatar, centered, overlapping the cover —
-              plain circle, not the hex (Martin, 2026-12-05). */}
-          <div className="relative z-10 -mt-[60px] flex justify-center min-[481px]:-mt-20 min-[1366px]:-mt-[116px]">
+        <div className="relative px-5 pb-7 sm:px-7">
+          {/* Big circle avatar, centered, overlapping the cover edge
+              by half — plain circle, not the hex (Martin, 2026-12-05). */}
+          <div className="relative z-10 -mt-[60px] flex justify-center min-[481px]:-mt-20 min-[1366px]:-mt-[74px]">
             <Avatar
               username={profile.username}
               displayName={profile.display_name}
@@ -380,12 +380,12 @@ export default function ProfileClient({ username }: { username: string }) {
             />
           </div>
 
-          {/* Action buttons: 180px wide, overlapping the cover's
-              bottom-right on desktop, centred below the avatar on
-              smaller screens. Follow / Send Message: Dixlen's model is
-              follow (there is no friend-request system in the API yet),
-              so the template's "Add Friend +" is "Follow" here. */}
-          <div className="mt-5 flex flex-wrap justify-center gap-4 min-[1366px]:absolute min-[1366px]:-top-10 min-[1366px]:right-8 min-[1366px]:mt-0">
+          {/* Action buttons: 180px wide, centred on the solid surface
+              below the avatar at every width — never overlapping the
+              cover. Follow / Send Message: Dixlen's model is follow
+              (there is no friend-request system in the API yet), so
+              the template's "Add Friend +" is "Follow" here. */}
+          <div className="mt-4 flex flex-wrap justify-center gap-3">
             {isOwn && !editing && (
               <>
                 <button
@@ -438,8 +438,9 @@ export default function ProfileClient({ username }: { username: string }) {
             </p>
           )}
 
-          {/* Name + @mention + website + bio */}
-          <div className="mt-4 text-center min-[1366px]:mt-0">
+          {/* Name + @mention + website + bio + joined — on the solid
+              surface, in flow, so all of it is always visible. */}
+          <div className="mt-4 text-center">
             <h1 className="text-2xl font-bold text-vk-text dark:text-vk-dark-text">
               {profile.display_name ?? profile.username}
             </h1>
@@ -465,9 +466,11 @@ export default function ProfileClient({ username }: { username: string }) {
             </p>
           </div>
 
-          {/* Stats: POSTS / FRIENDS / VISITS (+ country). No visits data
-              in the real API yet, so real profiles show FOLLOWERS here. */}
-          <div className="mt-5 flex justify-center min-[1366px]:absolute min-[1366px]:left-10 min-[1366px]:top-[54px] min-[1366px]:mt-0">
+          {/* Stats: POSTS / FRIENDS / VISITS (+ country) — an in-flow
+              row on the solid surface, never on the cover. No visits
+              data in the real API yet, so real profiles show FOLLOWERS
+              here. */}
+          <div className="mt-5 flex flex-wrap justify-center">
             {[
               { value: fmtK(profile.posts_count), label: "Posts" },
               { value: fmtK(profile.following_count), label: "Friends" },
@@ -486,7 +489,7 @@ export default function ProfileClient({ username }: { username: string }) {
                     className="h-5 w-px bg-vk-divider dark:bg-vk-dark-border"
                   />
                 )}
-                <span className="px-3 text-center min-[1366px]:px-[30px]">
+                <span className="px-3 text-center min-[481px]:px-5">
                   <span className="block text-sm font-bold text-vk-text dark:text-vk-dark-text">
                     {s.value}
                   </span>

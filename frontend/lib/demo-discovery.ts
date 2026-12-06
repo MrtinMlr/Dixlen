@@ -96,7 +96,9 @@ export const DEMO_TRENDING_TOPICS: TrendingTopic[] = [
     posts: countMentions(["stream", "live", "twitch", "video"]),
     reason: "4 streams are live right now",
   },
-].sort((a, b) => b.posts - a.posts);
+  // A trend with 0 posts is a contradiction — a topic only trends
+  // when people are actually talking about it (#Cooking showed 0).
+].filter((t) => t.posts > 0).sort((a, b) => b.posts - a.posts);
 
 // ---------------------------------------------------------------------
 // People you may know — friends-of-friends first (never strangers).

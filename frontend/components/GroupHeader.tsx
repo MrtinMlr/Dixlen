@@ -135,8 +135,14 @@ export function GroupHeader({
             )}
             <p className="mt-2 text-xs font-medium text-vk-text-alt2">
               {detail.rules.length} rule{detail.rules.length === 1 ? "" : "s"} ·{" "}
-              {detail.channels.length} channels · Read the rules before you
-              join.
+              {detail.channels.length} channels ·{" "}
+              <a
+                href="#group-rules"
+                className="font-semibold text-vk-cyan-dark hover:underline"
+              >
+                Read the rules
+              </a>{" "}
+              before you join.
             </p>
           </div>
           <div className="flex shrink-0 flex-col items-end gap-2">

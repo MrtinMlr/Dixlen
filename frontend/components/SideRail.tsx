@@ -79,6 +79,15 @@ export function SideRail() {
     href === "/"
       ? pathname === "/"
       : pathname === href || pathname.startsWith(`${href}/`);
+  // Home IS the feed: / renders it, and /feed is the legacy route
+  // that renders it too in the demo (a redirect in the real app).
+  const homeActive = pathname === "/" || pathname === "/feed";
+  // Discover covers both discovery surfaces: /discover is the
+  // Discover tab (trending, Groups for you, People you may know)
+  // and /search is Explore + search results, reached from the
+  // top-bar search. The rail links to /discover — the Discover page
+  // had no entry point at all before this.
+  const discoverActive = isActive("/discover") || isActive("/search");
   const isProfileActive =
     !!user && pathname === `/u/${user.username}`;
   const moreActive = MORE_LINKS.some((l) => isActive(l.href));
@@ -87,14 +96,14 @@ export function SideRail() {
     {
       href: "/",
       label: "Home",
-      active: pathname === "/",
-      icon: <IconIgHome filled={pathname === "/"} className="h-6 w-6" />,
+      active: homeActive,
+      icon: <IconIgHome filled={homeActive} className="h-6 w-6" />,
     },
     {
-      href: "/search",
+      href: "/discover",
       label: "Discover",
-      active: isActive("/search"),
-      icon: <IconIgSearch filled={isActive("/search")} className="h-6 w-6" />,
+      active: discoverActive,
+      icon: <IconIgSearch filled={discoverActive} className="h-6 w-6" />,
     },
     {
       href: "/messages",
@@ -246,15 +255,15 @@ export function SideRail() {
         className="fixed inset-x-0 bottom-0 z-40 flex h-16 items-center justify-around border-t border-vk-divider bg-white pb-[env(safe-area-inset-bottom)] dark:border-vk-dark-border dark:bg-vk-dark-card lg:hidden"
         aria-label="Sections"
       >
-        <IgNavItem href="/" label="Home" active={pathname === "/"}>
-          <IconIgHome filled={pathname === "/"} className="h-6 w-6" />
+        <IgNavItem href="/" label="Home" active={homeActive}>
+          <IconIgHome filled={homeActive} className="h-6 w-6" />
         </IgNavItem>
         <IgNavItem
-          href="/search"
+          href="/discover"
           label="Discover"
-          active={isActive("/search")}
+          active={discoverActive}
         >
-          <IconIgSearch filled={isActive("/search")} className="h-6 w-6" />
+          <IconIgSearch filled={discoverActive} className="h-6 w-6" />
         </IgNavItem>
         <button
           type="button"
