@@ -1,3 +1,9 @@
+// ThreadClient — one chat thread: 1:1 DM, group DM (up to 10 people),
+// group-channel chat, channel or AI chat.
+//
+// Group DMs render from lib/demo-gamification.ts (the mock API has no
+// group-DM endpoint, so sending stays local to the demo). Everything
+// else loads through the API exactly as before.
 "use client";
 
 import Link from "next/link";
@@ -8,8 +14,19 @@ import { api, ApiError, fmtK, timeAgo, type AuthorView, type MessageView } from 
 import { assetUrl } from "../../../lib/asset";
 import { useAuth } from "../../../lib/auth";
 import { IS_DEMO } from "../../../lib/demo";
-import { demoChatMeta } from "../../../lib/demo-data";
-import { IconIgEye, IconSend } from "../../../components/icons";
+import { demoAuthor, demoChatMeta } from "../../../lib/demo-data";
+import {
+  DEMO_TYPING_CHATS,
+  dmStreakFor,
+  groupDmById,
+  loadChatPrefs,
+  presenceFor,
+  presenceLabel,
+  updateChatPrefs,
+  type ChatPrefs,
+} from "../../../lib/demo-gamification";
+import { DmStreakBadge } from "../../../components/Streaks";
+import { IconIgEye, IconInfo, IconSend } from "../../../components/icons";
 
 // Thread header for a group / channel / AI chat (demo threads from
 // DEMO_CHAT_THREADS): a circle tile — letter for groups, the Dixlen logo
@@ -84,6 +101,23 @@ function MessageAvatar({ sender }: { sender?: AuthorView | null }) {
   );
 }
 
+function PresenceDot({ username }: { username: string }) {
+  const p = presenceFor(username);
+  if (p.status === "offline") return null;
+  const color =
+    p.status === "online"
+      ? "bg-vk-online"
+      : p.status === "idle"
+        ? "bg-amber-400"
+        : "bg-red-500";
+  return (
+    <span
+      className={`absolute -bottom-0.5 -right-0.5 h-3.5 w-3.5 rounded-full border-2 border-white dark:border-vk-dark-card ${color}`}
+      title={p.status}
+    />
+  );
+}
+
 export default function ThreadClient({ id }: { id: string }) {
   const { token, user, loading } = useAuth();
   const router = useRouter();
@@ -93,7 +127,45 @@ export default function ThreadClient({ id }: { id: string }) {
   const [notFound, setNotFound] = useState(false);
   const [body, setBody] = useState("");
   const [sending, setSending] = useState(false);
+  const [infoOpen, setInfoOpen] = useState(false);
+  const [typing, setTyping] = useState(false);
+  const [prefs, setPrefs] = useState<ChatPrefs>(() => loadChatPrefs());
   const bottomRef = useRef<HTMLDivElement>(null);
+
+  // Group DM (demo only): the thread lives in demo-gamification, not
+  // in the API — messages start here and sending stays local.
+  const groupDm = IS_DEMO ? groupDmById(id) : undefined;
+  const [localMessages, setLocalMessages] = useState<MessageView[]>(
+    groupDm?.messages ?? [],
+  );
+
+  const shownMessages = groupDm ? localMessages : messages;
+
+  // The component instance is reused when navigating between threads,
+  // so the local group-DM messages reset when the thread id changes.
+  useEffect(() => {
+    setLocalMessages(groupDm?.messages ?? []);
+  }, [id]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  useEffect(() => {
+    setPrefs(loadChatPrefs());
+  }, []);
+
+  // Demo-only typing simulation: in this 1:1 thread the other side
+  // "types" on a slow cycle, so the indicator can be seen. No message
+  // arrives at the end of it.
+  useEffect(() => {
+    if (!DEMO_TYPING_CHATS.includes(id)) return;
+    let on = false;
+    let timer = 0;
+    const tick = () => {
+      on = !on;
+      setTyping(on);
+      timer = window.setTimeout(tick, on ? 4000 : 9000);
+    };
+    timer = window.setTimeout(tick, 6000);
+    return () => window.clearTimeout(timer);
+  }, [id]);
 
   const load = useCallback(async () => {
     if (!token) return;
@@ -112,21 +184,70 @@ export default function ThreadClient({ id }: { id: string }) {
 
   useEffect(() => {
     if (!token) return;
+    if (groupDm) {
+      setPageLoading(false);
+      return;
+    }
     setPageLoading(true);
     void load().finally(() => setPageLoading(false));
     // Refresh while the thread is open, so new replies arrive.
     const t = window.setInterval(() => void load(), 15000);
     return () => window.clearInterval(t);
-  }, [token, load]);
+  }, [token, load, groupDm]);
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
-  }, [messages.length]);
+  }, [shownMessages.length]);
+
+  const applyPrefs = (update: (p: ChatPrefs) => ChatPrefs) => {
+    setPrefs((prev) => {
+      const next = update(prev);
+      updateChatPrefs(() => next);
+      return next;
+    });
+  };
+
+  const toggleList = (key: "pinned" | "archived" | "muted") => {
+    applyPrefs((p) => ({
+      ...p,
+      [key]: p[key].includes(id)
+        ? p[key].filter((x) => x !== id)
+        : [...p[key], id],
+    }));
+  };
 
   const send = async (e: FormEvent) => {
     e.preventDefault();
     const text = body.trim();
-    if (!token || !text || sending) return;
+    if (!text || sending) return;
+    if (groupDm) {
+      if (!user) return;
+      let sender: AuthorView;
+      try {
+        sender = demoAuthor(user.username);
+      } catch {
+        sender = {
+          id: user.id,
+          username: user.username,
+          display_name: null,
+          avatar_url: null,
+        };
+      }
+      setLocalMessages((prev) => [
+        ...prev,
+        {
+          id: `msg-local-${Date.now()}`,
+          conversation_id: id,
+          sender_id: user.id,
+          sender,
+          body: text,
+          created_at: new Date().toISOString(),
+        },
+      ]);
+      setBody("");
+      return;
+    }
+    if (!token) return;
     setSending(true);
     try {
       const created = await api.sendMessage(token, id, text);
@@ -167,11 +288,17 @@ export default function ThreadClient({ id }: { id: string }) {
     );
   }
 
-  const other = messages.find((m) => m.sender_id !== user.id)?.sender ??
-    messages[0]?.sender;
+  const other = shownMessages.find((m) => m.sender_id !== user.id)?.sender ??
+    shownMessages[0]?.sender;
   // Group / channel / AI threads (demo): the header comes from the
   // chat registry, not from a message sender.
   const meta = IS_DEMO ? demoChatMeta(id) : undefined;
+  const isDm = !meta && !groupDm && !!other;
+  const otherPresence = other ? presenceFor(other.username) : null;
+  const streak = dmStreakFor(id);
+  const isPinned = prefs.pinned.includes(id);
+  const isArchived = prefs.archived.includes(id);
+  const isMuted = prefs.muted.includes(id);
 
   return (
     <div className="mx-auto flex max-w-3xl flex-col">
@@ -196,27 +323,201 @@ export default function ThreadClient({ id }: { id: string }) {
               </span>
             </span>
           </>
+        ) : groupDm ? (
+          <>
+            <span className="relative flex h-11 w-11 shrink-0 items-center justify-center">
+              {groupDm.members.slice(0, 2).map((username, i) => {
+                let avatarUrl: string | null = null;
+                try {
+                  avatarUrl = demoAuthor(username).avatar_url;
+                } catch {
+                  avatarUrl = null;
+                }
+                return (
+                  <span
+                    key={username}
+                    className={`absolute h-7 w-7 overflow-hidden rounded-full border-2 border-white dark:border-vk-dark-card ${
+                      i === 0 ? "left-0 top-0" : "bottom-0 right-0"
+                    }`}
+                  >
+                    <img
+                      src={assetUrl(avatarUrl ?? "/vk/default-avatar.jpg")}
+                      alt=""
+                      aria-hidden="true"
+                      className="h-full w-full object-cover"
+                    />
+                  </span>
+                );
+              })}
+            </span>
+            <span className="min-w-0 flex-1">
+              <span className="block truncate text-sm font-semibold text-vk-text dark:text-vk-dark-text">
+                {groupDm.title}
+              </span>
+              <span className="block truncate text-xs font-medium text-vk-text-alt">
+                Group DM · {groupDm.members.length + 1} people
+              </span>
+            </span>
+          </>
         ) : (
           other && (
             <>
-              <Link href={`/u/${other.username}`} className="shrink-0">
-                <Avatar
-                  username={other.username}
-                  displayName={other.display_name}
-                  avatarUrl={other.avatar_url}
-                  size="sm"
-                />
-              </Link>
-              <Link
-                href={`/u/${other.username}`}
-                className="truncate text-sm font-semibold text-vk-text hover:underline dark:text-vk-dark-text"
-              >
-                {other.display_name ?? other.username}
-              </Link>
+              <span className="relative shrink-0">
+                <Link href={`/u/${other.username}`}>
+                  <Avatar
+                    username={other.username}
+                    displayName={other.display_name}
+                    avatarUrl={other.avatar_url}
+                    size="sm"
+                  />
+                </Link>
+                <PresenceDot username={other.username} />
+              </span>
+              <span className="min-w-0 flex-1">
+                <Link
+                  href={`/u/${other.username}`}
+                  className="block truncate text-sm font-semibold text-vk-text hover:underline dark:text-vk-dark-text"
+                >
+                  {other.display_name ?? other.username}
+                </Link>
+                <span className="block truncate text-xs font-medium text-vk-text-alt">
+                  {typing
+                    ? "typing…"
+                    : otherPresence
+                      ? presenceLabel(otherPresence)
+                      : ""}
+                </span>
+              </span>
+              <DmStreakBadge conversationId={id} />
             </>
           )
         )}
+        <button
+          type="button"
+          onClick={() => setInfoOpen((v) => !v)}
+          aria-label={infoOpen ? "Close chat info" : "Chat info"}
+          aria-expanded={infoOpen}
+          className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-vk-text transition-colors hover:bg-vk-highlight dark:text-vk-dark-text dark:hover:bg-vk-dark-alt"
+        >
+          <IconInfo className="h-5 w-5" />
+        </button>
       </div>
+
+      {/* Chat info — participants, presence, streak, mute/pin/archive,
+          and the encryption state, stated plainly. */}
+      {infoOpen && (
+        <section className="mt-4 rounded-xl bg-white p-6 shadow-vk-card dark:bg-vk-dark-card">
+          <h2 className="text-base font-bold text-vk-text dark:text-vk-dark-text">
+            Chat info
+          </h2>
+          {isDm && other && (
+            <p className="mt-2 text-sm font-medium leading-6 text-vk-text-alt">
+              <Link href={`/u/${other.username}`} className="font-bold text-vk-cyan-dark hover:underline">
+                {other.display_name ?? other.username}
+              </Link>
+              {" — "}
+              {otherPresence ? presenceLabel(otherPresence) : ""}
+              {streak && streak.optedIn && streak.days > 0 && (
+                <> · {streak.days}-day DM streak — only you two can see it.</>
+              )}
+            </p>
+          )}
+          {groupDm && (
+            <div className="mt-2">
+              <p className="text-sm font-medium leading-6 text-vk-text-alt">
+                A group DM with {groupDm.members.length + 1} people — up to
+                10. Group DMs are DMs, not groups: a group chat lives
+                inside its group, this lives in Messages.
+              </p>
+              <ul className="mt-3 space-y-2">
+                {["marina", ...groupDm.members].map((username) => {
+                  let author: AuthorView | null = null;
+                  try {
+                    author = demoAuthor(username);
+                  } catch {
+                    author = null;
+                  }
+                  if (!author) return null;
+                  return (
+                    <li key={username} className="flex items-center gap-2">
+                      <Avatar
+                        username={author.username}
+                        displayName={author.display_name}
+                        avatarUrl={author.avatar_url}
+                        size="sm"
+                        ring={false}
+                      />
+                      <span className="text-sm font-bold text-vk-text dark:text-vk-dark-text">
+                        {author.display_name ?? author.username}
+                        {username === "marina" && (
+                          <span className="ml-2 text-xs font-bold text-vk-text-alt2">
+                            (you)
+                          </span>
+                        )}
+                      </span>
+                    </li>
+                  );
+                })}
+              </ul>
+            </div>
+          )}
+          {meta?.kind === "ai" && (
+            <p className="mt-2 text-sm font-medium leading-6 text-vk-text-alt">
+              This is a demo chat — replies are canned examples, not a
+              live AI.
+            </p>
+          )}
+          {meta?.kind === "group" && (
+            <p className="mt-2 text-sm font-medium leading-6 text-vk-text-alt">
+              This is a group-channel chat — it lives inside its group, not
+              in your DMs. The full group (channels, members, roles) opens
+              from the group page.
+            </p>
+          )}
+
+          <div className="mt-4 flex flex-wrap gap-2">
+            <button
+              type="button"
+              onClick={() => toggleList("muted")}
+              aria-pressed={isMuted}
+              className="h-11 rounded-[10px] bg-vk-highlight px-4 text-sm font-semibold text-vk-text-alt hover:bg-vk-border/60 dark:bg-vk-dark-alt dark:text-vk-dark-muted"
+            >
+              {isMuted ? "Unmute" : "Mute"}
+            </button>
+            <button
+              type="button"
+              onClick={() => toggleList("pinned")}
+              aria-pressed={isPinned}
+              className="h-11 rounded-[10px] bg-vk-highlight px-4 text-sm font-semibold text-vk-text-alt hover:bg-vk-border/60 dark:bg-vk-dark-alt dark:text-vk-dark-muted"
+            >
+              {isPinned ? "Unpin" : "Pin to top"}
+            </button>
+            <button
+              type="button"
+              onClick={() => toggleList("archived")}
+              aria-pressed={isArchived}
+              className="h-11 rounded-[10px] bg-vk-highlight px-4 text-sm font-semibold text-vk-text-alt hover:bg-vk-border/60 dark:bg-vk-dark-alt dark:text-vk-dark-muted"
+            >
+              {isArchived ? "Unarchive" : "Archive"}
+            </button>
+          </div>
+
+          <div className="mt-5 border-t border-vk-divider pt-4 dark:border-vk-dark-border">
+            <h3 className="text-sm font-bold text-vk-text dark:text-vk-dark-text">
+              Encryption — stated plainly
+            </h3>
+            <p className="mt-1 text-sm font-medium leading-6 text-vk-text-alt">
+              This is a demo preview: these messages live on this device
+              only, and they are <strong>not end-to-end encrypted</strong>.
+              In the real Dixlen, messages will be encrypted in transit
+              and stored encrypted on Dixlen&apos;s servers — and they will
+              still not be end-to-end encrypted, so reported messages can
+              be reviewed and abuse can be stopped. We will never claim
+              encryption we don&apos;t have.
+            </p>
+          </div>
+        </section>
+      )}
 
       {error && (
         <p role="alert" className="mt-4 rounded-xl border border-vk-error/30 bg-red-50 px-4 py-3 text-sm font-semibold text-vk-error dark:bg-red-950/40">
@@ -228,7 +529,7 @@ export default function ThreadClient({ id }: { id: string }) {
         <p className="py-10 text-center text-sm font-medium text-vk-text-alt">
           Loading messages…
         </p>
-      ) : messages.length === 0 ? (
+      ) : shownMessages.length === 0 ? (
         <div className="mt-4 rounded-xl bg-white px-6 py-10 text-center shadow-vk-card dark:bg-vk-dark-card">
           <p className="text-sm font-medium text-vk-text-alt">
             No messages yet — say hello.
@@ -236,7 +537,7 @@ export default function ThreadClient({ id }: { id: string }) {
         </div>
       ) : (
         <div className="mt-4 space-y-3 px-1">
-          {messages.map((m) => {
+          {shownMessages.map((m) => {
             const mine = m.sender_id === user.id;
             return (
               <div
@@ -303,7 +604,9 @@ export default function ThreadClient({ id }: { id: string }) {
                 ? `Message ${meta.title}…`
                 : meta?.kind === "group"
                   ? `Message ${meta.title}…`
-                  : "Write a message…"
+                  : groupDm
+                    ? `Message ${groupDm.title}…`
+                    : "Write a message…"
             }
             aria-label="Write a message"
             className="h-12 min-w-0 flex-1 rounded-xl border border-vk-border bg-vk-card-alt px-4 text-sm font-medium outline-none placeholder:text-vk-text-alt2 focus:border-vk-violet dark:border-vk-dark-border dark:bg-vk-dark-alt dark:text-vk-dark-text"

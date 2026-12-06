@@ -515,7 +515,7 @@ function SearchInner() {
                 {groups.map((g) => (
                   <li key={g.id}>
                     <Link
-                      href={`/messages/group-${g.slug}`}
+                      href={`/groups/${g.slug}`}
                       className="flex items-center gap-3 rounded-xl bg-white p-4 shadow-vk-card transition-colors hover:bg-vk-highlight dark:bg-vk-dark-card dark:hover:bg-vk-dark-alt"
                     >
                       <span className="flex h-11 w-10 shrink-0 items-center justify-center rounded-xl bg-vk-violet/10 text-vk-violet dark:bg-vk-violet/20 dark:text-vk-cyan-light">

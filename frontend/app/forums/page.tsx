@@ -99,7 +99,7 @@ export default function ForumsPage() {
           {groups.map((g, i) => (
             <Link
               key={g.id}
-              href={`/messages/group-${g.slug}`}
+              href={`/groups/${g.slug}`}
               className={`flex items-center gap-4 px-7 py-5 transition-colors hover:bg-vk-highlight dark:hover:bg-vk-dark-alt ${
                 i > 0 ? "border-t border-vk-divider dark:border-vk-dark-border" : ""
               }`}

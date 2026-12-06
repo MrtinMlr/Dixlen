@@ -12,9 +12,23 @@ import {
   type PostView,
 } from "../lib/api";
 import { useAuth } from "../lib/auth";
+import { assetUrl } from "../lib/asset";
+import {
+  demoGroupById,
+  getCarouselImages,
+  whyForPost,
+} from "../lib/demo-feed";
+import {
+  collectionsContaining,
+  collectionsFor,
+  createCollection,
+  isPostSaved,
+  removePostFromCollection,
+  savePostToCollection,
+} from "../lib/demo-identity";
 import { levelForPoints } from "../lib/rank";
 import { Avatar } from "./Avatar";
-import { IconDots, IconImage, IconVerified } from "./icons";
+import { IconDots, IconImage, IconInfo, IconVerified } from "./icons";
 
 export const REACTIONS = [
   { key: "like", emoji: "👍", label: "Like" },
@@ -305,7 +319,7 @@ export function PostCard({
   post: PostView;
   defaultCommentsOpen?: boolean;
 }) {
-  const { token } = useAuth();
+  const { token, user: me } = useAuth();
   const router = useRouter();
   const pathname = usePathname();
   const loginHref = `/?next=${encodeURIComponent(pathname)}`;
@@ -322,6 +336,9 @@ export function PostCard({
   // yet in the Pages demo) hides instead of showing a broken image.
   const [imageFailed, setImageFailed] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
+  const [menuView, setMenuView] = useState<"main" | "save">("main");
+  const [newCollectionName, setNewCollectionName] = useState("");
+  const [whyOpen, setWhyOpen] = useState(false);
   const [copied, setCopied] = useState(false);
   const [pickerOpen, setPickerOpen] = useState(false);
   const [linkCopied, setLinkCopied] = useState(false);
@@ -457,6 +474,29 @@ export function PostCard({
     post.author.points !== undefined
       ? levelForPoints(post.author.points)
       : undefined;
+  // Group chip: posts that belong to a group show the group (research
+  // §7 — group posts show the group chip on the card). Demo-only
+  // resolution: the real API sends a group id with no name attached.
+  const postGroup = post.group_id ? demoGroupById(post.group_id) : undefined;
+  // Audience label: Friends / Close Friends posts say so next to the
+  // timestamp; Everyone posts say nothing.
+  const audienceLabel =
+    post.visibility === "friends"
+      ? "Friends only"
+      : post.visibility === "close_friends"
+        ? "Close Friends only"
+        : null;
+  // Carousel extras from the Composer's Photo format (demo): the first
+  // photo is image_url; the rest live in lib/demo-feed.ts.
+  const carouselExtras = getCarouselImages(post.id);
+  // A poll whose body is just its question would show the question
+  // twice (body + PollBox) — the Composer posts the question as the
+  // body when there is no context, so hide the body in that case.
+  const showBody = post.body && !(post.poll && post.body === post.poll.question);
+  // Save state for the ⋯ menu (demo collections, session-only).
+  const myCollections = me ? collectionsFor(me.username) : [];
+  const savedHere = me ? collectionsContaining(me.username, post.id) : [];
+  const isSaved = me ? isPostSaved(me.username, post.id) : false;
 
   return (
     <article className="rounded-xl bg-white px-5 py-6 shadow-vk-card sm:px-7 sm:py-8 dark:bg-vk-dark-card">
@@ -489,10 +529,26 @@ export function PostCard({
             )}
             <ActionSentence post={post} />
           </p>
-          <p className="mt-0.5 text-xs font-medium text-vk-text-alt">
-            {timeAgo(post.created_at)}
+          <p className="mt-0.5 flex flex-wrap items-center gap-x-2 text-xs font-medium text-vk-text-alt">
+            {postGroup && (
+              <Link
+                href={`/groups/${postGroup.slug}`}
+                className="flex items-center gap-1 rounded-full bg-vk-highlight px-2 py-0.5 text-[11px] font-bold text-vk-violet hover:bg-vk-border dark:bg-vk-dark-alt dark:text-vk-cyan-light"
+              >
+                <span className="flex h-3.5 w-3.5 items-center justify-center rounded-full bg-vk-violet text-[9px] font-black text-white">
+                  {postGroup.name.charAt(0)}
+                </span>
+                {postGroup.name}
+              </Link>
+            )}
+            <span>{timeAgo(post.created_at)}</span>
+            {audienceLabel && (
+              <span className="rounded-full bg-vk-highlight px-2 py-0.5 text-[11px] font-bold text-vk-text-alt2 dark:bg-vk-dark-alt">
+                {audienceLabel}
+              </span>
+            )}
           </p>
-          {post.body && (
+          {showBody && (
             <p className="mt-2 whitespace-pre-wrap break-words text-sm font-medium leading-6 text-vk-text dark:text-vk-dark-text">
               {post.body}
             </p>
@@ -501,32 +557,156 @@ export function PostCard({
         <div className="relative shrink-0" ref={menuRef}>
           <button
             type="button"
-            onClick={() => setMenuOpen((v) => !v)}
+            onClick={() => {
+              setMenuView("main");
+              setMenuOpen((v) => !v);
+            }}
             aria-label="Post options"
             className="flex h-[22px] w-[22px] items-center justify-center rounded-lg text-vk-text-alt2 transition-colors hover:bg-vk-highlight hover:text-vk-text dark:text-vk-dark-muted dark:hover:bg-vk-dark-alt"
           >
             <IconDots className="h-[22px] w-[22px]" />
           </button>
           {menuOpen && (
-            <div className="absolute right-0 z-10 mt-2 w-44 overflow-hidden rounded-xl bg-white shadow-vk-over-dark dark:bg-vk-dark-card">
-              <Link
-                href={`/u/${post.author.username}`}
-                onClick={() => setMenuOpen(false)}
-                className="block px-4 py-2.5 text-sm font-bold text-vk-text hover:bg-vk-highlight dark:text-vk-dark-text dark:hover:bg-vk-dark-alt"
-              >
-                View profile
-              </Link>
-              <button
-                type="button"
-                onClick={() => void copyPostText()}
-                className="block w-full px-4 py-2.5 text-left text-sm font-bold text-vk-text hover:bg-vk-highlight dark:text-vk-dark-text dark:hover:bg-vk-dark-alt"
-              >
-                {copied ? "Copied!" : "Copy post text"}
-              </button>
+            <div
+              className={`absolute right-0 z-10 mt-2 overflow-hidden rounded-xl bg-white shadow-vk-over-dark dark:bg-vk-dark-card ${
+                menuView === "save" ? "w-64" : "w-52"
+              }`}
+            >
+              {menuView === "main" ? (
+                <>
+                  <Link
+                    href={`/u/${post.author.username}`}
+                    onClick={() => setMenuOpen(false)}
+                    className="block px-4 py-2.5 text-sm font-bold text-vk-text hover:bg-vk-highlight dark:text-vk-dark-text dark:hover:bg-vk-dark-alt"
+                  >
+                    View profile
+                  </Link>
+                  <button
+                    type="button"
+                    onClick={() => void copyPostText()}
+                    className="block w-full px-4 py-2.5 text-left text-sm font-bold text-vk-text hover:bg-vk-highlight dark:text-vk-dark-text dark:hover:bg-vk-dark-alt"
+                  >
+                    {copied ? "Copied!" : "Copy post text"}
+                  </button>
+                  {me && (
+                    <button
+                      type="button"
+                      onClick={() => setMenuView("save")}
+                      className="block w-full px-4 py-2.5 text-left text-sm font-bold text-vk-text hover:bg-vk-highlight dark:text-vk-dark-text dark:hover:bg-vk-dark-alt"
+                    >
+                      {isSaved ? "Saved ✓ — change collection" : "Save to collection"}
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMenuOpen(false);
+                      setWhyOpen((v) => !v);
+                    }}
+                    className="flex w-full items-center gap-1.5 px-4 py-2.5 text-left text-sm font-bold text-vk-text hover:bg-vk-highlight dark:text-vk-dark-text dark:hover:bg-vk-dark-alt"
+                  >
+                    <IconInfo className="h-4 w-4 shrink-0" />
+                    Why am I seeing this?
+                  </button>
+                </>
+              ) : (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => setMenuView("main")}
+                    className="block w-full px-4 py-2.5 text-left text-sm font-bold text-vk-cyan-dark hover:bg-vk-highlight dark:hover:bg-vk-dark-alt"
+                  >
+                    ← Back
+                  </button>
+                  {myCollections.length === 0 && (
+                    <p className="px-4 py-2 text-xs font-medium leading-5 text-vk-text-alt">
+                      No collections yet — create one below.
+                    </p>
+                  )}
+                  {myCollections.map((c) => {
+                    const inHere = savedHere.includes(c.id);
+                    return (
+                      <button
+                        key={c.id}
+                        type="button"
+                        onClick={() => {
+                          if (inHere) {
+                            removePostFromCollection(me!.username, post.id, c.id);
+                          } else {
+                            savePostToCollection(me!.username, post.id, c.id);
+                          }
+                        }}
+                        className="flex w-full items-center justify-between px-4 py-2.5 text-left text-sm font-bold text-vk-text hover:bg-vk-highlight dark:text-vk-dark-text dark:hover:bg-vk-dark-alt"
+                      >
+                        <span className="min-w-0 truncate">{c.name}</span>
+                        {inHere && (
+                          <span className="ml-2 shrink-0 text-vk-cyan-dark">✓</span>
+                        )}
+                      </button>
+                    );
+                  })}
+                  <div className="flex gap-1.5 border-t border-vk-divider p-2 dark:border-vk-dark-border">
+                    <input
+                      type="text"
+                      value={newCollectionName}
+                      maxLength={60}
+                      onChange={(e) => setNewCollectionName(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter" && newCollectionName.trim()) {
+                          const made = createCollection(
+                            me!.username,
+                            newCollectionName,
+                          );
+                          savePostToCollection(me!.username, post.id, made.id);
+                          setNewCollectionName("");
+                        }
+                      }}
+                      placeholder="New collection…"
+                      className="h-9 min-w-0 flex-1 rounded-lg border border-vk-border bg-vk-card-alt px-2.5 text-xs font-semibold outline-none placeholder:text-vk-text-alt2 focus:border-vk-violet dark:border-vk-dark-border dark:bg-vk-dark-alt dark:text-vk-dark-text"
+                    />
+                    <button
+                      type="button"
+                      disabled={!newCollectionName.trim()}
+                      onClick={() => {
+                        const made = createCollection(
+                          me!.username,
+                          newCollectionName,
+                        );
+                        savePostToCollection(me!.username, post.id, made.id);
+                        setNewCollectionName("");
+                      }}
+                      className="h-9 shrink-0 rounded-lg bg-vk-violet px-3 text-xs font-bold text-white disabled:opacity-40"
+                    >
+                      Save
+                    </button>
+                  </div>
+                </>
+              )}
             </div>
           )}
         </div>
       </div>
+
+      {/* "Why am I seeing this?" — the feed's ranking, in plain
+          language, on the card that raised the question. */}
+      {whyOpen && (
+        <div className="mt-3 flex items-start gap-2 rounded-xl bg-vk-highlight px-3 py-2.5 dark:bg-vk-dark-alt">
+          <IconInfo className="mt-0.5 h-4 w-4 shrink-0 text-vk-cyan-dark" />
+          <p className="min-w-0 flex-1 text-xs font-medium leading-5 text-vk-text dark:text-vk-dark-text">
+            {whyForPost(post)} Home ranks posts by your Favorites, people
+            you follow, and recent activity — saves and comments weigh more
+            than likes. Following is newest first, with no suggestions.
+          </p>
+          <button
+            type="button"
+            onClick={() => setWhyOpen(false)}
+            aria-label="Close explanation"
+            className="shrink-0 text-sm font-bold text-vk-text-alt2 hover:text-vk-text dark:hover:text-vk-dark-text"
+          >
+            ×
+          </button>
+        </div>
+      )}
 
       {post.media && <MediaTile media={post.media} />}
 
@@ -540,6 +720,24 @@ export function PostCard({
             className="block h-auto w-full"
             onError={() => setImageFailed(true)}
           />
+        </div>
+      )}
+
+      {/* Carousel extras (Composer Photo format, demo): the remaining
+          photos as a swipeable strip under the cover photo. */}
+      {carouselExtras.length > 0 && (
+        <div className="mt-2 flex gap-2 overflow-x-auto pb-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+          {carouselExtras.map((url, i) => (
+            <img
+              key={`${post.id}-extra-${i}`}
+              src={assetUrl(url)}
+              alt={`Photo ${i + 2} of ${carouselExtras.length + 1}`}
+              className="h-40 w-auto shrink-0 rounded-lg object-cover"
+              onError={(e) => {
+                (e.target as HTMLImageElement).style.display = "none";
+              }}
+            />
+          ))}
         </div>
       )}
 

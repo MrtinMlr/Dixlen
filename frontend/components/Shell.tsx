@@ -1,19 +1,22 @@
 "use client";
 
 import { usePathname, useRouter } from "next/navigation";
-import { useEffect, useState } from "react";
-import { Header } from "./Header";
+import { useEffect } from "react";
 import { SideRail } from "./SideRail";
+import { TopBar } from "./TopBar";
 import { useAuth } from "../lib/auth";
 import { assetUrl } from "../lib/asset";
 import { normalizePathname } from "../lib/pathname";
 
-// Shared shell: the violet header (80px / 60px mobile) exists ONLY on
-// profile pages (Martin, 2026-12-05); the fixed 80px icon rail on
-// desktop (>=1366px, like the template) starts at top-0 without it and
-// top-20 under it on profile pages; flush bottom nav on mobile,
-// content-grid max-width 1184px centred in the full viewport
-// (the template centres it; the fixed rail sits in the left margin).
+// Shared shell (2026-12-06 rebuild): a slim top bar on EVERY app
+// page (logo, persistent search, notifications bell, avatar menu —
+// settings and the theme toggle are reachable everywhere now; the
+// old solid-violet header that only existed on profile pages is
+// gone) + the persistent left rail on desktop / bottom bar on mobile
+// (SideRail). Content sits below the top bar and beside the rail
+// (lg: 80px icon rail, xl: 240px labelled rail); pages keep their
+// own internal layout inside the 1184px container — the feed's own
+// 3-column grid and the right rail live there, untouched.
 // No footer — removed entirely (Martin, 2026-12-05).
 // /login, /register, /privacy and /terms are bare — no chrome. Every
 // other page is signed-in only (Martin, 2026-12-01): the guard below
@@ -28,7 +31,6 @@ export function Shell({ children }: { children: React.ReactNode }) {
   const pathname = normalizePathname(usePathname());
   const router = useRouter();
   const { user, loading } = useAuth();
-  const [railExpanded, setRailExpanded] = useState(false);
   const bare = PUBLIC_PATHS.includes(pathname);
 
   useEffect(() => {
@@ -63,7 +65,7 @@ export function Shell({ children }: { children: React.ReactNode }) {
         </span>
         <span
           aria-hidden="true"
-          className="h-6 w-6 animate-spin rounded-full border-[3px] border-vk-border border-t-vk-cyan dark:border-vk-dark-border dark:border-t-vk-cyan"
+          className="h-6 w-6 animate-spin rounded-full border-[3px] border-vk-border border-t-vk-violet dark:border-vk-dark-border dark:border-t-vk-violet"
         />
         <p className="text-sm font-medium text-vk-text-alt dark:text-vk-dark-muted">
           Loading your community…
@@ -72,24 +74,15 @@ export function Shell({ children }: { children: React.ReactNode }) {
     );
   }
 
-  // The header lives ONLY on profile pages (Martin, 2026-12-05); every
-  // other app page has no header. The rail offset follows it (top-0
-  // without the header, top-20 under it on profile pages).
-  const isProfilePage =
-    pathname === "/u" ||
-    (pathname != null && pathname.startsWith("/u/"));
-
   return (
-    <div className="flex min-h-full flex-col">
-      {isProfilePage && (
-        <Header onToggleRail={() => setRailExpanded((v) => !v)} />
-      )}
-      <SideRail expanded={railExpanded} hasHeader={isProfilePage} />
-      <div className="flex-1">
-        <div className="mx-auto w-full max-w-[1184px] px-4 pb-[100px] pt-8">
+    <div className="min-h-full">
+      <TopBar />
+      <SideRail />
+      <main className="pt-14 lg:pl-20 xl:pl-60">
+        <div className="mx-auto w-full max-w-[1184px] px-4 pb-[100px] pt-6 lg:pb-10">
           {children}
         </div>
-      </div>
+      </main>
     </div>
   );
 }

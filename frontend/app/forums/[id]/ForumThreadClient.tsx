@@ -57,7 +57,7 @@ export default function ForumThreadClient({ topicId }: { topicId: string }) {
         </Link>
         {" / "}
         <Link
-          href={`/messages/group-${topic.board_slug}`}
+          href={`/groups/${topic.board_slug}`}
           className="text-vk-cyan-dark hover:underline"
         >
           {topic.board}

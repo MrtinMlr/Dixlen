@@ -14,17 +14,30 @@ import {
 } from "../lib/api";
 import { useAuth } from "../lib/auth";
 import { IS_DEMO } from "../lib/demo";
+import { DEMO_FOLLOWING, DEMO_GROUPS } from "../lib/demo-data";
+import {
+  FAVORITES_MAX,
+  favoriteCount,
+  filterFavorites,
+  filterFollowing,
+  isFavoriteAuthor,
+  isFavoriteGroup,
+  rankHomePosts,
+  toggleFavoriteAuthor,
+  toggleFavoriteGroup,
+  useFavorites,
+} from "../lib/demo-feed";
 import { DEMO_BADGES, DEMO_QUESTS } from "../lib/demo-data";
 import { badgeArt, questArt } from "../lib/demo-art";
 import { levelForPoints } from "../lib/rank";
 import { Avatar } from "./Avatar";
-import { IconGlobe, IconLock } from "./icons";
+import { IconGlobe, IconInfo, IconLock } from "./icons";
 import { StoriesRow } from "./Stories";
 
 // Feed, copied from the 1.3.0 theme's newsfeed
 // (buddypress/activity/index.php): stories → filter tabs
 // (only "All Updates" + a "Show: Everything" dropdown) → posts, in a
-// 3-column grid (280px / 1fr / 280px, 24px gaps at >=1366px; 2 columns
+// 3-column grid (220px / 1fr / 220px, 24px gaps at >=1366px; 2 columns
 // 32.43% / 66.22% at 1024-1365px with the right column under the left;
 // 1 column below that, content first). Sidebars are NOT sticky.
 // Left widgets: Newest Members + Quests. Right widgets: Popular Groups
@@ -145,6 +158,20 @@ export function FeedClient({
   // The theme's feed has one tab ("All Updates") + a "Show" dropdown.
   const [show, setShow] = useState<ShowFilter>("everything");
   const [showOpen, setShowOpen] = useState(false);
+  // Feed switcher (research §2): Home (ranked) | Following (strictly
+  // chronological, no suggestions) | Favorites (up to 50 people/groups,
+  // also boosted in Home).
+  const [feedTab, setFeedTab] = useState<"home" | "following" | "favorites">(
+    "home",
+  );
+  const [howOpen, setHowOpen] = useState(false);
+  const favorites = useFavorites();
+  const [favoriteCapNote, setFavoriteCapNote] = useState("");
+  // People the signed-in user follows — the Following filter. Demo:
+  // the fixed demo graph. Real app: fetched once on mount.
+  const [followingUsernames, setFollowingUsernames] = useState<string[]>(
+    IS_DEMO ? DEMO_FOLLOWING : [],
+  );
   const [newestMembers, setNewestMembers] = useState<ProfileView[]>([]);
   const [popularGroups, setPopularGroups] = useState<GroupView[]>([]);
   // The silent signed-in refresh below runs once per mount.
@@ -196,6 +223,18 @@ export function FeedClient({
       .catch(() => {
         /* widget stays hidden */
       });
+    // Real app only: the Following tab needs the follow list.
+    if (!IS_DEMO) {
+      api
+        .followingList(token)
+        .then((res) => {
+          if (!cancelled)
+            setFollowingUsernames(res.following.map((m) => m.username));
+        })
+        .catch(() => {
+          /* Following falls back to an empty list */
+        });
+    }
     return () => {
       cancelled = true;
     };
@@ -262,7 +301,18 @@ export function FeedClient({
     setLoadingMore(false);
   };
 
-  const visiblePosts = posts.filter((p) => {
+  // The tab decides the order; the Show dropdown and the search query
+  // filter on top of it. Home is ranked (Favorites boosted, 3-in-a-row
+  // cap — see lib/demo-feed.ts); Following and Favorites are strictly
+  // newest-first.
+  const tabPosts =
+    feedTab === "home"
+      ? rankHomePosts(posts)
+      : feedTab === "following"
+        ? filterFollowing(posts, user?.username, followingUsernames)
+        : filterFavorites(posts);
+
+  const visiblePosts = tabPosts.filter((p) => {
     if (
       q &&
       !(
@@ -285,7 +335,7 @@ export function FeedClient({
     <div>
       {/* No Newsfeed banner — removed (Martin, 2026-12-05), so the
           stories row is the first thing on the page. */}
-      <div className="grid gap-6 lg:grid-cols-[32.43%_minmax(0,1fr)] min-[1366px]:grid-cols-[280px_minmax(0,1fr)_280px]">
+      <div className="grid gap-6 lg:grid-cols-[32.43%_minmax(0,1fr)] min-[1366px]:grid-cols-[220px_minmax(0,1fr)_220px]">
         {/* Left column */}
         <aside className="order-2 space-y-6 lg:order-none lg:col-start-1 lg:row-start-1 min-[1366px]:col-start-1 min-[1366px]:row-start-1">
           {newestMembers.length > 0 && (
@@ -357,20 +407,48 @@ export function FeedClient({
         </aside>
 
         {/* Center — feed */}
-        <main className="order-1 min-w-0 space-y-6 lg:order-none lg:col-start-2 lg:row-start-1 lg:row-span-2 min-[1366px]:col-start-2 min-[1366px]:row-start-1 min-[1366px]:row-span-1">
+        <main className="order-1 min-w-0 w-full max-w-[680px] justify-self-center space-y-6 lg:order-none lg:col-start-2 lg:row-start-1 lg:row-span-2 min-[1366px]:col-start-2 min-[1366px]:row-start-1 min-[1366px]:row-span-1">
           {/* Stories row (demo only) — Instagram-style, at the very
-              top of the feed. No inline composer here anymore: posting
-              lives in the + sheet (mobile nav). */}
-          {IS_DEMO && <StoriesRow />}
+              top of the Home feed. No inline composer here anymore:
+              posting lives in the + sheet (mobile nav). */}
+          {IS_DEMO && feedTab === "home" && <StoriesRow />}
 
-          <div className="flex h-14 items-center justify-between rounded-xl bg-white px-7 shadow-vk-card dark:bg-vk-dark-card">
-            <button
-              type="button"
-              aria-current="page"
-              className="flex h-9 items-center border-b-4 border-vk-cyan text-sm font-bold text-vk-text dark:text-vk-dark-text"
+          {/* Feed switcher: Home | Following | Favorites (research §2),
+              with the Show filter kept at the right. */}
+          <div className="flex h-14 items-center justify-between gap-2 rounded-xl bg-white px-4 shadow-vk-card dark:bg-vk-dark-card sm:px-7">
+            <div
+              role="tablist"
+              aria-label="Feed"
+              className="flex h-14 items-stretch gap-1 sm:gap-2"
             >
-              All Updates
-            </button>
+              {(
+                [
+                  { key: "home", label: "Home" },
+                  { key: "following", label: "Following" },
+                  { key: "favorites", label: "Favorites" },
+                ] as const
+              ).map((t) => (
+                <button
+                  key={t.key}
+                  type="button"
+                  role="tab"
+                  aria-selected={feedTab === t.key}
+                  onClick={() => setFeedTab(t.key)}
+                  className={`flex items-center border-b-4 px-1 text-sm font-bold transition-colors sm:px-2 ${
+                    feedTab === t.key
+                      ? "border-vk-cyan text-vk-text dark:text-vk-dark-text"
+                      : "border-transparent text-vk-text-alt2 hover:text-vk-text dark:text-vk-dark-muted dark:hover:text-vk-dark-text"
+                  }`}
+                >
+                  {t.label}
+                  {t.key === "favorites" && favorites.authors.length + favorites.groups.length > 0 && (
+                    <span className="ml-1.5 rounded-full bg-vk-highlight px-1.5 py-0.5 text-[11px] font-bold text-vk-text-alt dark:bg-vk-dark-alt">
+                      {favorites.authors.length + favorites.groups.length}
+                    </span>
+                  )}
+                </button>
+              ))}
+            </div>
             <div className="relative">
               <button
                 type="button"
@@ -420,6 +498,138 @@ export function FeedClient({
             </div>
           </div>
 
+          {/* "How your feed works" — the ranking signals, published
+              in-app in plain language (research §2), plus the Favorites
+              manager (up to 50 people/groups). */}
+          <div className="rounded-xl bg-white shadow-vk-card dark:bg-vk-dark-card">
+            <button
+              type="button"
+              onClick={() => setHowOpen((v) => !v)}
+              aria-expanded={howOpen}
+              className="flex w-full items-center gap-2 px-5 py-3 text-left text-sm font-bold text-vk-text dark:text-vk-dark-text"
+            >
+              <IconInfo className="h-4 w-4 shrink-0 text-vk-cyan-dark" />
+              How your feed works
+              <span
+                aria-hidden="true"
+                className={`ml-auto inline-block h-0 w-0 border-x-4 border-t-[5px] border-x-transparent border-t-current transition-transform ${
+                  howOpen ? "rotate-180" : ""
+                }`}
+              />
+            </button>
+            {howOpen && (
+              <div className="border-t border-vk-divider px-5 py-4 dark:border-vk-dark-border">
+                <ul className="space-y-1.5 text-sm font-medium leading-6 text-vk-text-alt">
+                  <li>
+                    <strong className="text-vk-text dark:text-vk-dark-text">Home</strong>{" "}
+                    is ranked: your Favorites first, then people you
+                    follow, then groups you&apos;re in, then suggested
+                    posts. Saves and thoughtful comments weigh more than
+                    likes, and no one person fills more than 3 posts in a
+                    row.
+                  </li>
+                  <li>
+                    <strong className="text-vk-text dark:text-vk-dark-text">Following</strong>{" "}
+                    is strictly newest first — only people you follow, no
+                    suggestions, ever.
+                  </li>
+                  <li>
+                    <strong className="text-vk-text dark:text-vk-dark-text">Favorites</strong>{" "}
+                    holds up to 50 people and groups. Their posts show
+                    here and are boosted in Home.
+                  </li>
+                  <li>
+                    Every post explains itself — tap ⋯ on any card, then
+                    “Why am I seeing this?”
+                  </li>
+                </ul>
+
+                <h3 className="mt-4 text-xs font-bold uppercase text-vk-text-alt2">
+                  Your Favorites — {favoriteCount()} / {FAVORITES_MAX}
+                </h3>
+                {favoriteCapNote && (
+                  <p role="alert" className="mt-1 text-xs font-bold text-vk-error">
+                    {favoriteCapNote}
+                  </p>
+                )}
+                <ul className="mt-2 space-y-1">
+                  {followingUsernames.map((username) => {
+                    const fav = isFavoriteAuthor(username);
+                    return (
+                      <li
+                        key={username}
+                        className="flex items-center justify-between gap-2"
+                      >
+                        <span className="min-w-0 truncate text-sm font-semibold text-vk-text dark:text-vk-dark-text">
+                          @{username}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const ok = toggleFavoriteAuthor(username);
+                            setFavoriteCapNote(
+                              ok
+                                ? ""
+                                : `Favorites is full (${FAVORITES_MAX}). Remove one first.`,
+                            );
+                          }}
+                          aria-pressed={fav}
+                          aria-label={`${fav ? "Remove" : "Add"} @${username} ${fav ? "from" : "to"} Favorites`}
+                          className={`shrink-0 text-lg leading-none ${
+                            fav
+                              ? "text-amber-500"
+                              : "text-vk-text-alt2 hover:text-amber-500"
+                          }`}
+                        >
+                          {fav ? "★" : "☆"}
+                        </button>
+                      </li>
+                    );
+                  })}
+                  {(IS_DEMO
+                    ? DEMO_GROUPS.filter((g) => g.is_member)
+                    : popularGroups.filter((g) => g.is_member)
+                  ).map((g) => {
+                    const fav = isFavoriteGroup(g.id);
+                    return (
+                      <li
+                        key={g.id}
+                        className="flex items-center justify-between gap-2"
+                      >
+                        <span className="min-w-0 truncate text-sm font-semibold text-vk-text dark:text-vk-dark-text">
+                          {g.name}{" "}
+                          <span className="font-medium text-vk-text-alt">
+                            (group)
+                          </span>
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const ok = toggleFavoriteGroup(g.id);
+                            setFavoriteCapNote(
+                              ok
+                                ? ""
+                                : `Favorites is full (${FAVORITES_MAX}). Remove one first.`,
+                            );
+                          }}
+                          aria-pressed={fav}
+                          aria-label={`${fav ? "Remove" : "Add"} ${g.name} ${fav ? "from" : "to"} Favorites`}
+                          className={`shrink-0 text-lg leading-none ${
+                            fav
+                              ? "text-amber-500"
+                              : "text-vk-text-alt2 hover:text-amber-500"
+                          }`}
+                        >
+                          {fav ? "★" : "☆"}
+                        </button>
+                      </li>
+                    );
+                  })}
+                </ul>
+              </div>
+            )}
+          </div>
+
           {q && (
             <div className="flex items-center justify-between rounded-xl bg-white px-5 py-3 shadow-vk-card dark:bg-vk-dark-card">
               <p className="text-sm font-bold text-vk-text dark:text-vk-dark-text">
@@ -456,14 +666,22 @@ export function FeedClient({
                   ? "Nothing matches that search"
                   : show !== "everything"
                     ? "Nothing in this filter yet"
-                    : "The feed is quiet… for now"}
+                    : feedTab === "following"
+                      ? "Nothing from people you follow yet"
+                      : feedTab === "favorites"
+                        ? "No favorites yet"
+                        : "The feed is quiet… for now"}
               </h2>
               <p className="mx-auto mt-1 max-w-sm text-sm font-medium leading-6 text-vk-text-alt">
                 {q
                   ? "Try a different word or clear the search to see everything."
                   : show !== "everything"
                     ? "Try Everything to see every post."
-                    : "No posts yet. Be the first to share a thought, a photo, or something you made — the first post earns 10 points."}
+                    : feedTab === "following"
+                      ? "Follow people and their newest posts will show up here, in order — no suggestions, ever."
+                      : feedTab === "favorites"
+                        ? "Star people and groups in “How your feed works” above — up to 50 — and their posts will live here and get boosted in Home."
+                        : "No posts yet. Be the first to share a thought, a photo, or something you made — the first post earns 10 points."}
               </p>
             </div>
           )}
@@ -486,11 +704,11 @@ export function FeedClient({
         {/* Right column */}
         <aside className="order-3 space-y-6 lg:col-start-1 lg:row-start-2 min-[1366px]:col-start-3 min-[1366px]:row-start-1">
           {popularGroups.length > 0 && (
-            <Widget title="Popular Groups" href="/messages">
+            <Widget title="Popular Groups" href="/groups">
               <ul className="space-y-5">
                 {popularGroups.map((g) => (
                   <li key={g.id}>
-                    <Link href={`/messages/group-${g.slug}`} className="flex items-center gap-3">
+                    <Link href={`/groups/${g.slug}`} className="flex items-center gap-3">
                       <span className="flex h-14 w-14 shrink-0 items-center justify-center rounded-full bg-vk-violet text-base font-bold text-white">
                         {g.name.charAt(0)}
                       </span>

@@ -1,5 +1,5 @@
 import type { Metadata } from "next";
-import { Rajdhani, Titillium_Web } from "next/font/google";
+import { Inter } from "next/font/google";
 import { cookies } from "next/headers";
 import { Suspense } from "react";
 import "./globals.css";
@@ -8,18 +8,14 @@ import { TokenSync } from "../components/TokenSync";
 import { AuthProvider } from "../lib/auth";
 import { IS_DEMO } from "../lib/demo";
 
-// Dixlen typography: Rajdhani for almost everything, Titillium Web 900
-// for the logo / landing title.
-const rajdhani = Rajdhani({
-  variable: "--font-rajdhani",
+// Dixlen typography: one sans family (Inter) for everything — body,
+// headings and the wordmark. The rebuild's design system has no
+// display face; `font-display` still resolves to Inter so the landing
+// logo mark and loading wordmark keep working.
+const inter = Inter({
+  variable: "--font-inter",
   subsets: ["latin"],
-  weight: ["400", "500", "600", "700"],
-});
-
-const titillium = Titillium_Web({
-  variable: "--font-titillium",
-  subsets: ["latin"],
-  weight: ["400", "700", "900"],
+  weight: ["400", "500", "600", "700", "800", "900"],
 });
 
 export const metadata: Metadata = {
@@ -37,7 +33,7 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
       lang="en"
       dir="ltr"
       suppressHydrationWarning
-      className={`${rajdhani.variable} ${titillium.variable} h-full antialiased`}
+      className={`${inter.variable} h-full antialiased`}
     >
       <head>
         <script dangerouslySetInnerHTML={{ __html: THEME_INIT_SCRIPT }} />

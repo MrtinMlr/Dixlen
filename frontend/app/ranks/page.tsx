@@ -17,8 +17,8 @@ const MEMBERS_PER_RANK: Record<string, number> = {
   Newcomer: 124,
   Regular: 86,
   Contributor: 41,
-  Veteran: 18,
-  Legend: 4,
+  Guide: 18,
+  Elder: 4,
 };
 
 export default function RanksPage() {

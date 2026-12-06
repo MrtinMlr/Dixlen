@@ -27,15 +27,15 @@ export const RANKS: Rank[] = [
     chip: "bg-violet-100 text-violet-700 dark:bg-violet-900/40 dark:text-violet-300",
   },
   {
-    name: "Veteran",
+    name: "Guide",
     minPoints: 500,
     blurb: "Been around a while. People listen when you post.",
     chip: "bg-amber-100 text-amber-700 dark:bg-amber-900/40 dark:text-amber-300",
   },
   {
-    name: "Legend",
+    name: "Elder",
     minPoints: 1500,
-    blurb: "Top of the leaderboard. A Dixlen legend.",
+    blurb: "A Dixlen elder. The community looks to you.",
     chip: "bg-yellow-100 text-yellow-800 dark:bg-yellow-900/40 dark:text-yellow-300",
   },
 ];

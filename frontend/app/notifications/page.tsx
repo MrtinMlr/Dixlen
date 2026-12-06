@@ -58,7 +58,7 @@ function typeLabel(type: string) {
 function notificationHref(n: NotificationView): string | null {
   if (!n.ref_type || !n.ref_id) return null;
   if (n.ref_type === "user" && n.actor) return `/u/${n.actor.username}`;
-  if (n.ref_type === "group") return `/messages/group-${n.ref_id}`;
+  if (n.ref_type === "group") return `/groups/${n.ref_id}`;
   if (n.ref_type === "post") return `/posts/${n.ref_id}`;
   if (n.ref_type === "conversation") return `/messages/${n.ref_id}`;
   if (n.ref_type === "friend_request") return "/friends";

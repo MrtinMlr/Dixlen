@@ -1,11 +1,15 @@
-// Quests — demo-only section (see marketplace/page.tsx). Quests are
-// the demo user's to-do list: each one shows its progress and its
-// points reward.
+// Quests — demo-only section (see marketplace/page.tsx). Weekly
+// community quests (opt-in, badge/decoration rewards), streaks, and
+// the demo user's own quests, with the XP table published below so
+// the rules are visible where the rewards are.
 "use client";
 
 import { IS_DEMO } from "../../lib/demo";
 import { DEMO_QUESTS } from "../../lib/demo-data";
 import { questArt } from "../../lib/demo-art";
+import { Quests } from "../../components/Quests";
+import { Streaks } from "../../components/Streaks";
+import { XpTable } from "../../components/XpTable";
 import { NotOpenYet, PageBanner } from "../../components/DemoSections";
 
 export default function QuestsPage() {
@@ -24,8 +28,30 @@ export default function QuestsPage() {
     <div>
       <PageBanner
         title="Quests"
-        subtitle={`${done} of ${DEMO_QUESTS.length} quests complete. Finish a quest to earn its points.`}
+        subtitle="Weekly community quests, your streaks, and your own quests — with the XP rules published underneath."
       />
+
+      <h2 className="mt-6 text-lg font-bold text-vk-text dark:text-vk-dark-text">
+        Weekly community quests
+      </h2>
+      <div className="mt-3">
+        <Quests />
+      </div>
+
+      <h2 className="mt-8 text-lg font-bold text-vk-text dark:text-vk-dark-text">
+        Streaks
+      </h2>
+      <div className="mt-3">
+        <Streaks />
+      </div>
+
+      <h2 className="mt-8 text-lg font-bold text-vk-text dark:text-vk-dark-text">
+        Your quests
+      </h2>
+      <p className="mt-1 text-sm font-medium leading-6 text-vk-text-alt">
+        {done} of {DEMO_QUESTS.length} quests complete. Finish a quest to
+        earn its points.
+      </p>
 
       <div className="mt-4 space-y-4">
         {DEMO_QUESTS.map((q) => {
@@ -81,6 +107,13 @@ export default function QuestsPage() {
             </article>
           );
         })}
+      </div>
+
+      <h2 className="mt-8 text-lg font-bold text-vk-text dark:text-vk-dark-text">
+        How XP works
+      </h2>
+      <div className="mt-3">
+        <XpTable />
       </div>
     </div>
   );

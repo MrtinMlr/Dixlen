@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { assetUrl } from "../lib/asset";
 import { useAuth } from "../lib/auth";
 import { DEMO_STORIES, demoAuthor } from "../lib/demo-data";
+import { toViewerStory, useUserStories } from "../lib/demo-feed";
 import { timeAgo } from "../lib/api";
 import { IconPlus, IconX } from "./icons";
 
@@ -14,17 +15,28 @@ import { IconPlus, IconX } from "./icons";
 // still works). Tapping a story opens a full-screen viewer — progress
 // segments on top, the image in the middle, tap left/right to move,
 // auto-advance after 5 seconds. Demo-only content: the stories come
-// from DEMO_STORIES (avatars + post photos), and the row only renders
+// from DEMO_STORIES (avatars + post photos) plus stories created this
+// session in the Composer (lib/demo-feed.ts), and the row only renders
 // in demo mode (see FeedClient).
 
 const RING_VIEWED = "bg-vk-border dark:bg-vk-dark-border";
 const RING_UNVIEWED = "bg-gradient-to-tr from-vk-violet to-vk-cyan";
 
-function StoryViewer({
+export interface ViewerStory {
+  id: string;
+  username: string;
+  image: string;
+  created_at: string;
+  caption?: string;
+}
+
+export function StoryViewer({
+  stories,
   startIndex,
   onClose,
   onViewed,
 }: {
+  stories: ViewerStory[];
   startIndex: number;
   onClose: () => void;
   onViewed: (id: string) => void;
@@ -34,7 +46,7 @@ function StoryViewer({
   const indexRef = useRef(index);
   indexRef.current = index;
 
-  const story = DEMO_STORIES[index];
+  const story = stories[index];
   const author = demoAuthor(story.username);
 
   const go = useCallback(
@@ -44,15 +56,15 @@ function StoryViewer({
         setProgress(0);
         return;
       }
-      if (next >= DEMO_STORIES.length) {
+      if (next >= stories.length) {
         onClose();
         return;
       }
-      onViewed(DEMO_STORIES[indexRef.current].id);
+      onViewed(stories[indexRef.current].id);
       setIndex(next);
       setProgress(0);
     },
-    [onClose, onViewed],
+    [onClose, onViewed, stories],
   );
 
   // 5 seconds per story, then advance.
@@ -81,6 +93,8 @@ function StoryViewer({
     return () => window.removeEventListener("keydown", onKey);
   }, [go, onClose]);
 
+  if (!story) return null;
+
   return (
     <div
       role="dialog"
@@ -89,7 +103,7 @@ function StoryViewer({
     >
       {/* Progress segments */}
       <div className="flex gap-1 px-3 pt-3">
-        {DEMO_STORIES.map((s, i) => (
+        {stories.map((s, i) => (
           <span
             key={s.id}
             className="h-0.5 flex-1 overflow-hidden rounded-full bg-white/30"
@@ -131,7 +145,7 @@ function StoryViewer({
       {/* Image + tap zones */}
       <div className="relative flex min-h-0 flex-1 items-center justify-center p-4">
         <img
-          src={story.image}
+          src={assetUrl(story.image)}
           alt={`${author.display_name}'s story`}
           className="max-h-full max-w-full rounded-lg object-contain"
         />
@@ -149,9 +163,15 @@ function StoryViewer({
         />
       </div>
 
-      <p className="pb-6 text-center text-xs font-medium text-white/50">
-        Tap right for the next story, left to go back.
-      </p>
+      {story.caption ? (
+        <p className="px-6 pb-6 text-center text-sm font-medium text-white">
+          {story.caption}
+        </p>
+      ) : (
+        <p className="pb-6 text-center text-xs font-medium text-white/50">
+          Tap right for the next story, left to go back.
+        </p>
+      )}
     </div>
   );
 }
@@ -160,6 +180,13 @@ export function StoriesRow() {
   const { user } = useAuth();
   const [openIndex, setOpenIndex] = useState<number | null>(null);
   const [viewed, setViewed] = useState<Set<string>>(new Set());
+  // Stories created this session in the Composer go first, newest first,
+  // then the demo stories.
+  const userStories = useUserStories();
+  const stories: ViewerStory[] = [
+    ...userStories.map(toViewerStory),
+    ...DEMO_STORIES.map(toViewerStory),
+  ];
 
   const markViewed = useCallback((id: string) => {
     setViewed((prev) => {
@@ -206,7 +233,7 @@ export function StoriesRow() {
           </button>
         )}
 
-        {DEMO_STORIES.map((story, i) => {
+        {stories.map((story, i) => {
           const author = demoAuthor(story.username);
           const seen = viewed.has(story.id);
           return (
@@ -238,6 +265,7 @@ export function StoriesRow() {
 
       {openIndex !== null && (
         <StoryViewer
+          stories={stories}
           startIndex={openIndex}
           onClose={() => setOpenIndex(null)}
           onViewed={markViewed}

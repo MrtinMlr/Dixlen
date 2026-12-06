@@ -249,6 +249,10 @@ function post(
     reaction_counts: opts.reaction_counts ?? { like: 0 },
     my_reaction: null,
     comments_count: opts.comments_count ?? 0,
+    activity_kind: opts.activity_kind,
+    activity_target: opts.activity_target ?? null,
+    activity_target_href: opts.activity_target_href ?? null,
+    shares_count: opts.shares_count ?? 0,
     created_at: createdAt,
     media: opts.media ?? null,
     poll: opts.poll ?? null,
@@ -414,7 +418,7 @@ export const DEMO_POSTS: PostView[] = [
     {
       activity_kind: "new_group",
       activity_target: "Test Kitchen",
-      activity_target_href: "/messages/group-test-kitchen",
+      activity_target_href: "/groups/test-kitchen",
       reaction_counts: { like: 5 },
       comments_count: 0,
       shares_count: 0,
@@ -470,7 +474,7 @@ export const DEMO_POSTS: PostView[] = [
     {
       activity_kind: "joined_group",
       activity_target: "Retro Gamers",
-      activity_target_href: "/messages/group-retro-gamers",
+      activity_target_href: "/groups/retro-gamers",
       reaction_counts: { like: 4 },
       comments_count: 0,
       shares_count: 0,
@@ -1482,12 +1486,12 @@ export interface CreditEntry {
 
 export const DEMO_CREDIT_LEDGER: CreditEntry[] = [
   { id: "cr1", label: "Posted in Cosplayers of the World", points: 10, created_at: "2026-12-01T12:30:00Z" },
-  { id: "cr2", label: "Comment on Neko Bebop's video", points: 2, created_at: "2026-12-01T12:48:00Z" },
-  { id: "cr3", label: "Comment on Destroy Dex's speedrun", points: 2, created_at: "2026-12-01T14:20:00Z" },
-  { id: "cr4", label: "Reaction received (Love)", points: 1, created_at: "2026-12-01T13:05:00Z" },
+  { id: "cr2", label: "Thoughtful comment on Neko Bebop's video", points: 5, created_at: "2026-12-01T12:48:00Z" },
+  { id: "cr3", label: "Thoughtful comment on Destroy Dex's speedrun", points: 5, created_at: "2026-12-01T14:20:00Z" },
+  { id: "cr4", label: "Helpful answer in Cosplayers of the World", points: 15, created_at: "2026-12-01T13:05:00Z" },
   { id: "cr5", label: "Quest complete: Join the clubs", points: 15, created_at: "2026-11-30T18:10:00Z" },
   { id: "cr6", label: "Posted in Retro Gamers", points: 10, created_at: "2026-11-30T15:33:00Z" },
-  { id: "cr7", label: "First shop item listed", points: 20, created_at: "2026-11-25T10:00:00Z" },
+  { id: "cr7", label: "Welcomed a new member", points: 10, created_at: "2026-11-25T10:00:00Z" },
 ];
 
 // ---------------------------------------------------------------------

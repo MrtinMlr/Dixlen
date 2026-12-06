@@ -1,11 +1,11 @@
-import { redirect } from "next/navigation";
-import { IS_DEMO } from "../../../lib/demo";
+// Groups v1 (2026-12-06): a group page is the group's own home —
+// channels, rules, members by role — not a redirect to chat. The
+// chat link still exists inside the page (GroupHeader), but the group
+// itself lives here.
 import { DEMO_GROUPS } from "../../../lib/demo-data";
-import { GroupRedirect } from "./GroupRedirect";
+import { IS_DEMO } from "../../../lib/demo";
+import GroupClient from "./GroupClient";
 
-// Groups moved into chat (2026-12-05): a group page now opens its group
-// chat in Messages. Kept as a redirect (same pattern as /groups and
-// /feed) so the move is reversible — GroupClient is untouched.
 export const instant = false;
 
 // Static export (demo mode): prerender every demo group from the mock
@@ -22,14 +22,12 @@ export function generateStaticParams() {
 
 // Server wrapper: awaits the dynamic route param (Next 16 requires
 // awaiting params in server components) and hands the slug to the
-// client redirect, which sends the visitor to the group's chat.
+// client page.
 export default async function GroupPage({
   params,
 }: {
   params: Promise<{ slug: string }>;
 }) {
   const { slug } = await params;
-  const decoded = decodeURIComponent(slug);
-  if (!IS_DEMO) redirect(`/messages/group-${decoded}`);
-  return <GroupRedirect slug={decoded} />;
+  return <GroupClient slug={decodeURIComponent(slug)} />;
 }

@@ -1,11 +1,12 @@
 // Badges — demo-only section (see marketplace/page.tsx). The badges
-// are the demo user's collection: unlocked ones show their icon, locked
-// ones show how to earn them.
+// are the demo user's collection: milestone badges in groups, earned
+// vs locked, plus tenure badges (1 week → 1 year). The rendering lives
+// in components/BadgesTab.tsx — the same component the profile's
+// Badges tab imports — so the page and the profile never drift apart.
 "use client";
 
 import { IS_DEMO } from "../../lib/demo";
-import { DEMO_BADGES } from "../../lib/demo-data";
-import { badgeArt } from "../../lib/demo-art";
+import { BadgesTab } from "../../components/BadgesTab";
 import { NotOpenYet, PageBanner } from "../../components/DemoSections";
 
 export default function BadgesPage() {
@@ -18,69 +19,15 @@ export default function BadgesPage() {
     );
   }
 
-  const unlocked = DEMO_BADGES.filter((b) => b.unlocked);
-  const locked = DEMO_BADGES.filter((b) => !b.unlocked);
-
   return (
     <div>
       <PageBanner
         title="Badges"
-        subtitle={`${unlocked.length} of ${DEMO_BADGES.length} badges unlocked. Keep posting, joining groups and coming back to earn the rest.`}
+        subtitle="Milestone badges for what you do, tenure badges for how long you've belonged. Badges are earned, never bought."
       />
 
-      <h2 className="mt-6 text-lg font-bold text-vk-text dark:text-vk-dark-text">
-        Unlocked
-      </h2>
-      <div className="mt-3 grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
-        {unlocked.map((b) => (
-          <article
-            key={b.id}
-            className="rounded-xl bg-white p-6 shadow-vk-card dark:bg-vk-dark-card"
-          >
-            <img
-              src={badgeArt(b.id)}
-              alt=""
-              aria-hidden="true"
-              className="h-14 w-14 object-contain"
-            />
-            <h3 className="mt-4 text-base font-bold text-vk-text dark:text-vk-dark-text">
-              {b.name}
-            </h3>
-            <p className="mt-1 text-sm font-medium leading-6 text-vk-text-alt">
-              {b.desc}
-            </p>
-          </article>
-        ))}
-      </div>
-
-      <h2 className="mt-8 text-lg font-bold text-vk-text dark:text-vk-dark-text">
-        Locked
-      </h2>
-      <div className="mt-3 grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
-        {locked.map((b) => (
-          <article
-            key={b.id}
-            className="rounded-xl bg-white p-6 opacity-70 shadow-vk-card dark:bg-vk-dark-card"
-          >
-            <img
-              src={badgeArt(b.id)}
-              alt=""
-              aria-hidden="true"
-              className="h-14 w-14 object-contain opacity-60 grayscale"
-            />
-            <h3 className="mt-4 text-base font-bold text-vk-text dark:text-vk-dark-text">
-              {b.name}
-            </h3>
-            <p className="mt-1 text-sm font-medium leading-6 text-vk-text-alt">
-              {b.desc}
-            </p>
-            {b.progress && (
-              <p className="mt-3 text-xs font-bold text-vk-text-alt2">
-                {b.progress}
-              </p>
-            )}
-          </article>
-        ))}
+      <div className="mt-6">
+        <BadgesTab username="marina" />
       </div>
     </div>
   );

@@ -46,13 +46,13 @@ export function questArt(id: string, done: number): string {
 }
 
 // Rank shields 1-6 from the template; our ladder has 5 ranks, mapped
-// in order (Newcomer 1 … Legend 5).
+// in order (Newcomer 1 … Elder 5).
 const RANK_ART: Record<string, string> = {
   Newcomer: "shield-1.png",
   Regular: "shield-2.png",
   Contributor: "shield-3.png",
-  Veteran: "shield-4.png",
-  Legend: "shield-5.png",
+  Guide: "shield-4.png",
+  Elder: "shield-5.png",
 };
 
 export function rankArt(name: string): string {
