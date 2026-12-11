@@ -1,4 +1,4 @@
-import type { Metadata } from "next";
+import type { Metadata, Viewport } from "next";
 import { Inter } from "next/font/google";
 import { cookies } from "next/headers";
 import { Suspense } from "react";
@@ -17,6 +17,18 @@ const inter = Inter({
   subsets: ["latin"],
   weight: ["400", "500", "600", "700", "800", "900"],
 });
+
+// Chat (and every composer) needs the layout viewport to shrink when
+// the Android keyboard opens (interactiveWidget: resizes-content),
+// otherwise fixed/sticky composers hide behind the keyboard. And
+// viewportFit cover is what makes env(safe-area-inset-*) non-zero on
+// notched phones, so the bottom nav clears the home indicator.
+export const viewport: Viewport = {
+  width: "device-width",
+  initialScale: 1,
+  viewportFit: "cover",
+  interactiveWidget: "resizes-content",
+};
 
 export const metadata: Metadata = {
   title: "Dixlen",

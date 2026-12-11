@@ -49,7 +49,7 @@ import {
   type MessageDelivery,
   type MessageSettings,
 } from "../../lib/demo-gamification";
-import { IconCheck, IconDots, IconMute, IconPin, IconSearch, IconX } from "../../components/icons";
+import { IconCheck, IconDots, IconMute, IconPinned, IconSearch, IconX } from "../../components/icons";
 
 type BuiltInFolder = "all" | "friends" | "groups" | "unread" | "archived";
 type FolderId = BuiltInFolder | string;
@@ -228,10 +228,10 @@ function Row({
           <span className="flex items-baseline justify-between gap-2">
             <span className={`flex min-w-0 items-center gap-1.5 truncate text-[15px] text-vk-text dark:text-vk-dark-text ${item.unread > 0 ? "font-bold" : "font-semibold"}`}>
               {pinned && (
-                <IconPin
-                  className="h-4 w-4 shrink-0 text-vk-text-alt2"
-                  aria-label="Pinned"
-                />
+                <>
+                  <IconPinned className="h-4 w-4 shrink-0 text-vk-text-alt2" />
+                  <span className="sr-only">Pinned</span>
+                </>
               )}
               <span className="min-w-0 truncate">{item.title}</span>
               {item.groupDm && (
@@ -245,10 +245,10 @@ function Row({
                 </span>
               )}
               {item.muted && (
-                <IconMute
-                  className="h-4 w-4 shrink-0 text-vk-text-alt2"
-                  aria-label="Muted"
-                />
+                <>
+                  <IconMute className="h-4 w-4 shrink-0 text-vk-text-alt2" />
+                  <span className="sr-only">Muted</span>
+                </>
               )}
             </span>
             <span className={`shrink-0 text-xs ${item.unread > 0 ? "font-semibold text-vk-violet dark:text-vk-cyan-light" : "text-vk-text-alt2 dark:text-vk-dark-muted2"}`}>
@@ -477,12 +477,16 @@ export default function MessagesPage() {
   const folderCount = (folderId: FolderId): number =>
     items.filter((it) => inFolder(it, folderId)).length;
 
-  const visible = items.filter(
-    (it) =>
-      inFolder(it, folder) &&
-      (!query.trim() ||
-        it.title.toLowerCase().includes(query.trim().toLowerCase())),
-  );
+  const visible = items.filter((it) => {
+    if (!inFolder(it, folder)) return false;
+    const q = query.trim().toLowerCase();
+    if (!q) return true;
+    return (
+      it.title.toLowerCase().includes(q) ||
+      it.preview.toLowerCase().includes(q) ||
+      (it.other?.username.toLowerCase().includes(q) ?? false)
+    );
+  });
 
   const activeCustomFolder: ChatFolderDef | undefined =
     folder !== "all" &&
@@ -533,7 +537,11 @@ export default function MessagesPage() {
 
   const acceptRequest = (id: string) => {
     setRequests((prev) => prev.filter((r) => r.id !== id));
-    setRequestNotice("Accepted. Their messages will arrive in your inbox.");
+    setRequestNotice(
+      IS_DEMO
+        ? "Accepted in this demo. No real chat was created."
+        : "Accepted. Their messages will arrive in your inbox.",
+    );
   };
 
   const declineRequest = (id: string) => {
@@ -565,7 +573,7 @@ export default function MessagesPage() {
       className={`dx-menu-item justify-between ${opts?.danger ? "text-vk-red" : ""}`}
     >
       <span>{label}</span>
-      {opts?.checked && <IconCheck className="h-4 w-4 shrink-0" aria-label="Selected" />}
+      {opts?.checked && <IconCheck className="h-4 w-4 shrink-0" />}
     </button>
   );
 
@@ -654,7 +662,7 @@ export default function MessagesPage() {
             placeholder="Search chats"
             aria-label="Search chats"
             autoFocus
-            className="min-w-0 flex-1 bg-transparent text-[15px] text-vk-text outline-none placeholder:text-vk-text-alt2 dark:text-vk-dark-text dark:placeholder:text-vk-dark-muted2 [&::-webkit-search-cancel-button]:hidden"
+            className="min-w-0 flex-1 bg-transparent text-base text-vk-text outline-none placeholder:text-vk-text-alt2 dark:text-vk-dark-text dark:placeholder:text-vk-dark-muted2 [&::-webkit-search-cancel-button]:hidden"
           />
           {query && (
             <button
@@ -736,7 +744,7 @@ export default function MessagesPage() {
           with the conversation list. */}
       {notesOpen && (
       <div
-        className="mt-4 flex gap-4 overflow-x-auto pb-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+        className="dx-no-scrollbar mt-4 flex gap-4 overflow-x-auto pb-1"
         aria-label="Notes"
       >
         <button

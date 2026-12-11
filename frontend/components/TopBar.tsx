@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useRouter } from "next/navigation";
+import { usePathname, useRouter } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
 import { useAuth } from "../lib/auth";
 import { assetUrl } from "../lib/asset";
@@ -35,6 +35,7 @@ function Badge({ count }: { count: number }) {
 export function TopBar() {
   const { user, loading, logout } = useAuth();
   const router = useRouter();
+  const pathname = usePathname();
   const { notifications } = useUnread();
   const [theme, setThemeState] = useState<"dark" | "light">("light");
   const [menuOpen, setMenuOpen] = useState(false);
@@ -43,6 +44,11 @@ export function TopBar() {
   useEffect(() => {
     setThemeState(currentTheme());
   }, []);
+
+  // Navigating anywhere (bottom nav, rail, links) closes the menu.
+  useEffect(() => {
+    setMenuOpen(false);
+  }, [pathname]);
 
   useEffect(() => {
     if (!menuOpen) return;

@@ -11,7 +11,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Avatar } from "../../../components/Avatar";
-import { api, ApiError, fmtK, timeAgo, type AuthorView, type ConversationView, type MessageView } from "../../../lib/api";
+import { api, ApiError, fmtK, type AuthorView, type ConversationView, type MessageView } from "../../../lib/api";
 import { assetUrl } from "../../../lib/asset";
 import { useAuth } from "../../../lib/auth";
 import { IS_DEMO } from "../../../lib/demo";
@@ -27,7 +27,7 @@ import {
   updateChatPrefs,
   type ChatPrefs,
 } from "../../../lib/demo-gamification";
-import { IconCheck, IconDots, IconIgEye, IconSend, IconX } from "../../../components/icons";
+import { IconCheck, IconChevronDown, IconDots, IconIgEye, IconSend, IconX } from "../../../components/icons";
 
 // Thread header for a group / channel / AI chat (demo threads from
 // DEMO_CHAT_THREADS): a circle tile — letter for groups, the Dixlen logo
@@ -102,6 +102,27 @@ function MessageAvatar({ sender }: { sender?: AuthorView | null }) {
   );
 }
 
+function clockTime(iso: string): string {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return "";
+  return d.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+}
+
+function dayLabel(iso: string): string {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return "";
+  const today = new Date();
+  const yesterday = new Date(today);
+  yesterday.setDate(today.getDate() - 1);
+  if (d.toDateString() === today.toDateString()) return "Today";
+  if (d.toDateString() === yesterday.toDateString()) return "Yesterday";
+  return d.toLocaleDateString([], {
+    day: "numeric",
+    month: "short",
+    year: d.getFullYear() === today.getFullYear() ? undefined : "numeric",
+  });
+}
+
 function PresenceDot({ username }: { username: string }) {
   const p = presenceFor(username);
   if (p.status === "offline") return null;
@@ -156,8 +177,8 @@ function ConversationList({ currentId, token }: { currentId: string; token: stri
   ];
 
   return (
-    <nav aria-label="Conversations" className="hidden lg:block">
-      <div className="sticky top-20 max-h-[calc(100dvh-6rem)] overflow-y-auto pr-1">
+    <nav aria-label="Conversations" className="hidden min-h-0 lg:block">
+      <div className="h-full overflow-y-auto pr-1">
         <h2 className="pb-2 text-base font-semibold text-vk-text dark:text-vk-dark-text">
           <Link href="/messages" className="flex min-h-11 items-center rounded-lg px-2 hover:bg-vk-highlight dark:hover:bg-vk-dark-alt">
             Messages
@@ -228,7 +249,12 @@ export default function ThreadClient({ id }: { id: string }) {
   const [safetyNotice, setSafetyNotice] = useState("");
   const [typing, setTyping] = useState(false);
   const [prefs, setPrefs] = useState<ChatPrefs>(() => loadChatPrefs());
-  const bottomRef = useRef<HTMLDivElement>(null);
+  const [listOther, setListOther] = useState<AuthorView | null>(null);
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const composerRef = useRef<HTMLTextAreaElement>(null);
+  const nearBottomRef = useRef(true);
+  const firstScrollRef = useRef(true);
+  const lastSeenRef = useRef<string>("");
 
   // Group DM (demo only): the thread lives in demo-gamification, not
   // in the API — messages start here and sending stays local.
@@ -287,6 +313,27 @@ export default function ThreadClient({ id }: { id: string }) {
     return () => window.clearTimeout(timer);
   }, [id]);
 
+  // Header identity comes from the conversation list too, so a new
+  // or own-messages-only DM still shows who it is with (deriving it
+  // from messages alone showed yourself, or nobody).
+  useEffect(() => {
+    if (!token || groupDm || (IS_DEMO && demoChatMeta(id))) return;
+    let cancelled = false;
+    api
+      .conversations(token)
+      .then((res) => {
+        if (cancelled) return;
+        const found = res.conversations.find((c) => c.id === id);
+        if (found) setListOther(found.other_user);
+      })
+      .catch(() => {
+        /* header falls back to message senders */
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [token, id, groupDm]);
+
   const load = useCallback(async () => {
     if (!token) return;
     try {
@@ -325,8 +372,42 @@ export default function ThreadClient({ id }: { id: string }) {
   }, [token, load, groupDm]);
 
   useEffect(() => {
-    bottomRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
-  }, [shownMessages.length]);
+    firstScrollRef.current = true;
+    nearBottomRef.current = true;
+  }, [id]);
+
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (!el || shownMessages.length === 0) return;
+    const last = shownMessages[shownMessages.length - 1];
+    // The 15s poll replaces the array even when nothing arrived;
+    // only scroll when the newest message actually changed.
+    if (lastSeenRef.current === last?.id && !firstScrollRef.current) return;
+    lastSeenRef.current = last?.id ?? "";
+    const mine = last?.sender_id === user?.id;
+    if (firstScrollRef.current) {
+      el.scrollTop = el.scrollHeight;
+      firstScrollRef.current = false;
+    } else if (mine || nearBottomRef.current) {
+      el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
+    }
+  }, [shownMessages, user?.id]);
+
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (typing && el && nearBottomRef.current) {
+      el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
+    }
+  }, [typing]);
+
+  // Composer grows with the draft (it was fixed at one row, so long
+  // messages scrolled invisibly inside a single line).
+  useEffect(() => {
+    const el = composerRef.current;
+    if (!el) return;
+    el.style.height = "auto";
+    el.style.height = `${Math.min(el.scrollHeight, 128)}px`;
+  }, [body]);
 
   const applyPrefs = (update: (p: ChatPrefs) => ChatPrefs) => {
     setPrefs((prev) => {
@@ -413,8 +494,10 @@ export default function ThreadClient({ id }: { id: string }) {
     );
   }
 
-  const other = shownMessages.find((m) => m.sender_id !== user.id)?.sender ??
-    shownMessages[0]?.sender;
+  const other =
+    listOther ??
+    shownMessages.find((m) => m.sender_id !== user.id)?.sender ??
+    shownMessages.find((m) => m.sender_id !== user.id)?.author;
   // Group / channel / AI threads (demo): the header comes from the
   // chat registry, not from a message sender.
   const meta = IS_DEMO ? demoChatMeta(id) : undefined;
@@ -448,22 +531,22 @@ export default function ThreadClient({ id }: { id: string }) {
   const personName = other?.display_name ?? other?.username ?? "this person";
 
   return (
-    <div className="lg:grid lg:grid-cols-[320px_minmax(0,1fr)] lg:gap-8">
+    <div className="-mb-[calc(5.5rem+env(safe-area-inset-bottom))] flex h-[calc(100dvh-8.5rem-env(safe-area-inset-bottom))] flex-col lg:-mb-12 lg:grid lg:h-[calc(100dvh-5rem)] lg:grid-cols-[320px_minmax(0,1fr)] lg:gap-8">
       <ConversationList currentId={id} token={token} />
-      <div className="flex min-w-0 flex-col">
-      <div className="flex items-center gap-2 border-b border-vk-divider pb-3 dark:border-vk-dark-border">
+      <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+      <div className="flex shrink-0 items-center gap-2 border-b border-vk-divider pb-3 dark:border-vk-dark-border">
         <Link
           href="/messages"
           aria-label="Back to messages"
-          className="flex min-h-11 shrink-0 items-center gap-1 rounded-lg px-2 text-[15px] font-semibold text-vk-text transition-colors hover:bg-vk-highlight dark:text-vk-dark-text dark:hover:bg-vk-dark-alt lg:hidden"
+          className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full text-vk-text transition-colors hover:bg-vk-highlight dark:text-vk-dark-text dark:hover:bg-vk-dark-alt lg:hidden"
         >
-          <span aria-hidden="true">←</span> Messages
+          <IconChevronDown className="h-6 w-6 rotate-90" />
         </Link>
         {meta ? (
           <>
             <ThreadTile kind={meta.kind} initial={meta.initial} id={meta.id} />
             <span className="min-w-0 flex-1">
-              <span className="flex items-center gap-2 truncate text-sm font-semibold text-vk-text dark:text-vk-dark-text">
+              <span className="flex items-center gap-2 truncate text-[15px] font-semibold text-vk-text dark:text-vk-dark-text">
                 {meta.title}
                 {meta.kind === "ai" && (
                   <span className="shrink-0 text-xs font-normal text-vk-text-alt2 dark:text-vk-dark-muted2">
@@ -504,7 +587,7 @@ export default function ThreadClient({ id }: { id: string }) {
               })}
             </span>
             <span className="min-w-0 flex-1">
-              <span className="block truncate text-sm font-semibold text-vk-text dark:text-vk-dark-text">
+              <span className="block truncate text-[15px] font-semibold text-vk-text dark:text-vk-dark-text">
                 {groupDm.title}
               </span>
               <span className="block truncate text-xs font-medium text-vk-text-alt">
@@ -529,13 +612,15 @@ export default function ThreadClient({ id }: { id: string }) {
               <span className="min-w-0 flex-1">
                 <Link
                   href={`/u/${other.username}`}
-                  className="block truncate text-sm font-semibold text-vk-text hover:underline dark:text-vk-dark-text"
+                  className="block truncate text-[15px] font-semibold text-vk-text hover:underline dark:text-vk-dark-text"
                 >
                   {other.display_name ?? other.username}
                 </Link>
                 <span className="block truncate text-xs font-medium text-vk-text-alt">
                   {typing
-                    ? "typing…"
+                    ? IS_DEMO
+                      ? "typing… (demo)"
+                      : "typing…"
                     : otherPresence
                       ? presenceLabel(otherPresence)
                       : ""}
@@ -573,9 +658,10 @@ export default function ThreadClient({ id }: { id: string }) {
                 {menuItem(isPinned ? "Unpin" : "Pin to top", () => toggleList("pinned"), {
                   checked: isPinned,
                 })}
-                {menuItem(isArchived ? "Unarchive" : "Archive", () =>
-                  toggleList("archived"),
-                )}
+                {menuItem(isArchived ? "Unarchive" : "Archive", () => {
+                  toggleList("archived");
+                  if (!isArchived) router.push("/messages");
+                })}
                 <div className="my-1 border-t border-vk-divider dark:border-vk-dark-border" />
                 {menuItem(
                   isDm ? `Block ${personName}` : "Block",
@@ -606,7 +692,7 @@ export default function ThreadClient({ id }: { id: string }) {
       {safetyNotice && (
         <div
           role="status"
-          className="mt-4 flex items-start justify-between gap-3 rounded-xl bg-vk-highlight px-4 py-3 dark:bg-vk-dark-alt"
+          className="mt-3 flex shrink-0 items-start justify-between gap-3 rounded-xl bg-vk-highlight px-4 py-3 dark:bg-vk-dark-alt"
         >
           <p className="text-sm leading-6 text-vk-text dark:text-vk-dark-text">
             {safetyNotice}
@@ -625,7 +711,7 @@ export default function ThreadClient({ id }: { id: string }) {
       {/* Chat info: participants, presence, streak,
           and the encryption state, stated plainly. */}
       {infoOpen && (
-        <section className="dx-card mt-4 p-5">
+        <section className="dx-card mt-3 max-h-[45%] shrink-0 overflow-y-auto p-5">
           <div className="flex items-center justify-between gap-3">
             <h2 className="text-base font-semibold text-vk-text dark:text-vk-dark-text">
               Chat info
@@ -722,73 +808,127 @@ export default function ThreadClient({ id }: { id: string }) {
       )}
 
       {error && (
-        <p role="alert" className="mt-4 rounded-xl border border-vk-error/30 bg-red-50 px-4 py-3 text-sm font-semibold text-vk-error dark:bg-red-950/40">
+        <p role="alert" className="mt-3 shrink-0 rounded-xl border border-vk-error/30 bg-red-50 px-4 py-3 text-sm font-semibold text-vk-error dark:bg-red-950/40">
           {error}
         </p>
       )}
 
+      <div
+        ref={scrollRef}
+        onScroll={(e) => {
+          const el = e.currentTarget;
+          nearBottomRef.current =
+            el.scrollHeight - el.scrollTop - el.clientHeight < 120;
+        }}
+        className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-1 py-4"
+        aria-label="Messages"
+      >
       {pageLoading ? (
         <p className="py-10 text-center text-sm font-medium text-vk-text-alt">
           Loading messages…
         </p>
       ) : shownMessages.length === 0 ? (
-        <div className="px-6 py-12 text-center">
+        <div className="flex h-full items-center justify-center px-6 text-center">
           <p className="text-sm font-medium text-vk-text-alt">
             No messages yet. Say hello below.
           </p>
         </div>
       ) : (
-        <div className="mt-4 space-y-3 px-1">
-          {shownMessages.map((m) => {
+        <div>
+          {shownMessages.map((m, i) => {
             const mine = m.sender_id === user.id;
+            const prev = shownMessages[i - 1];
+            const next = shownMessages[i + 1];
+            const senderKey = m.sender_id ?? m.sender?.username ?? "";
+            const groupedWithPrev =
+              !!prev &&
+              (prev.sender_id ?? prev.sender?.username ?? "") === senderKey &&
+              Date.parse(m.created_at) - Date.parse(prev.created_at) < 5 * 60_000;
+            const lastOfGroup =
+              !next ||
+              (next.sender_id ?? next.sender?.username ?? "") !== senderKey ||
+              Date.parse(next.created_at) - Date.parse(m.created_at) >= 5 * 60_000;
+            const newDay =
+              !prev ||
+              new Date(prev.created_at).toDateString() !==
+                new Date(m.created_at).toDateString();
             return (
-              <div
-                key={m.id}
-                className={`flex items-end gap-2 ${mine ? "justify-end" : "justify-start"}`}
-              >
-                {!mine && <MessageAvatar sender={m.sender ?? m.author} />}
-                <div
-                  className={`max-w-[80%] rounded-2xl px-4 py-2.5 sm:max-w-[70%] ${
-                    mine
-                      ? "rounded-br-md bg-vk-violet text-white"
-                      : "rounded-bl-md bg-vk-highlight text-vk-text dark:bg-vk-dark-alt dark:text-vk-dark-text"
-                  }`}
-                >
-                  {!mine && (groupDm || meta?.kind === "group") && (
-                    <p className="text-xs font-semibold text-vk-text-alt dark:text-vk-dark-muted">
-                      {m.sender?.display_name ?? m.sender?.username ?? "Someone"}
-                    </p>
-                  )}
-                  <p className="whitespace-pre-wrap break-words text-[15px] leading-6">
-                    {m.body}
+              <div key={m.id}>
+                {newDay && (
+                  <p className="py-3 text-center">
+                    <span className="rounded-full bg-vk-highlight px-3 py-1 text-xs font-semibold text-vk-text-alt dark:bg-vk-dark-alt dark:text-vk-dark-muted">
+                      {dayLabel(m.created_at)}
+                    </span>
                   </p>
-                  <p
-                    className={`mt-1 text-right text-[11px] font-medium ${
-                      mine ? "text-white/80" : "text-vk-text-alt2 dark:text-vk-dark-muted2"
+                )}
+                <div
+                  className={`flex items-end gap-2 ${mine ? "justify-end" : "justify-start"} ${groupedWithPrev && !newDay ? "mt-1" : "mt-3"}`}
+                >
+                  {!mine &&
+                    (lastOfGroup ? (
+                      <MessageAvatar sender={m.sender ?? m.author} />
+                    ) : (
+                      <span className="w-11 shrink-0" aria-hidden="true" />
+                    ))}
+                  <div
+                    className={`max-w-[80%] px-4 py-2.5 sm:max-w-[70%] ${
+                      mine
+                        ? `rounded-2xl bg-vk-violet text-white ${lastOfGroup ? "rounded-br-md" : ""}`
+                        : `rounded-2xl bg-vk-highlight text-vk-text dark:bg-vk-dark-alt dark:text-vk-dark-text ${lastOfGroup ? "rounded-bl-md" : ""}`
                     }`}
                   >
-                    {timeAgo(m.created_at)}
-                  </p>
-                  {m.views !== undefined && (
+                    {!mine && !groupedWithPrev && (groupDm || meta?.kind === "group") && (
+                      <p className="text-xs font-semibold text-vk-text-alt dark:text-vk-dark-muted">
+                        {m.sender?.display_name ?? m.sender?.username ?? "Someone"}
+                      </p>
+                    )}
+                    <p className="whitespace-pre-wrap break-words text-[15px] leading-6">
+                      {m.body}
+                    </p>
                     <p
-                      className={`mt-0.5 flex items-center justify-end gap-1 text-[11px] font-medium ${
+                      className={`mt-1 flex items-center justify-end gap-1 text-[11px] font-medium ${
                         mine ? "text-white/80" : "text-vk-text-alt2 dark:text-vk-dark-muted2"
                       }`}
                     >
-                      <IconIgEye className="h-3.5 w-3.5" />
-                      {fmtK(m.views)} views
+                      {clockTime(m.created_at)}
+                      {mine && (
+                        <>
+                          <IconCheck className="h-3.5 w-3.5" />
+                          <span className="sr-only">Sent</span>
+                        </>
+                      )}
                     </p>
-                  )}
+                    {m.views !== undefined && (
+                      <p
+                        className={`mt-0.5 flex items-center justify-end gap-1 text-[11px] font-medium ${
+                          mine ? "text-white/80" : "text-vk-text-alt2 dark:text-vk-dark-muted2"
+                        }`}
+                      >
+                        <IconIgEye className="h-3.5 w-3.5" />
+                        {fmtK(m.views)} views
+                      </p>
+                    )}
+                  </div>
                 </div>
               </div>
             );
           })}
-          <div ref={bottomRef} />
+          {typing && (
+            <div className="mt-3 flex items-end gap-2" role="status" aria-label="Typing">
+              {other && <MessageAvatar sender={other} />}
+              <span className="flex items-center gap-1 rounded-2xl rounded-bl-md bg-vk-highlight px-4 py-3.5 dark:bg-vk-dark-alt" aria-hidden="true">
+                <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-vk-text-alt2" />
+                <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-vk-text-alt2 [animation-delay:150ms]" />
+                <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-vk-text-alt2 [animation-delay:300ms]" />
+              </span>
+            </div>
+          )}
         </div>
       )}
+      </div>
 
       {meta?.kind === "channel" ? (
-        <p className="mt-6 rounded-xl bg-vk-highlight px-4 py-3 text-center text-sm text-vk-text-alt dark:bg-vk-dark-alt dark:text-vk-dark-muted">
+        <p className="shrink-0 rounded-xl bg-vk-highlight px-4 py-3 text-center text-sm text-vk-text-alt dark:bg-vk-dark-alt dark:text-vk-dark-muted">
           This is a channel. Only admins can post here.
         </p>
       ) : (
@@ -797,14 +937,19 @@ export default function ThreadClient({ id }: { id: string }) {
             e.preventDefault();
             void send();
           }}
-          className="sticky bottom-20 mt-6 border-t border-vk-divider bg-vk-bg pb-1 pt-3 dark:border-vk-dark-border dark:bg-vk-dark-bg lg:bottom-0"
+          className="shrink-0 border-t border-vk-divider bg-vk-bg pb-3 pt-3 dark:border-vk-dark-border dark:bg-vk-dark-bg lg:pb-4"
         >
           <div className="flex items-end gap-2">
             <textarea
+              ref={composerRef}
               value={body}
               onChange={(e) => updateBody(e.target.value)}
               onKeyDown={(e) => {
-                if (e.key === "Enter" && !e.shiftKey) {
+                if (
+                  e.key === "Enter" &&
+                  !e.shiftKey &&
+                  window.matchMedia("(pointer: fine)").matches
+                ) {
                   e.preventDefault();
                   void send();
                 }
@@ -821,7 +966,7 @@ export default function ThreadClient({ id }: { id: string }) {
                       : "Write a message…"
               }
               aria-label="Write a message"
-              className="max-h-32 min-h-11 min-w-0 flex-1 resize-none rounded-3xl border border-vk-border bg-white px-4 py-2.5 text-[15px] text-vk-text outline-none placeholder:text-vk-text-alt2 focus:border-vk-violet dark:border-vk-dark-border dark:bg-vk-dark-card dark:text-vk-dark-text dark:placeholder:text-vk-dark-muted2"
+              className="max-h-32 min-h-11 min-w-0 flex-1 resize-none overflow-y-auto rounded-3xl border border-vk-border bg-white px-4 py-2.5 text-base leading-6 text-vk-text outline-none placeholder:text-vk-text-alt2 focus:border-vk-violet dark:border-vk-dark-border dark:bg-vk-dark-card dark:text-vk-dark-text dark:placeholder:text-vk-dark-muted2"
             />
             <button
               type="submit"
