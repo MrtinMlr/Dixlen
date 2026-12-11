@@ -32,8 +32,11 @@ import {
 } from "../../../lib/demo-identity";
 import { levelForPoints, nextRank, rankForPoints } from "../../../lib/rank";
 import {
+  IconCalendar,
   IconDots,
+  IconLink,
   IconMessage,
+  IconPin,
   IconPinned,
   IconUsers,
 } from "../../../components/icons";
@@ -562,18 +565,27 @@ export default function ProfileClient({ username }: { username: string }) {
               </p>
             )}
             <p className="mt-2 flex flex-wrap gap-x-3 gap-y-1 text-sm text-vk-text-alt dark:text-vk-dark-muted">
-              {profile.location && <span>{profile.location}</span>}
+              {profile.location && (
+                <span className="inline-flex items-center gap-1">
+                  <IconPin className="h-4 w-4" />
+                  {profile.location}
+                </span>
+              )}
               {websiteHref && (
                 <a
                   href={websiteHref}
                   target="_blank"
                   rel="noreferrer"
-                  className="max-w-full truncate font-medium text-vk-violet hover:underline"
+                  className="inline-flex max-w-full items-center gap-1 truncate font-medium text-vk-violet hover:underline"
                 >
-                  {profile.website}
+                  <IconLink className="h-4 w-4 shrink-0" />
+                  <span className="truncate">{profile.website}</span>
                 </a>
               )}
-              <span>Joined {timeAgo(profile.created_at)}</span>
+              <span className="inline-flex items-center gap-1">
+                <IconCalendar className="h-4 w-4" />
+                Joined {timeAgo(profile.created_at)}
+              </span>
             </p>
             <p className="mt-3 flex flex-wrap gap-x-5 gap-y-1 text-sm text-vk-text-alt dark:text-vk-dark-muted">
               <span>

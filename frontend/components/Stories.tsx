@@ -241,7 +241,7 @@ export function StoriesRow() {
   return (
     <>
       <div
-        className="flex gap-4 overflow-x-auto px-1 py-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+        className="dx-no-scrollbar flex gap-4 overflow-x-auto px-1 py-1"
         role="list"
         aria-label="Stories"
       >

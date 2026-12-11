@@ -7,7 +7,14 @@ import { useAuth } from "../lib/auth";
 import { assetUrl } from "../lib/asset";
 import { currentTheme, toggleTheme } from "../lib/theme";
 import { useUnread } from "../lib/useUnread";
-import { IconBell, IconMoon, IconSun, IconUser } from "./icons";
+import {
+  IconBell,
+  IconLogout,
+  IconMoon,
+  IconSettings,
+  IconSun,
+  IconUser,
+} from "./icons";
 import { SearchBar } from "./SearchBar";
 
 // Slim top bar — on EVERY app page. This replaces the old solid-violet
@@ -19,7 +26,7 @@ import { SearchBar } from "./SearchBar";
 function Badge({ count }: { count: number }) {
   if (count <= 0) return null;
   return (
-    <span className="absolute -right-0.5 -top-0.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-vk-red px-1 text-[10px] font-bold leading-none text-white">
+    <span className="absolute -right-2 -top-1.5 flex h-[15px] min-w-[15px] items-center justify-center rounded-full bg-vk-red px-0.5 text-[9px] font-bold leading-none text-white ring-2 ring-white dark:ring-vk-dark-card">
       {count > 99 ? "99+" : count}
     </span>
   );
@@ -91,7 +98,7 @@ export function TopBar() {
           className="relative flex h-11 w-11 shrink-0 items-center justify-center rounded-full text-vk-text-alt transition-colors hover:bg-vk-highlight hover:text-vk-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-vk-violet dark:text-vk-dark-muted dark:hover:bg-vk-dark-alt dark:hover:text-vk-dark-text"
         >
           <span className="relative">
-            <IconBell className="h-5 w-5" />
+            <IconBell className="h-[22px] w-[22px]" />
             <Badge count={notifications} />
           </span>
         </Link>
@@ -143,15 +150,17 @@ export function TopBar() {
                   <Link
                     href={`/u/${user.username}`}
                     onClick={() => setMenuOpen(false)}
-                    className="block px-4 py-2.5 text-sm font-semibold text-vk-text hover:bg-vk-highlight dark:text-vk-dark-text dark:hover:bg-vk-dark-alt"
+                    className="flex items-center gap-2.5 px-4 py-2.5 text-sm font-semibold text-vk-text hover:bg-vk-highlight dark:text-vk-dark-text dark:hover:bg-vk-dark-alt"
                   >
+                    <IconUser className="h-5 w-5 text-vk-text-alt dark:text-vk-dark-muted" />
                     My profile
                   </Link>
                   <Link
                     href="/settings"
                     onClick={() => setMenuOpen(false)}
-                    className="block px-4 py-2.5 text-sm font-semibold text-vk-text hover:bg-vk-highlight dark:text-vk-dark-text dark:hover:bg-vk-dark-alt"
+                    className="flex items-center gap-2.5 px-4 py-2.5 text-sm font-semibold text-vk-text hover:bg-vk-highlight dark:text-vk-dark-text dark:hover:bg-vk-dark-alt"
                   >
+                    <IconSettings className="h-5 w-5 text-vk-text-alt dark:text-vk-dark-muted" />
                     Settings
                   </Link>
                   <button
@@ -170,8 +179,9 @@ export function TopBar() {
                     <button
                       type="button"
                       onClick={onLogout}
-                      className="block w-full px-4 py-2.5 text-left text-sm font-semibold text-vk-red hover:bg-vk-highlight dark:hover:bg-vk-dark-alt"
+                      className="flex w-full items-center gap-2.5 px-4 py-2.5 text-left text-sm font-semibold text-vk-red hover:bg-vk-highlight dark:hover:bg-vk-dark-alt"
                     >
+                      <IconLogout className="h-5 w-5" />
                       Sign out
                     </button>
                   </div>

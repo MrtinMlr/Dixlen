@@ -492,6 +492,7 @@ function ReelStage(props: {
           </RailAction>
           <RailAction
             label={`Repost, ${fmt(reel.reposts + (props.reposted ? 1 : 0))}`}
+            count={fmt(reel.reposts + (props.reposted ? 1 : 0))}
             onClick={props.onRepost}
           >
             <IconIgRepost
@@ -537,14 +538,20 @@ function ReelStage(props: {
             >
               {reel.author.username}
             </Link>
-            <button
-              type="button"
-              onClick={props.onFollow}
-              aria-pressed={props.following}
-              className="min-h-9 shrink-0 rounded-lg border border-white/80 px-3.5 text-sm font-semibold text-white backdrop-blur-sm transition-colors hover:bg-white/15"
-            >
-              {props.following ? "Following" : "Follow"}
-            </button>
+            {reel.author.username !== "marina" && (
+              <button
+                type="button"
+                onClick={props.onFollow}
+                aria-pressed={props.following}
+                className={`min-h-9 shrink-0 rounded-lg border px-3.5 text-sm font-bold shadow-[0_1px_8px_rgba(0,0,0,0.45)] transition-colors ${
+                  props.following
+                    ? "border-white bg-white text-black"
+                    : "border-white bg-black/55 text-white hover:bg-black/70"
+                }`}
+              >
+                {props.following ? "Following" : "Follow"}
+              </button>
+            )}
           </div>
           <p className="mt-2.5 line-clamp-2 text-[15px] leading-5 text-white drop-shadow-[0_1px_6px_rgba(0,0,0,0.7)]">
             {reel.caption}
@@ -656,6 +663,18 @@ function CommentsSheet(props: {
   const [likedComments, setLikedComments] = useState<Set<string>>(new Set());
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
   const inputRef = useRef<HTMLInputElement>(null);
+  const listRef = useRef<HTMLUListElement>(null);
+  const prevCountRef = useRef(props.comments.length);
+
+  useEffect(() => {
+    if (props.comments.length > prevCountRef.current) {
+      listRef.current?.scrollTo({
+        top: listRef.current.scrollHeight,
+        behavior: "smooth",
+      });
+    }
+    prevCountRef.current = props.comments.length;
+  }, [props.comments.length]);
 
   const submit = () => {
     const text = draft.trim();
@@ -667,7 +686,7 @@ function CommentsSheet(props: {
 
   return (
     <>
-      <ul className="min-h-0 flex-1 overflow-y-auto px-5 pb-3 pt-2">
+      <ul ref={listRef} className="dx-no-scrollbar min-h-0 flex-1 overflow-y-auto px-5 pb-3 pt-2">
         {props.comments.map((item) => {
           const liked = likedComments.has(item.id);
           return (
@@ -924,7 +943,7 @@ function ShareSheet(props: {
         )}
       </div>
 
-      <div className="flex shrink-0 gap-5 overflow-x-auto border-t border-white/10 px-5 pb-[calc(1rem+env(safe-area-inset-bottom))] pt-4">
+      <div className="flex shrink-0 justify-between gap-1 border-t border-white/10 px-3 pb-[calc(1rem+env(safe-area-inset-bottom))] pt-4">
         <ShareAction
           label="Add to story"
           onClick={() =>
@@ -955,8 +974,8 @@ function ShareSheet(props: {
             props.onNotice("WhatsApp Status is not connected in this demo")
           }
         >
-          <span className="flex h-14 w-14 items-center justify-center rounded-full bg-[#25d366] text-white">
-            <IconStoryPlus className="h-7 w-7" />
+          <span className="flex h-14 w-14 items-center justify-center rounded-full border-2 border-dashed border-[#25d366] bg-white/10 text-[#25d366]">
+            <IconWhatsApp className="h-6 w-6" />
           </span>
         </ShareAction>
         <ShareAction label="Share" onClick={share}>
@@ -983,7 +1002,7 @@ function ShareAction(props: {
     <button
       type="button"
       onClick={props.onClick}
-      className="flex w-[72px] shrink-0 flex-col items-center gap-2 text-center text-[13px] font-medium leading-tight"
+      className="flex w-[68px] min-w-0 flex-col items-center gap-2 text-center text-[12px] font-medium leading-tight"
     >
       {props.children}
       {props.label}
