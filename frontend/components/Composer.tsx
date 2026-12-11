@@ -16,6 +16,7 @@ import { Avatar } from "./Avatar";
 import {
   IconCalendar,
   IconCamera,
+  IconChevronDown,
   IconCheck,
   IconFilm,
   IconGlobe,
@@ -138,17 +139,9 @@ const POLL_DURATIONS = [
 
 function Chevron({ open }: { open: boolean }) {
   return (
-    <svg
-      viewBox="0 0 24 24"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth={2}
-      strokeLinecap="round"
-      aria-hidden="true"
+    <IconChevronDown
       className={`h-4 w-4 shrink-0 transition-transform ${open ? "rotate-180" : ""}`}
-    >
-      <path d="m6 9 6 6 6-6" />
-    </svg>
+    />
   );
 }
 

@@ -1,8 +1,20 @@
-// Icons: the REAL 1.3.0 theme SVG icon set (55 icons, 20x20, fill
-// currentColor) for every icon the template ships, plus a few hand-drawn
-// outline icons for things the template has no SVG for (sun/moon,
-// hashtag, dots, music, cooking, wrench, cart, calendar, pen, edit).
-// No emoji is used for UI icons.
+// Dixlen icon family contract (2026-12-11, icon-design skill):
+// - Canvas 24x24, live area roughly 3..21 on both axes. Round and
+//   diagonal glyphs may use the full live area; dense glyphs simplify
+//   detail so counters stay open at 16px.
+// - General UI stroke 1.8 with round caps/joins. Beside Inter 14-15px
+//   semibold text at 20px display size this renders near the text stem
+//   weight, so icons neither shout nor disappear.
+// - Instagram variant (nav, Reels, Explore) stroke 2.0: those glyphs
+//   render at 24-32px over media and need the heavier optical mass
+//   Martin asked to match. Same canvas, bounds and terminals.
+// - Corner radii 2-4.5, matching the surface radii. Filled variants
+//   mean active/selected only and keep the outline silhouette bounds.
+// - currentColor only, so every glyph works on light and dark.
+//   Exceptions: the verified tick keeps its brand blue disc with a
+//   white check, and filled Reels uses a transparent play cutout
+//   (even-odd) instead of a painted triangle, so it reads on any pill.
+// - Dots are filled circles; play triangles are filled. No emoji.
 
 type IconProps = {
   className?: string;
@@ -10,1051 +22,355 @@ type IconProps = {
 
 function base(props: IconProps, children: React.ReactNode) {
   return (
-    <svg
-      viewBox="0 0 24 24"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth={1.8}
-      strokeLinecap="round"
-      strokeLinejoin="round"
-      aria-hidden="true"
-      className={props.className ?? "h-5 w-5"}
-    >
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.8}
+      strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"
+      className={props.className ?? "h-5 w-5"}>
       {children}
     </svg>
   );
 }
 
-// --- Real template icons (fill, 20x20) ---------------------------------
-
-export function IconUserPlus({ className }: IconProps) {
+function fillBase(props: IconProps, children: React.ReactNode) {
   return (
-    <svg viewBox="0 0 20 20" fill="currentColor" aria-hidden="true" className={className}>
-      <g>
-	<g>
-		<path d="M10,13c-1.305,0-2.403-0.838-2.816-2H5.101c0.464,2.282,2.48,4,4.899,4s4.436-1.718,4.898-4h-2.082
-			C12.402,12.162,11.305,13,10,13z M7,7H5v2h2V7z M13,7v2h2V7H13z"/>
-	</g>
-</g>
-<polygon points="20,2 18,2 18,0 16,0 16,2 14,2 14,4 16,4 16,6 18,6 18,4 20,4 "/>
-<path d="M17.738,8C17.902,8.64,18,9.308,18,10c0,4.418-3.582,8-8,8s-8-3.582-8-8s3.582-8,8-8
-	c0.691,0,1.359,0.097,2,0.262V0.201C11.354,0.07,10.686,0,10,0C4.477,0,0,4.478,0,10c0,5.523,4.477,10,10,10c5.521,0,10-4.477,10-10
-	c0-0.685-0.068-1.354-0.201-2H17.738z"/>
+    <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"
+      className={props.className ?? "h-5 w-5"}>
+      {children}
     </svg>
   );
 }
 
-export function IconCrown({ className }: IconProps) {
+function Dot({ cx, cy, r = 1.15 }: { cx: number; cy: number; r?: number }) {
+  return <circle cx={cx} cy={cy} r={r} fill="currentColor" stroke="none" />;
+}
+
+// --- General family (stroke 1.8) ---------------------------------------
+
+export function IconUserPlus(p: IconProps) {
+  return base(p, <><circle cx="10" cy="8" r="3.5"/><path d="M3.5 20c.8-3.6 3.4-5.5 6.5-5.5 1.4 0 2.7.4 3.8 1.1"/><path d="M18 8v6M15 11h6"/></>);
+}
+
+export function IconCrown(p: IconProps) {
+  return base(p, <><path d="M3.5 8 8 11l4-6 4 6 4.5-3-1.6 9H5.1L3.5 8z"/><path d="M5.5 20.5h13"/></>);
+}
+
+export function IconAlert(p: IconProps) {
+  return base(p, <><rect x="4" y="4" width="16" height="16" rx="3"/><path d="M12 8v5"/><Dot cx={12} cy={16.4}/></>);
+}
+
+export function IconMedal(p: IconProps) {
+  return base(p, <><path d="M8 3 5.6 9.2M16 3l2.4 6.2"/><circle cx="12" cy="15" r="5"/><Dot cx={12} cy={15} r={1.5}/></>);
+}
+
+export function IconBigView(p: IconProps) {
+  return base(p, <><rect x="3.5" y="3.5" width="17" height="17" rx="3"/><path d="M12 3.5v17M3.5 12h17"/></>);
+}
+
+export function IconBook(p: IconProps) {
+  return base(p, <><rect x="5" y="3.5" width="14" height="17" rx="2"/><path d="M8.5 3.5v17M11.5 8h5M11.5 12h5"/></>);
+}
+
+export function IconCamera(p: IconProps) {
+  return base(p, <><path d="M8.5 7 9.7 4.5h4.6L15.5 7"/><rect x="3" y="7" width="18" height="13" rx="2.5"/><circle cx="12" cy="13.5" r="3.2"/><Dot cx={17.8} cy={10.2} r={1}/></>);
+}
+
+export function IconComment(p: IconProps) {
+  return base(p, <><path d="M4 6a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-8l-5 4v-4H6a2 2 0 0 1-2-2V6z"/><path d="M8 8.5h8M8 12h5"/></>);
+}
+
+export function IconAlbumPlus(p: IconProps) {
+  return base(p, <><path d="M7 3.5h11a2.5 2.5 0 0 1 2.5 2.5v11"/><rect x="3.5" y="7" width="13" height="13.5" rx="2"/><path d="M5.5 17.5 9 14l2.5 2.5 2-2 1.5 1.5"/><path d="M18 15v5M15.5 17.5h5"/></>);
+}
+
+export function IconCredits(p: IconProps) {
+  return base(p, <><path d="M7 4h10l3.5 5L12 20 3.5 9 7 4z"/><path d="M3.5 9h17M8.5 4 12 9l3.5-5"/></>);
+}
+
+export function IconDelete(p: IconProps) {
+  return base(p, <><circle cx="12" cy="12" r="8.5"/><path d="m9 9 6 6m0-6-6 6"/></>);
+}
+
+export function IconError(p: IconProps) {
+  return base(p, <><rect x="4" y="4" width="16" height="16" rx="3"/><path d="m9 9 6 6m0-6-6 6"/></>);
+}
+
+export function IconHeart(p: IconProps) {
+  return base(p, <><path d="M12 20.5C6.5 16.8 3.2 13.5 3.2 9.9 3.2 7.2 5.2 5 7.8 5c1.7 0 3.2.9 4.2 2.3C13 5.9 14.5 5 16.2 5c2.6 0 4.6 2.2 4.6 4.9 0 3.6-3.3 6.9-8.8 10.6z"/></>);
+}
+
+export function IconFriends(p: IconProps) {
+  return base(p, <><circle cx="9" cy="8.5" r="3.2"/><path d="M3.5 20c.7-3.4 2.8-5 5.5-5s4.8 1.6 5.5 5"/><path d="M15.8 5.6a3.2 3.2 0 0 1 0 5.8M16.8 15.3c2 .6 3.3 2.1 3.7 4.7"/></>);
+}
+
+export function IconGIF(p: IconProps) {
+  return base(p, <><rect x="3" y="5" width="18" height="14" rx="3"/><text x="12" y="15.2" textAnchor="middle" fontSize="6.5" fontWeight="700" fill="currentColor" stroke="none" fontFamily="Inter, sans-serif">GIF</text></>);
+}
+
+export function IconGallery(p: IconProps) {
+  return base(p, <><path d="M7 3.5h11a2.5 2.5 0 0 1 2.5 2.5v11"/><rect x="3.5" y="7" width="13.5" height="13.5" rx="2"/><circle cx="8" cy="11" r="1.3"/><path d="m5 18 3.5-3.5 2.5 2.5 2-2 2.5 3"/></>);
+}
+
+export function IconUsers(p: IconProps) {
+  return base(p, <><circle cx="12" cy="8" r="3.4"/><path d="M5.5 20c.8-3.6 3.4-5.4 6.5-5.4s5.7 1.8 6.5 5.4"/><path d="M6.2 5.4A3.4 3.4 0 0 0 6.2 11M17.8 5.4a3.4 3.4 0 0 1 0 5.6"/></>);
+}
+
+export function IconHeadphones(p: IconProps) {
+  return base(p, <><path d="M4 15v-3a8 8 0 0 1 16 0v3"/><rect x="3" y="14" width="4" height="6.5" rx="2"/><rect x="17" y="14" width="4" height="6.5" rx="2"/></>);
+}
+
+export function IconInfo(p: IconProps) {
+  return base(p, <><rect x="4" y="4" width="16" height="16" rx="3"/><path d="M12 11v5"/><Dot cx={12} cy={8}/></>);
+}
+
+export function IconJoinGroup(p: IconProps) {
+  return base(p, <><circle cx="10" cy="8" r="3.4"/><path d="M3.5 20c.8-3.6 3.4-5.4 6.5-5.4 1.5 0 2.9.4 4 1.2"/><path d="M18 14.5v6M15 17.5h6"/></>);
+}
+
+export function IconKickBan(p: IconProps) {
+  return base(p, <><circle cx="12" cy="12" r="8.5"/><path d="M6 6l12 12"/></>);
+}
+
+export function IconLeaveGroup(p: IconProps) {
+  return base(p, <><circle cx="10" cy="8" r="3.4"/><path d="M3.5 20c.8-3.6 3.4-5.4 6.5-5.4 1.5 0 2.9.4 4 1.2"/><path d="M15 17.5h6"/></>);
+}
+
+export function IconLink(p: IconProps) {
+  return base(p, <><path d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 1 0-5.7-5.7l-1.5 1.5"/><path d="M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 1 0 5.7 5.7l1.5-1.5"/></>);
+}
+
+export function IconListView(p: IconProps) {
+  return base(p, <><rect x="3.5" y="3.5" width="17" height="17" rx="3"/><path d="M9 3.5v17M9 9h11.5M9 15h11.5"/></>);
+}
+
+export function IconLogin(p: IconProps) {
+  return base(p, <><path d="M14 4h5a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-5"/><path d="m10 8 4 4-4 4M14 12H3.5"/></>);
+}
+
+export function IconManageGroup(p: IconProps) {
+  return base(p, <><path d="M4 7h4M13 7h7M4 12h9M18 12h2M4 17h2M11 17h9"/><circle cx="10.5" cy="7" r="2"/><circle cx="15.5" cy="12" r="2"/><circle cx="8.5" cy="17" r="2"/></>);
+}
+
+export function IconMembers(p: IconProps) {
+  return base(p, <><circle cx="12" cy="8" r="3.6"/><path d="M5 20.5c.9-3.9 3.7-5.8 7-5.8s6.1 1.9 7 5.8"/></>);
+}
+
+export function IconMessage(p: IconProps) {
+  return base(p, <><path d="M8 4h9a3 3 0 0 1 3 3v6a3 3 0 0 1-3 3h-5l-4 3.5V16H8a3 3 0 0 1-3-3V7a3 3 0 0 1 3-3z"/><path d="M8.5 8.5h7M8.5 12h4.5"/></>);
+}
+
+export function IconModShield(p: IconProps) {
+  return base(p, <><path d="M12 3.5 5 6v5.5c0 4.4 2.9 7.4 7 9 4.1-1.6 7-4.6 7-9V6l-7-2.5z"/><path d="m9 11.8 2.2 2.2 4-4.4"/></>);
+}
+
+export function IconHome(p: IconProps) {
+  return base(p, <><path d="M4 10.5 12 3.5l8 7"/><path d="M6 9.5V20h4.5v-5.5h3V20H18V9.5"/></>);
+}
+
+export function IconBell(p: IconProps) {
+  return base(p, <><path d="M6 16.5v-5a6 6 0 0 1 12 0v5l1.5 3h-15L6 16.5z"/><path d="M10 20.5a2.2 2.2 0 0 0 4 0"/></>);
+}
+
+export function IconPhotos(p: IconProps) {
+  return base(p, <><rect x="3.5" y="4.5" width="17" height="15" rx="2.5"/><circle cx="8.5" cy="9.5" r="1.5"/><path d="m5 17.5 4-4 3 3 3-3 4 4"/></>);
+}
+
+export function IconPin(p: IconProps) {
+  return base(p, <><path d="M12 20.5S5.5 15.6 5.5 10a6.5 6.5 0 0 1 13 0c0 5.6-6.5 10.5-6.5 10.5z"/><circle cx="12" cy="10" r="2.4"/></>);
+}
+
+export function IconPinned(p: IconProps) {
+  return base(p, <><path d="M6.5 3.5h11V20.5L12 16.3l-5.5 4.2V3.5z"/></>);
+}
+
+export function IconPoll(p: IconProps) {
+  return base(p, <><path d="M5.5 20V11M12 20V4.5M18.5 20v-7"/><path d="M3.5 20.5h17"/></>);
+}
+
+export function IconLock(p: IconProps) {
+  return base(p, <><rect x="5" y="10.5" width="14" height="9.5" rx="2"/><path d="M8 10.5V8a4 4 0 0 1 8 0v2.5"/><path d="M12 14.5v2"/><Dot cx={12} cy={13.8} r={1}/></>);
+}
+
+export function IconUser(p: IconProps) {
+  return base(p, <><circle cx="12" cy="12" r="8.5"/><circle cx="12" cy="10" r="2.6"/><path d="M6.9 18.1c1-2.3 2.8-3.5 5.1-3.5s4.1 1.2 5.1 3.5"/></>);
+}
+
+export function IconGlobe(p: IconProps) {
+  return base(p, <><circle cx="12" cy="12" r="8.5"/><path d="M3.5 12h17M12 3.5c2.4 2.3 3.6 5.2 3.6 8.5s-1.2 6.2-3.6 8.5c-2.4-2.3-3.6-5.2-3.6-8.5s1.2-6.2 3.6-8.5z"/></>);
+}
+
+export function IconList(p: IconProps) {
+  return base(p, <><path d="m12 3.8 2.5 5.2 5.7.8-4.1 4 1 5.7-5.1-2.7-5.1 2.7 1-5.7-4.1-4 5.7-.8L12 3.8z"/></>);
+}
+
+export function IconRank(p: IconProps) {
+  return base(p, <><path d="m12 3.5 8.5 4.3L12 12.1 3.5 7.8 12 3.5z"/><path d="m3.8 12.3 8.2 4.1 8.2-4.1M3.8 16.3l8.2 4.1 8.2-4.1"/></>);
+}
+
+export function IconRemoveFriend(p: IconProps) {
+  return base(p, <><circle cx="10" cy="8" r="3.5"/><path d="M3.5 20c.8-3.6 3.4-5.5 6.5-5.5 1.4 0 2.7.4 3.8 1.1"/><path d="M15 11h6"/></>);
+}
+
+export function IconRemoveUser(p: IconProps) {
+  return base(p, <><rect x="4" y="4" width="16" height="16" rx="3"/><path d="m8.5 8.5 7 7m0-7-7 7"/></>);
+}
+
+export function IconReturn(p: IconProps) {
+  return base(p, <><path d="M8.5 5.5 4 10l4.5 4.5"/><path d="M4 10h8.5a5.5 5.5 0 0 1 0 11h-2.5"/></>);
+}
+
+export function IconSearch(p: IconProps) {
+  return base(p, <><circle cx="11" cy="11" r="6.5"/><path d="m15.8 15.8 4.7 4.7"/></>);
+}
+
+export function IconMute(p: IconProps) {
+  return base(p, <><path d="M4 9.5v5h3.5L12 19V5L7.5 9.5H4z" fill="currentColor" stroke="none"/><path d="m15.5 9.5 5 5m0-5-5 5"/></>);
+}
+
+export function IconSendInvites(p: IconProps) {
+  return base(p, <><rect x="3" y="5.5" width="17" height="13" rx="2"/><path d="m3.5 7 8 6 8-6"/><path d="M18.5 15.5v5M16 18h5"/></>);
+}
+
+export function IconSend(p: IconProps) {
+  return base(p, <><path d="M21 3.5 3.8 10.4l6.9 2.6 2.6 6.9L21 3.5z"/><path d="M21 3.5 10.7 13"/></>);
+}
+
+export function IconSettings(p: IconProps) {
+  return base(p, <><circle cx="12" cy="12" r="3.2"/><path d="M12 3.5v3M12 17.5v3M3.5 12h3M17.5 12h3M6 6l2.1 2.1M15.9 15.9 18 18M18 6l-2.1 2.1M8.1 15.9 6 18"/></>);
+}
+
+export function IconShare(p: IconProps) {
+  return base(p, <><circle cx="6" cy="12" r="2.6"/><circle cx="17.5" cy="5.5" r="2.6"/><circle cx="17.5" cy="18.5" r="2.6"/><path d="m8.4 10.8 6.7-4M8.4 13.2l6.7 4"/></>);
+}
+
+export function IconSmallView(p: IconProps) {
+  return base(p, <><rect x="3.5" y="3.5" width="17" height="17" rx="3"/><path d="M9.2 3.5v17M14.8 3.5v17M3.5 9.2h17M3.5 14.8h17"/></>);
+}
+
+export function IconSuccess(p: IconProps) {
+  return base(p, <><rect x="4" y="4" width="16" height="16" rx="3"/><path d="m8 12.5 2.8 2.8L16.5 9"/></>);
+}
+
+export function IconThumbsUp(p: IconProps) {
+  return base(p, <><path d="M7 11.5h3.2l1.6-6.2c1.9.2 3.2 1.6 3.2 3.4l-.4 2.8h4.9c1 0 1.7.9 1.5 1.9l-1.1 5.4a2 2 0 0 1-2 1.7H7"/><path d="M3.5 11.5H7v9H3.5z"/></>);
+}
+
+export function IconTimeline(p: IconProps) {
+  return base(p, <><path d="M6 3.5v17"/><Dot cx={6} cy={7} r={1.6}/><Dot cx={6} cy={12} r={1.6}/><Dot cx={6} cy={17} r={1.6}/><path d="M10.5 7H20M10.5 12h7M10.5 17H20"/></>);
+}
+
+export function IconGrid(p: IconProps) {
+  return base(p, <><rect x="3.5" y="3.5" width="7" height="7" rx="1.8"/><rect x="13.5" y="3.5" width="7" height="7" rx="1.8"/><rect x="3.5" y="13.5" width="7" height="7" rx="1.8"/><rect x="13.5" y="13.5" width="7" height="7" rx="1.8"/></>);
+}
+
+export function IconTrophy(p: IconProps) {
+  return base(p, <><path d="M7 4h10v5a5 5 0 0 1-10 0V4z"/><path d="M7 5.5H5.2a2.4 2.4 0 0 0 2.5 3.9M17 5.5h1.8a2.4 2.4 0 0 1-2.5 3.9"/><path d="M12 14v3.5M8.5 20.5h7M10 17.5h4l.7 3H9.3l.7-3z"/></>);
+}
+
+export function IconFilm(p: IconProps) {
+  return base(p, <><rect x="4" y="3.5" width="16" height="17" rx="2.5"/><path d="M8 3.5v17M16 3.5v17M4 8h4M4 16h4M16 8h4M16 16h4"/></>);
+}
+
+export function IconVerified(p: IconProps) {
   return (
-    <svg viewBox="0 0 20 20" fill="currentColor" aria-hidden="true" className={className}>
-      <path d="M18.027,13.003c0.123-0.714,0.459-2.58,0.92-4.547l0.879-3.751l-3.574,1.44
-	c-0.169,0.068-1.111,0.452-2.161,0.96c-0.579-1.403-1.45-3.149-2.598-4.436L10,0.994L8.507,2.669
-	C7.359,3.957,6.488,5.703,5.909,7.105C4.86,6.597,3.917,6.213,3.748,6.145l-3.574-1.44l0.879,3.751
-	c0.461,1.967,0.796,3.833,0.919,4.547C0.881,13.02,0,13.904,0,15v2c0,1.104,0.896,2,2,2h16c1.104,0,2-0.896,2-2v-2
-	C20,13.904,19.119,13.02,18.027,13.003z M7,10c0,0,1.118-3.889,3-6c1.882,2.111,3,6,3,6c1.322-0.921,4-2,4-2c-0.605,2.588-1,5-1,5
-	h-6H4c0,0-0.394-2.412-1-5C3,8,5.678,9.079,7,10z M18,17H2v-2h0.3H4h6h6h1.7H18V17z"/>
+    <svg viewBox="0 0 24 24" aria-hidden="true" className={p.className ?? "h-5 w-5"}>
+      <circle cx="12" cy="12" r="9" fill="#1ABCFF" />
+      <path d="m7.8 12.4 2.8 2.8 5.6-6.4" stroke="#fff" strokeWidth="2.2"
+        fill="none" strokeLinecap="round" strokeLinejoin="round" />
     </svg>
   );
 }
 
-export function IconAlert({ className }: IconProps) {
-  return (
-    <svg viewBox="0 0 20 20" fill="currentColor" aria-hidden="true" className={className}>
-      <g>
-	<g>
-		<path d="M9,10.999h2V5H9V10.999z M9,14.999h2v-2H9V14.999z M16,0H4C1.791,0,0,1.791,0,4v12.001
-			C0,18.209,1.791,20,4,20h12c2.209,0,4-1.791,4-3.999V4C20,1.791,18.209,0,16,0z M18,16.001C18,17.104,17.104,18,16,18H4
-			c-1.103,0-2-0.896-2-1.999V4c0-1.103,0.897-2,2-2h12c1.104,0,2,0.898,2,2V16.001z"/>
-	</g>
-</g>
-    </svg>
-  );
-}
-
-export function IconMedal({ className }: IconProps) {
-  return (
-    <svg viewBox="0 0 20 20" fill="currentColor" aria-hidden="true" className={className}>
-      <path d="M10,8c2.757,0,5,2.243,5,5s-2.243,5-5,5s-5-2.243-5-5S7.243,8,10,8 M10,6c-3.866,0-7,3.134-7,7s3.134,7,7,7
-	c3.865,0,7-3.134,7-7S13.865,6,10,6L10,6z"/>
-<path d="M3.906,6.391L2.651,2h3.84l0.701,2.453c0.627-0.206,1.283-0.347,1.963-0.41L8,0H0l2.36,8.26
-	C2.79,7.568,3.31,6.941,3.906,6.391z"/>
-<path d="M12.809,4.453L13.509,2h3.841l-1.256,4.391c0.596,0.549,1.116,1.177,1.547,1.869L20,0h-8l-1.154,4.043
-	C11.523,4.106,12.182,4.247,12.809,4.453z"/>
-    </svg>
-  );
-}
-
-export function IconBigView({ className }: IconProps) {
-  return (
-    <svg viewBox="0 0 20 20" fill="currentColor" aria-hidden="true" className={className}>
-      <path d="M16,20H4c-2.209,0-4-1.791-4-4V4c0-2.209,1.791-4,4-4h12c2.209,0,4,1.791,4,4v12C20,18.209,18.209,20,16,20z
-	 M2,16c0,1.102,0.896,2,2,2h5v-7H2V16z M4,2C2.896,2,2,2.896,2,4v5h7V2H4z M18,4c0-1.104-0.896-2-2-2h-5v7h7V4z M18,11h-7v7h5
-	c1.104,0,2-0.898,2-2V11z"/>
-    </svg>
-  );
-}
-
-export function IconBook({ className }: IconProps) {
-  return (
-    <svg viewBox="0 0 20 20" fill="currentColor" aria-hidden="true" className={className}>
-      <g>
-	<path d="M15,0H5C2.791,0,1,1.791,1,4v3v2v7c0,2.209,1.791,4,4,4h10c2.209,0,4-1.791,4-4V9V7V4
-		C19,1.791,17.209,0,15,0z M17,16c0,1.104-0.896,2-2,2H5c-1.103,0-2-0.896-2-2V9h14V16z M3,7V4c0-1.103,0.897-2,2-2h10
-		c1.104,0,2,0.897,2,2v3H3z"/>
-	<rect x="5" y="11" width="10" height="2"/>
-	<rect x="13" y="14" width="2" height="2"/>
-	<rect x="5" y="14" width="6" height="2"/>
-</g>
-    </svg>
-  );
-}
-
-export function IconCamera({ className }: IconProps) {
-  return (
-    <svg viewBox="0 0 20 20" fill="currentColor" aria-hidden="true" className={className}>
-      <path d="M13.018,2C13.505,2,13.811,2.018,14,2.041v1.964h2c1.104,0,2,0.896,2,1.999v9.998C18,17.104,17.104,18,16,18
-	H4c-1.103,0-2-0.896-2-1.999V6.003c0-1.102,0.897-1.999,2-1.999h2V2.041C6.19,2.018,6.496,2,6.983,2l0.473,0.002L8,2.005h4
-	l0.544-0.003L13.018,2 M13.018,0C12.691,0,12.352,0.005,12,0.005H8C7.648,0.005,7.308,0,6.983,0C5.267,0,4,0.148,4,2.005
-	c-2.209,0-4,1.791-4,3.999v9.998C0,18.21,1.791,20,4,20h12c2.209,0,4-1.79,4-3.999V6.003c0-2.208-1.791-3.999-4-3.999
-	C16,0.148,14.732,0,13.018,0L13.018,0z"/>
-<path d="M10,10c1.104,0,2,0.896,2,2s-0.896,2-2,2c-1.103,0-2-0.896-2-2S8.897,10,10,10 M10,8c-2.209,0-4,1.791-4,4
-	s1.791,4,4,4s4-1.791,4-4S12.209,8,10,8L10,8z"/>
-<path d="M15,6c0.553,0,1,0.448,1,1c0,0.553-0.447,1-1,1s-1-0.447-1-1C14,6.448,14.447,6,15,6z"/>
-    </svg>
-  );
-}
-
-export function IconComment({ className }: IconProps) {
-  return (
-    <svg viewBox="0 0 20 20" fill="currentColor" aria-hidden="true" className={className}>
-      <path d="M15,2c1.654,0,3,1.257,3,2.803v6.404c0,1.546-1.346,2.803-3,2.803H7.98H7.508l-0.422,0.211L2,16.764v-5.557
-	V10V4.803C2,3.257,3.346,2,5,2H15 M15,0H5C2.238,0,0,2.15,0,4.803V10v1.207V20l7.98-3.99H15c2.762,0,5-2.15,5-4.803V4.803
-	C20,2.15,17.762,0,15,0L15,0z"/>
-<g>
-	<path d="M14,5H6C5.447,5,5,5.448,5,6c0,0.553,0.447,1,1,1h8c0.553,0,1-0.447,1-1C15,5.448,14.553,5,14,5z M10,9H6
-		c-0.553,0-1,0.447-1,1c0,0.553,0.447,1,1,1h4c0.553,0,1-0.447,1-1C11,9.447,10.553,9,10,9z"/>
-</g>
-    </svg>
-  );
-}
-
-export function IconAlbumPlus({ className }: IconProps) {
-  return (
-    <svg viewBox="0 0 20 20" fill="currentColor" aria-hidden="true" className={className}>
-      <path d="M20,11h-9v9H9v-9H0V9h9V0h2v9h9V11z"/>
-    </svg>
-  );
-}
-
-export function IconCredits({ className }: IconProps) {
-  return (
-    <svg viewBox="0 0 20 20" fill="currentColor" aria-hidden="true" className={className}>
-      <path d="M15.614,2l2.104,5.613L10,16.876L2.281,7.613L4.386,2H15.614 M17,0H3L0,8l10,12L20,8L17,0L17,0z"/>
-<path d="M14,8l-2.729,10h-0.545H9.272H8.728L6,8H1V6h5l1-4h2L8,6h4l-1-4h2l1,4h5v2H14z M8,8l2,7.333L12,8H8z"/>
-    </svg>
-  );
-}
-
-export function IconDelete({ className }: IconProps) {
-  return (
-    <svg viewBox="0 0 20 20" fill="currentColor" aria-hidden="true" className={className}>
-      <path d="M10,20C4.477,20,0,15.523,0,10C0,4.478,4.477,0,10,0c5.521,0,10,4.478,10,10C20,15.523,15.521,20,10,20z
-	 M10,2c-4.418,0-8,3.582-8,8s3.582,8,8,8s8-3.582,8-8S14.418,2,10,2z M12.662,13.994L10,11.332l-2.662,2.662l-1.331-1.33
-	l2.662-2.663L6.007,7.339l1.331-1.331L10,8.67l2.662-2.662l1.331,1.331l-2.662,2.662l2.662,2.663L12.662,13.994z"/>
-    </svg>
-  );
-}
-
-export function IconError({ className }: IconProps) {
-  return (
-    <svg viewBox="0 0 20 20" fill="currentColor" aria-hidden="true" className={className}>
-      <path fill="#3F3F5E" d="M16,20H4c-2.209,0-4-1.791-4-4V4c0-2.208,1.791-4,4-4h12c2.209,0,4,1.791,4,4v12C20,18.209,18.209,20,16,20z
-	 M18,4c0-1.103-0.896-2-2-2H4C2.897,2,2,2.897,2,4v12c0,1.104,0.897,2.001,2,2.001h12c1.104,0,2-0.897,2-2.001V4z M12.402,14.006
-	L10,11.604l-2.403,2.402l-1.602-1.604l2.403-2.401L5.995,7.598l1.602-1.602L10,8.399l2.402-2.403l1.603,1.602l-2.403,2.403
-	l2.403,2.401L12.402,14.006z"/>
-    </svg>
-  );
-}
-
-export function IconHeart({ className }: IconProps) {
-  return (
-    <svg viewBox="0 0 20 20" fill="currentColor" aria-hidden="true" className={className}>
-      <path fill="#FFFFFF" d="M10,19c-0.269,0-0.526-0.108-0.714-0.3L1.67,10.942c-2.227-2.269-2.227-5.96,0-8.229
-	C2.754,1.608,4.198,1,5.735,1C7.272,1,8.716,1.608,9.8,2.714L10,2.917l0.199-0.203l0,0c0.005-0.005,0.01-0.01,0.015-0.015
-	C11.297,1.604,12.735,1,14.265,1c1.531,0,2.971,0.604,4.055,1.703c0.004,0.004,0.009,0.009,0.013,0.014V2.716
-	c2.225,2.269,2.224,5.959-0.002,8.227L10.714,18.7C10.525,18.892,10.268,19,10,19z M5.735,3C4.74,3,3.804,3.396,3.098,4.115
-	c-1.468,1.496-1.468,3.93,0,5.427L10,16.572l6.902-7.03c1.464-1.491,1.47-3.913,0.017-5.41c-0.006-0.006-0.011-0.012-0.017-0.017
-	c-1.409-1.437-3.859-1.439-5.271-0.002c-0.007,0.007-0.013,0.013-0.02,0.02l-0.896,0.912c-0.189,0.191-0.446,0.3-0.714,0.3l0,0
-	c-0.269,0-0.526-0.108-0.714-0.3l-0.913-0.93C7.667,3.396,6.73,3,5.735,3z"/>
-    </svg>
-  );
-}
-
-export function IconFriends({ className }: IconProps) {
-  return (
-    <svg viewBox="0 0 20 20" fill="currentColor" aria-hidden="true" className={className}>
-      <g>
-	<g>
-		<path d="M10,0C4.477,0,0,4.478,0,10c0,5.523,4.477,10,10,10c5.521,0,10-4.477,10-10C20,4.478,15.521,0,10,0z
-			 M10,18c-4.418,0-8-3.582-8-8s3.582-8,8-8s8,3.582,8,8S14.418,18,10,18z M10,13c-1.305,0-2.403-0.838-2.816-2H5.101
-			c0.464,2.282,2.48,4,4.899,4s4.436-1.718,4.898-4h-2.082C12.402,12.162,11.305,13,10,13z M7,7H5v2h2V7z M13,9h2V7h-2V9z"/>
-	</g>
-</g>
-    </svg>
-  );
-}
-
-export function IconGIF({ className }: IconProps) {
-  return (
-    <svg viewBox="0 0 20 20" fill="currentColor" aria-hidden="true" className={className}>
-      <g>
-	<g>
-		<path d="M3.676,5.098L2.243,3.665C1.025,5.153,0.201,6.975,0,8.995h2.053C2.237,7.534,2.822,6.206,3.676,5.098z
-			 M8.995,2.028V0C6.974,0.201,5.152,1.025,3.664,2.243l1.429,1.428C6.199,2.807,7.527,2.212,8.995,2.028z M16.336,2.243
-			C14.848,1.025,13.025,0.201,11.006,0v2.028c1.469,0.184,2.795,0.778,3.902,1.643L16.336,2.243z M17.947,8.995H20
-			c-0.201-2.021-1.025-3.842-2.242-5.33l-1.435,1.433C17.18,6.206,17.764,7.534,17.947,8.995z M2.053,11.005H0
-			c0.201,2.021,1.025,3.843,2.243,5.33L3.676,14.9C2.822,13.793,2.237,12.466,2.053,11.005z M11.006,17.971V20
-			c2.02-0.2,3.842-1.025,5.33-2.243l-1.428-1.428C13.801,17.193,12.475,17.787,11.006,17.971z M3.664,17.757
-			C5.152,18.975,6.974,19.8,8.995,20v-2.029c-1.468-0.184-2.796-0.777-3.902-1.642L3.664,17.757z M16.323,14.9l1.435,1.435
-			c1.217-1.487,2.041-3.31,2.242-5.33h-2.053C17.764,12.466,17.18,13.793,16.323,14.9z M15.025,11.005v-2.01H10v2.01h2.831
-			c-0.416,1.168-1.521,2.011-2.831,2.011c-1.666,0-3.016-1.351-3.016-3.017c0-1.665,1.35-3.015,3.016-3.015h3.998
-			C13.08,5.771,11.641,4.974,10,4.974c-2.776,0-5.026,2.25-5.026,5.025c0,2.774,2.25,5.024,5.026,5.024
-			C12.432,15.023,14.561,13.298,15.025,11.005z"/>
-	</g>
-</g>
-    </svg>
-  );
-}
-
-export function IconGallery({ className }: IconProps) {
-  return (
-    <svg viewBox="0 0 20 20" fill="currentColor" aria-hidden="true" className={className}>
-      <g>
-	<g>
-		<path d="M18,3h-2c0-1.104-0.896-2-2-2H6C4.896,1,4,1.896,4,3H2C0.896,3,0,3.896,0,5v10c0,1.104,0.896,2,2,2h2
-			c0,1.104,0.896,2,2,2h8c1.104,0,2-0.896,2-2h2c1.104,0,2-0.896,2-2V5C20,3.896,19.104,3,18,3z M4,15H2V5h2V15z M14,17H6V3h8V17z
-			 M18,15h-2V5h2V15z"/>
-	</g>
-</g>
-    </svg>
-  );
-}
-
-export function IconUsers({ className }: IconProps) {
-  return (
-    <svg viewBox="0 0 20 20" fill="currentColor" aria-hidden="true" className={className}>
-      <path d="M10,2c1.654,0,3,1.346,3,3s-1.346,3-3,3C8.346,8,7,6.654,7,5S8.346,2,10,2 M10,0C7.238,0,5,2.238,5,5
-	s2.238,5,5,5c2.762,0,5-2.238,5-5S12.762,0,10,0L10,0z"/>
-<path d="M3,20v-2c0-2.205,1.794-4,4-4h6c2.206,0,4,1.795,4,4v2h2v-2c0-3.313-2.688-6-6-6H7c-3.313,0-6,2.688-6,6v2H3
-	z"/>
-<path d="M20,8.05c-1.13,0-2.05-0.919-2.05-2.05S18.87,3.95,20,3.95v-2c-2.236,0-4.05,1.813-4.05,4.05
-	s1.813,4.05,4.05,4.05V8.05z"/>
-<path d="M0,8.05c1,0,2.05-0.92,2.05-2.05S1,3.95,0,3.95v-2c2,0,4.05,1.813,4.05,4.05S2,10.05,0,10.05V8.05z"/>
-    </svg>
-  );
-}
-
-export function IconHeadphones({ className }: IconProps) {
-  return (
-    <svg viewBox="0 0 20 20" fill="currentColor" aria-hidden="true" className={className}>
-      <path fillRule="evenodd" clipRule="evenodd" d="M17,20h-1.001c-1.652,0-2.997-1.344-2.997-2.998v-2.999
-	c0-1.653,1.345-2.999,2.997-2.999H18V10c0-4.415-3.589-8.006-8-8.006S2,5.585,2,10v1.004h1.999C5.653,11.004,7,12.35,7,14.003v2.999
-	C7,18.656,5.653,20,3.999,20H3c-1.654,0-3-1.344-3-2.998v-1V12v-2C0,4.486,4.485,0,10,0c5.514,0,10,4.486,10,10v2v4.002v1
-	C20,18.656,18.654,20,17,20z M2,17.002c0,0.554,0.448,1.004,1,1.004h0.999c0.552,0,1.001-0.45,1.001-1.004v-2.999
-	c0-0.555-0.449-1.005-1.001-1.005H2v3.004V17.002z M15.999,12.998c-0.55,0-0.997,0.45-0.997,1.005v2.999
-	c0,0.554,0.447,1.004,0.997,1.004H17c0.552,0,1-0.45,1-1.004v-1v-3.004H15.999z"/>
-    </svg>
-  );
-}
-
-export function IconInfo({ className }: IconProps) {
-  return (
-    <svg viewBox="0 0 20 20" fill="currentColor" aria-hidden="true" className={className}>
-      <g>
-	<g>
-		<path d="M9,15h2V9H9V15z M9,7h2V5H9V7z M16-0.001H4c-2.209,0-4,1.791-4,4v12c0,2.209,1.791,4,4,4h12
-			c2.209,0,4-1.791,4-4v-12C20,1.79,18.209-0.001,16-0.001z M18,15.999C18,17.102,17.104,18,16,18H4c-1.103,0-2-0.898-2-2.001v-12
-			c0-1.103,0.897-2,2-2h12c1.104,0,2,0.897,2,2V15.999z"/>
-	</g>
-</g>
-    </svg>
-  );
-}
-
-export function IconJoinGroup({ className }: IconProps) {
-  return (
-    <svg viewBox="0 0 20 20" fill="currentColor" aria-hidden="true" className={className}>
-      <g>
-	<g>
-		<path d="M10,9.999c2.762,0,5-2.238,5-5c0-2.762-2.238-5-5-5c-2.762,0-5,2.238-5,5C5,7.761,7.238,9.999,10,9.999z
-			 M10,1.999c1.654,0,3,1.346,3,3s-1.346,3-3,3c-1.654,0-3-1.346-3-3S8.346,1.999,10,1.999z M20,3.949v-2
-			c-2.236,0-4.05,1.813-4.05,4.05c0,2.236,1.813,4.05,4.05,4.05v-2c-1.13,0-2.05-0.92-2.05-2.05S18.87,3.949,20,3.949z M4.05,5.999
-			C4.05,3.762,2,1.949,0,1.949v2c1,0,2.05,0.919,2.05,2.05c0,1.13-1.05,2.05-2.05,2.05v2C2,10.049,4.05,8.235,4.05,5.999z
-			 M11,13.999H9v2H7v2h2v2h2v-2h2v-2h-2V13.999z M7,11.999c-3.313,0-6,2.687-6,6v2h2v-2c0-2.205,1.794-4,4-4V11.999z M13,11.999v2
-			c2.206,0,4,1.795,4,4v2h2v-2C19,14.686,16.313,11.999,13,11.999z"/>
-	</g>
-</g>
-    </svg>
-  );
-}
-
-export function IconKickBan({ className }: IconProps) {
-  return (
-    <svg viewBox="0 0 20 20" fill="currentColor" aria-hidden="true" className={className}>
-      <path d="M17.07,2.929C15.118,0.976,12.559,0,10,0C7.44,0,4.881,0.977,2.929,2.929
-	c-3.905,3.906-3.905,10.236,0,14.143C4.881,19.023,7.44,20,10,20c2.559,0,5.118-0.977,7.07-2.93
-	C20.977,13.166,20.977,6.834,17.07,2.929z M4.343,4.343C5.854,2.832,7.863,2,10,2c1.799,0,3.504,0.596,4.9,1.685L3.685,14.9
-	C1.249,11.766,1.464,7.222,4.343,4.343z M15.657,15.657C14.146,17.168,12.137,18,10,18c-1.799,0-3.504-0.598-4.901-1.686
-	L16.314,5.099C18.75,8.235,18.535,12.777,15.657,15.657z"/>
-    </svg>
-  );
-}
-
-export function IconLeaveGroup({ className }: IconProps) {
-  return (
-    <svg viewBox="0 0 20 20" fill="currentColor" aria-hidden="true" className={className}>
-      <g>
-	<g>
-		<path d="M10,9.999c2.762,0,5-2.238,5-5c0-2.762-2.238-5-5-5c-2.762,0-5,2.238-5,5C5,7.761,7.238,9.999,10,9.999z
-			 M10,1.999c1.654,0,3,1.346,3,3s-1.346,3-3,3c-1.654,0-3-1.346-3-3S8.346,1.999,10,1.999z M20,3.949v-2
-			c-2.236,0-4.05,1.813-4.05,4.05c0,2.236,1.813,4.05,4.05,4.05v-2c-1.13,0-2.05-0.92-2.05-2.05S18.87,3.949,20,3.949z M4.05,5.999
-			C4.05,3.762,2,1.949,0,1.949v2c1,0,2.05,0.919,2.05,2.05c0,1.13-1.05,2.05-2.05,2.05v2C2,10.049,4.05,8.235,4.05,5.999z M7,17.999
-			h6v-2H7V17.999z M7,11.999c-3.313,0-6,2.687-6,6v2h2v-2c0-2.205,1.794-4,4-4V11.999z M13,11.999v2c2.206,0,4,1.795,4,4v2h2v-2
-			C19,14.686,16.313,11.999,13,11.999z"/>
-	</g>
-</g>
-    </svg>
-  );
-}
-
-export function IconLink({ className }: IconProps) {
-  return (
-    <svg viewBox="0 0 20 20" fill="currentColor" aria-hidden="true" className={className}>
-      <path d="M8.889,13.939c0.19,0.696,0.022,1.472-0.522,2.018l-1.432,1.439C6.547,17.785,6.032,18,5.485,18
-	c-0.547,0-1.061-0.215-1.448-0.604l-1.433-1.439c-0.806-0.809-0.806-2.125,0-2.936l1.433-1.438c0.388-0.391,0.901-0.604,1.448-0.604
-	c0.209,0,0.41,0.041,0.604,0.102l1.498-1.499C6.943,9.188,6.216,8.98,5.485,8.98c-1.037,0-2.074,0.397-2.865,1.192l-1.433,1.439
-	c-1.583,1.59-1.583,4.168,0,5.757l1.433,1.438C3.411,19.604,4.448,20,5.485,20c1.037,0,2.074-0.396,2.866-1.191l1.433-1.439
-	c1.336-1.34,1.53-3.377,0.614-4.938L8.889,13.939z"/>
-<path d="M18.813,2.631L17.38,1.192C16.588,0.397,15.551,0,14.514,0s-2.074,0.397-2.865,1.192l-1.433,1.439
-	c-1.334,1.341-1.53,3.378-0.614,4.938l1.509-1.51c-0.189-0.696-0.021-1.472,0.521-2.018l1.434-1.439C13.453,2.214,13.967,2,14.514,2
-	s1.063,0.214,1.449,0.603l1.434,1.439c0.806,0.81,0.807,2.125-0.002,2.935l-1.432,1.439c-0.388,0.39-0.902,0.604-1.449,0.604
-	c-0.209,0-0.41-0.041-0.604-0.101l-1.498,1.498c0.645,0.396,1.371,0.603,2.102,0.603c1.037,0,2.074-0.396,2.866-1.191l1.433-1.439
-	C20.396,6.799,20.396,4.221,18.813,2.631z"/>
-<path d="M7.171,14.242c-0.391,0.392-1.023,0.391-1.414,0l0,0c-0.391-0.391-0.391-1.023,0-1.414l7.071-7.071
-	c0.391-0.391,1.023-0.391,1.414,0l0,0c0.391,0.391,0.391,1.024,0,1.414L7.171,14.242z"/>
-    </svg>
-  );
-}
-
-export function IconListView({ className }: IconProps) {
-  return (
-    <svg viewBox="0 0 20 20" fill="currentColor" aria-hidden="true" className={className}>
-      <path d="M16,20H4c-2.209,0-4-1.791-4-4V4c0-2.209,1.791-4,4-4h12c2.209,0,4,1.791,4,4v12C20,18.209,18.209,20,16,20z
-	 M2,16c0,1.102,0.896,2,2,2h2v-4H2V16z M6,2H4C2.896,2,2,2.896,2,4v2h4V2z M2,8v4h4V8H2z M18,4c0-1.103-0.896-2-2-2H8v4h10V4z M18,8
-	H8v4h10V8z M18,14H8v4h8c1.104,0,2-0.898,2-2V14z"/>
-    </svg>
-  );
-}
-
-export function IconLogin({ className }: IconProps) {
-  return (
-    <svg viewBox="0 0 20 20" fill="currentColor" aria-hidden="true" className={className}>
-      <g>
-	<g>
-		<path d="M13,2.523v2.176c2.357,1.126,4,3.513,4,6.301c0,3.866-3.134,7-7,7s-7-3.134-7-7
-			c0-2.788,1.642-5.175,4-6.301V2.523C3.507,3.76,1,7.083,1,11c0,4.971,4.029,9,9,9c4.971,0,9-4.029,9-9
-			C19,7.083,16.493,3.76,13,2.523z M11,0H9v10h2V0z"/>
-	</g>
-</g>
-    </svg>
-  );
-}
-
-export function IconManageGroup({ className }: IconProps) {
-  return (
-    <svg viewBox="0 0 20 20" fill="currentColor" aria-hidden="true" className={className}>
-      <g>
-	<path d="M4,2V1c0-0.552-0.448-1-1-1S2,0.448,2,1v1C0.896,2,0,2.896,0,4v2c0,1.104,0.896,2,2,2v11
-		c0,0.553,0.448,1,1,1s1-0.447,1-1V8c1.104,0,2-0.896,2-2V4C6,2.896,5.104,2,4,2z M4,6H2V4h2V6z"/>
-	<path d="M11,7V1c0-0.552-0.448-1-1-1S9,0.448,9,1v6C7.896,7,7,7.896,7,9v2c0,1.104,0.896,2,2,2v6
-		c0,0.553,0.448,1,1,1s1-0.447,1-1v-6c1.104,0,2-0.896,2-2V9C13,7.896,12.104,7,11,7z M11,11H9V9h2V11z"/>
-	<path d="M18,12V1c0-0.552-0.447-1-1-1s-1,0.448-1,1v11c-1.104,0-2,0.896-2,2v2c0,1.104,0.896,2,2,2v1
-		c0,0.553,0.447,1,1,1s1-0.447,1-1v-1c1.104,0,2-0.896,2-2v-2C20,12.896,19.104,12,18,12z M18,16h-2v-2h2V16z"/>
-</g>
-    </svg>
-  );
-}
-
-export function IconMembers({ className }: IconProps) {
-  return (
-    <svg viewBox="0 0 20 20" fill="currentColor" aria-hidden="true" className={className}>
-      <g>
-	<g>
-		<path d="M10,10c2.762,0,5-2.238,5-5s-2.238-5-5-5C7.238,0,5,2.238,5,5C5,7.761,7.238,10,10,10z M10,2
-			c1.654,0,3,1.346,3,3s-1.346,3-3,3C8.346,8,7,6.654,7,5S8.346,2,10,2z M13,12H7c-3.313,0-6,2.686-6,6v2h2v-2c0-2.205,1.794-4,4-4
-			h6c2.206,0,4,1.795,4,4v2h2v-2C19,14.686,16.313,12,13,12z"/>
-	</g>
-</g>
-    </svg>
-  );
-}
-
-export function IconMessage({ className }: IconProps) {
-  return (
-    <svg viewBox="0 0 20 20" fill="currentColor" aria-hidden="true" className={className}>
-      <path d="M12,2c1.104,0,2,0.897,2,2v5c0,1.103-0.896,2-2,2H8H7.754l-0.239,0.061L2,12.438V9V4c0-1.103,0.897-2,2-2H12
-	 M12,0H4C1.791,0,0,1.791,0,4v5v6l8-2h4c2.209,0,4-1.791,4-4V4C16,1.791,14.209,0,12,0L12,0z"/>
-<path d="M12,5.012C12,5.558,11.559,6,11.014,6H4.987C4.442,6,4,5.558,4,5.012V4.988C4,4.442,4.442,4,4.987,4h6.025
-	C11.559,4,12,4.442,12,4.988V5.012z"/>
-<path d="M10,8.047C10,8.574,9.573,9,9.047,9H4.953C4.427,9,4,8.574,4,8.047V7.953C4,7.426,4.427,7,4.953,7h4.094
-	C9.573,7,10,7.426,10,7.953V8.047z"/>
-<path d="M17,5.142v2.136C17.596,7.625,18,8.263,18,9v5v3.438l-5.516-1.379L12.246,16H12H8
-	c-0.737,0-1.375-0.404-1.722-1H4.142C4.588,16.723,6.139,18,8,18h4l8,2v-6V9C20,7.139,18.723,5.588,17,5.142z"/>
-    </svg>
-  );
-}
-
-export function IconModShield({ className }: IconProps) {
-  return (
-    <svg viewBox="0 0 20 20" fill="currentColor" aria-hidden="true" className={className}>
-      <path d="M17.26,3.217c-0.013-0.002-2.703-0.418-6.096-2.844L10.643,0H9.358L8.836,0.373
-	C5.431,2.809,2.766,3.214,2.74,3.217L1,3.445V5.2V11.6v0.185l0.033,0.18c1.12,6.058,8.178,7.901,8.478,7.978L9.752,20h0.496
-	l0.241-0.061c0.3-0.075,7.358-1.92,8.478-7.978L19,11.783V11.6V5.2V3.445L17.26,3.217z M17,11.6c-0.898,4.863-7,6.4-7,6.4
-	s-6.101-1.537-7-6.4V5.2c0,0,3.092-0.405,7-3.2c3.907,2.795,7,3.2,7,3.2V11.6z"/>
-    </svg>
-  );
-}
-
-export function IconHome({ className }: IconProps) {
-  return (
-    <svg viewBox="0 0 20 20" fill="currentColor" aria-hidden="true" className={className}>
-      <path d="M16,0H4C1.791,0,0,1.791,0,4v8c0,2.209,1.791,4,4,4h12c2.209,0,4-1.791,4-4V4C20,1.791,18.209,0,16,0z
-	 M18,12c0,1.104-0.896,2-2,2H4c-1.103,0-2-0.896-2-2V4c0-1.103,0.897-2,2-2h12c1.104,0,2,0.897,2,2V12z"/>
-<g>
-	<g>
-		<path d="M0,10v2h20v-2H0z M5,20h10v-2H5V20z"/>
-	</g>
-</g>
-    </svg>
-  );
-}
-
-export function IconBell({ className }: IconProps) {
-  return (
-    <svg viewBox="0 0 20 20" fill="currentColor" aria-hidden="true" className={className}>
-      <g>
-	<g>
-		<path d="M18.583,14.127c-0.022-0.018-2.241-1.758-2.241-7.52C16.342,2.964,13.497,0,10.004,0
-			S3.668,2.964,3.668,6.607c0,5.762-2.22,7.502-2.228,7.508c-0.365,0.254-0.525,0.725-0.397,1.158
-			C1.172,15.707,1.56,16.003,2,16.003h16.007c0.433,0,0.81-0.293,0.943-0.719C19.086,14.861,18.932,14.389,18.583,14.127z
-			 M4.086,13.939C4.873,12.527,5.67,10.21,5.67,6.607c0-2.505,1.945-4.542,4.334-4.542c2.391,0,4.335,2.038,4.335,4.542
-			c0,3.603,0.796,5.92,1.583,7.333H4.086L4.086,13.939z M12.418,17.146c-0.57-0.283-1.293-0.115-1.619,0.381
-			c-0.126,0.19-0.327,0.326-0.567,0.383c-0.234,0.051-0.478,0.023-0.688-0.084c-0.138-0.07-0.255-0.174-0.336-0.297
-			c-0.325-0.496-1.05-0.668-1.618-0.385c-0.568,0.282-0.766,0.914-0.44,1.407c0.286,0.438,0.7,0.804,1.194,1.056
-			C8.854,19.867,9.421,20,9.997,20c0.281,0,0.563-0.031,0.843-0.096c0.855-0.197,1.573-0.676,2.016-1.348
-			C13.182,18.061,12.984,17.432,12.418,17.146z"/>
-	</g>
-</g>
-    </svg>
-  );
-}
-
-export function IconPhotos({ className }: IconProps) {
-  return (
-    <svg viewBox="0 0 20 20" fill="currentColor" aria-hidden="true" className={className}>
-      <g>
-	<path d="M16,0H4C1.791,0,0,1.791,0,4v12c0,2.209,1.791,4,4,4h12c2.209,0,4-1.791,4-4V4C20,1.791,18.209,0,16,0z
-		 M4,2h12c1.104,0,2,0.897,2,2v6.407L16.703,9.11c-0.75-0.751-1.734-1.126-2.719-1.126c-0.983,0-1.967,0.375-2.719,1.126
-		l-2.979,2.98l-0.259-0.259c-0.563-0.563-1.301-0.845-2.039-0.845c-0.738,0-1.476,0.283-2.04,0.845L2,13.782V4C2,2.897,2.897,2,4,2z
-		 M16,18H4c-0.918,0-1.686-0.625-1.919-1.471l3.282-3.282c0.226-0.226,0.489-0.259,0.626-0.259c0.137,0,0.399,0.033,0.625,0.258
-		l0.259,0.259l1.414,1.414L9.7,13.505l2.981-2.981c0.348-0.348,0.811-0.54,1.303-0.54s0.955,0.192,1.305,0.542L18,13.234V16
-		C18,17.104,17.104,18,16,18z"/>
-	<path d="M6,9c1.657,0,3-1.344,3-3c0-1.657-1.343-3-3-3S3,4.343,3,6C3,7.656,4.343,9,6,9z M6,5c0.551,0,1,0.449,1,1
-		c0,0.552-0.449,1-1,1S5,6.552,5,6C5,5.449,5.449,5,6,5z"/>
-</g>
-    </svg>
-  );
-}
-
-export function IconPin({ className }: IconProps) {
-  return (
-    <svg viewBox="0 0 20 20" fill="currentColor" aria-hidden="true" className={className}>
-      <path d="M10,2c3.309,0,6,2.773,6,6.182c0,4.78-4.518,9.104-5.994,9.768C8.557,17.271,4,12.836,4,8.182
-	C4,4.773,6.691,2,10,2 M10,0C5.581,0,2,3.663,2,8.182C2,14.291,8.192,20,10,20c1.807,0,8-5.596,8-11.818C18,3.663,14.418,0,10,0
-	L10,0z"/>
-<path d="M10,6c1.104,0,2,0.897,2,2s-0.896,2-2,2c-1.103,0-2-0.897-2-2S8.897,6,10,6 M10,4C7.791,4,6,5.791,6,8
-	s1.791,4,4,4s4-1.791,4-4S12.209,4,10,4L10,4z"/>
-    </svg>
-  );
-}
-
-export function IconPinned({ className }: IconProps) {
-  return (
-    <svg viewBox="0 0 20 20" fill="currentColor" aria-hidden="true" className={className}>
-      <path d="M17,20c-0.205,0-0.408-0.063-0.581-0.188L10,15.229l-6.419,4.584c-0.305,0.219-0.706,0.25-1.039,0.078
-	C2.209,19.717,2,19.375,2,19V3c0-1.654,1.346-3,3-3h10c1.654,0,3,1.346,3,3v16c0,0.375-0.209,0.717-0.542,0.891
-	C17.313,19.963,17.156,20,17,20z M10,13c0.203,0,0.407,0.063,0.581,0.186L16,17.057V3c0-0.551-0.448-1-1-1H5C4.448,2,4,2.448,4,3
-	v14.057l5.419-3.871C9.593,13.063,9.796,13,10,13z"/>
-    </svg>
-  );
-}
-
-export function IconPoll({ className }: IconProps) {
-  return (
-    <svg viewBox="0 0 20 20" fill="currentColor" aria-hidden="true" className={className}>
-      <g>
-	<g>
-		<path d="M12,14H2c-1.104,0-2,0.896-2,2v2c0,1.104,0.896,2,2,2h10c1.105,0,2-0.896,2-2v-2
-			C14,14.896,13.105,14,12,14z M12,18H2v-2h10V18z M18,7H2C0.896,7,0,7.896,0,9v2c0,1.104,0.896,2,2,2h16c1.104,0,2-0.896,2-2V9
-			C20,7.896,19.104,7,18,7z M18,11H2V9h16V11z M2,6h4c1.105,0,2-0.896,2-2V2c0-1.104-0.895-2-2-2H2C0.896,0,0,0.896,0,2v2
-			C0,5.104,0.896,6,2,6z M2,2h4v2H2V2z"/>
-	</g>
-</g>
-    </svg>
-  );
-}
-
-export function IconLock({ className }: IconProps) {
-  return (
-    <svg viewBox="0 0 20 20" fill="currentColor" aria-hidden="true" className={className}>
-      <g>
-	<g>
-		<path d="M11,11H9c-0.553,0-1,0.447-1,1s0.447,1,1,1v1c0,0.553,0.447,1,1,1c0.553,0,1-0.447,1-1v-1
-			c0.553,0,1-0.447,1-1S11.553,11,11,11z"/>
-	</g>
-</g>
-<path d="M16,6.142V6c0-3.313-2.688-6-6-6C6.687,0,4,2.687,4,6v0.142C2.278,6.588,1,8.139,1,10v6c0,2.209,1.791,4,4,4
-	h10c2.209,0,4-1.791,4-4v-6C19,8.139,17.723,6.588,16,6.142z M10,2c2.206,0,4,1.794,4,4H6C6,3.794,7.794,2,10,2z M17,16
-	c0,1.104-0.896,2-2,2H5c-1.103,0-2-0.896-2-2v-6c0-1.103,0.897-2,2-2h10c1.104,0,2,0.897,2,2V16z"/>
-    </svg>
-  );
-}
-
-export function IconUser({ className }: IconProps) {
-  return (
-    <svg viewBox="0 0 20 20" fill="currentColor" aria-hidden="true" className={className}>
-      <path d="M10,2c4.418,0,8,3.582,8,8s-3.582,8-8,8s-8-3.582-8-8S5.582,2,10,2 M10,0C4.486,0,0,4.486,0,10
-	c0,5.514,4.486,10,10,10c5.514,0,10-4.486,10-10C20,4.486,15.514,0,10,0L10,0z"/>
-<path d="M10,7c0.551,0,1,0.449,1,1s-0.449,1-1,1S9,8.551,9,8S9.449,7,10,7 M10,5C8.343,5,7,6.343,7,8
-	c0,1.656,1.343,3,3,3c1.656,0,3-1.344,3-3C13,6.343,11.656,5,10,5L10,5z"/>
-<path d="M14.866,15.025C14.43,13.29,12.871,12,11,12H9c-1.871,0-3.43,1.29-3.866,3.025
-	C5.678,15.553,6.308,15.988,7,16.316V16c0-1.104,0.897-2,2-2h2c1.104,0,2,0.896,2,2v0.316
-	C13.691,15.988,14.322,15.553,14.866,15.025z"/>
-    </svg>
-  );
-}
-
-export function IconGlobe({ className }: IconProps) {
-  return (
-    <svg viewBox="0 0 20 20" fill="currentColor" aria-hidden="true" className={className}>
-      <g>
-	<g>
-		<path d="M20,10c0-5.522-4.479-10-10-10C4.477,0,0,4.478,0,10c0,5.523,4.477,10,10,10
-			c1.566,0,3.043-0.37,4.361-1.014l0.011,0.019c0.051-0.028,0.086-0.06,0.135-0.087C17.764,17.27,20,13.9,20,10z M16.154,15.107
-			c-0.647-1.744-2.801-3.14-4.652-3.407c-0.751-0.109-0.829-0.433-0.857-0.556C10.497,10.532,11,9.499,11.68,9.021
-			c1.481-1.044,4.528-0.504,6.252-0.025C17.973,9.325,18,9.659,18,10C18,11.941,17.307,13.723,16.154,15.107z M14.715,3.547
-			c-0.012,0-0.021,0.003-0.033,0.003c-1.375,0-2.609-0.561-3.519-1.456C12.479,2.286,13.688,2.796,14.715,3.547z M2,10
-			c0-2.277,0.956-4.328,2.483-5.785c1.26,0.272,2.644,0.845,2.87,1.36C7.373,5.62,7.425,5.74,7.222,6.051
-			c-0.295,0.451-0.603,0.88-0.896,1.29c-1.389,1.937-2.963,4.132-0.647,6.169c0.537,0.473,0.805,1.243,0.624,1.793
-			c-0.184,0.557-0.815,0.773-1.402,0.86C3.128,14.695,2,12.479,2,10z M7.065,17.438c0.671-0.479,0.993-1.078,1.135-1.508
-			c0.432-1.308-0.063-2.92-1.201-3.922c-0.814-0.716-0.672-1.24,0.951-3.502c0.31-0.432,0.633-0.883,0.944-1.359
-			c0.66-1.009,0.521-1.85,0.289-2.377c-0.428-0.972-1.522-1.606-2.57-2.01c0.638-0.3,1.321-0.516,2.037-0.638
-			c1.236,2.047,3.469,3.428,6.03,3.428c0.618,0,1.206-0.106,1.776-0.259c0.339,0.463,0.631,0.961,0.864,1.492
-			c-1.979-0.428-4.905-0.729-6.795,0.603c-1.194,0.84-2.204,2.651-1.827,4.224c0.268,1.123,1.185,1.877,2.516,2.068
-			c1.409,0.205,2.963,1.352,3.138,2.314c0.027,0.156,0.1,0.617-0.781,1.158C12.495,17.689,11.285,18,10,18
-			C8.963,18,7.975,17.796,7.065,17.438z"/>
-	</g>
-</g>
-    </svg>
-  );
-}
-
-export function IconList({ className }: IconProps) {
-  return (
-    <svg viewBox="0 0 20 20" fill="currentColor" aria-hidden="true" className={className}>
-      <path d="M10,2.708l1.773,3.813l0.453,0.97l1.058,0.163l4.138,0.637l-3.07,3.175l-0.697,0.722l0.16,0.988l0.701,4.326
-	l-3.494-1.947l-0.965-0.537L10,15.048l-0.055-0.03L8.98,15.557l-3.494,1.946l0.7-4.326l0.16-0.989l-0.697-0.721L2.578,8.292
-	l4.138-0.637l1.058-0.163l0.451-0.97L10,2.708 M10.029-0.004C10.019-0.004,10.01-0.002,10,0C9.99-0.002,9.981-0.004,9.971-0.004
-	c-0.558,0-1.066,0.326-1.303,0.834L6.412,5.678L1.223,6.477c-0.534,0.082-0.977,0.46-1.148,0.976
-	C-0.097,7.97,0.033,8.539,0.409,8.927l3.802,3.933l-0.882,5.453c-0.089,0.547,0.141,1.1,0.591,1.42
-	c0.248,0.176,0.539,0.266,0.83,0.266c0.24,0,0.479-0.061,0.697-0.182l4.507-2.512L10,17.328l0.046-0.025l4.506,2.512
-	c0.22,0.121,0.457,0.183,0.697,0.183c0.291,0,0.582-0.09,0.83-0.267c0.45-0.319,0.68-0.871,0.591-1.42l-0.882-5.453l3.802-3.932
-	c0.376-0.387,0.508-0.957,0.335-1.474c-0.172-0.515-0.614-0.894-1.147-0.976l-5.189-0.798L11.332,0.83
-	C11.096,0.322,10.586-0.004,10.029-0.004L10.029-0.004z"/>
-<rect x="7" y="9" width="2" height="2"/>
-<rect x="11" y="9" width="2" height="2"/>
-    </svg>
-  );
-}
-
-export function IconRank({ className }: IconProps) {
-  return (
-    <svg viewBox="0 0 20 20" fill="currentColor" aria-hidden="true" className={className}>
-      <g>
-	<path d="M1,0v8v2v2v4l9,4l9-4v-4v-2V8V0H1z M3,2h14v4.7l-7,3.111L3,6.7V2z M17,14.7l-7,3.11L3,14.7v-1.622
-		l6.188,2.749L10,16.188l0.813-0.36L17,13.078V14.7z M17,10.889L10,14l-7-3.111v-2L10,12l7-3.111V10.889z"/>
-	<rect x="7" y="4" width="6" height="2"/>
-</g>
-    </svg>
-  );
-}
-
-export function IconRemoveFriend({ className }: IconProps) {
-  return (
-    <svg viewBox="0 0 20 20" fill="currentColor" aria-hidden="true" className={className}>
-      <g>
-	<g>
-		<path d="M10,13c-1.305,0-2.403-0.838-2.816-2H5.101c0.464,2.282,2.48,4,4.899,4s4.436-1.718,4.898-4h-2.082
-			C12.402,12.162,11.305,13,10,13z M7,7H5v2h2V7z M13,7v2h2V7H13z"/>
-	</g>
-</g>
-<path d="M17.738,8C17.902,8.64,18,9.308,18,10c0,4.418-3.582,8-8,8s-8-3.582-8-8s3.582-8,8-8
-	c0.691,0,1.359,0.097,2,0.262V0.201C11.354,0.07,10.686,0,10,0C4.477,0,0,4.478,0,10c0,5.523,4.477,10,10,10c5.521,0,10-4.477,10-10
-	c0-0.685-0.068-1.354-0.201-2H17.738z"/>
-<rect x="14" y="2" width="6" height="2"/>
-    </svg>
-  );
-}
-
-export function IconRemoveUser({ className }: IconProps) {
-  return (
-    <svg viewBox="0 0 20 20" fill="currentColor" aria-hidden="true" className={className}>
-      <path d="M16,2c1.104,0,2,0.897,2,2v12c0,1.104-0.896,2-2,2H4c-1.103,0-2-0.896-2-2V4c0-1.103,0.897-2,2-2H16 M16,0H4
-	C1.791,0,0,1.791,0,4v12c0,2.209,1.791,4,4,4h12c2.209,0,4-1.791,4-4V4C20,1.791,18.209,0,16,0L16,0z"/>
-<path d="M16.364,14.949l-1.415,1.414L10,11.414l-4.95,4.949l-1.414-1.414L8.586,10l-4.95-4.95L5.05,3.636L10,8.586
-	l4.949-4.95l1.415,1.415L11.414,10L16.364,14.949z"/>
-    </svg>
-  );
-}
-
-export function IconReturn({ className }: IconProps) {
-  return (
-    <svg viewBox="0 0 20 20" fill="currentColor" aria-hidden="true" className={className}>
-      <path d="M19.12,13.852c-1.047,2.188-2.896,3.834-5.203,4.639C12.922,18.835,11.904,19,10.906,19
-	c-3.751,0-7.273-2.313-8.59-6.006c-0.186-0.52,0.086-1.092,0.606-1.277c0.52-0.189,1.092,0.085,1.277,0.605
-	c1.301,3.646,5.367,5.563,9.06,4.277c1.802-0.627,3.241-1.908,4.058-3.613c0.802-1.676,0.899-3.561,0.276-5.308
-	c-1.3-3.644-5.362-5.562-9.06-4.278c-0.992,0.346-1.91,0.916-2.656,1.652l-2.33,2.163h2.852c0.553,0,1,0.448,1,1
-	c0,0.552-0.447,1-1,1H1c-0.007,0-0.013-0.004-0.019-0.004C0.901,9.21,0.826,9.185,0.749,9.164C0.699,9.151,0.646,9.149,0.601,9.13
-	C0.555,9.109,0.518,9.071,0.474,9.044c-0.066-0.043-0.137-0.08-0.191-0.138C0.277,8.901,0.271,8.9,0.267,8.896
-	C0.231,8.857,0.218,8.811,0.189,8.769c-0.042-0.062-0.088-0.12-0.116-0.19C0.045,8.507,0.039,8.432,0.028,8.355
-	C0.021,8.307,0,8.264,0,8.214V2.882c0-0.552,0.447-1,1-1c0.552,0,1,0.448,1,1v3.041l2.495-2.315C5.43,2.686,6.606,1.955,7.877,1.512
-	c4.729-1.646,9.934,0.819,11.6,5.495C20.281,9.261,20.154,11.689,19.12,13.852z"/>
-    </svg>
-  );
-}
-
-export function IconSearch({ className }: IconProps) {
-  return (
-    <svg viewBox="0 0 20 20" fill="currentColor" aria-hidden="true" className={className}>
-      <path d="M8,2c3.309,0,6,2.691,6,6c0,3.309-2.691,6-6,6c-3.309,0-6-2.691-6-6C2,4.691,4.691,2,8,2 M8,0
-	C3.582,0,0,3.582,0,8s3.582,8,8,8s8-3.582,8-8S12.418,0,8,0L8,0z"/>
-<path d="M19.171,15.168l-3.134-3.134c-0.309,0.612-0.68,1.19-1.113,1.714l2.833,2.834
-	c0.323,0.324,0.323,0.852,0,1.175C17.545,17.969,17.298,18,17.17,18c-0.129,0-0.376-0.031-0.588-0.243l-2.834-2.833
-	c-0.523,0.436-1.102,0.805-1.714,1.113l3.134,3.134C15.721,19.725,16.445,20,17.169,20c0.726,0,1.449-0.275,2.002-0.829
-	C20.275,18.064,20.275,16.273,19.171,15.168z"/>
-    </svg>
-  );
-}
-
-// Muted thread — crossed speaker, Telegram-style.
-export function IconMute({ className }: IconProps) {
-  return (
-    <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" className={className}>
-      <path d="M3 9.5v5h3.8L12 19.5v-15L6.8 9.5H3z" />
-      <path
-        d="M16 9.5l5 5m0-5l-5 5"
-        fill="none"
-        stroke="currentColor"
-        strokeWidth="2"
-        strokeLinecap="round"
-      />
-    </svg>
-  );
-}
-
-export function IconSendInvites({ className }: IconProps) {
-  return (
-    <svg viewBox="0 0 20 20" fill="currentColor" aria-hidden="true" className={className}>
-      <g>
-	<path d="M16,4V2c0-1.104-0.896-2-2-2L4,2C2.896,2,2,2.896,2,4v2v12c0,1.104,0.896,2,2,2h12c1.104,0,2-0.896,2-2V6
-		C18,4.896,17.104,4,16,4z M4.392,3.961L14,2.04V4H4.198L4.392,3.961z M16,18H4V6h10h2V18z"/>
-	<polygon points="11,9 9,9 9,11 7,11 7,13 9,13 9,15 11,15 11,13 13,13 13,11 11,11 	"/>
-</g>
-    </svg>
-  );
-}
-
-export function IconSend({ className }: IconProps) {
-  return (
-    <svg viewBox="0 0 20 20" fill="currentColor" aria-hidden="true" className={className}>
-      <path d="M19.993,0.94c-0.005-0.091-0.022-0.179-0.052-0.265c-0.012-0.031-0.021-0.062-0.035-0.093
-	c-0.049-0.107-0.109-0.208-0.195-0.294s-0.188-0.147-0.294-0.195c-0.031-0.014-0.062-0.024-0.093-0.035
-	c-0.086-0.03-0.174-0.046-0.264-0.052C19.034,0.005,19.009,0,18.98,0c-0.104,0.002-0.207,0.017-0.308,0.052L0.67,6.353
-	C0.283,6.488,0.018,6.846,0.001,7.256C-0.016,7.666,0.22,8.044,0.594,8.21l7.75,3.446l3.444,7.75C11.948,19.77,12.309,20,12.702,20
-	c0.014,0,0.026,0,0.041-0.002c0.409-0.016,0.768-0.28,0.903-0.668l6.302-18.003c0.034-0.101,0.05-0.206,0.052-0.309
-	C20,0.991,19.994,0.967,19.993,0.94z M15.197,3.388L8.88,9.706L3.711,7.408L15.197,3.388z M12.592,16.288l-2.298-5.169l6.317-6.316
-	L12.592,16.288z"/>
-    </svg>
-  );
-}
-
-export function IconSettings({ className }: IconProps) {
-  return (
-    <svg viewBox="0 0 20 20" fill="currentColor" aria-hidden="true" className={className}>
-      <g>
-	<g>
-		<path d="M10,7c-1.657,0-3,1.343-3,3c0,1.654,1.343,2.999,3,2.999c1.656,0,3-1.345,3-2.999C13,8.343,11.656,7,10,7z
-			 M10,11c-0.552,0-1-0.449-1-1c0-0.552,0.448-1,1-1s1,0.448,1,1C11,10.551,10.552,11,10,11z M17.363,12.639
-			C18.816,12.639,20,11.453,20,10s-1.184-2.637-2.637-2.637h-0.135c-0.106,0-0.205-0.049-0.271-0.129
-			c-0.015-0.054-0.032-0.106-0.056-0.158c-0.059-0.132-0.03-0.283,0.111-0.429c0.498-0.499,0.772-1.161,0.772-1.865
-			c0-0.704-0.274-1.367-0.772-1.865c-0.998-0.997-2.693-1.035-3.77,0.042c-0.102,0.1-0.24,0.135-0.396,0.066
-			c-0.13-0.055-0.213-0.18-0.213-0.391C12.637,1.182,11.454,0,10,0S7.363,1.182,7.363,2.636v0.135c0,0.106-0.049,0.206-0.129,0.271
-			C7.181,3.056,7.128,3.073,7.077,3.096c-0.128,0.058-0.264,0.052-0.43-0.113c-0.996-0.994-2.731-0.995-3.73,0.003
-			c-1.026,1.028-1.025,2.701,0.044,3.77C3.062,6.858,3.089,7.01,3.007,7.2c-0.05,0.136-0.176,0.227-0.371,0.229
-			C1.183,7.429,0,8.612,0,10.065c0,1.455,1.183,2.637,2.636,2.637h0.138c0.138,0,0.263,0.083,0.322,0.222
-			c0.058,0.133,0.03,0.284-0.113,0.43c-0.497,0.498-0.771,1.16-0.771,1.864c0.001,0.705,0.276,1.367,0.773,1.863
-			c0.996,0.996,2.689,1.038,3.771-0.042c0.101-0.1,0.142-0.173,0.443-0.046c0.136,0.049,0.226,0.176,0.229,0.37
-			c0,1.453,1.183,2.637,2.637,2.637c1.455,0,2.637-1.184,2.637-2.637v-0.137c0-0.14,0.083-0.264,0.222-0.322
-			c0.129-0.059,0.264-0.051,0.428,0.111c1,0.995,2.735,0.996,3.73-0.002c0.498-0.498,0.771-1.162,0.771-1.865
-			c-0.002-0.705-0.275-1.366-0.813-1.903c-0.101-0.104-0.129-0.256-0.063-0.397C17.029,12.721,17.154,12.639,17.363,12.639z
-			 M15.666,14.7c0.121,0.12,0.188,0.278,0.188,0.448s-0.066,0.33-0.188,0.453c-0.239,0.241-0.605,0.295-0.956-0.058
-			c-0.677-0.662-1.742-0.845-2.582-0.476c-0.864,0.369-1.423,1.215-1.425,2.154v0.139c0,0.353-0.286,0.637-0.637,0.637
-			s-0.637-0.284-0.637-0.732c-0.023-0.971-0.627-1.815-1.479-2.125C7.649,15.007,7.329,14.939,7,14.939
-			c-0.618,0-1.202,0.237-1.7,0.728c-0.24,0.24-0.66,0.241-0.901-0.002c-0.248-0.246-0.248-0.649,0.058-0.957
-			c0.675-0.69,0.859-1.709,0.474-2.58c-0.368-0.864-1.214-1.424-2.154-1.426h-0.14C2.285,10.702,2,10.416,2,10.065
-			s0.285-0.637,0.733-0.637c0.971-0.023,1.815-0.626,2.127-1.48c0.39-0.884,0.205-1.9-0.527-2.648
-			C4.085,5.052,4.085,4.647,4.334,4.398c0.24-0.24,0.603-0.298,0.957,0.058C5.92,5.07,6.871,5.282,7.694,5
-			c0.084-0.013,0.167-0.036,0.245-0.07C8.8,4.56,9.359,3.716,9.363,2.775v-0.14C9.363,2.285,9.649,2,10,2s0.637,0.285,0.637,0.712
-			c0.002,0.937,0.562,1.782,1.414,2.148c0.865,0.38,1.885,0.222,2.649-0.527c0.241-0.24,0.655-0.243,0.901,0.001
-			c0.119,0.12,0.187,0.279,0.187,0.449c0,0.169-0.065,0.331-0.242,0.507c-0.629,0.642-0.834,1.566-0.545,2.405
-			c0.013,0.083,0.035,0.165,0.069,0.244c0.369,0.862,1.213,1.421,2.154,1.425h0.139C17.715,9.364,18,9.649,18,10
-			s-0.285,0.637-0.712,0.637c-0.938,0.002-1.783,0.562-2.146,1.411C14.749,12.934,14.934,13.951,15.666,14.7z"/>
-	</g>
-</g>
-    </svg>
-  );
-}
-
-export function IconShare({ className }: IconProps) {
-  return (
-    <svg viewBox="0 0 20 20" fill="currentColor" aria-hidden="true" className={className}>
-      <path d="M15.336,12.6c-0.984,0-1.876,0.399-2.536,1.041l-4.602-2.715c0.077-0.297,0.13-0.604,0.13-0.925
-	s-0.054-0.628-0.13-0.925l4.598-2.717C13.457,7,14.35,7.4,15.336,7.4C17.355,7.4,19,5.741,19,3.7S17.355,0,15.336,0
-	s-3.665,1.66-3.665,3.7c0,0.321,0.054,0.628,0.13,0.925L7.203,7.342C6.543,6.7,5.651,6.3,4.665,6.3C2.644,6.3,1,7.959,1,10
-	c0,2.04,1.645,3.699,3.665,3.699c0.986,0,1.878-0.399,2.538-1.041l4.602,2.713c-0.078,0.299-0.133,0.605-0.133,0.93
-	c0,2.04,1.645,3.699,3.665,3.699S19,18.341,19,16.301C19,14.26,17.355,12.6,15.336,12.6z M15.336,2c0.921,0,1.67,0.763,1.67,1.7
-	s-0.749,1.7-1.67,1.7c-0.922,0-1.672-0.763-1.672-1.7S14.414,2,15.336,2z M4.665,11.699c-0.921,0-1.671-0.764-1.671-1.699
-	c0-0.938,0.75-1.7,1.671-1.7s1.67,0.763,1.67,1.7C6.335,10.938,5.586,11.699,4.665,11.699z M15.336,18
-	c-0.922,0-1.672-0.764-1.672-1.699c0-0.308,0.087-0.592,0.229-0.841c0.002-0.005,0.006-0.008,0.008-0.012
-	c0.004-0.005,0.002-0.011,0.006-0.015c0.292-0.498,0.82-0.834,1.431-0.834c0.921,0,1.67,0.762,1.67,1.7
-	C17.006,17.236,16.257,18,15.336,18z"/>
-    </svg>
-  );
-}
-
-export function IconSmallView({ className }: IconProps) {
-  return (
-    <svg viewBox="0 0 20 20" fill="currentColor" aria-hidden="true" className={className}>
-      <path d="M16,20H4c-2.209,0-4-1.791-4-4V4c0-2.209,1.791-4,4-4h12c2.209,0,4,1.791,4,4v12C20,18.209,18.209,20,16,20z
-	 M12,18v-4H8v4H12z M2,16c0,1.102,0.896,2,2,2h2v-4H2V16z M6,2H4C2.896,2,2,2.896,2,4v2h4V2z M2,8v4h4V8H2z M12,2H8v4h4V2z M8,8v4h4
-	V8H8z M18,4c0-1.103-0.896-2-2-2h-2v4h4V4z M18,8h-4v4h4V8z M18,14h-4v4h2c1.104,0,2-0.898,2-2V14z"/>
-    </svg>
-  );
-}
-
-export function IconSuccess({ className }: IconProps) {
-  return (
-    <svg viewBox="0 0 20 20" fill="currentColor" aria-hidden="true" className={className}>
-      <path d="M16,20H4c-2.209,0-4-1.791-4-4V4c0-2.208,1.791-4,4-4h12c2.209,0,4,1.791,4,4v12C20,18.209,18.209,20,16,20z
-	 M18,4c0-1.103-0.896-2-2-2H4C2.897,2,2,2.897,2,4v12c0,1.104,0.897,2.001,2,2.001h12c1.104,0,2-0.897,2-2.001V4z M4.995,10.973
-	l1.088-1.746l3.771,2.016l3.265-5.237l1.886,1.008l-4.354,6.982L4.995,10.973z"/>
-    </svg>
-  );
-}
-
-export function IconThumbsUp({ className }: IconProps) {
-  return (
-    <svg viewBox="0 0 20 20" fill="currentColor" aria-hidden="true" className={className}>
-      <path d="M15.896,19.999c-0.011,0-0.021,0-0.03,0H2.826C1.268,19.999,0,18.743,0,17.201v-6.303
-	c0-1.542,1.269-2.796,2.826-2.796h2.096l3.391-7.515C8.473,0.229,8.83,0,9.223,0c2.063,0,3.742,1.659,3.742,3.698l0.026,2.3h4.995
-	c0.152-0.003-0.148-0.023,0,0c0.754,0.111,1.963,0.245,2,1c0.037,0.757-0.012,2.143,0,3.003l-1.295,7.624
-	C18.482,18.982,17.284,19.999,15.896,19.999z M6.995,18.005h8.881c0.003,0,0.007,0,0.01,0c0.419,0,0.771-0.292,0.83-0.685
-	l1.263-8.105c0.03-0.205-0.021-0.412-0.146-0.583c-0.132-0.178-0.621-0.601-0.845-0.634c-0.045-0.008,0.045-0.006,0,0h-4.996
-	c-0.553,0-1-1.451-1-2.001l-0.026-2.3c0-0.733-0.477-1.36-1.144-1.6l-2.828,6.9L6.995,18.005L6.995,18.005z M2.997,10
-	c-0.456,0-0.999,0.457-0.999,0.898v6.303c0,0.441,0.371,0.804,0.827,0.804h2.17V10H2.997z"/>
-    </svg>
-  );
-}
-
-export function IconTimeline({ className }: IconProps) {
-  return (
-    <svg viewBox="0 0 20 20" fill="currentColor" aria-hidden="true" className={className}>
-      <path d="M16,0H4C1.791,0,0,1.791,0,4v12c0,2.209,1.791,4,4,4h12c2.209,0,4-1.791,4-4V4C20,1.791,18.209,0,16,0z
-	 M18,16c0,1.104-0.896,2-2,2H4c-1.103,0-2-0.896-2-2V4c0-1.103,0.897-2,2-2h12c1.104,0,2,0.897,2,2V16z"/>
-<g>
-	<g>
-		<polygon points="18,5 2,5 2,7 5,7 5,20 7,20 7,7 13,7 13,20 15,20 15,7 18,7 		"/>
-	</g>
-</g>
-    </svg>
-  );
-}
-
-export function IconGrid({ className }: IconProps) {
-  return (
-    <svg viewBox="0 0 20 20" fill="currentColor" aria-hidden="true" className={className}>
-      <g>
-	<g>
-		<path d="M7,0H2C0.896,0,0,0.895,0,2v5c0,1.104,0.896,2,2,2h5c1.104,0,2-0.896,2-2V2C9,0.895,8.104,0,7,0z M7,7H2V2
-			h5V7z M7,11H2c-1.104,0-2,0.896-2,1.999v5C0,19.104,0.896,20,2,20h5c1.104,0,2-0.896,2-2.001v-5C9,11.896,8.104,11,7,11z
-			 M7,17.999H2v-5h5V17.999z M18,0h-5c-1.104,0-2,0.895-2,2v5c0,1.104,0.896,2,2,2h5c1.104,0,2-0.896,2-2V2C20,0.895,19.104,0,18,0z
-			 M18,7h-5V2h5V7z M18,11h-5c-1.104,0-2,0.896-2,1.999v5C11,19.104,11.896,20,13,20h5c1.104,0,2-0.896,2-2.001v-5
-			C20,11.896,19.104,11,18,11z M18,17.999h-5v-5h5V17.999z"/>
-	</g>
-</g>
-    </svg>
-  );
-}
-
-export function IconTrophy({ className }: IconProps) {
-  return (
-    <svg viewBox="0 0 20 20" fill="currentColor" aria-hidden="true" className={className}>
-      <path d="M19.968,4.031C19.941,5.666,19.579,11,15.99,11h-0.125c-0.426,2.357-2.111,2.999-5.858,2.999
-	c-3.748,0-5.434-0.642-5.859-2.999H4.009c-3.588,0-3.951-5.333-3.977-6.969L0,2h2.028h1.98h0.015V0H15.99v2l0,0h1.98H20
-	L19.968,4.031z M4.009,3.999L1.994,4c0,0,0.112,4.999,2.015,4.999V3.999z M13.993,2H6.02v7.6c0,2.384,0.741,2.399,3.987,2.399
-	c3.245,0,3.986-0.015,3.986-2.399V2z M17.973,3.999H15.99v5C17.893,8.999,18.006,4,18.006,4L17.973,3.999z M11.005,15.999H13
-	c2.206,0,3.993,1.789,3.993,4h-1.989h-0.006c0-1.104-0.896-2.001-1.998-2.001h-1.995H9.009H7.013c-1.102,0-1.996,0.896-1.996,2.001
-	H4.996H3.02c0-2.211,1.788-4,3.993-4h1.996v-2.001h0.998h0.998V15.999z"/>
-    </svg>
-  );
-}
-
-export function IconFilm({ className }: IconProps) {
-  return (
-    <svg viewBox="0 0 20 20" fill="currentColor" aria-hidden="true" className={className}>
-      <path d="M16,0H4C1.791,0,0,1.791,0,4v12c0,2.209,1.791,4,4,4h12c2.209,0,4-1.791,4-4V4C20,1.791,18.209,0,16,0z
-	 M18,4v1h-2V2C17.104,2,18,2.897,18,4z M4,13H2V7h2V13z M16,7h2v6h-2V7z M14,2v16H6V2H14z M4,2v3H2V4C2,2.897,2.897,2,4,2z M2,16v-1
-	h2v3C2.897,18,2,17.104,2,16z M16,18v-3h2v1C18,17.104,17.104,18,16,18z"/>
-    </svg>
-  );
-}
-
-
-// --- Hand-drawn icons (no template SVG exists for these) ------------
-
-export function IconVerified({ className }: IconProps) {
-  return (
-    <svg viewBox="0 0 24 24" aria-hidden="true" className={className}>
-      <circle cx="12" cy="12" r="10" fill="#1ABCFF" />
-      <path
-        d="M7.5 12.5l3 3 6-7"
-        stroke="#fff"
-        strokeWidth="2.5"
-        fill="none"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-      />
-    </svg>
-  );
+export function IconFlame(p: IconProps) {
+  return fillBase(p, <><path d="M12 21.5c-4.7 0-7.5-3.3-7.5-7.4 0-3.2 2.1-5.9 4-8.1.6-.7 1.3-1.7 1.5-2.9.9 1.2 1.3 2.5 1.4 3.7.5-1 1.5-2 2.5-2.3-.2 1.6.3 3.1 1.3 4.2 1.8 2 3.3 4.1 3.3 6.8 0 4.1-2.8 6-6.5 6z"/></>);
 }
 
 export function IconMonitor(p: IconProps) {
-  return base(
-    p,
-    <>
-      <rect x="3" y="4" width="18" height="12" rx="2" />
-      <path d="M9 20h6M12 16v4" />
-    </>,
-  );
+  return base(p, <><rect x="3.5" y="4.5" width="17" height="11.5" rx="2"/><path d="M9 20.5h6M12 16v4.5"/></>);
 }
 
 export function IconSun(p: IconProps) {
-  return base(
-    p,
-    <>
-      <circle cx="12" cy="12" r="4.5" />
-      <path d="M12 2.5v2.5M12 19v2.5M2.5 12H5M19 12h2.5M5 5l1.8 1.8M17.2 17.2L19 19M19 5l-1.8 1.8M6.8 17.2L5 19" />
-    </>,
-  );
+  return base(p, <><circle cx="12" cy="12" r="4.2"/><path d="M12 3v2.2M12 18.8V21M3 12h2.2M18.8 12H21M5.6 5.6l1.6 1.6M16.8 16.8l1.6 1.6M18.4 5.6l-1.6 1.6M7.2 16.8l-1.6 1.6"/></>);
 }
 
 export function IconMoon(p: IconProps) {
-  return base(
-    p,
-    <path d="M20 13.5A8.5 8.5 0 1 1 10.5 4 6.8 6.8 0 0 0 20 13.5z" />,
-  );
+  return base(p, <><path d="M20 14A8.6 8.6 0 1 1 10 4a6.9 6.9 0 0 0 10 10z"/></>);
 }
 
 export function IconHashtag(p: IconProps) {
-  return base(
-    p,
-    <path d="M9.5 4L7 20M17 4l-2.5 16M4 9.5h17M3 15.5h17" />,
-  );
+  return base(p, <><path d="M9.8 4 7.4 20M16.6 4l-2.4 16M4.5 9.3h15.5M4 14.7h15.5"/></>);
 }
 
 export function IconDots(p: IconProps) {
-  return (
-    <svg
-      viewBox="0 0 24 24"
-      fill="currentColor"
-      aria-hidden="true"
-      className={p.className ?? "h-5 w-5"}
-    >
-      <circle cx="5" cy="12" r="1.8" />
-      <circle cx="12" cy="12" r="1.8" />
-      <circle cx="19" cy="12" r="1.8" />
-    </svg>
-  );
+  return fillBase(p, <><circle cx="5" cy="12" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="19" cy="12" r="1.6"/></>);
 }
 
 export function IconLogout(p: IconProps) {
-  return base(
-    p,
-    <>
-      <path d="M14 4h-8v16h8M10 12h11M18 8l3 4-3 4" />
-    </>,
-  );
+  return base(p, <><path d="M10 4H5a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h5"/><path d="m14 8 4 4-4 4M18 12H8"/></>);
 }
 
 export function IconCheck(p: IconProps) {
-  return base(p, <path d="M4.5 12.5l5 5 10-11" />);
+  return base(p, <><path d="m4.5 12.5 5 5 10-11"/></>);
 }
 
 export function IconX(p: IconProps) {
-  return base(p, <path d="M6 6l12 12M18 6L6 18" />);
+  return base(p, <><path d="M6 6l12 12M18 6 6 18"/></>);
 }
 
 export function IconPlus(p: IconProps) {
-  return base(p, <path d="M12 5v14M5 12h14" />);
+  return base(p, <><path d="M12 5v14M5 12h14"/></>);
 }
 
 export function IconImage(p: IconProps) {
-  return base(
-    p,
-    <>
-      <rect x="3" y="4" width="18" height="16" rx="2" />
-      <circle cx="9" cy="10" r="1.8" />
-      <path d="M4.5 18.5l4.5-4.5 3 3 3.5-3.5 4 4" />
-    </>,
-  );
+  return base(p, <><rect x="3.5" y="4.5" width="17" height="15" rx="2.5"/><circle cx="8.8" cy="9.8" r="1.5"/><path d="m5 17.5 4.2-4.2 3 3 3.3-3.3 3.5 3.5"/></>);
 }
 
 export function IconChat(p: IconProps) {
-  return base(
-    p,
-    <>
-      <path d="M21 12a8 8 0 0 1-8 8c-1.5 0-3-.4-4.2-1.1L3 20l1.1-5.8A8 8 0 1 1 21 12z" />
-      <path d="M8.5 12h.01M12 12h.01M15.5 12h.01" />
-    </>,
-  );
+  return base(p, <><path d="M20.5 12a8.5 8.5 0 0 1-12.4 7.5L3.5 20.5l1.2-4.4A8.5 8.5 0 1 1 20.5 12z"/><Dot cx={8.5} cy={12} r={1.05}/><Dot cx={12} cy={12} r={1.05}/><Dot cx={15.5} cy={12} r={1.05}/></>);
 }
 
 export function IconForum(p: IconProps) {
-  return base(
-    p,
-    <>
-      <path d="M21 11.5a8.5 8.5 0 0 1-12.4 7.5L3 21l2-5.6A8.5 8.5 0 1 1 21 11.5z" />
-      <path d="M8 11.5h8M8 8h5" />
-    </>,
-  );
+  return base(p, <><path d="M20.5 11.5a8.5 8.5 0 0 1-12.4 7.5L3.5 20.5l1.2-4.4A8.5 8.5 0 1 1 20.5 11.5z"/><path d="M8 9.5h8M8 13h5"/></>);
 }
 
 export function IconMusic(p: IconProps) {
-  return base(
-    p,
-    <>
-      <path d="M9 18V5.5l11-2V16" />
-      <circle cx="6.5" cy="18" r="2.5" />
-      <circle cx="17.5" cy="16" r="2.5" />
-    </>,
-  );
+  return base(p, <><path d="M9.5 18V6l10-2v11.5"/><circle cx="6.8" cy="18" r="2.7"/><circle cx="16.8" cy="15.5" r="2.7"/></>);
 }
 
 export function IconCooking(p: IconProps) {
-  return base(
-    p,
-    <>
-      <path d="M4 12h16v2a5 5 0 0 1-5 5H9a5 5 0 0 1-5-5v-2z" />
-      <path d="M6 12V6a6 6 0 0 1 12 0v6M9 9.5h.01M15 9.5h.01" />
-    </>,
-  );
+  return base(p, <><path d="M4 12.5h16v1.8a5.2 5.2 0 0 1-5.2 5.2H9.2A5.2 5.2 0 0 1 4 14.3v-1.8z"/><path d="M6 12.5V7a6 6 0 0 1 12 0v5.5"/><Dot cx={9.2} cy={9.6} r={1}/><Dot cx={14.8} cy={9.6} r={1}/></>);
 }
 
 export function IconWrench(p: IconProps) {
-  return base(
-    p,
-    <path d="M14.5 6.5a4 4 0 0 0-5.3 5.3L3.5 17.5a2.1 2.1 0 0 0 3 3l5.7-5.7a4 4 0 0 0 5.3-5.3L14.5 12l-3-3 3-2.5z" />,
-  );
+  return base(p, <><path d="M14.8 6.2a4.2 4.2 0 0 0-5.5 5.5L3.7 17.3a2.1 2.1 0 0 0 3 3l5.6-5.6a4.2 4.2 0 0 0 5.5-5.5L14.6 12l-2.8-2.8 3-3z"/></>);
 }
 
 export function IconCart(p: IconProps) {
-  return base(
-    p,
-    <>
-      <path d="M4 8h16l-1.2 11a2 2 0 0 1-2 1.8H7.2a2 2 0 0 1-2-1.8L4 8z" />
-      <path d="M8.5 10V6.5a3.5 3.5 0 0 1 7 0V10" />
-    </>,
-  );
+  return base(p, <><path d="M4.5 8h15l-1.1 10.7a2 2 0 0 1-2 1.8H7.6a2 2 0 0 1-2-1.8L4.5 8z"/><path d="M8.5 10.5V6.8a3.5 3.5 0 0 1 7 0v3.7"/></>);
 }
 
 export function IconCalendar(p: IconProps) {
-  return base(
-    p,
-    <>
-      <rect x="3.5" y="5" width="17" height="16" rx="2" />
-      <path d="M8 3v4M16 3v4M3.5 10h17" />
-    </>,
-  );
+  return base(p, <><rect x="3.5" y="5" width="17" height="15.5" rx="2.5"/><path d="M8 3v4M16 3v4M3.5 10h17"/></>);
 }
 
 export function IconPen(p: IconProps) {
-  return base(
-    p,
-    <>
-      <path d="M17 3.5l3.5 3.5L8 19.5 3.5 20.5 4.5 16z" />
-      <path d="M14.5 6l3.5 3.5" />
-    </>,
-  );
+  return base(p, <><path d="m16.8 4.2 3 3L8.5 18.5 4 20l1.5-4.5L16.8 4.2z"/><path d="m14.3 6.7 3 3"/></>);
 }
 
 export function IconEdit(p: IconProps) {
-  return base(
-    p,
-    <>
-      <path d="M4 20h4L20.5 7.5a2.1 2.1 0 0 0-3-3L5 17v3z" />
-      <path d="M14.5 6.5l3 3" />
-    </>,
-  );
+  return base(p, <><path d="M4.5 19.5h4L20 8a2.1 2.1 0 0 0-3-3L5.5 16.5v3z"/><path d="m14.5 6.5 3 3"/></>);
 }
 
 export function IconUserCheck(p: IconProps) {
-  return base(
-    p,
-    <>
-      <circle cx="10" cy="8" r="4" />
-      <path d="M3 20.5c1-3.8 3.8-5.5 7-5.5 1.5 0 2.9.4 4.1 1.1" />
-      <path d="M15.5 12.5l2 2 3.5-4" />
-    </>,
-  );
+  return base(p, <><circle cx="10" cy="8" r="3.6"/><path d="M3.5 20.5c.9-3.9 3.5-5.8 6.5-5.8 1.4 0 2.7.4 3.8 1.1"/><path d="m15.3 13.3 2 2 3.4-4"/></>);
 }
 
-// --- Instagram-style icons (mobile nav, Explore, stories) -------------
-// Drawn from Instagram's own icon set: 24x24, stroke 2 for outlines,
-// solid fill for the active state (Instagram shows the filled icon on
-// the active tab). No emoji.
+
+// --- Instagram variant (stroke 2, filled = active) ----------------------
 
 function igBase(p: IconProps, children: React.ReactNode) {
   return (
-    <svg
-      viewBox="0 0 24 24"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth={2}
-      strokeLinecap="round"
-      strokeLinejoin="round"
-      aria-hidden="true"
-      className={p.className ?? "h-6 w-6"}
-    >
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2}
+      strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"
+      className={p.className ?? "h-6 w-6"}>
       {children}
     </svg>
   );
@@ -1062,12 +378,8 @@ function igBase(p: IconProps, children: React.ReactNode) {
 
 function igFill(p: IconProps, children: React.ReactNode) {
   return (
-    <svg
-      viewBox="0 0 24 24"
-      fill="currentColor"
-      aria-hidden="true"
-      className={p.className ?? "h-6 w-6"}
-    >
+    <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"
+      className={p.className ?? "h-6 w-6"}>
       {children}
     </svg>
   );
@@ -1075,89 +387,140 @@ function igFill(p: IconProps, children: React.ReactNode) {
 
 export function IconIgHome(p: IconProps & { filled?: boolean }) {
   if (p.filled) {
-    return igFill(
-      p,
-      <path d="M12 2.5 2.8 10.2c-.3.25-.35.7-.1 1.05.25.3.7.35 1.05.1L5 10.4V21a1 1 0 0 0 1 1h4v-6.5h4V22h4a1 1 0 0 0 1-1v-10.6l1.25.95c.35.25.8.2 1.05-.1.25-.35.2-.8-.1-1.05L12 2.5z" />,
-    );
+    return igFill(p, <path d="M12 3 3.4 10.4c-.35.3-.4.85-.1 1.2.3.35.85.4 1.2.1L5.5 10.8V20a1 1 0 0 0 1 1h3.7v-6h3.6v6h3.7a1 1 0 0 0 1-1v-9.2l1 .7c.35.3.9.25 1.2-.1.3-.35.25-.9-.1-1.2L12 3z" />);
   }
-  return igBase(
-    p,
-    <>
-      <path d="M3.5 10.5 12 3l8.5 7.5" />
-      <path d="M5.5 9.5V20a1 1 0 0 0 1 1H10v-6h4v6h3.5a1 1 0 0 0 1-1V9.5" />
-    </>,
-  );
+  return igBase(p, <>
+    <path d="M3.8 10.6 12 3.5l8.2 7.1" />
+    <path d="M5.8 9.6V20a1 1 0 0 0 1 1h3.4v-5.8h3.6V21h3.4a1 1 0 0 0 1-1V9.6" />
+  </>);
 }
 
 export function IconIgSearch(p: IconProps & { filled?: boolean }) {
   if (p.filled) {
-    return igFill(
-      p,
-      <>
-        <circle cx="10.8" cy="10.8" r="7.3" />
-        <path d="m16.2 16.2 5 5" stroke="currentColor" strokeWidth={2.6} strokeLinecap="round" />
-      </>,
-    );
+    return igFill(p, <>
+      <circle cx="10.8" cy="10.8" r="7" />
+      <path d="m15.9 15.9 4.9 4.9" stroke="currentColor" strokeWidth={2.6} strokeLinecap="round" />
+    </>);
   }
-  return igBase(
-    p,
-    <>
-      <circle cx="11" cy="11" r="7" />
-      <path d="m16.2 16.2 4.8 4.8" />
-    </>,
-  );
-}
-
-export function IconIgCreate(p: IconProps) {
-  return igBase(
-    p,
-    <>
-      <rect x="3.5" y="3.5" width="17" height="17" rx="5" />
-      <path d="M12 8.5v7M8.5 12h7" />
-    </>,
-  );
+  return igBase(p, <>
+    <circle cx="11" cy="11" r="6.8" />
+    <path d="m16 16 4.7 4.7" />
+  </>);
 }
 
 export function IconIgChat(p: IconProps & { filled?: boolean }) {
   if (p.filled) {
-    return igFill(
-      p,
-      <path d="M21.5 2.6 3.3 9.8c-.9.36-1.05 1.5-.3 2.1l6.7 4.4 4.4 6.7c.6.75 1.74.6 2.1-.3l7.2-18.2c.25-.75-.25-1.5-1.2-1.9h-.95z" />,
-    );
+    return igFill(p, <path d="M21.2 3.1 3.7 10c-.85.35-1 1.45-.3 2.05l6.4 4.2 4.2 6.4c.6.7 1.7.55 2.05-.3l6.9-17.5c.3-.85-.3-1.65-1.15-1.85-.2-.05-.4-.05-.6.1z" />);
   }
-  return igBase(
-    p,
-    <>
-      <path d="M21.5 3 3.5 10.2l7.2 2.8 2.8 7.2L21.5 3z" />
-      <path d="M21.5 3 10.7 13" />
-    </>,
-  );
+  return igBase(p, <>
+    <path d="M21.2 3.2 3.8 10.1l6.9 2.7 2.7 6.9 7.8-16.5z" />
+    <path d="M21.2 3.2 10.7 12.8" />
+  </>);
 }
 
 export function IconIgBookmark(p: IconProps & { filled?: boolean }) {
   if (p.filled) {
-    return igFill(p, <path d="M6 2.5h12a1 1 0 0 1 1 1V21a.75.75 0 0 1-1.2.6L12 17.2l-5.8 4.4A.75.75 0 0 1 5 21V3.5a1 1 0 0 1 1-1z" />);
+    return igFill(p, <path d="M6.5 3.5h11a1 1 0 0 1 1 1V20.8a.75.75 0 0 1-1.2.6L12 17.4l-5.3 4a.75.75 0 0 1-1.2-.6V4.5a1 1 0 0 1 1-1z" />);
   }
-  return igBase(p, <path d="M6.5 3.5h11V21L12 16.8 6.5 21V3.5z" />);
+  return igBase(p, <path d="M6.8 3.8h10.4v16.9L12 16.8l-5.2 3.9V3.8z" />);
+}
+
+export function IconReels(p: IconProps & { filled?: boolean }) {
+  if (p.filled) {
+    // Transparent play cutout (even-odd), never a painted triangle:
+    // reads on the dark Reels bar and on a light selected pill alike.
+    return igFill(p, <path fillRule="evenodd" d="M7.2 3.2h9.6a4 4 0 0 1 4 4v9.6a4 4 0 0 1-4 4H7.2a4 4 0 0 1-4-4V7.2a4 4 0 0 1 4-4zm3.1 5.5 5.2 3.3-5.2 3.3V8.7z" />);
+  }
+  return igBase(p, <>
+    <rect x="3.8" y="3.8" width="16.4" height="16.4" rx="4.4" />
+    <path d="m10.5 8.9 4.6 3.1-4.6 3.1V8.9z" fill="currentColor" stroke="none" />
+  </>);
+}
+
+export function IconIgHeart(p: IconProps & { filled?: boolean }) {
+  const d = "M12 20.5C6.5 16.8 3.2 13.5 3.2 9.9 3.2 7.2 5.2 5 7.8 5c1.7 0 3.2.9 4.2 2.3C13 5.9 14.5 5 16.2 5c2.6 0 4.6 2.2 4.6 4.9 0 3.6-3.3 6.9-8.8 10.6z";
+  return p.filled ? igFill(p, <path d={d} />) : igBase(p, <path d={d} />);
+}
+
+export function IconVolume(p: IconProps & { muted?: boolean }) {
+  return igBase(p, <>
+    <path d="M4.2 9.5v5h3.3L12 19V5L7.5 9.5H4.2z" fill="currentColor" stroke="none" />
+    {p.muted ? (
+      <path d="m15.5 9.5 5 5m0-5-5 5" />
+    ) : (
+      <>
+        <path d="M15.5 9.3a3.9 3.9 0 0 1 0 5.4" />
+        <path d="M18 6.9a7.3 7.3 0 0 1 0 10.2" />
+      </>
+    )}
+  </>);
+}
+
+export function IconIgCreate(p: IconProps) {
+  return igBase(p, <><rect x="3.8" y="3.8" width="16.4" height="16.4" rx="4.8"/><path d="M12 8.5v7M8.5 12h7"/></>);
 }
 
 export function IconIgPlay(p: IconProps) {
-  return igFill(p, <path d="M8 5.5v13l11-6.5-11-6.5z" />);
+  return igFill(p, <><path d="M8.2 5.8v12.4L18.8 12 8.2 5.8z"/></>);
 }
 
 export function IconIgEye(p: IconProps) {
-  return igBase(
-    p,
-    <>
-      <path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12z" />
-      <circle cx="12" cy="12" r="2.8" />
-    </>,
-  );
+  return igBase(p, <><path d="M2.8 12S6.2 5.8 12 5.8 21.2 12 21.2 12 17.8 18.2 12 18.2 2.8 12 2.8 12z"/><circle cx="12" cy="12" r="2.7"/></>);
 }
 
 export function IconSparkle(p: IconProps) {
-  return igFill(
-    p,
-    <path d="M12 2.5 13.9 9.1 20.5 11l-6.6 1.9L12 19.5l-1.9-6.6L3.5 11l6.6-1.9L12 2.5z" />,
-  );
+  return igFill(p, <><path d="M12 3.2 13.8 10 20.6 11.8l-6.8 1.8L12 20.4l-1.8-6.8L3.4 11.8 10.2 10 12 3.2z"/></>);
 }
+
+export function IconIgComment(p: IconProps) {
+  return igBase(p, <><path d="M20.5 11.5a8.5 8.5 0 0 1-12.4 7.5L3.5 20.5l1.2-4.4A8.5 8.5 0 1 1 20.5 11.5z"/></>);
+}
+
+export function IconIgRepost(p: IconProps) {
+  return igBase(p, <><path d="M7.2 7h9.6l-2.8-2.8"/><path d="M16.8 17H7.2l2.8 2.8"/><path d="M16.8 7v3M7.2 17v-3"/></>);
+}
+
+export function IconIgMoreLines(p: IconProps) {
+  return igBase(p, <><path d="M4.5 9.2h15"/><path d="M4.5 14.8h15"/></>);
+}
+
+export function IconChevronDown(p: IconProps) {
+  return igBase(p, <><path d="m5.5 9.2 6.5 6.5 6.5-6.5"/></>);
+}
+
+export function IconPlayCircle(p: IconProps) {
+  return igBase(p, <><circle cx="12" cy="12" r="8.3"/><path d="m10.3 8.9 4.6 3.1-4.6 3.1V8.9z" fill="currentColor" stroke="none"/></>);
+}
+
+export function IconInfoCircle(p: IconProps) {
+  return igBase(p, <><circle cx="12" cy="12" r="8.3"/><path d="M12 11.2v4.8"/><Dot cx={12} cy={8.1} r={1.05}/></>);
+}
+
+export function IconCheckCircle(p: IconProps) {
+  return igBase(p, <><circle cx="12" cy="12" r="8.3"/><path d="m8.6 12.4 2.4 2.4 4.4-5"/></>);
+}
+
+export function IconXCircle(p: IconProps) {
+  return igBase(p, <><circle cx="12" cy="12" r="8.3"/><path d="m9.6 9.6 4.8 4.8m0-4.8-4.8 4.8"/></>);
+}
+
+export function IconReport(p: IconProps) {
+  return igBase(p, <><path d="M5.5 20.5v-16a1 1 0 0 1 1.4-.9L12 6l5.1-2.4a1 1 0 0 1 1.4.9v8.7a1 1 0 0 1-1.4.9L12 12l-5.1 2.4"/><path d="M12 8.3v3.2"/><Dot cx={12} cy={14.4} r={1.05}/></>);
+}
+
+export function IconStoryPlus(p: IconProps) {
+  return igBase(p, <><circle cx="12" cy="12" r="8.3" strokeDasharray="3.4 3"/><path d="M12 8.6v6.8M8.6 12h6.8"/></>);
+}
+
+export function IconWhatsApp(p: IconProps) {
+  return igBase(p, <><path d="M19.8 11.8a7.9 7.9 0 0 1-11.5 7L4.2 20l1.2-4A7.9 7.9 0 1 1 19.8 11.8z"/><path d="M9.3 8.7c.2-.5.5-.5.8-.5h.6c.2 0 .4 0 .6.5l.7 1.8c.1.2 0 .4-.1.6l-.6.7a6.3 6.3 0 0 0 2.8 2.8l.7-.6c.2-.2.4-.2.6-.1l1.8.7c.5.2.5.4.5.6v.6c0 .3 0 .6-.5.8-2.8 1.1-8.4-4.5-7.3-7.3.2-.5.5-.5.8-.5" fill="currentColor" stroke="none"/></>);
+}
+
+export function IconShareNodes(p: IconProps) {
+  return igBase(p, <><circle cx="6" cy="12" r="2.6"/><circle cx="17.5" cy="5.5" r="2.6"/><circle cx="17.5" cy="18.5" r="2.6"/><path d="m8.4 10.8 6.7-4M8.4 13.2l6.7 4"/></>);
+}
+
+export function IconLinkCopy(p: IconProps) {
+  return igBase(p, <><path d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 1 0-5.7-5.7l-1.5 1.5"/><path d="M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 1 0 5.7 5.7l1.5-1.5"/></>);
+}
+

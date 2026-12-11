@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useAuth } from "../lib/auth";
 import { assetUrl } from "../lib/asset";
 import { IS_DEMO } from "../lib/demo";
@@ -26,6 +26,7 @@ import {
   IconMembers,
   IconPlus,
   IconRank,
+  IconReels,
   IconSettings,
   IconUser,
   IconUsers,
@@ -104,6 +105,13 @@ export function SideRail() {
   const [createOpen, setCreateOpen] = useState(false);
   const [moreOpen, setMoreOpen] = useState(false);
 
+  // Reels top-left + opens the same create sheet (no second composer).
+  useEffect(() => {
+    const open = () => setCreateOpen(true);
+    window.addEventListener("dixlen:create", open);
+    return () => window.removeEventListener("dixlen:create", open);
+  }, []);
+
   const isActive = (href: string) =>
     href === "/"
       ? pathname === "/"
@@ -117,6 +125,7 @@ export function SideRail() {
   // top-bar search. The rail links to /discover — the Discover page
   // had no entry point at all before this.
   const discoverActive = isActive("/discover") || isActive("/search");
+  const reelsActive = isActive("/reels");
   const isProfileActive =
     !!user && pathname === `/u/${user.username}`;
   const moreActive = MORE_LINKS.some((l) => isActive(l.href));
@@ -133,6 +142,12 @@ export function SideRail() {
       label: "Discover",
       active: discoverActive,
       icon: <IconIgSearch filled={discoverActive} className="h-6 w-6" />,
+    },
+    {
+      href: "/reels",
+      label: "Reels",
+      active: reelsActive,
+      icon: <IconReels filled={reelsActive} className="h-6 w-6" />,
     },
     {
       href: "/messages",
@@ -159,7 +174,7 @@ export function SideRail() {
   return (
     <>
       {/* Desktop rail — under the top bar, fixed to the left edge */}
-      <aside className="fixed bottom-0 left-0 top-14 z-40 hidden w-20 flex-col border-r border-vk-divider bg-white dark:border-vk-dark-border dark:bg-vk-dark-card lg:flex xl:w-60">
+      <aside className={`fixed bottom-0 left-0 z-40 hidden w-20 flex-col border-r border-vk-divider bg-white dark:border-vk-dark-border dark:bg-vk-dark-card lg:flex xl:w-60 ${reelsActive ? "top-0" : "top-14"}`}>
         <nav className="flex flex-1 flex-col gap-1 px-3 py-4" aria-label="Sections">
           {primary.slice(0, 2).map((item) => (
             <RailItem
@@ -289,38 +304,39 @@ export function SideRail() {
         </nav>
       </aside>
 
-      {/* Mobile bottom nav — the same five slots, fixed order:
-          Home · Discover · + (create, raised centre) · Messages ·
-          Profile (Marina's avatar). Icons only, no labels; the active
-          tab shows the filled icon, the profile tab shows the user's
-          real photo in a circle with a violet ring when active. */}
+      {/* Mobile bottom nav, Instagram order (Martin, 2026-12-11):
+          Home, Search, Reels centre (square-play, no Add), Messages
+          paper plane, Profile avatar. Selected item sits in a pill.
+          On Reels the bar is black with white icons like Instagram;
+          elsewhere it follows the app theme. */}
       <nav
-        className="fixed inset-x-0 bottom-0 z-[80] flex h-[calc(4rem+env(safe-area-inset-bottom))] w-full max-w-[100dvw] transform-gpu items-center justify-around border-t border-vk-divider bg-white px-2 pb-[env(safe-area-inset-bottom)] shadow-[0_-1px_12px_rgba(0,0,0,0.06)] dark:border-vk-dark-border dark:bg-vk-dark-card lg:hidden"
+        className={`fixed inset-x-0 bottom-0 z-[80] flex h-[calc(4rem+env(safe-area-inset-bottom))] w-full max-w-[100dvw] transform-gpu items-center justify-around px-2 pb-[env(safe-area-inset-bottom)] lg:hidden ${
+          reelsActive
+            ? "bg-black text-white"
+            : "border-t border-vk-divider bg-white shadow-[0_-1px_12px_rgba(0,0,0,0.06)] dark:border-vk-dark-border dark:bg-vk-dark-card"
+        }`}
         aria-label="Sections"
       >
-        <IgNavItem href="/" label="Home" active={homeActive}>
+        <IgNavItem href="/" label="Home" active={homeActive} dark={reelsActive}>
           <IconIgHome filled={homeActive} className="h-6 w-6" />
         </IgNavItem>
         <IgNavItem
-          href="/discover"
-          label="Discover"
+          href="/search"
+          label="Search"
           active={discoverActive}
+          dark={reelsActive}
         >
           <IconIgSearch filled={discoverActive} className="h-6 w-6" />
         </IgNavItem>
-        <button
-          type="button"
-          onClick={() => setCreateOpen(true)}
-          aria-label="Create post"
-          className="flex h-12 w-12 -translate-y-2.5 items-center justify-center rounded-full bg-vk-violet text-white ring-4 ring-white transition-colors hover:bg-vk-violet-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-vk-violet dark:ring-vk-dark-card"
-        >
-          <IconPlus className="h-6 w-6" />
-        </button>
+        <IgNavItem href="/reels" label="Reels" active={reelsActive} dark={reelsActive}>
+          <IconReels filled={reelsActive} className="h-6 w-6" />
+        </IgNavItem>
         <IgNavItem
           href="/messages"
           label="Messages"
           active={isActive("/messages")}
           badge={messages}
+          dark={reelsActive}
         >
           <IconIgChat filled={isActive("/messages")} className="h-6 w-6" />
         </IgNavItem>
@@ -329,7 +345,13 @@ export function SideRail() {
             href={`/u/${user.username}`}
             aria-label="Profile"
             aria-current={isProfileActive ? "page" : undefined}
-            className="flex h-12 w-12 items-center justify-center focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-vk-violet"
+            className={`flex h-11 w-16 items-center justify-center rounded-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-vk-violet ${
+              isProfileActive
+                ? reelsActive
+                  ? "bg-white/20"
+                  : "bg-vk-highlight dark:bg-white/15"
+                : ""
+            }`}
           >
             {user.avatar_url ? (
               <img
@@ -337,17 +359,15 @@ export function SideRail() {
                 alt=""
                 aria-hidden="true"
                 className={`h-7 w-7 rounded-full object-cover ${
-                  isProfileActive
-                    ? "ring-2 ring-vk-violet ring-offset-2 ring-offset-white dark:ring-offset-vk-dark-card"
-                    : ""
+                  isProfileActive ? "ring-2 ring-vk-violet" : ""
                 }`}
               />
             ) : (
-              <IconUser className="h-6 w-6 text-vk-text-alt2 dark:text-vk-dark-muted" />
+              <IconUser className="h-6 w-6" />
             )}
           </Link>
         ) : (
-          <IgNavItem href="/login" label="Sign in" active={pathname === "/login"}>
+          <IgNavItem href="/login" label="Sign in" active={pathname === "/login"} dark={reelsActive}>
             <IconUser className="h-6 w-6" />
           </IgNavItem>
         )}
@@ -434,12 +454,14 @@ function IgNavItem({
   label,
   active,
   badge,
+  dark,
   children,
 }: {
   href: string;
   label: string;
   active: boolean;
   badge?: number;
+  dark?: boolean;
   children: React.ReactNode;
 }) {
   return (
@@ -447,10 +469,14 @@ function IgNavItem({
       href={href}
       aria-current={active ? "page" : undefined}
       aria-label={badge ? `${label}, ${badge} unread` : label}
-      className={`relative flex h-12 w-12 items-center justify-center focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-vk-violet ${
+      className={`relative flex h-11 w-16 items-center justify-center rounded-full transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-vk-violet ${
         active
-          ? "text-vk-text dark:text-white"
-          : "text-vk-text-alt2 dark:text-vk-dark-muted"
+          ? dark
+            ? "bg-white/20 text-white"
+            : "bg-vk-highlight text-vk-text dark:bg-white/15 dark:text-white"
+          : dark
+            ? "text-white"
+            : "text-vk-text-alt2 dark:text-vk-dark-muted"
       }`}
     >
       <span className="relative flex h-6 w-6 items-center justify-center">

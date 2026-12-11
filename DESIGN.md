@@ -168,7 +168,7 @@ folder-chip overload, missing safety paths, 22px targets, low-contrast
 muted text). Remaining lows: lint debt below, no rendered screenshot
 verification, backend safety/OAuth/payment gaps.
 
-## Verification evidence (2026-12-11, local only, no push)
+## Verification evidence (2026-12-11)
 
 - `npx tsc --noEmit`: pass.
 - `npm run build` (normal): pass, all routes listed.
@@ -188,17 +188,19 @@ verification, backend safety/OAuth/payment gaps.
   pre-existing `react-hooks/set-state-in-effect` and `<img>` patterns
   that also exist in untouched lib files. Not introduced wholesale by
   this redesign, but not cleaned up either. Treat as known debt.
-- Live phone-width verification after the first redesign push
-  (GitHub Actions run 12, commit cc566f0) confirmed entry, feed,
-  routes, dark mode, focus, Escape, and safety-menu findability. It
-  also found mobile defects that were then fixed in one batched
-  follow-up: messages/top-bar overflow, clipped Favorites tab and
-  Save action, bottom-nav clipping, old gradient default covers,
-  duplicate Discover search, low-contrast watching label, squeezed
-  quest/rank rows, and safety/legal copy that did not state the demo
-  limitation before confirmation. Desktop and console capture still
-  require a separate live check because that browser was fixed at
-  phone width and exposed no console.
+- Live verification after the redesign pushes (GitHub Actions runs
+  12-15; commits cc566f0, 3e1ba7e, bc096b5, 468efe3) confirmed entry,
+  feed, routes, dark mode, focus, safety-menu findability, desktop
+  left rail/grouped More/right rail, and phone-width Feed, Search,
+  Marketplace, Quests and Ranks. Defects found across those checks
+  were fixed in batched follow-ups: messages/top-bar overflow,
+  clipped Favorites tab and Save/Comment actions, bottom-nav
+  clipping/layering, old gradient default covers, duplicate Discover
+  and Search fields, low-contrast watching label, squeezed quest/rank
+  rows, missing Blog/Streams/Credits/Ranks in More, a clipped account
+  menu, and safety/legal copy that did not state the demo limitation
+  before confirmation. Console capture remains unverified because the
+  checking browser exposed no console.
 
 ## Limitations
 
@@ -211,3 +213,42 @@ verification, backend safety/OAuth/payment gaps.
   art. Voice rooms, live/event drafts, and other demo limits unchanged.
 - Feed inline composer and Create sheet share a sessionStorage draft;
   an already-mounted composer reconciles on reload, not live.
+
+## Reels and mobile navigation (2026-12-11, Martin's screenshots)
+
+- Mobile bottom nav is Instagram-ordered: Home, Search, Reels centre
+  (square-play icon, no Add), Messages paper plane, Profile avatar.
+  Selected item sits in a pill. On /reels the bar is black with white
+  icons; elsewhere it follows the app theme. Create stays reachable
+  from the Reels top-left + (same composer sheet) and the desktop rail.
+- /reels is immersive: no top bar, full-viewport snap-scrolling
+  vertical reels on mobile, centred 9:16 stage with the desktop rail
+  on large screens. Right action rail (like, comment, repost, share,
+  save, more), author/Follow/caption bottom-left, progress bar,
+  comments sheet with shrunken reel card, more sheet (Playback, Why
+  you're seeing this, Interested, Not interested, Report), and share
+  sheet (people grid, story/WhatsApp/share/copy-link row).
+- Demo honesty: no local video assets exist yet, so reels are
+  animated media surfaces over existing artwork with simulated
+  progress and no audio. Copy link and WhatsApp share are real;
+  story/status/GIF/report say not connected instead of faking success.
+
+## Icon family (2026-12-11, icon-design skill)
+
+- One contract for the whole pack, recorded at the top of
+  `frontend/components/icons.tsx`: 24x24 canvas, live area roughly
+  3..21, general stroke 1.8 with round caps/joins beside Inter text,
+  Instagram variant stroke 2.0 for nav/Reels/Explore at 24-32px,
+  corner radii 2-4.5, filled means active/selected only.
+- The old 20x20 filled template glyphs (some with hard-coded fills
+  that broke dark mode) were redrawn as clean stroke icons with the
+  same concepts; hand-drawn and Instagram/Reels glyphs were
+  normalized to the same bounds and terminals. Every exported name
+  and props API is preserved; `IconFlame` was added so streaks use
+  the shared family instead of a local copy.
+- currentColor everywhere. Exceptions: verified tick brand blue,
+  and filled Reels uses a transparent even-odd play cutout so it
+  reads on the dark Reels bar and on a light selected pill.
+- Inline UI SVGs outside icons.tsx (chevrons, play, flame) now route
+  through the family; the only inline SVG left is the Apple brand
+  mark in AuthForms.

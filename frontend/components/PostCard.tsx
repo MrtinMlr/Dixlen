@@ -32,9 +32,11 @@ import {
 import { Avatar } from "./Avatar";
 import {
   IconChat,
+  IconChevronDown,
   IconCheck,
   IconDots,
   IconIgBookmark,
+  IconIgPlay,
   IconImage,
   IconInfo,
   IconMute,
@@ -89,14 +91,7 @@ function MediaTile({ media }: { media: NonNullable<PostView["media"]> }) {
     <div className="flex aspect-video w-full flex-col items-center justify-center bg-vk-text px-4 dark:bg-vk-dark-alt">
       <span className="flex h-14 w-14 items-center justify-center rounded-full bg-white/20">
         {media.kind === "video" ? (
-          <svg
-            viewBox="0 0 24 24"
-            fill="currentColor"
-            aria-hidden="true"
-            className="ml-1 h-7 w-7 text-white"
-          >
-            <path d="M8 5.5v13l11-6.5z" />
-          </svg>
+          <IconIgPlay className="ml-1 h-7 w-7 text-white" />
         ) : media.kind === "gif" ? (
           <span className="text-base font-bold text-white">GIF</span>
         ) : (
@@ -981,17 +976,7 @@ export function PostCard({
             </span>
             {total > 0 && <span className="tabular-nums">{total}</span>}
             {myReaction && (
-              <svg
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth={2}
-                strokeLinecap="round"
-                aria-hidden="true"
-                className="h-3.5 w-3.5 shrink-0"
-              >
-                <path d="m6 9 6 6 6-6" />
-              </svg>
+              <IconChevronDown className="h-3.5 w-3.5 shrink-0" />
             )}
           </button>
           {pickerOpen && (

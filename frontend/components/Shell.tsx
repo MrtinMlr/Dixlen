@@ -32,6 +32,7 @@ export function Shell({ children }: { children: React.ReactNode }) {
   const router = useRouter();
   const { user, loading } = useAuth();
   const bare = PUBLIC_PATHS.includes(pathname);
+  const immersive = pathname === "/reels";
 
   useEffect(() => {
     if (bare || loading || user) return;
@@ -70,6 +71,15 @@ export function Shell({ children }: { children: React.ReactNode }) {
         <p className="text-sm font-medium text-vk-text-alt dark:text-vk-dark-muted">
           Loading your community…
         </p>
+      </div>
+    );
+  }
+
+  if (immersive) {
+    return (
+      <div className="min-h-full bg-black">
+        <SideRail />
+        <main className="lg:pl-20 xl:pl-60">{children}</main>
       </div>
     );
   }

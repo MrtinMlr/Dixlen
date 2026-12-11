@@ -15,20 +15,12 @@ import {
 } from "../lib/demo-gamification";
 import { demoAuthor } from "../lib/demo-data";
 import { Avatar } from "./Avatar";
+import { IconFlame } from "./icons";
 
-// Small filled flame glyph (drawn here — the theme icon set has no
-// flame). Orange, like every streak flame since Snapchat.
+// Streak flame from the shared icon family. Orange at call sites,
+// like every streak flame since Snapchat.
 export function FlameIcon({ className }: { className?: string }) {
-  return (
-    <svg
-      viewBox="0 0 24 24"
-      fill="currentColor"
-      aria-hidden="true"
-      className={className ?? "h-4 w-4"}
-    >
-      <path d="M12 22c-5 0-8-3.6-8-8 0-3.4 2.3-6.3 4.3-8.7.6-.7 1.4-1.8 1.6-3 .9 1.2 1.3 2.6 1.5 3.9.5-1.1 1.6-2.1 2.6-2.4-.2 1.7.3 3.3 1.4 4.5 1.9 2.1 3.6 4.3 3.6 7.2 0 4.4-3 8-8 8z" />
-    </svg>
-  );
+  return <IconFlame className={className ?? "h-4 w-4"} />;
 }
 
 // Inline chip for a DM thread header: flame + count. Renders nothing

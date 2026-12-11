@@ -1,0 +1,1098 @@
+"use client";
+
+import Link from "next/link";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  IconCheckCircle,
+  IconChevronDown,
+  IconIgBookmark,
+  IconIgChat,
+  IconIgComment,
+  IconIgHeart,
+  IconIgMoreLines,
+  IconIgRepost,
+  IconInfoCircle,
+  IconLinkCopy,
+  IconPlayCircle,
+  IconPlus,
+  IconReport,
+  IconShareNodes,
+  IconStoryPlus,
+  IconUserPlus,
+  IconVolume,
+  IconWhatsApp,
+  IconXCircle,
+} from "../../components/icons";
+import { assetUrl } from "../../lib/asset";
+import { useAuth } from "../../lib/auth";
+import { DEMO_USERS } from "../../lib/demo-data";
+import { DEMO_REELS, type DemoReel, type ReelComment } from "../../lib/demo-reels";
+
+type Sheet = "comments" | "more" | "share" | "playback" | "why" | "report" | null;
+
+const EMOJIS = ["❤️", "🙌", "🔥", "👏", "😢", "😍", "😮", "😂"];
+
+function fmt(n: number): string {
+  if (n >= 1000000) return `${(n / 1000000).toFixed(1).replace(/\.0$/, "")}M`;
+  if (n >= 10000) return `${(n / 1000).toFixed(1).replace(/\.0$/, "")}K`;
+  return n.toLocaleString("en-US");
+}
+
+function toggleIn(set: Set<string>, id: string): Set<string> {
+  const next = new Set(set);
+  if (next.has(id)) next.delete(id);
+  else next.add(id);
+  return next;
+}
+
+export default function ReelsPage() {
+  const { user } = useAuth();
+  const [friendsOnly, setFriendsOnly] = useState(false);
+  const reels = useMemo(
+    () => (friendsOnly ? DEMO_REELS.filter((r) => r.friend) : DEMO_REELS),
+    [friendsOnly],
+  );
+  const [active, setActive] = useState(0);
+  const [playing, setPlaying] = useState(true);
+  const [muted, setMuted] = useState(true);
+  const [autoplayNext, setAutoplayNext] = useState(true);
+  const [elapsed, setElapsed] = useState(0);
+  const [sheet, setSheet] = useState<Sheet>(null);
+  const [notice, setNotice] = useState("");
+  const [burst, setBurst] = useState(0);
+  const [liked, setLiked] = useState<Set<string>>(new Set());
+  const [saved, setSaved] = useState<Set<string>>(new Set());
+  const [reposted, setReposted] = useState<Set<string>>(new Set());
+  const [following, setFollowing] = useState<Set<string>>(new Set());
+  const [comments, setComments] = useState<Record<string, ReelComment[]>>(() =>
+    Object.fromEntries(DEMO_REELS.map((r) => [r.id, r.comments])),
+  );
+  const scrollerRef = useRef<HTMLDivElement>(null);
+  const sectionRefs = useRef<(HTMLElement | null)[]>([]);
+  const lastTapRef = useRef(0);
+  const tapTimerRef = useRef<number | null>(null);
+  const noticeTimerRef = useRef<number | null>(null);
+
+  const reel = reels[Math.min(active, reels.length - 1)] ?? reels[0];
+
+  const showNotice = useCallback((text: string) => {
+    setNotice(text);
+    if (noticeTimerRef.current) window.clearTimeout(noticeTimerRef.current);
+    noticeTimerRef.current = window.setTimeout(() => setNotice(""), 2600);
+  }, []);
+
+  const goTo = useCallback(
+    (index: number) => {
+      const clamped = Math.max(0, Math.min(index, reels.length - 1));
+      sectionRefs.current[clamped]?.scrollIntoView({ behavior: "smooth" });
+    },
+    [reels.length],
+  );
+
+  // Active reel from scroll position.
+  useEffect(() => {
+    const root = scrollerRef.current;
+    if (!root) return;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        for (const entry of entries) {
+          if (entry.isIntersecting) {
+            const index = Number(
+              (entry.target as HTMLElement).dataset.index ?? 0,
+            );
+            setActive((prev) => {
+              if (prev !== index) setElapsed(0);
+              return index;
+            });
+          }
+        }
+      },
+      { root, threshold: 0.65 },
+    );
+    sectionRefs.current.forEach((el) => el && observer.observe(el));
+    return () => observer.disconnect();
+  }, [reels]);
+
+  // Progress clock for the active reel.
+  useEffect(() => {
+    if (!playing || sheet || !reel) return;
+    const timer = window.setInterval(() => {
+      setElapsed((prev) => {
+        const next = prev + 0.1;
+        if (next >= reel.duration) {
+          if (autoplayNext && active < reels.length - 1) {
+            window.setTimeout(() => goTo(active + 1), 0);
+            return 0;
+          }
+          return 0;
+        }
+        return next;
+      });
+    }, 100);
+    return () => window.clearInterval(timer);
+  }, [playing, sheet, reel, autoplayNext, active, reels.length, goTo]);
+
+  // Keyboard: arrows and j/k move between reels, Escape closes sheets.
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if (sheet) {
+        if (event.key === "Escape") setSheet(null);
+        return;
+      }
+      if (event.key === "ArrowDown" || event.key === "j") goTo(active + 1);
+      if (event.key === "ArrowUp" || event.key === "k") goTo(active - 1);
+    };
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
+  }, [sheet, active, goTo]);
+
+  // Lock page scroll while a sheet is open.
+  useEffect(() => {
+    if (!sheet) return;
+    const previous = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    return () => {
+      document.body.style.overflow = previous;
+    };
+  }, [sheet]);
+
+  const likeReel = useCallback(
+    (target: DemoReel, fromDoubleTap = false) => {
+      setLiked((prev) => {
+        if (fromDoubleTap && prev.has(target.id)) return prev;
+        return toggleIn(prev, target.id);
+      });
+      if (fromDoubleTap) setBurst((b) => b + 1);
+    },
+    [],
+  );
+
+  const onMediaTap = (target: DemoReel, index: number) => {
+    if (index !== active) return;
+    const now = Date.now();
+    if (now - lastTapRef.current < 300) {
+      if (tapTimerRef.current) window.clearTimeout(tapTimerRef.current);
+      lastTapRef.current = 0;
+      likeReel(target, true);
+      return;
+    }
+    lastTapRef.current = now;
+    tapTimerRef.current = window.setTimeout(() => {
+      setPlaying((p) => !p);
+    }, 280);
+  };
+
+  if (!reel) return null;
+
+  return (
+    <div className="relative bg-black text-white">
+      <h1 className="sr-only">Reels</h1>
+      <div
+        ref={scrollerRef}
+        className="dx-no-scrollbar h-[calc(100dvh-4rem-env(safe-area-inset-bottom))] snap-y snap-mandatory overflow-y-auto overscroll-contain lg:h-dvh"
+        aria-label="Reels feed"
+      >
+        {reels.map((item, index) => (
+          <ReelStage
+            key={item.id}
+            reel={item}
+            index={index}
+            isActive={index === active}
+            playing={playing && index === active}
+            progress={
+              index === active ? Math.min(1, elapsed / item.duration) : 0
+            }
+            burst={index === active ? burst : 0}
+            liked={liked.has(item.id)}
+            saved={saved.has(item.id)}
+            reposted={reposted.has(item.id)}
+            following={following.has(item.author.username)}
+            commentCount={(comments[item.id] ?? []).length}
+            friendsOnly={friendsOnly}
+            sectionRef={(el) => {
+              sectionRefs.current[index] = el;
+            }}
+            onMediaTap={() => onMediaTap(item, index)}
+            onCreate={() =>
+              window.dispatchEvent(new Event("dixlen:create"))
+            }
+            onToggleFriends={() => {
+              setFriendsOnly((v) => !v);
+              setActive(0);
+              setElapsed(0);
+              scrollerRef.current?.scrollTo({ top: 0 });
+            }}
+            onLike={() => likeReel(item)}
+            onComment={() => setSheet("comments")}
+            onRepost={() => {
+              setReposted((prev) => toggleIn(prev, item.id));
+              showNotice(
+                reposted.has(item.id) ? "Repost removed" : "Reposted",
+              );
+            }}
+            onShare={() => setSheet("share")}
+            onSave={() => {
+              setSaved((prev) => toggleIn(prev, item.id));
+              showNotice(saved.has(item.id) ? "Removed from saved" : "Saved");
+            }}
+            onMore={() => setSheet("more")}
+            onFollow={() =>
+              setFollowing((prev) => toggleIn(prev, item.author.username))
+            }
+          />
+        ))}
+      </div>
+
+      {notice && (
+        <p
+          role="status"
+          className="dx-fade-in fixed bottom-[calc(5rem+env(safe-area-inset-bottom))] left-1/2 z-[95] -translate-x-1/2 whitespace-nowrap rounded-full bg-white px-4 py-2 text-sm font-semibold text-black shadow-lg lg:bottom-8"
+        >
+          {notice}
+        </p>
+      )}
+
+      {sheet && (
+        <SheetShell
+          reel={reel}
+          kind={sheet}
+          onClose={() => setSheet(null)}
+        >
+          {sheet === "comments" && (
+            <CommentsSheet
+              reel={reel}
+              comments={comments[reel.id] ?? []}
+              meAvatar={user?.avatar_url ?? null}
+              meUsername={user?.username ?? "marina"}
+              onAdd={(text) =>
+                setComments((prev) => ({
+                  ...prev,
+                  [reel.id]: [
+                    ...(prev[reel.id] ?? []),
+                    {
+                      id: `local-${Date.now()}`,
+                      author: {
+                        id: user?.id ?? "u-marina",
+                        username: user?.username ?? "marina",
+                        display_name: user?.display_name ?? "Marina",
+                        avatar_url: user?.avatar_url ?? null,
+                      },
+                      text,
+                      time: "now",
+                      likes: 0,
+                      replies: 0,
+                    },
+                  ],
+                }))
+              }
+              onNotice={showNotice}
+            />
+          )}
+          {sheet === "share" && (
+            <ShareSheet reel={reel} onNotice={showNotice} />
+          )}
+          {sheet === "more" && (
+            <MoreSheet
+              onPlayback={() => setSheet("playback")}
+              onWhy={() => setSheet("why")}
+              onInterested={() => {
+                setSheet(null);
+                showNotice("Thanks, we will show more like this");
+              }}
+              onNotInterested={() => {
+                setSheet(null);
+                showNotice("Got it, showing less like this");
+                goTo(active + 1);
+              }}
+              onReport={() => setSheet("report")}
+            />
+          )}
+          {sheet === "playback" && (
+            <PlaybackSheet
+              playing={playing}
+              muted={muted}
+              autoplayNext={autoplayNext}
+              onTogglePlaying={() => setPlaying((p) => !p)}
+              onToggleMuted={() => setMuted((m) => !m)}
+              onToggleAutoplay={() => setAutoplayNext((a) => !a)}
+            />
+          )}
+          {sheet === "why" && (
+            <div className="px-6 pb-8 pt-2">
+              <h2 className="text-lg font-bold">Why you&apos;re seeing this post</h2>
+              <p className="mt-3 text-[15px] leading-6 text-white/75">
+                This is a demo feed with sample reels. In the real Dixlen,
+                reels from people and groups you follow come first, then
+                popular reels from your communities. Nothing here is
+                personalised yet.
+              </p>
+            </div>
+          )}
+          {sheet === "report" && (
+            <div className="px-6 pb-8 pt-2">
+              <h2 className="text-lg font-bold">Report this reel?</h2>
+              <p className="mt-3 text-[15px] leading-6 text-white/75">
+                Reporting is not connected yet, so confirming will not send
+                anything.
+              </p>
+              <div className="mt-5 flex gap-3">
+                <button
+                  type="button"
+                  onClick={() => setSheet(null)}
+                  className="min-h-11 flex-1 rounded-full bg-white/10 px-4 font-semibold"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSheet(null);
+                    showNotice("Reporting is not connected yet");
+                  }}
+                  className="min-h-11 flex-1 rounded-full bg-red-500 px-4 font-semibold text-white"
+                >
+                  Report
+                </button>
+              </div>
+            </div>
+          )}
+        </SheetShell>
+      )}
+    </div>
+  );
+}
+
+function ReelStage(props: {
+  reel: DemoReel;
+  index: number;
+  isActive: boolean;
+  playing: boolean;
+  progress: number;
+  burst: number;
+  liked: boolean;
+  saved: boolean;
+  reposted: boolean;
+  following: boolean;
+  commentCount: number;
+  friendsOnly: boolean;
+  sectionRef: (el: HTMLElement | null) => void;
+  onMediaTap: () => void;
+  onCreate: () => void;
+  onToggleFriends: () => void;
+  onLike: () => void;
+  onComment: () => void;
+  onRepost: () => void;
+  onShare: () => void;
+  onSave: () => void;
+  onMore: () => void;
+  onFollow: () => void;
+}) {
+  const { reel } = props;
+  return (
+    <section
+      ref={props.sectionRef}
+      data-index={props.index}
+      aria-label={`Reel by ${reel.author.username}`}
+      className="flex h-full snap-start snap-always items-center justify-center bg-black"
+    >
+      <div className="relative h-full w-full overflow-hidden bg-neutral-900 lg:aspect-[9/16] lg:h-[min(100dvh,820px)] lg:w-auto lg:rounded-none xl:rounded-2xl">
+        <button
+          type="button"
+          aria-label={props.playing ? "Pause reel" : "Play reel"}
+          onClick={props.onMediaTap}
+          className="absolute inset-0 h-full w-full cursor-pointer"
+        >
+          <img
+            src={assetUrl(reel.image)}
+            alt=""
+            aria-hidden="true"
+            draggable={false}
+            className="dx-kenburns h-full w-full object-cover"
+            style={{
+              animationPlayState: props.playing ? "running" : "paused",
+            }}
+          />
+          <span className="absolute inset-0 bg-black/25" aria-hidden="true" />
+          <span className="absolute inset-x-8 top-[16%] text-center text-[28px] font-extrabold leading-tight text-white drop-shadow-[0_2px_10px_rgba(0,0,0,0.55)]">
+            {reel.headline}
+          </span>
+          {!props.playing && props.isActive && (
+            <span className="absolute left-1/2 top-1/2 flex h-20 w-20 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full bg-black/45 text-white">
+              <IconPlayCircle className="h-12 w-12" />
+            </span>
+          )}
+          {props.burst > 0 && (
+            <span
+              key={props.burst}
+              className="dx-heart-burst absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 text-white drop-shadow-[0_4px_18px_rgba(0,0,0,0.5)]"
+              aria-hidden="true"
+            >
+              <IconIgHeart filled className="h-28 w-28" />
+            </span>
+          )}
+        </button>
+
+        {/* Top bar: +, Reels, Friends */}
+        <div className="pointer-events-none absolute inset-x-0 top-0 z-10 flex items-start px-4 pt-[calc(0.75rem+env(safe-area-inset-top))]">
+          <button
+            type="button"
+            aria-label="Create"
+            onClick={props.onCreate}
+            className="pointer-events-auto flex h-11 w-11 items-center justify-center rounded-full text-white drop-shadow-[0_1px_6px_rgba(0,0,0,0.6)]"
+          >
+            <IconPlus className="h-8 w-8" />
+          </button>
+          <div className="pointer-events-auto mx-auto flex items-center gap-5 pt-1.5">
+            <span className="flex items-center gap-1 text-[19px] font-bold drop-shadow-[0_1px_6px_rgba(0,0,0,0.6)]">
+              Reels
+              <IconChevronDown className="h-4 w-4" />
+            </span>
+            <button
+              type="button"
+              onClick={props.onToggleFriends}
+              aria-pressed={props.friendsOnly}
+              className={`flex items-center gap-2 text-[19px] font-semibold drop-shadow-[0_1px_6px_rgba(0,0,0,0.6)] ${
+                props.friendsOnly ? "text-white" : "text-white/85"
+              }`}
+            >
+              Friends
+              <span className="flex -space-x-2.5" aria-hidden="true">
+                {DEMO_USERS.slice(1, 4).map((u) => (
+                  <img
+                    key={u.id}
+                    src={u.avatar_url ?? ""}
+                    alt=""
+                    className="h-6 w-6 rounded-full border-2 border-black/30 object-cover"
+                  />
+                ))}
+              </span>
+            </button>
+          </div>
+          <span className="h-11 w-11" aria-hidden="true" />
+        </div>
+
+        {/* Right action rail */}
+        <div className="absolute bottom-24 right-2.5 z-10 flex flex-col items-center gap-5">
+          <RailAction
+            label={`Like, ${fmt(reel.likes + (props.liked ? 1 : 0))}`}
+            count={fmt(reel.likes + (props.liked ? 1 : 0))}
+            onClick={props.onLike}
+          >
+            <IconIgHeart
+              filled={props.liked}
+              className={`h-8 w-8 ${props.liked ? "text-red-500" : "text-white"}`}
+            />
+          </RailAction>
+          <RailAction
+            label={`Comments, ${fmt(props.commentCount)}`}
+            count={fmt(props.commentCount)}
+            onClick={props.onComment}
+          >
+            <IconIgComment className="h-8 w-8 text-white" />
+          </RailAction>
+          <RailAction
+            label={`Repost, ${fmt(reel.reposts + (props.reposted ? 1 : 0))}`}
+            onClick={props.onRepost}
+          >
+            <IconIgRepost
+              className={`h-8 w-8 ${props.reposted ? "text-emerald-400" : "text-white"}`}
+            />
+          </RailAction>
+          <RailAction
+            label={`Share, ${fmt(reel.shares)}`}
+            count={fmt(reel.shares)}
+            onClick={props.onShare}
+          >
+            <IconIgChat className="h-8 w-8 text-white" />
+          </RailAction>
+          <RailAction
+            label={`Save, ${fmt(reel.saves + (props.saved ? 1 : 0))}`}
+            count={fmt(reel.saves + (props.saved ? 1 : 0))}
+            onClick={props.onSave}
+          >
+            <IconIgBookmark filled={props.saved} className="h-8 w-8 text-white" />
+          </RailAction>
+          <RailAction label="More options" onClick={props.onMore}>
+            <IconIgMoreLines className="h-8 w-8 text-white" />
+          </RailAction>
+        </div>
+
+        {/* Author + caption */}
+        <div className="absolute bottom-7 left-4 right-20 z-10">
+          <div className="flex items-center gap-2.5">
+            <Link
+              href={`/u/${reel.author.username}`}
+              aria-label={`${reel.author.username} profile`}
+              className="shrink-0"
+            >
+              <img
+                src={reel.author.avatar_url ?? ""}
+                alt=""
+                className="h-10 w-10 rounded-full border border-white/40 object-cover"
+              />
+            </Link>
+            <Link
+              href={`/u/${reel.author.username}`}
+              className="truncate text-[15px] font-bold drop-shadow-[0_1px_6px_rgba(0,0,0,0.7)]"
+            >
+              {reel.author.username}
+            </Link>
+            <button
+              type="button"
+              onClick={props.onFollow}
+              aria-pressed={props.following}
+              className="min-h-9 shrink-0 rounded-lg border border-white/80 px-3.5 text-sm font-semibold text-white backdrop-blur-sm transition-colors hover:bg-white/15"
+            >
+              {props.following ? "Following" : "Follow"}
+            </button>
+          </div>
+          <p className="mt-2.5 line-clamp-2 text-[15px] leading-5 text-white drop-shadow-[0_1px_6px_rgba(0,0,0,0.7)]">
+            {reel.caption}
+          </p>
+        </div>
+
+        {/* Progress */}
+        <div
+          className="absolute inset-x-0 bottom-0 z-10 h-[3px] bg-white/25"
+          role="progressbar"
+          aria-label="Reel progress"
+          aria-valuemin={0}
+          aria-valuemax={100}
+          aria-valuenow={Math.round(props.progress * 100)}
+        >
+          <div
+            className="h-full bg-white transition-[width] duration-100 ease-linear"
+            style={{ width: `${props.progress * 100}%` }}
+          />
+        </div>
+      </div>
+    </section>
+  );
+}
+
+function RailAction(props: {
+  label: string;
+  count?: string;
+  onClick: () => void;
+  children: React.ReactNode;
+}) {
+  return (
+    <button
+      type="button"
+      aria-label={props.label}
+      onClick={props.onClick}
+      className="flex min-h-11 min-w-11 flex-col items-center justify-center gap-1 text-white drop-shadow-[0_1px_6px_rgba(0,0,0,0.65)] transition-transform active:scale-90"
+    >
+      {props.children}
+      {props.count && (
+        <span className="text-[13px] font-semibold leading-none">
+          {props.count}
+        </span>
+      )}
+    </button>
+  );
+}
+
+function SheetShell(props: {
+  reel: DemoReel;
+  kind: Exclude<Sheet, null>;
+  onClose: () => void;
+  children: React.ReactNode;
+}) {
+  const panelRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    panelRef.current?.focus();
+  }, []);
+  const tall = props.kind === "comments" || props.kind === "share";
+  return (
+    <div
+      className="fixed inset-0 z-[90] flex flex-col justify-end"
+      role="dialog"
+      aria-modal="true"
+      aria-label={`${props.kind} sheet`}
+    >
+      <button
+        type="button"
+        aria-label="Close sheet"
+        onClick={props.onClose}
+        className="dx-fade-in absolute inset-0 cursor-default bg-black/55"
+      />
+      {props.kind === "comments" && (
+        <div className="pointer-events-none relative z-10 mx-auto mb-3 w-52 shrink-0 overflow-hidden rounded-2xl shadow-2xl sm:w-60">
+          <img
+            src={assetUrl(props.reel.image)}
+            alt=""
+            aria-hidden="true"
+            className="aspect-[4/3] w-full object-cover"
+          />
+        </div>
+      )}
+      <div
+        ref={panelRef}
+        tabIndex={-1}
+        className={`dx-sheet-up relative z-10 mx-auto flex w-full max-w-[560px] flex-col overflow-hidden rounded-t-[28px] bg-[#16181d] text-white shadow-2xl outline-none ${
+          tall ? "h-[68dvh]" : "max-h-[82dvh]"
+        }`}
+      >
+        <div className="flex shrink-0 justify-center pb-1 pt-2.5" aria-hidden="true">
+          <span className="h-1.5 w-12 rounded-full bg-white/35" />
+        </div>
+        {props.children}
+      </div>
+    </div>
+  );
+}
+
+function CommentsSheet(props: {
+  reel: DemoReel;
+  comments: ReelComment[];
+  meAvatar: string | null;
+  meUsername: string;
+  onAdd: (text: string) => void;
+  onNotice: (text: string) => void;
+}) {
+  const [draft, setDraft] = useState("");
+  const [replyTo, setReplyTo] = useState<string | null>(null);
+  const [likedComments, setLikedComments] = useState<Set<string>>(new Set());
+  const [expanded, setExpanded] = useState<Set<string>>(new Set());
+  const inputRef = useRef<HTMLInputElement>(null);
+
+  const submit = () => {
+    const text = draft.trim();
+    if (!text) return;
+    props.onAdd(replyTo ? `@${replyTo} ${text}` : text);
+    setDraft("");
+    setReplyTo(null);
+  };
+
+  return (
+    <>
+      <ul className="min-h-0 flex-1 overflow-y-auto px-5 pb-3 pt-2">
+        {props.comments.map((item) => {
+          const liked = likedComments.has(item.id);
+          return (
+            <li key={item.id} className="flex gap-3 py-3">
+              <Link href={`/u/${item.author.username}`} className="shrink-0">
+                <img
+                  src={item.author.avatar_url ?? ""}
+                  alt=""
+                  className="h-10 w-10 rounded-full object-cover"
+                />
+              </Link>
+              <div className="min-w-0 flex-1">
+                <p className="text-sm">
+                  <span className="font-bold">{item.author.username}</span>{" "}
+                  <span className="text-white/50">{item.time}</span>
+                </p>
+                <p className="mt-0.5 text-[15px] leading-5">{item.text}</p>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setReplyTo(item.author.username);
+                    inputRef.current?.focus();
+                  }}
+                  className="mt-1.5 min-h-8 text-sm font-semibold text-white/55"
+                >
+                  Reply
+                </button>
+                {item.replies > 0 && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setExpanded((prev) => toggleIn(prev, item.id))
+                    }
+                    aria-expanded={expanded.has(item.id)}
+                    className="mt-1 flex min-h-8 items-center gap-3 text-sm font-semibold text-white/55"
+                  >
+                    <span className="h-px w-7 bg-white/30" aria-hidden="true" />
+                    {expanded.has(item.id)
+                      ? "Hide replies"
+                      : `View ${item.replies} more replies`}
+                  </button>
+                )}
+                {expanded.has(item.id) && (
+                  <p className="mt-1 text-sm text-white/50">
+                    Replies are sample content in this demo.
+                  </p>
+                )}
+              </div>
+              <button
+                type="button"
+                aria-label={`Like comment, ${fmt(item.likes + (liked ? 1 : 0))}`}
+                aria-pressed={liked}
+                onClick={() =>
+                  setLikedComments((prev) => toggleIn(prev, item.id))
+                }
+                className="flex min-h-11 min-w-11 shrink-0 flex-col items-center justify-start gap-1 pt-1"
+              >
+                <IconIgHeart
+                  filled={liked}
+                  className={`h-5 w-5 ${liked ? "text-red-500" : "text-white/85"}`}
+                />
+                <span className="text-xs font-semibold text-white/70">
+                  {fmt(item.likes + (liked ? 1 : 0))}
+                </span>
+              </button>
+            </li>
+          );
+        })}
+      </ul>
+
+      <div className="shrink-0 border-t border-white/10 px-4 pb-[calc(0.75rem+env(safe-area-inset-bottom))] pt-2">
+        <div className="flex items-center justify-between px-1 pb-2" aria-label="Quick reactions">
+          {EMOJIS.map((emoji) => (
+            <button
+              key={emoji}
+              type="button"
+              aria-label={`Add ${emoji} to comment`}
+              onClick={() => {
+                setDraft((d) => `${d}${emoji}`);
+                inputRef.current?.focus();
+              }}
+              className="flex h-10 w-10 items-center justify-center text-[26px] transition-transform active:scale-125"
+            >
+              {emoji}
+            </button>
+          ))}
+        </div>
+        {replyTo && (
+          <p className="pb-1.5 text-sm text-white/60">
+            Replying to @{replyTo}{" "}
+            <button
+              type="button"
+              onClick={() => setReplyTo(null)}
+              className="font-semibold text-white"
+            >
+              Cancel
+            </button>
+          </p>
+        )}
+        <form
+          onSubmit={(event) => {
+            event.preventDefault();
+            submit();
+          }}
+          className="flex items-center gap-2.5"
+        >
+          <img
+            src={props.meAvatar ?? assetUrl("/vk/avatars/13.jpg")}
+            alt=""
+            className="h-10 w-10 shrink-0 rounded-full object-cover"
+          />
+          <label className="flex min-h-12 min-w-0 flex-1 items-center gap-2 rounded-full border border-white/25 px-4">
+            <span className="sr-only">Add a comment</span>
+            <input
+              ref={inputRef}
+              value={draft}
+              onChange={(event) => setDraft(event.target.value)}
+              placeholder={`Add a comment for ${props.reel.author.username}`}
+              className="min-w-0 flex-1 bg-transparent text-[15px] text-white outline-none placeholder:text-white/55"
+            />
+            <button
+              type="button"
+              aria-label="Add GIF"
+              onClick={() =>
+                props.onNotice("GIFs are not connected in this demo")
+              }
+              className="shrink-0 rounded-md border-2 border-white px-1.5 py-0.5 text-[11px] font-extrabold leading-none"
+            >
+              GIF
+            </button>
+          </label>
+          {draft.trim() && (
+            <button
+              type="submit"
+              className="min-h-11 shrink-0 px-2 font-bold text-sky-400"
+            >
+              Post
+            </button>
+          )}
+        </form>
+      </div>
+    </>
+  );
+}
+
+function ShareSheet(props: {
+  reel: DemoReel;
+  onNotice: (text: string) => void;
+}) {
+  const [query, setQuery] = useState("");
+  const [sentTo, setSentTo] = useState<Set<string>>(new Set());
+  const people = DEMO_USERS.filter(
+    (u) =>
+      u.username.includes(query.toLowerCase()) ||
+      (u.display_name ?? "").toLowerCase().includes(query.toLowerCase()),
+  );
+
+  const reelUrl = () =>
+    `${window.location.origin}${window.location.pathname.replace(/\/$/, "")}/#${props.reel.id}`;
+
+  const copyLink = async () => {
+    try {
+      await navigator.clipboard.writeText(reelUrl());
+      props.onNotice("Link copied");
+    } catch {
+      props.onNotice("Copy failed, long-press the address bar instead");
+    }
+  };
+
+  const share = async () => {
+    if (navigator.share) {
+      try {
+        await navigator.share({
+          title: `Reel by ${props.reel.author.username}`,
+          text: props.reel.caption,
+          url: reelUrl(),
+        });
+        return;
+      } catch {
+        return;
+      }
+    }
+    await copyLink();
+  };
+
+  return (
+    <>
+      <div className="flex shrink-0 items-center gap-3 px-5 pb-2 pt-2">
+        <label className="flex min-h-12 min-w-0 flex-1 items-center gap-2.5 rounded-2xl bg-white/10 px-4">
+          <span className="sr-only">Search people</span>
+          <input
+            value={query}
+            onChange={(event) => setQuery(event.target.value)}
+            placeholder="Search"
+            className="min-w-0 flex-1 bg-transparent text-[16px] text-white outline-none placeholder:text-white/55"
+          />
+        </label>
+        <button
+          type="button"
+          aria-label="Add people"
+          onClick={() =>
+            props.onNotice("Adding people is not connected in this demo")
+          }
+          className="flex h-12 w-12 shrink-0 items-center justify-center rounded-full bg-white/10"
+        >
+          <IconUserPlus className="h-6 w-6" />
+        </button>
+      </div>
+
+      <div className="min-h-0 flex-1 overflow-y-auto px-5 py-3">
+        {people.length === 0 ? (
+          <p className="py-10 text-center text-white/60">
+            No people match &ldquo;{query}&rdquo;.
+          </p>
+        ) : (
+          <ul className="grid grid-cols-3 gap-x-3 gap-y-6">
+            {people.map((person) => {
+              const sent = sentTo.has(person.username);
+              return (
+                <li key={person.id}>
+                  <button
+                    type="button"
+                    aria-pressed={sent}
+                    onClick={() => {
+                      setSentTo((prev) => toggleIn(prev, person.username));
+                      props.onNotice(
+                        sent
+                          ? `Removed ${person.username}`
+                          : `Demo: reel not sent to ${person.username}`,
+                      );
+                    }}
+                    className="flex w-full flex-col items-center gap-2"
+                  >
+                    <span className="relative">
+                      <img
+                        src={person.avatar_url ?? ""}
+                        alt=""
+                        className="h-[76px] w-[76px] rounded-full object-cover"
+                      />
+                      {sent && (
+                        <span className="absolute bottom-0 right-0 flex h-6 w-6 items-center justify-center rounded-full bg-sky-500 text-white ring-2 ring-[#16181d]">
+                          <IconCheckCircle className="h-4 w-4" />
+                        </span>
+                      )}
+                    </span>
+                    <span className="w-full truncate text-center text-sm font-medium">
+                      {person.username}
+                    </span>
+                  </button>
+                </li>
+              );
+            })}
+          </ul>
+        )}
+      </div>
+
+      <div className="flex shrink-0 gap-5 overflow-x-auto border-t border-white/10 px-5 pb-[calc(1rem+env(safe-area-inset-bottom))] pt-4">
+        <ShareAction
+          label="Add to story"
+          onClick={() =>
+            props.onNotice("Stories are not connected in this demo")
+          }
+        >
+          <span className="flex h-14 w-14 items-center justify-center rounded-full bg-white/10">
+            <IconStoryPlus className="h-7 w-7" />
+          </span>
+        </ShareAction>
+        <ShareAction
+          label="WhatsApp"
+          onClick={() =>
+            window.open(
+              `https://wa.me/?text=${encodeURIComponent(reelUrl())}`,
+              "_blank",
+              "noopener,noreferrer",
+            )
+          }
+        >
+          <span className="flex h-14 w-14 items-center justify-center rounded-full bg-[#25d366] text-white">
+            <IconWhatsApp className="h-7 w-7" />
+          </span>
+        </ShareAction>
+        <ShareAction
+          label="WhatsApp Status"
+          onClick={() =>
+            props.onNotice("WhatsApp Status is not connected in this demo")
+          }
+        >
+          <span className="flex h-14 w-14 items-center justify-center rounded-full bg-[#25d366] text-white">
+            <IconStoryPlus className="h-7 w-7" />
+          </span>
+        </ShareAction>
+        <ShareAction label="Share" onClick={share}>
+          <span className="flex h-14 w-14 items-center justify-center rounded-full bg-white/10">
+            <IconShareNodes className="h-7 w-7" />
+          </span>
+        </ShareAction>
+        <ShareAction label="Copy link" onClick={copyLink}>
+          <span className="flex h-14 w-14 items-center justify-center rounded-full bg-white/10">
+            <IconLinkCopy className="h-7 w-7" />
+          </span>
+        </ShareAction>
+      </div>
+    </>
+  );
+}
+
+function ShareAction(props: {
+  label: string;
+  onClick: () => void;
+  children: React.ReactNode;
+}) {
+  return (
+    <button
+      type="button"
+      onClick={props.onClick}
+      className="flex w-[72px] shrink-0 flex-col items-center gap-2 text-center text-[13px] font-medium leading-tight"
+    >
+      {props.children}
+      {props.label}
+    </button>
+  );
+}
+
+function MoreSheet(props: {
+  onPlayback: () => void;
+  onWhy: () => void;
+  onInterested: () => void;
+  onNotInterested: () => void;
+  onReport: () => void;
+}) {
+  const items = [
+    { label: "Playback", icon: <IconPlayCircle className="h-7 w-7" />, onClick: props.onPlayback },
+    { label: "Why you're seeing this post", icon: <IconInfoCircle className="h-7 w-7" />, onClick: props.onWhy },
+    { label: "Interested", icon: <IconCheckCircle className="h-7 w-7" />, onClick: props.onInterested },
+    { label: "Not interested", icon: <IconXCircle className="h-7 w-7" />, onClick: props.onNotInterested },
+  ];
+  return (
+    <div className="overflow-y-auto px-2 pb-[calc(1rem+env(safe-area-inset-bottom))]">
+      {items.map((item, index) => (
+        <button
+          key={item.label}
+          type="button"
+          onClick={item.onClick}
+          className={`flex min-h-16 w-full items-center gap-5 px-5 text-left text-[17px] font-medium ${
+            index === 0 ? "border-b border-white/10" : ""
+          }`}
+        >
+          {item.icon}
+          {item.label}
+        </button>
+      ))}
+      <button
+        type="button"
+        onClick={props.onReport}
+        className="flex min-h-16 w-full items-center gap-5 px-5 text-left text-[17px] font-medium text-red-400"
+      >
+        <IconReport className="h-7 w-7" />
+        Report
+      </button>
+    </div>
+  );
+}
+
+function PlaybackSheet(props: {
+  playing: boolean;
+  muted: boolean;
+  autoplayNext: boolean;
+  onTogglePlaying: () => void;
+  onToggleMuted: () => void;
+  onToggleAutoplay: () => void;
+}) {
+  const rows = [
+    {
+      label: props.playing ? "Pause" : "Play",
+      hint: "Tap the reel to play or pause",
+      value: props.playing,
+      onClick: props.onTogglePlaying,
+      icon: <IconPlayCircle className="h-7 w-7" />,
+    },
+    {
+      label: props.muted ? "Unmute" : "Mute",
+      hint: "Demo reels have no audio yet",
+      value: !props.muted,
+      onClick: props.onToggleMuted,
+      icon: <IconVolume muted={props.muted} className="h-7 w-7" />,
+    },
+    {
+      label: "Autoplay next reel",
+      hint: "Move on when this reel ends",
+      value: props.autoplayNext,
+      onClick: props.onToggleAutoplay,
+      icon: <IconIgRepost className="h-7 w-7" />,
+    },
+  ];
+  return (
+    <div className="px-2 pb-[calc(1rem+env(safe-area-inset-bottom))]">
+      <h2 className="px-5 pb-1 pt-1 text-lg font-bold">Playback</h2>
+      {rows.map((row) => (
+        <button
+          key={row.label}
+          type="button"
+          role="switch"
+          aria-checked={row.value}
+          onClick={row.onClick}
+          className="flex min-h-16 w-full items-center gap-5 px-5 text-left"
+        >
+          {row.icon}
+          <span className="min-w-0 flex-1">
+            <span className="block text-[16px] font-medium">{row.label}</span>
+            <span className="block text-sm text-white/55">{row.hint}</span>
+          </span>
+          <span
+            aria-hidden="true"
+            className={`relative h-8 w-[52px] shrink-0 rounded-full transition-colors ${
+              row.value ? "bg-sky-500" : "bg-white/25"
+            }`}
+          >
+            <span
+              className={`absolute top-1 h-6 w-6 rounded-full bg-white transition-all ${
+                row.value ? "left-[24px]" : "left-1"
+              }`}
+            />
+          </span>
+        </button>
+      ))}
+    </div>
+  );
+}
