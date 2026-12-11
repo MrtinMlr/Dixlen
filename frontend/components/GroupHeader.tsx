@@ -116,13 +116,15 @@ export function GroupHeader({
 
   return (
     <section className="dx-card overflow-hidden">
-      <div className="relative h-28 overflow-hidden bg-vk-highlight sm:h-36 dark:bg-vk-dark-alt">
-        <img
-          src={assetUrl(group.cover_url ?? "/vk/default-cover.png")}
-          alt=""
-          aria-hidden="true"
-          className="h-full w-full object-cover"
-        />
+      <div className="relative h-28 overflow-hidden bg-vk-violet-soft sm:h-36 dark:bg-vk-dark-alt">
+        {group.cover_url && (
+          <img
+            src={assetUrl(group.cover_url)}
+            alt=""
+            aria-hidden="true"
+            className="h-full w-full object-cover"
+          />
+        )}
       </div>
       <div className="px-4 pb-5 sm:px-6">
         <div className="flex flex-wrap items-start justify-between gap-x-4 gap-y-3">

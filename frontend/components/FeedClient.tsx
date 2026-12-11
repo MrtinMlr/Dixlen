@@ -471,7 +471,7 @@ export function FeedClient({
                 onClick={() => setFilterOpen((v) => !v)}
                 aria-expanded={filterOpen}
                 aria-haspopup="menu"
-                className={`flex min-h-11 items-center gap-1 rounded-full px-3 text-sm font-semibold transition-colors hover:bg-vk-highlight dark:hover:bg-vk-dark-alt ${
+                className={`flex min-h-11 items-center gap-1 rounded-full px-2 text-sm font-semibold sm:px-3 transition-colors hover:bg-vk-highlight dark:hover:bg-vk-dark-alt ${
                   show === "everything"
                     ? "text-vk-text-alt dark:text-vk-dark-muted"
                     : "text-vk-violet"

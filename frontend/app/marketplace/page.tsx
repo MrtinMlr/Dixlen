@@ -133,12 +133,12 @@ export default function MarketplacePage() {
       </p>
 
       <div className="mt-4 flex flex-wrap items-center gap-3">
-        <div className="relative min-w-0 flex-1">
+        <div className="relative min-w-[220px] flex-1">
           <input
             type="search"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="Search the marketplace"
+            placeholder="Search products"
             aria-label="Search the marketplace"
             className="dx-input pl-11"
           />

@@ -30,13 +30,15 @@ export function GroupTile({
   return (
     <article className="dx-card flex h-full flex-col overflow-hidden">
       <Link href={`/groups/${group.slug}`} className="block min-w-0 flex-1">
-        <div className="relative h-20 overflow-hidden bg-vk-highlight dark:bg-vk-dark-alt">
-          <img
-            src={assetUrl(group.cover_url ?? "/vk/default-cover.png")}
-            alt=""
-            aria-hidden="true"
-            className="h-full w-full object-cover"
-          />
+        <div className="relative h-20 overflow-hidden bg-vk-violet-soft dark:bg-vk-dark-alt">
+          {group.cover_url && (
+            <img
+              src={assetUrl(group.cover_url)}
+              alt=""
+              aria-hidden="true"
+              className="h-full w-full object-cover"
+            />
+          )}
         </div>
         <div className="px-4 pb-3">
           <span className="relative -mt-6 mb-2 flex h-12 w-12 items-center justify-center rounded-full bg-vk-violet text-lg font-bold text-white ring-4 ring-white dark:ring-vk-dark-card">

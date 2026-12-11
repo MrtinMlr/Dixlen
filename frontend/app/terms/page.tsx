@@ -1,4 +1,5 @@
 import Link from "next/link";
+import { IS_DEMO } from "../../lib/demo";
 
 export const metadata = {
   title: "Terms | Dixlen",
@@ -19,6 +20,17 @@ export default function TermsPage() {
       </p>
 
       <div className="dx-card mt-6 space-y-6 p-5 text-[15px] leading-7 text-vk-text sm:p-7 dark:text-vk-dark-text">
+        {IS_DEMO && (
+          <section>
+            <h2 className="text-base font-bold">Demo preview</h2>
+            <p className="mt-2 text-vk-text-alt dark:text-vk-dark-muted">
+              This public preview uses sample people and sample content. It
+              shows how Dixlen is meant to work, but moderation, reporting,
+              payments and real account removal are not connected in the
+              preview.
+            </p>
+          </section>
+        )}
         <section>
           <h2 className="text-base font-bold">Be decent</h2>
           <p className="mt-2 text-vk-text-alt dark:text-vk-dark-muted">

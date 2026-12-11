@@ -51,8 +51,8 @@ export function Quests() {
               key={q.id}
               className="rounded-xl bg-white p-6 shadow-vk-card dark:bg-vk-dark-card"
             >
-              <div className="flex items-start justify-between gap-3">
-                <div className="flex items-start gap-4">
+              <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+                <div className="flex min-w-0 items-start gap-4">
                   <img
                     src={questArt(q.id, q.done)}
                     alt=""
@@ -78,7 +78,7 @@ export function Quests() {
                   type="button"
                   onClick={() => toggle(q.id)}
                   aria-pressed={joined}
-                  className={`shrink-0 rounded-full px-4 py-2 text-sm font-bold transition-colors ${
+                  className={`min-h-11 shrink-0 self-start rounded-full px-4 py-2 text-sm font-bold transition-colors sm:self-auto ${
                     joined
                       ? "bg-vk-highlight text-vk-text-alt hover:bg-vk-border/60 dark:bg-vk-dark-alt dark:text-vk-dark-muted"
                       : "bg-vk-violet text-white shadow-vk-btn-violet hover:bg-vk-violet-hover"

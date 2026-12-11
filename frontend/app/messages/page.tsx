@@ -570,7 +570,7 @@ export default function MessagesPage() {
   );
 
   return (
-    <div>
+    <div className="min-w-0 max-w-full overflow-x-clip">
       <div className="flex items-center justify-between gap-3 pb-2 pt-1">
         <h1 className="text-[22px] font-bold leading-tight text-vk-text dark:text-vk-dark-text">
           Messages

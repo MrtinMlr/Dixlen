@@ -205,7 +205,7 @@ function ExploreTileView({
             <span className="h-2 w-2 rounded-full bg-white" />
             Live
           </span>
-          <span className="pointer-events-none absolute bottom-2 left-2 flex items-center gap-1 text-xs font-semibold text-white drop-shadow-[0_1px_2px_rgba(0,0,0,0.6)]">
+          <span className="pointer-events-none absolute bottom-2 left-2 flex items-center gap-1 rounded-md bg-black/60 px-2 py-0.5 text-xs font-semibold text-white">
             <IconIgEye className="h-4 w-4" />
             {fmtK(tile.viewers ?? 0)} watching
           </span>

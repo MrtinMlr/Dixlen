@@ -51,7 +51,7 @@ function BadgeCard({ badge }: { badge: DemoBadge }) {
         src={badgeArt(badge.id)}
         alt=""
         aria-hidden="true"
-        className={`h-14 w-14 object-contain ${badge.unlocked ? "" : "opacity-60 grayscale"}`}
+        className={`h-14 w-14 rounded-full bg-vk-highlight object-contain dark:bg-vk-dark-alt ${badge.unlocked ? "" : "opacity-60 grayscale"}`}
       />
       <h3 className="mt-4 text-base font-bold text-vk-text dark:text-vk-dark-text">
         {badge.name}

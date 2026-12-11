@@ -343,8 +343,9 @@ export default function SettingsPage() {
               .
             </li>
             <li>
-              Block, mute and report are not available yet, so there are no controls for them
-              here. The community rules are in the{" "}
+              Report, mute and block appear in post, profile and group menus so they are
+              easy to find, but they are not connected yet. Confirming one will not send or
+              change anything. The community rules are in the{" "}
               <Link href="/terms" className="font-semibold text-vk-violet hover:underline">
                 Terms
               </Link>

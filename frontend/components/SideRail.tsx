@@ -288,7 +288,7 @@ export function SideRail() {
           tab shows the filled icon, the profile tab shows the user's
           real photo in a circle with a violet ring when active. */}
       <nav
-        className="fixed inset-x-0 bottom-0 z-40 flex h-[calc(4rem+env(safe-area-inset-bottom))] items-start justify-around border-t border-vk-divider bg-white pt-2 dark:border-vk-dark-border dark:bg-vk-dark-card lg:hidden"
+        className="fixed inset-x-0 bottom-0 z-50 flex h-[calc(4rem+env(safe-area-inset-bottom))] items-center justify-around border-t border-vk-divider bg-white pb-[env(safe-area-inset-bottom)] dark:border-vk-dark-border dark:bg-vk-dark-card lg:hidden"
         aria-label="Sections"
       >
         <IgNavItem href="/" label="Home" active={homeActive}>

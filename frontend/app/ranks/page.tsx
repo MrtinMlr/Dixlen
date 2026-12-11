@@ -56,8 +56,8 @@ export default function RanksPage() {
                 key={r.name}
                 className={`p-4 sm:p-5 ${current ? "bg-vk-violet-soft dark:bg-vk-dark-alt" : ""}`}
               >
-                <div className="flex items-center justify-between gap-3">
-                  <div className="flex items-center gap-4">
+                <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between sm:gap-3">
+                  <div className="flex min-w-0 items-center gap-4">
                     <img
                       src={rankArt(r.name)}
                       alt=""
@@ -83,7 +83,7 @@ className="mt-0.5 text-sm text-vk-text-alt dark:text-vk-dark-muted"
                     </div>
                   </div>
                   <span
-className="shrink-0 text-right text-sm font-semibold tabular-nums text-vk-text-alt dark:text-vk-dark-muted"
+className="shrink-0 pl-14 text-sm font-semibold tabular-nums text-vk-text-alt dark:text-vk-dark-muted sm:pl-0 sm:text-right"
                   >
                     {r.minPoints}+ pts
                     <span className="block text-[13px] font-normal">

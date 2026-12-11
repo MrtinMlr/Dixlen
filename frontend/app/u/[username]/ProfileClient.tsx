@@ -388,18 +388,16 @@ export default function ProfileClient({ username }: { username: string }) {
           like X and Instagram, one primary action, at most one
           secondary, everything else in the More menu. */}
       <div className="dx-card overflow-hidden">
-        <div className="relative h-28 overflow-hidden bg-vk-highlight sm:h-40 dark:bg-vk-dark-alt">
-          <img
-            src={
-              profile.cover_url && !coverFailed
-                ? assetUrl(profile.cover_url)
-                : assetUrl("/vk/default-cover.png")
-            }
-            alt=""
-            aria-hidden="true"
-            className="h-full w-full object-cover"
-            onError={() => setCoverFailed(true)}
-          />
+        <div className="relative h-28 overflow-hidden bg-vk-violet-soft sm:h-40 dark:bg-vk-dark-alt">
+          {profile.cover_url && !coverFailed && (
+            <img
+              src={assetUrl(profile.cover_url)}
+              alt=""
+              aria-hidden="true"
+              className="h-full w-full object-cover"
+              onError={() => setCoverFailed(true)}
+            />
+          )}
         </div>
 
         <div className="px-4 pb-5 sm:px-6">

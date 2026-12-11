@@ -79,7 +79,7 @@ export function Shell({ children }: { children: React.ReactNode }) {
       <TopBar />
       <SideRail />
       <main className="pt-14 lg:pl-20 xl:pl-60">
-        <div className="mx-auto w-full max-w-[1120px] px-4 pb-[calc(5.5rem+env(safe-area-inset-bottom))] pt-4 sm:px-6 lg:pb-12 lg:pt-6">
+        <div className="mx-auto w-full min-w-0 max-w-[1120px] overflow-x-clip px-4 pb-[calc(5.5rem+env(safe-area-inset-bottom))] pt-4 sm:px-6 lg:pb-12 lg:pt-6">
           {children}
         </div>
       </main>

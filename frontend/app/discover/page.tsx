@@ -13,7 +13,6 @@ import { useState } from "react";
 import { Avatar } from "../../components/Avatar";
 import { NotOpenYet } from "../../components/DemoSections";
 import { PageBanner } from "../../components/PageBanner";
-import { SearchBar } from "../../components/SearchBar";
 import { api, groupMembersCount, type GroupView } from "../../lib/api";
 import { useAuth } from "../../lib/auth";
 import { IS_DEMO } from "../../lib/demo";
@@ -203,7 +202,6 @@ export default function DiscoverPage() {
     <div className="mx-auto max-w-2xl">
       <PageBanner title="Discover" subtitle="People, groups and topics to explore." />
 
-      <SearchBar placeholder="Search Dixlen" />
       <p className="mt-3 text-sm text-vk-text-alt dark:text-vk-dark-muted">
         Look around first. When something looks interesting, follow a person
         or join a group. You do not need to post anything.

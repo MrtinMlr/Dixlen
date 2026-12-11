@@ -556,23 +556,23 @@ export function PostCard({
   > = {
     mute: {
       title: `Mute @${post.author.username}?`,
-      body: "You would stop seeing their posts, without them knowing.",
+      body: "You would stop seeing their posts, without them knowing. Mute is not connected yet, so confirming will not change anything.",
       confirm: "Mute",
     },
     block: {
       title: `Block @${post.author.username}?`,
-      body: "They would not be able to see your posts or contact you.",
+      body: "They would not be able to see your posts or contact you. Block is not connected yet, so confirming will not change anything.",
       confirm: "Block",
     },
     report: {
       title: "Report this post?",
-      body: "A moderator would review it against the community rules.",
+      body: "A moderator would review it against the community rules. Reporting is not connected yet, so confirming will not send anything.",
       confirm: "Report",
     },
   };
 
   const actionBtn =
-    "flex min-h-11 flex-1 items-center justify-center gap-1.5 rounded-full px-1 text-sm font-semibold transition-colors hover:bg-vk-highlight dark:hover:bg-vk-dark-alt";
+    "flex min-h-11 min-w-0 flex-1 items-center justify-center gap-1 rounded-full px-0.5 text-[13px] font-semibold transition-colors hover:bg-vk-highlight dark:hover:bg-vk-dark-alt sm:gap-1.5 sm:px-1 sm:text-sm";
 
   return (
     <article className="dx-card min-w-0 px-4 py-4 sm:px-5">
@@ -958,7 +958,7 @@ export function PostCard({
 
       {/* Four actions, no more: Like, Comment, Share, Save. */}
       <div className="relative mt-2 flex items-center gap-1 border-t border-vk-divider pt-1 dark:border-vk-dark-border">
-        <div className="flex flex-1" ref={pickerRef}>
+        <div className="flex min-w-0 flex-1" ref={pickerRef}>
           <button
             type="button"
             onClick={onLikeButton}

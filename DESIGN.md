@@ -188,12 +188,17 @@ verification, backend safety/OAuth/payment gaps.
   pre-existing `react-hooks/set-state-in-effect` and `<img>` patterns
   that also exist in untouched lib files. Not introduced wholesale by
   this redesign, but not cleaned up either. Treat as known debt.
-- Not performed: rendered screenshot inspection at 360px/tablet/wide
-  desktop, light/dark visual pass, keyboard-only walkthrough, console
-  error capture in a real browser. No browser tooling was available
-  to this coordinator. Parent should verify live after the single
-  source push, especially mobile profile action wrap, messages sticky
-  composer above the bottom bar, and menu stacking.
+- Live phone-width verification after the first redesign push
+  (GitHub Actions run 12, commit cc566f0) confirmed entry, feed,
+  routes, dark mode, focus, Escape, and safety-menu findability. It
+  also found mobile defects that were then fixed in one batched
+  follow-up: messages/top-bar overflow, clipped Favorites tab and
+  Save action, bottom-nav clipping, old gradient default covers,
+  duplicate Discover search, low-contrast watching label, squeezed
+  quest/rank rows, and safety/legal copy that did not state the demo
+  limitation before confirmation. Desktop and console capture still
+  require a separate live check because that browser was fixed at
+  phone width and exposed no console.
 
 ## Limitations
 
