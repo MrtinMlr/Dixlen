@@ -1,21 +1,23 @@
-// ThreadClient — one chat thread: 1:1 DM, group DM (up to 10 people),
-// group-channel chat, channel or AI chat.
-//
-// Group DMs render from lib/demo-gamification.ts (the mock API has no
-// group-DM endpoint, so sending stays local to the demo). Everything
-// else loads through the API exactly as before.
+// One conversation thread: 1:1 DM, group DM, group-channel chat,
+// channel or AI chat. On desktop the conversation list stays in the
+// left pane and the thread reads on the right; on mobile it is
+// list-to-thread with an obvious back link. Mute, pin, archive,
+// block and report live in the thread menu. Drafts survive switching
+// threads (kept in session storage on this device). Enter sends,
+// Shift+Enter adds a new line.
 "use client";
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Avatar } from "../../../components/Avatar";
-import { api, ApiError, fmtK, timeAgo, type AuthorView, type MessageView } from "../../../lib/api";
+import { api, ApiError, fmtK, timeAgo, type AuthorView, type ConversationView, type MessageView } from "../../../lib/api";
 import { assetUrl } from "../../../lib/asset";
 import { useAuth } from "../../../lib/auth";
 import { IS_DEMO } from "../../../lib/demo";
-import { demoAuthor, demoChatMeta } from "../../../lib/demo-data";
+import { DEMO_CHAT_THREADS, demoAuthor, demoChatMeta } from "../../../lib/demo-data";
 import {
+  DEMO_GROUP_DMS,
   DEMO_TYPING_CHATS,
   dmStreakFor,
   groupDmById,
@@ -25,8 +27,7 @@ import {
   updateChatPrefs,
   type ChatPrefs,
 } from "../../../lib/demo-gamification";
-import { DmStreakBadge } from "../../../components/Streaks";
-import { IconIgEye, IconInfo, IconSend } from "../../../components/icons";
+import { IconCheck, IconDots, IconIgEye, IconSend, IconX } from "../../../components/icons";
 
 // Thread header for a group / channel / AI chat (demo threads from
 // DEMO_CHAT_THREADS): a circle tile — letter for groups, the Dixlen logo
@@ -43,7 +44,7 @@ function ThreadTile({
 }) {
   if (kind === "ai") {
     return (
-      <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-white shadow-vk-card">
+      <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-white ">
         <img
           src={assetUrl(
             id === "ai-claude" ? "/ai/claude.svg" : "/ai/chatgpt.svg",
@@ -80,7 +81,7 @@ function MessageAvatar({ sender }: { sender?: AuthorView | null }) {
   const url = sender?.avatar_url ?? "";
   if (url.endsWith(".svg")) {
     return (
-      <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-white shadow-vk-card">
+      <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-white ">
         <img
           src={assetUrl(url)}
           alt=""
@@ -118,6 +119,101 @@ function PresenceDot({ username }: { username: string }) {
   );
 }
 
+// Desktop left pane: the same conversations as the Messages list, so
+// switching threads never loses your place. Hidden on mobile, where
+// the back link returns to the full list.
+function ConversationList({ currentId, token }: { currentId: string; token: string | null }) {
+  const [conversations, setConversations] = useState<ConversationView[]>([]);
+  useEffect(() => {
+    if (!token) return;
+    let cancelled = false;
+    api
+      .conversations(token)
+      .then((res) => {
+        if (!cancelled) setConversations(res.conversations);
+      })
+      .catch(() => {
+        /* the thread itself still works without the list */
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [token]);
+
+  const rows: { id: string; title: string; unread: number; other?: AuthorView }[] = [
+    ...conversations.map((c) => ({
+      id: c.id,
+      title: c.other_user.display_name ?? c.other_user.username,
+      unread: c.unread_count,
+      other: c.other_user,
+    })),
+    ...(IS_DEMO
+      ? [
+          ...DEMO_GROUP_DMS.map((t) => ({ id: t.id, title: t.title, unread: t.unread })),
+          ...DEMO_CHAT_THREADS.map((t) => ({ id: t.id, title: t.title, unread: t.unread })),
+        ]
+      : []),
+  ];
+
+  return (
+    <nav aria-label="Conversations" className="hidden lg:block">
+      <div className="sticky top-20 max-h-[calc(100dvh-6rem)] overflow-y-auto pr-1">
+        <h2 className="pb-2 text-base font-semibold text-vk-text dark:text-vk-dark-text">
+          <Link href="/messages" className="flex min-h-11 items-center rounded-lg px-2 hover:bg-vk-highlight dark:hover:bg-vk-dark-alt">
+            Messages
+          </Link>
+        </h2>
+        <ul className="divide-y divide-vk-divider dark:divide-vk-dark-border">
+          {rows.map((row) => {
+            const active = row.id === currentId;
+            return (
+              <li key={row.id}>
+                <Link
+                  href={`/messages/${row.id}`}
+                  aria-current={active ? "page" : undefined}
+                  className={`flex min-h-11 items-center gap-3 rounded-lg px-2 py-2.5 transition-colors hover:bg-vk-highlight dark:hover:bg-vk-dark-alt ${
+                    active ? "bg-vk-highlight dark:bg-vk-dark-alt" : ""
+                  }`}
+                >
+                  {row.other ? (
+                    <Avatar
+                      username={row.other.username}
+                      displayName={row.other.display_name}
+                      avatarUrl={row.other.avatar_url}
+                      size="sm"
+                      ring={false}
+                    />
+                  ) : (
+                    <span
+                      aria-hidden="true"
+                      className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-vk-violet-soft text-sm font-bold text-vk-violet dark:bg-vk-dark-alt dark:text-vk-cyan-light"
+                    >
+                      {row.title.charAt(0)}
+                    </span>
+                  )}
+                  <span
+                    className={`min-w-0 flex-1 truncate text-[15px] text-vk-text dark:text-vk-dark-text ${
+                      active || row.unread > 0 ? "font-semibold" : ""
+                    }`}
+                  >
+                    {row.title}
+                  </span>
+                  {row.unread > 0 && !active && (
+                    <span className="flex h-5 min-w-5 shrink-0 items-center justify-center rounded-full bg-vk-violet px-1.5 text-[11px] font-bold text-white">
+                      {row.unread > 99 ? "99+" : row.unread}
+                      <span className="sr-only"> unread</span>
+                    </span>
+                  )}
+                </Link>
+              </li>
+            );
+          })}
+        </ul>
+      </div>
+    </nav>
+  );
+}
+
 export default function ThreadClient({ id }: { id: string }) {
   const { token, user, loading } = useAuth();
   const router = useRouter();
@@ -128,6 +224,8 @@ export default function ThreadClient({ id }: { id: string }) {
   const [body, setBody] = useState("");
   const [sending, setSending] = useState(false);
   const [infoOpen, setInfoOpen] = useState(false);
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [safetyNotice, setSafetyNotice] = useState("");
   const [typing, setTyping] = useState(false);
   const [prefs, setPrefs] = useState<ChatPrefs>(() => loadChatPrefs());
   const bottomRef = useRef<HTMLDivElement>(null);
@@ -150,6 +248,28 @@ export default function ThreadClient({ id }: { id: string }) {
   useEffect(() => {
     setPrefs(loadChatPrefs());
   }, []);
+
+  // Restore this thread's unsent draft. Switching threads and coming
+  // back never loses what you were writing.
+  useEffect(() => {
+    try {
+      setBody(window.sessionStorage.getItem(`dixlen-draft-${id}`) ?? "");
+    } catch {
+      setBody("");
+    }
+    setMenuOpen(false);
+    setSafetyNotice("");
+  }, [id]);
+
+  const updateBody = (value: string) => {
+    setBody(value);
+    try {
+      if (value) window.sessionStorage.setItem(`dixlen-draft-${id}`, value);
+      else window.sessionStorage.removeItem(`dixlen-draft-${id}`);
+    } catch {
+      /* the draft simply stays in memory */
+    }
+  };
 
   // Demo-only typing simulation: in this 1:1 thread the other side
   // "types" on a slow cycle, so the indicator can be seen. No message
@@ -181,6 +301,15 @@ export default function ThreadClient({ id }: { id: string }) {
   useEffect(() => {
     if (!loading && !user) router.replace("/");
   }, [loading, user, router]);
+
+  useEffect(() => {
+    if (!menuOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setMenuOpen(false);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [menuOpen]);
 
   useEffect(() => {
     if (!token) return;
@@ -216,8 +345,7 @@ export default function ThreadClient({ id }: { id: string }) {
     }));
   };
 
-  const send = async (e: FormEvent) => {
-    e.preventDefault();
+  const send = async () => {
     const text = body.trim();
     if (!text || sending) return;
     if (groupDm) {
@@ -244,7 +372,7 @@ export default function ThreadClient({ id }: { id: string }) {
           created_at: new Date().toISOString(),
         },
       ]);
-      setBody("");
+      updateBody("");
       return;
     }
     if (!token) return;
@@ -252,7 +380,7 @@ export default function ThreadClient({ id }: { id: string }) {
     try {
       const created = await api.sendMessage(token, id, text);
       setMessages((prev) => [...prev, created]);
-      setBody("");
+      updateBody("");
       await load();
     } catch (err) {
       setError(err instanceof ApiError ? err.message : "Could not send the message.");
@@ -271,17 +399,14 @@ export default function ThreadClient({ id }: { id: string }) {
 
   if (notFound) {
     return (
-      <div className="mx-auto max-w-2xl rounded-xl bg-white px-4 py-16 text-center shadow-vk-card dark:bg-vk-dark-card">
+      <div className="mx-auto max-w-2xl px-4 py-16 text-center">
         <h1 className="text-2xl font-semibold text-vk-text dark:text-vk-dark-text">
           No conversation here
         </h1>
         <p className="mt-2 font-medium text-vk-text-alt">
           This conversation does not exist, or it is not yours.
         </p>
-        <Link
-          href="/messages"
-          className="mt-6 inline-block h-12 rounded-[10px] bg-vk-violet px-5 py-3 text-sm font-semibold text-white shadow-vk-btn-violet hover:bg-vk-violet-hover"
-        >
+        <Link href="/messages" className="dx-btn dx-btn-primary mt-6">
           Back to messages
         </Link>
       </div>
@@ -300,11 +425,39 @@ export default function ThreadClient({ id }: { id: string }) {
   const isArchived = prefs.archived.includes(id);
   const isMuted = prefs.muted.includes(id);
 
+  const menuItem = (
+    label: string,
+    onClick: () => void,
+    opts?: { checked?: boolean; danger?: boolean },
+  ) => (
+    <button
+      key={label}
+      type="button"
+      role="menuitem"
+      onClick={() => {
+        onClick();
+        setMenuOpen(false);
+      }}
+      className={`dx-menu-item justify-between ${opts?.danger ? "text-vk-red" : ""}`}
+    >
+      <span>{label}</span>
+      {opts?.checked && <IconCheck className="h-4 w-4 shrink-0" aria-label="On" />}
+    </button>
+  );
+
+  const personName = other?.display_name ?? other?.username ?? "this person";
+
   return (
-    <div className="mx-auto flex max-w-3xl flex-col">
-      <div className="flex items-center gap-3 rounded-xl bg-white p-4 shadow-vk-card dark:bg-vk-dark-card">
-        <Link href="/messages" className="text-sm font-semibold text-vk-cyan-dark hover:underline">
-          ← Messages
+    <div className="lg:grid lg:grid-cols-[320px_minmax(0,1fr)] lg:gap-8">
+      <ConversationList currentId={id} token={token} />
+      <div className="flex min-w-0 flex-col">
+      <div className="flex items-center gap-2 border-b border-vk-divider pb-3 dark:border-vk-dark-border">
+        <Link
+          href="/messages"
+          aria-label="Back to messages"
+          className="flex min-h-11 shrink-0 items-center gap-1 rounded-lg px-2 text-[15px] font-semibold text-vk-text transition-colors hover:bg-vk-highlight dark:text-vk-dark-text dark:hover:bg-vk-dark-alt lg:hidden"
+        >
+          <span aria-hidden="true">←</span> Messages
         </Link>
         {meta ? (
           <>
@@ -313,8 +466,8 @@ export default function ThreadClient({ id }: { id: string }) {
               <span className="flex items-center gap-2 truncate text-sm font-semibold text-vk-text dark:text-vk-dark-text">
                 {meta.title}
                 {meta.kind === "ai" && (
-                  <span className="shrink-0 rounded-full bg-vk-violet/10 px-2 py-0.5 text-[10px] font-black uppercase tracking-wide text-vk-violet dark:bg-vk-violet/20 dark:text-vk-cyan-light">
-                    AI
+                  <span className="shrink-0 text-xs font-normal text-vk-text-alt2 dark:text-vk-dark-muted2">
+                    AI chat
                   </span>
                 )}
               </span>
@@ -388,44 +541,120 @@ export default function ThreadClient({ id }: { id: string }) {
                       : ""}
                 </span>
               </span>
-              <DmStreakBadge conversationId={id} />
             </>
           )
         )}
-        <button
-          type="button"
-          onClick={() => setInfoOpen((v) => !v)}
-          aria-label={infoOpen ? "Close chat info" : "Chat info"}
-          aria-expanded={infoOpen}
-          className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-vk-text transition-colors hover:bg-vk-highlight dark:text-vk-dark-text dark:hover:bg-vk-dark-alt"
-        >
-          <IconInfo className="h-5 w-5" />
-        </button>
+        <div className="relative shrink-0">
+          <button
+            type="button"
+            onClick={() => setMenuOpen((v) => !v)}
+            aria-label="Conversation options"
+            aria-haspopup="menu"
+            aria-expanded={menuOpen}
+            className="dx-icon-btn"
+          >
+            <IconDots className="h-5 w-5" />
+          </button>
+          {menuOpen && (
+            <>
+              <button
+                type="button"
+                aria-label="Close menu"
+                className="fixed inset-0 z-20 cursor-default"
+                onClick={() => setMenuOpen(false)}
+              />
+              <div role="menu" className="dx-menu absolute right-0 top-12 z-30 w-64">
+                {menuItem("Chat info", () => setInfoOpen((v) => !v), {
+                  checked: infoOpen,
+                })}
+                {menuItem(isMuted ? "Unmute" : "Mute", () => toggleList("muted"), {
+                  checked: isMuted,
+                })}
+                {menuItem(isPinned ? "Unpin" : "Pin to top", () => toggleList("pinned"), {
+                  checked: isPinned,
+                })}
+                {menuItem(isArchived ? "Unarchive" : "Archive", () =>
+                  toggleList("archived"),
+                )}
+                <div className="my-1 border-t border-vk-divider dark:border-vk-dark-border" />
+                {menuItem(
+                  isDm ? `Block ${personName}` : "Block",
+                  () =>
+                    setSafetyNotice(
+                      IS_DEMO
+                        ? "Blocking is not available in this demo yet. You can mute or archive this chat now, and message requests keep strangers out of your inbox."
+                        : "Blocking is not available yet. You can mute or archive this chat now.",
+                    ),
+                  { danger: true },
+                )}
+                {menuItem(
+                  "Report conversation",
+                  () =>
+                    setSafetyNotice(
+                      IS_DEMO
+                        ? "Reporting is not available in this demo yet. Nothing was sent. You can mute or archive this chat now."
+                        : "Reporting is not available yet. Nothing was sent. You can mute or archive this chat now.",
+                    ),
+                  { danger: true },
+                )}
+              </div>
+            </>
+          )}
+        </div>
       </div>
 
-      {/* Chat info — participants, presence, streak, mute/pin/archive,
+      {safetyNotice && (
+        <div
+          role="status"
+          className="mt-4 flex items-start justify-between gap-3 rounded-xl bg-vk-highlight px-4 py-3 dark:bg-vk-dark-alt"
+        >
+          <p className="text-sm leading-6 text-vk-text dark:text-vk-dark-text">
+            {safetyNotice}
+          </p>
+          <button
+            type="button"
+            onClick={() => setSafetyNotice("")}
+            aria-label="Dismiss"
+            className="dx-icon-btn -mr-2 -mt-1 shrink-0"
+          >
+            <IconX className="h-5 w-5" />
+          </button>
+        </div>
+      )}
+
+      {/* Chat info: participants, presence, streak,
           and the encryption state, stated plainly. */}
       {infoOpen && (
-        <section className="mt-4 rounded-xl bg-white p-6 shadow-vk-card dark:bg-vk-dark-card">
-          <h2 className="text-base font-bold text-vk-text dark:text-vk-dark-text">
-            Chat info
-          </h2>
+        <section className="dx-card mt-4 p-5">
+          <div className="flex items-center justify-between gap-3">
+            <h2 className="text-base font-semibold text-vk-text dark:text-vk-dark-text">
+              Chat info
+            </h2>
+            <button
+              type="button"
+              onClick={() => setInfoOpen(false)}
+              aria-label="Close chat info"
+              className="dx-icon-btn -mr-2"
+            >
+              <IconX className="h-5 w-5" />
+            </button>
+          </div>
           {isDm && other && (
             <p className="mt-2 text-sm font-medium leading-6 text-vk-text-alt">
-              <Link href={`/u/${other.username}`} className="font-bold text-vk-cyan-dark hover:underline">
+              <Link href={`/u/${other.username}`} className="font-semibold text-vk-violet hover:underline dark:text-vk-cyan-light">
                 {other.display_name ?? other.username}
               </Link>
-              {" — "}
+              {". "}
               {otherPresence ? presenceLabel(otherPresence) : ""}
               {streak && streak.optedIn && streak.days > 0 && (
-                <> · {streak.days}-day DM streak — only you two can see it.</>
+                <> Streak: {streak.days} days. Only you two can see it.</>
               )}
             </p>
           )}
           {groupDm && (
             <div className="mt-2">
               <p className="text-sm font-medium leading-6 text-vk-text-alt">
-                A group DM with {groupDm.members.length + 1} people — up to
+                A group DM with {groupDm.members.length + 1} people, up to
                 10. Group DMs are DMs, not groups: a group chat lives
                 inside its group, this lives in Messages.
               </p>
@@ -463,54 +692,27 @@ export default function ThreadClient({ id }: { id: string }) {
           )}
           {meta?.kind === "ai" && (
             <p className="mt-2 text-sm font-medium leading-6 text-vk-text-alt">
-              This is a demo chat — replies are canned examples, not a
+              This is a demo chat. Replies are canned examples, not a
               live AI.
             </p>
           )}
           {meta?.kind === "group" && (
             <p className="mt-2 text-sm font-medium leading-6 text-vk-text-alt">
-              This is a group-channel chat — it lives inside its group, not
+              This is a group-channel chat. It lives inside its group, not
               in your DMs. The full group (channels, members, roles) opens
               from the group page.
             </p>
           )}
 
-          <div className="mt-4 flex flex-wrap gap-2">
-            <button
-              type="button"
-              onClick={() => toggleList("muted")}
-              aria-pressed={isMuted}
-              className="h-11 rounded-[10px] bg-vk-highlight px-4 text-sm font-semibold text-vk-text-alt hover:bg-vk-border/60 dark:bg-vk-dark-alt dark:text-vk-dark-muted"
-            >
-              {isMuted ? "Unmute" : "Mute"}
-            </button>
-            <button
-              type="button"
-              onClick={() => toggleList("pinned")}
-              aria-pressed={isPinned}
-              className="h-11 rounded-[10px] bg-vk-highlight px-4 text-sm font-semibold text-vk-text-alt hover:bg-vk-border/60 dark:bg-vk-dark-alt dark:text-vk-dark-muted"
-            >
-              {isPinned ? "Unpin" : "Pin to top"}
-            </button>
-            <button
-              type="button"
-              onClick={() => toggleList("archived")}
-              aria-pressed={isArchived}
-              className="h-11 rounded-[10px] bg-vk-highlight px-4 text-sm font-semibold text-vk-text-alt hover:bg-vk-border/60 dark:bg-vk-dark-alt dark:text-vk-dark-muted"
-            >
-              {isArchived ? "Unarchive" : "Archive"}
-            </button>
-          </div>
-
           <div className="mt-5 border-t border-vk-divider pt-4 dark:border-vk-dark-border">
             <h3 className="text-sm font-bold text-vk-text dark:text-vk-dark-text">
-              Encryption — stated plainly
+              Encryption, stated plainly
             </h3>
             <p className="mt-1 text-sm font-medium leading-6 text-vk-text-alt">
               This is a demo preview: these messages live on this device
               only, and they are <strong>not end-to-end encrypted</strong>.
               In the real Dixlen, messages will be encrypted in transit
-              and stored encrypted on Dixlen&apos;s servers — and they will
+              and stored encrypted on Dixlen&apos;s servers. They will
               still not be end-to-end encrypted, so reported messages can
               be reviewed and abuse can be stopped. We will never claim
               encryption we don&apos;t have.
@@ -530,9 +732,9 @@ export default function ThreadClient({ id }: { id: string }) {
           Loading messages…
         </p>
       ) : shownMessages.length === 0 ? (
-        <div className="mt-4 rounded-xl bg-white px-6 py-10 text-center shadow-vk-card dark:bg-vk-dark-card">
+        <div className="px-6 py-12 text-center">
           <p className="text-sm font-medium text-vk-text-alt">
-            No messages yet — say hello.
+            No messages yet. Say hello below.
           </p>
         </div>
       ) : (
@@ -546,23 +748,23 @@ export default function ThreadClient({ id }: { id: string }) {
               >
                 {!mine && <MessageAvatar sender={m.sender ?? m.author} />}
                 <div
-                  className={`max-w-[80%] rounded-2xl px-4 py-2.5 ${
+                  className={`max-w-[80%] rounded-2xl px-4 py-2.5 sm:max-w-[70%] ${
                     mine
-                      ? "rounded-br-sm bg-vk-violet text-white"
-                      : "rounded-bl-sm bg-white text-vk-text shadow-vk-card dark:bg-vk-dark-card dark:text-vk-dark-text"
+                      ? "rounded-br-md bg-vk-violet text-white"
+                      : "rounded-bl-md bg-vk-highlight text-vk-text dark:bg-vk-dark-alt dark:text-vk-dark-text"
                   }`}
                 >
-                  {!mine && (
-                    <p className="text-xs font-semibold text-vk-text-alt">
+                  {!mine && (groupDm || meta?.kind === "group") && (
+                    <p className="text-xs font-semibold text-vk-text-alt dark:text-vk-dark-muted">
                       {m.sender?.display_name ?? m.sender?.username ?? "Someone"}
                     </p>
                   )}
-                  <p className="whitespace-pre-wrap break-words text-sm font-medium leading-6">
+                  <p className="whitespace-pre-wrap break-words text-[15px] leading-6">
                     {m.body}
                   </p>
                   <p
                     className={`mt-1 text-right text-[11px] font-medium ${
-                      mine ? "text-white/70" : "text-vk-text-alt2"
+                      mine ? "text-white/80" : "text-vk-text-alt2 dark:text-vk-dark-muted2"
                     }`}
                   >
                     {timeAgo(m.created_at)}
@@ -570,7 +772,7 @@ export default function ThreadClient({ id }: { id: string }) {
                   {m.views !== undefined && (
                     <p
                       className={`mt-0.5 flex items-center justify-end gap-1 text-[11px] font-medium ${
-                        mine ? "text-white/70" : "text-vk-text-alt2"
+                        mine ? "text-white/80" : "text-vk-text-alt2 dark:text-vk-dark-muted2"
                       }`}
                     >
                       <IconIgEye className="h-3.5 w-3.5" />
@@ -586,41 +788,56 @@ export default function ThreadClient({ id }: { id: string }) {
       )}
 
       {meta?.kind === "channel" ? (
-        <p className="mt-6 rounded-xl bg-white px-4 py-3 text-center text-sm font-medium text-vk-text-alt shadow-vk-card dark:bg-vk-dark-card">
-          This is a channel — only admins can post here.
+        <p className="mt-6 rounded-xl bg-vk-highlight px-4 py-3 text-center text-sm text-vk-text-alt dark:bg-vk-dark-alt dark:text-vk-dark-muted">
+          This is a channel. Only admins can post here.
         </p>
       ) : (
         <form
-          onSubmit={(e) => void send(e)}
-          className="sticky bottom-20 mt-6 flex gap-2 rounded-xl bg-white p-3 shadow-vk-card dark:bg-vk-dark-card lg:bottom-4"
+          onSubmit={(e) => {
+            e.preventDefault();
+            void send();
+          }}
+          className="sticky bottom-20 mt-6 border-t border-vk-divider bg-vk-bg pb-1 pt-3 dark:border-vk-dark-border dark:bg-vk-dark-bg lg:bottom-0"
         >
-          <input
-            type="text"
-            value={body}
-            onChange={(e) => setBody(e.target.value)}
-            maxLength={5000}
-            placeholder={
-              meta?.kind === "ai"
-                ? `Message ${meta.title}…`
-                : meta?.kind === "group"
+          <div className="flex items-end gap-2">
+            <textarea
+              value={body}
+              onChange={(e) => updateBody(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" && !e.shiftKey) {
+                  e.preventDefault();
+                  void send();
+                }
+              }}
+              rows={1}
+              maxLength={5000}
+              placeholder={
+                meta?.kind === "ai"
                   ? `Message ${meta.title}…`
-                  : groupDm
-                    ? `Message ${groupDm.title}…`
-                    : "Write a message…"
-            }
-            aria-label="Write a message"
-            className="h-12 min-w-0 flex-1 rounded-xl border border-vk-border bg-vk-card-alt px-4 text-sm font-medium outline-none placeholder:text-vk-text-alt2 focus:border-vk-violet dark:border-vk-dark-border dark:bg-vk-dark-alt dark:text-vk-dark-text"
-          />
-          <button
-            type="submit"
-            disabled={!body.trim() || sending}
-            aria-label="Send message"
-            className="flex h-12 w-12 shrink-0 items-center justify-center rounded-[10px] bg-vk-violet text-white shadow-vk-btn-violet hover:bg-vk-violet-hover disabled:opacity-40"
-          >
-            <IconSend className="h-5 w-5" />
-          </button>
+                  : meta?.kind === "group"
+                    ? `Message ${meta.title}…`
+                    : groupDm
+                      ? `Message ${groupDm.title}…`
+                      : "Write a message…"
+              }
+              aria-label="Write a message"
+              className="max-h-32 min-h-11 min-w-0 flex-1 resize-none rounded-3xl border border-vk-border bg-white px-4 py-2.5 text-[15px] text-vk-text outline-none placeholder:text-vk-text-alt2 focus:border-vk-violet dark:border-vk-dark-border dark:bg-vk-dark-card dark:text-vk-dark-text dark:placeholder:text-vk-dark-muted2"
+            />
+            <button
+              type="submit"
+              disabled={!body.trim() || sending}
+              aria-label="Send message"
+              className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-vk-violet text-white transition-colors hover:bg-vk-violet-hover disabled:opacity-40"
+            >
+              <IconSend className="h-5 w-5" />
+            </button>
+          </div>
+          <p className="mt-1.5 hidden px-2 text-xs text-vk-text-alt2 dark:text-vk-dark-muted2 sm:block">
+            Enter to send. Shift+Enter for a new line.
+          </p>
         </form>
       )}
+      </div>
     </div>
   );
 }

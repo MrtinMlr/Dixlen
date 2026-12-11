@@ -20,7 +20,7 @@ const inter = Inter({
 
 export const metadata: Metadata = {
   title: "Dixlen",
-  description: "Dixlen social community — profiles, feed, groups, and gamification.",
+  description: "Dixlen social community: profiles, feed, groups, and messages.",
 };
 
 // Sets the initial theme class before first paint (no flash). Reads the

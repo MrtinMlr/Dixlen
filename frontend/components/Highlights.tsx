@@ -53,7 +53,7 @@ export function Highlights({
   return (
     <>
       <div
-        className="mt-3 flex gap-3 overflow-x-auto rounded-xl bg-white px-4 py-4 shadow-vk-card dark:bg-vk-dark-card [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+        className="mt-4 flex gap-4 overflow-x-auto px-1 py-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
         role="list"
         aria-label="Story highlights"
       >
@@ -71,7 +71,7 @@ export function Highlights({
                   setOpen(h.stories.map(toViewerStory))
                 }
                 aria-label={`Highlight: ${h.title}`}
-                className="focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-vk-cyan rounded-full"
+                className="focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-vk-violet rounded-full"
               >
                 <span className="block rounded-full bg-vk-border p-[2px] dark:bg-vk-dark-border">
                   <img
@@ -82,7 +82,7 @@ export function Highlights({
                   />
                 </span>
               </button>
-              <span className="w-full truncate text-center text-[11px] font-medium text-vk-text dark:text-vk-dark-text">
+              <span className="w-full truncate text-center text-xs text-vk-text dark:text-vk-dark-text">
                 {h.title}
               </span>
               {isOwn && (
@@ -90,7 +90,7 @@ export function Highlights({
                   type="button"
                   onClick={() => deleteHighlight(username, h.id)}
                   aria-label={`Remove highlight ${h.title}`}
-                  className="absolute -right-0.5 -top-0.5 flex h-5 w-5 items-center justify-center rounded-full bg-vk-text text-white shadow-vk-over-dark dark:bg-vk-dark-alt"
+                  className="absolute -right-1 -top-1 flex h-7 w-7 items-center justify-center rounded-full bg-vk-text text-white dark:bg-vk-dark-alt"
                 >
                   <IconX className="h-3 w-3" />
                 </button>
@@ -105,12 +105,12 @@ export function Highlights({
             role="listitem"
             onClick={() => setAdding((v) => !v)}
             aria-label="Add a highlight"
-            className="flex w-[64px] shrink-0 flex-col items-center gap-1.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-vk-cyan"
+            className="flex w-[64px] shrink-0 flex-col items-center gap-1.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-vk-violet"
           >
             <span className="flex h-[60px] w-[60px] items-center justify-center rounded-full border-2 border-dashed border-vk-border text-vk-text-alt2 dark:border-vk-dark-border dark:text-vk-dark-muted">
               <IconPlus className="h-6 w-6" />
             </span>
-            <span className="w-full truncate text-center text-[11px] font-medium text-vk-text-alt">
+            <span className="w-full truncate text-center text-xs text-vk-text-alt">
               New
             </span>
           </button>
@@ -118,13 +118,13 @@ export function Highlights({
       </div>
 
       {isOwn && adding && (
-        <div className="mt-3 rounded-xl bg-white p-5 shadow-vk-card dark:bg-vk-dark-card">
+        <div className="dx-card mt-3 p-5">
           <h3 className="text-sm font-bold text-vk-text dark:text-vk-dark-text">
             New highlight
           </h3>
           <p className="mt-1 text-sm font-medium leading-6 text-vk-text-alt">
             Pick your stories to save as a chapter on your profile. Stories
-            disappear after 24 hours — highlights keep them.
+            disappear after 24 hours. Highlights keep them.
           </p>
           <input
             type="text"
@@ -132,11 +132,11 @@ export function Highlights({
             maxLength={30}
             onChange={(e) => setTitle(e.target.value)}
             placeholder="Chapter title, e.g. Cosplay"
-            className="mt-3 h-12 w-full rounded-xl border border-vk-border bg-vk-card-alt px-4 text-sm font-semibold outline-none placeholder:text-vk-text-alt2 focus:border-vk-violet dark:border-vk-dark-border dark:bg-vk-dark-alt dark:text-vk-dark-text"
+            className="dx-input mt-3" aria-label="Highlight title"
           />
           {myStories.length === 0 ? (
             <p className="mt-3 text-sm font-medium text-vk-text-alt">
-              You have no stories yet — post one from the + button and it
+              You have no stories yet. Post one from the + button and it
               will show up here.
             </p>
           ) : (
@@ -155,7 +155,7 @@ export function Highlights({
                       )
                     }
                     aria-pressed={selected}
-                    className={`relative shrink-0 overflow-hidden rounded-xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-vk-cyan ${
+                    className={`relative shrink-0 overflow-hidden rounded-xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-vk-violet ${
                       selected ? "ring-2 ring-vk-violet" : ""
                     }`}
                   >
@@ -166,7 +166,7 @@ export function Highlights({
                       className="h-24 w-16 object-cover"
                     />
                     {selected && (
-                      <span className="absolute right-1 top-1 flex h-5 w-5 items-center justify-center rounded-full bg-vk-violet text-[11px] font-bold text-white">
+                      <span className="absolute right-1 top-1 flex h-5 w-5 items-center justify-center rounded-full bg-vk-violet text-xs font-bold text-white">
                         ✓
                       </span>
                     )}
@@ -185,14 +185,14 @@ export function Highlights({
               type="button"
               onClick={create}
               disabled={picked.length === 0}
-              className="h-12 rounded-[10px] bg-vk-violet px-5 text-sm font-bold text-white shadow-vk-btn-violet hover:bg-vk-violet-hover disabled:opacity-40"
+              className="dx-btn dx-btn-primary"
             >
               Save highlight
             </button>
             <button
               type="button"
               onClick={() => setAdding(false)}
-              className="h-12 rounded-[10px] px-5 text-sm font-bold text-vk-text-alt hover:bg-vk-highlight dark:text-vk-dark-muted dark:hover:bg-vk-dark-alt"
+              className="dx-btn dx-btn-secondary"
             >
               Cancel
             </button>

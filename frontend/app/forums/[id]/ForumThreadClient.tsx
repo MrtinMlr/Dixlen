@@ -1,4 +1,4 @@
-// Forum thread — demo-only section (see marketplace/page.tsx). The
+// Forum thread, demo-only section (see marketplace/page.tsx). The
 // topic, its replies, and a (demo-local) reply box.
 "use client";
 
@@ -30,16 +30,16 @@ export default function ForumThreadClient({ topicId }: { topicId: string }) {
     topic = demoTopic(topicId);
   } catch {
     return (
-      <div className="mx-auto max-w-2xl rounded-xl bg-white px-6 py-16 text-center shadow-vk-card dark:bg-vk-dark-card">
-        <h1 className="text-2xl font-semibold text-vk-text dark:text-vk-dark-text">
+      <div className="dx-card mx-auto max-w-xl px-6 py-12 text-center">
+        <h1 className="text-xl font-bold text-vk-text dark:text-vk-dark-text">
           No thread here
         </h1>
-        <p className="mx-auto mt-2 max-w-md font-medium leading-6 text-vk-text-alt">
+        <p className="mx-auto mt-2 max-w-md text-sm leading-6 text-vk-text-alt dark:text-vk-dark-muted">
           There is no forum thread with that address on Dixlen.
         </p>
         <Link
           href="/forums"
-          className="mt-6 inline-block h-12 rounded-[10px] bg-vk-violet px-5 py-3 text-sm font-semibold text-white shadow-vk-btn-violet hover:bg-vk-violet-hover"
+          className="dx-btn dx-btn-primary mt-6"
         >
           Back to the forums
         </Link>
@@ -50,25 +50,25 @@ export default function ForumThreadClient({ topicId }: { topicId: string }) {
   const allReplies = [...(replies ?? topic.replies)];
 
   return (
-    <div className="mx-auto max-w-3xl">
-      <p className="text-sm font-semibold text-vk-text-alt">
-        <Link href="/forums" className="text-vk-cyan-dark hover:underline">
+    <div className="mx-auto max-w-[760px]">
+      <p className="text-sm text-vk-text-alt dark:text-vk-dark-muted">
+        <Link href="/forums" className="font-semibold text-vk-violet hover:underline">
           Forums
         </Link>
         {" / "}
         <Link
           href={`/groups/${topic.board_slug}`}
-          className="text-vk-cyan-dark hover:underline"
+          className="font-semibold text-vk-violet hover:underline"
         >
           {topic.board}
         </Link>
       </p>
 
-      <article className="mt-4 rounded-xl bg-white p-7 shadow-vk-card dark:bg-vk-dark-card">
-        <h1 className="text-2xl font-bold leading-9 text-vk-text dark:text-vk-dark-text">
+      <article className="dx-card mt-4 p-5 sm:p-6">
+        <h1 className="text-xl font-bold leading-7 text-vk-text dark:text-vk-dark-text">
           {topic.title}
         </h1>
-        <p className="mt-3 flex items-center gap-2 text-sm font-medium text-vk-text-alt">
+        <p className="mt-3 flex items-center gap-2 text-sm text-vk-text-alt dark:text-vk-dark-muted">
           <Avatar
             username={topic.author}
             displayName={demoAuthor(topic.author).display_name}
@@ -86,21 +86,26 @@ export default function ForumThreadClient({ topicId }: { topicId: string }) {
             {timeAgo(topic.created_at)}
           </span>
         </p>
-        <p className="mt-5 whitespace-pre-wrap text-base font-medium leading-7 text-vk-text dark:text-vk-dark-text">
+        <p className="mt-4 whitespace-pre-wrap text-[15px] leading-7 text-vk-text dark:text-vk-dark-text">
           {topic.body}
         </p>
       </article>
 
-      <h2 className="mt-6 text-lg font-bold text-vk-text dark:text-vk-dark-text">
+      <h2 className="mt-6 text-base font-bold text-vk-text dark:text-vk-dark-text">
         {allReplies.length} repl{allReplies.length === 1 ? "y" : "ies"}
       </h2>
-      <div className="mt-3 space-y-4">
+      {allReplies.length === 0 && (
+        <p className="dx-card mt-3 px-6 py-8 text-center text-sm text-vk-text-alt dark:text-vk-dark-muted">
+          No replies yet. Yours can be the first.
+        </p>
+      )}
+      <div className="dx-card mt-3 divide-y divide-vk-divider overflow-hidden dark:divide-vk-dark-border">
         {allReplies.map((r, i) => (
           <article
             key={r.id ?? `${r.author}-${i}`}
-            className="rounded-xl bg-white p-6 shadow-vk-card dark:bg-vk-dark-card"
+className="p-5 sm:p-6"
           >
-            <p className="flex items-center gap-2 text-sm font-medium text-vk-text-alt">
+            <p className="flex items-center gap-2 text-sm text-vk-text-alt dark:text-vk-dark-muted">
               <Avatar
                 username={r.author}
                 displayName={demoAuthor(r.author).display_name}
@@ -118,14 +123,14 @@ export default function ForumThreadClient({ topicId }: { topicId: string }) {
                 {timeAgo(r.created_at)}
               </span>
             </p>
-            <p className="mt-3 whitespace-pre-wrap text-base font-medium leading-7 text-vk-text dark:text-vk-dark-text">
+            <p className="mt-3 whitespace-pre-wrap text-[15px] leading-7 text-vk-text dark:text-vk-dark-text">
               {r.body}
             </p>
           </article>
         ))}
       </div>
 
-      <section className="mt-6 rounded-xl bg-white p-6 shadow-vk-card dark:bg-vk-dark-card">
+      <section className="dx-card mt-4 p-5 sm:p-6">
         <h2 className="text-base font-bold text-vk-text dark:text-vk-dark-text">
           Reply to this thread
         </h2>
@@ -155,19 +160,19 @@ export default function ForumThreadClient({ topicId }: { topicId: string }) {
             onChange={(e) => setReplyBody(e.target.value)}
             rows={4}
             maxLength={5000}
-            placeholder="Share your thoughts…"
-            className="mt-4 w-full resize-y rounded-xl border border-vk-border bg-white px-4 py-3 text-sm font-medium outline-none placeholder:text-vk-text-alt2 focus:border-vk-violet dark:border-vk-dark-border dark:bg-vk-dark-card dark:text-vk-dark-text"
+            placeholder="Write a reply"
+            className="dx-input mt-3 resize-y"
           />
           <button
             type="submit"
             disabled={!replyBody.trim()}
-            className="mt-3 h-12 rounded-[10px] bg-vk-violet px-5 text-sm font-semibold text-white shadow-vk-btn-violet hover:bg-vk-violet-hover disabled:cursor-not-allowed disabled:opacity-50"
+            className="dx-btn dx-btn-primary mt-3"
           >
             Post reply
           </button>
         </form>
-        <p className="mt-3 text-xs font-medium leading-5 text-vk-text-alt2">
-          Static preview — your reply only lives in this browser tab.
+        <p className="mt-3 text-[13px] leading-5 text-vk-text-alt dark:text-vk-dark-muted">
+          Static preview. Your reply only lives in this browser tab.
         </p>
       </section>
     </div>

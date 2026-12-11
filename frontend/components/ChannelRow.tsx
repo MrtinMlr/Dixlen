@@ -62,7 +62,7 @@ export function ChannelRow({
       title={channel.description}
       className={`flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-sm font-semibold transition-colors ${
         active
-          ? "bg-vk-violet/10 text-vk-violet dark:bg-vk-violet/20 dark:text-vk-cyan-light"
+          ? "bg-vk-violet/10 text-vk-violet dark:bg-vk-violet/20 dark:text-vk-violet"
           : "text-vk-text-alt hover:bg-vk-highlight hover:text-vk-text dark:text-vk-dark-muted dark:hover:bg-vk-dark-alt dark:hover:text-vk-dark-text"
       }`}
     >
@@ -78,23 +78,23 @@ export function ChannelRow({
       {channel.slowModeSeconds > 0 && (
         <span
           title={`Slow mode: one message every ${channel.slowModeSeconds}s`}
-          className="shrink-0 rounded-full bg-vk-highlight px-1.5 py-0.5 text-[10px] font-bold text-vk-text-alt2 dark:bg-vk-dark-alt"
+          className="shrink-0 rounded-full bg-vk-highlight px-1.5 py-0.5 text-xs font-semibold text-vk-text-alt2 dark:bg-vk-dark-alt"
         >
           {channel.slowModeSeconds}s
         </span>
       )}
       {channel.kind === "voice" && (channel.inVoice ?? 0) > 0 && (
-        <span className="shrink-0 rounded-full bg-vk-online/15 px-1.5 py-0.5 text-[10px] font-bold text-green-700 dark:text-green-400">
+        <span className="shrink-0 rounded-full bg-vk-online/15 px-1.5 py-0.5 text-xs font-semibold text-green-700 dark:text-green-400">
           {channel.inVoice} in voice
         </span>
       )}
       {channel.kind === "forum" && (channel.topicCount ?? 0) > 0 && (
-        <span className="shrink-0 rounded-full bg-vk-highlight px-1.5 py-0.5 text-[10px] font-bold text-vk-text-alt2 dark:bg-vk-dark-alt">
+        <span className="shrink-0 rounded-full bg-vk-highlight px-1.5 py-0.5 text-xs font-semibold text-vk-text-alt2 dark:bg-vk-dark-alt">
           {channel.topicCount} topic{channel.topicCount === 1 ? "" : "s"}
         </span>
       )}
       {unread !== undefined && unread > 0 && (
-        <span className="flex h-4 min-w-4 shrink-0 items-center justify-center rounded-full bg-vk-red px-1 text-[10px] font-bold text-white">
+        <span className="flex h-4 min-w-4 shrink-0 items-center justify-center rounded-full bg-vk-red px-1 text-xs font-semibold text-white">
           {unread}
         </span>
       )}

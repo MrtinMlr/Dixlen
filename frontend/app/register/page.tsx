@@ -57,7 +57,7 @@ async function registerAction(
       signal: AbortSignal.timeout(10000),
     });
     if (!loginRes.ok) {
-      return { error: "Account created — please sign in." };
+      return { error: "Account created. Please sign in." };
     }
     const data = (await loginRes.json()) as { token: string };
     (await cookies()).set("dixlen_token", data.token, {

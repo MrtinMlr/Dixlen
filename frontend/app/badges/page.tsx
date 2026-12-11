@@ -1,4 +1,4 @@
-// Badges — demo-only section (see marketplace/page.tsx). The badges
+// Badges, demo-only section (see marketplace/page.tsx). The badges
 // are the demo user's collection: milestone badges in groups, earned
 // vs locked, plus tenure badges (1 week → 1 year). The rendering lives
 // in components/BadgesTab.tsx — the same component the profile's
@@ -20,13 +20,13 @@ export default function BadgesPage() {
   }
 
   return (
-    <div>
+    <div className="mx-auto max-w-[880px]">
       <PageBanner
         title="Badges"
-        subtitle="Milestone badges for what you do, tenure badges for how long you've belonged. Badges are earned, never bought."
+        subtitle="Badges you have earned, and the ones still to go. Badges are earned, never bought."
       />
 
-      <div className="mt-6">
+      <div className="mt-2">
         <BadgesTab username="marina" />
       </div>
     </div>

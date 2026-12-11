@@ -5,17 +5,13 @@ import Link from "next/link";
 import { useState } from "react";
 import { assetUrl } from "../lib/asset";
 
-// Landing / sign-in shell: an asymmetric split. Left, the real photo —
-// five friends at golden hour, the one rich moment on the page. Right,
-// the plain form box on a quiet warm-neutral surface. No gradient
-// background, no hex pattern, no glow blobs, no marketing copy.
-//
-// If the photo fails to load (it is a static asset that may not be
-// deployed yet — e.g. the GitHub Pages demo before its binary upload),
-// fall back to a brand gradient so the page never shows a broken
-// image; the logo and tagline stay put.
+// Sign-in shell. Desktop: the community photo on the left, the form
+// on the right. Mobile: the photo shrinks to a short banner so the
+// form is on screen straight away instead of below a tall image.
+// No gradient fallback, no marketing copy, and no duplicate
+// sign-in/create-account toggle under the card: each form already
+// links to the other one.
 export function LandingShell({
-  active,
   children,
 }: {
   active: "login" | "register";
@@ -24,18 +20,12 @@ export function LandingShell({
   const [photoFailed, setPhotoFailed] = useState(false);
 
   return (
-    <div className="grid min-h-screen bg-[#faf9f7] dark:bg-vk-dark-bg lg:grid-cols-[1.1fr_1fr]">
-      {/* Photo side */}
-      <div className="relative min-h-[280px] lg:min-h-screen">
+    <div className="grid min-h-screen bg-vk-bg dark:bg-vk-dark-bg lg:grid-cols-[1.1fr_1fr]">
+      <div className="relative h-36 sm:h-44 lg:h-auto lg:min-h-screen">
         {photoFailed ? (
-          <div
-            className="absolute inset-0 bg-gradient-to-br from-vk-violet via-vk-violet-dark to-vk-cyan"
-            aria-hidden="true"
-          />
+          <div className="absolute inset-0 bg-vk-violet-soft dark:bg-vk-dark-alt" aria-hidden="true" />
         ) : (
           <Image
-            // next/image with `unoptimized` (demo config) passes src
-            // through untouched, so the basePath must be baked in here.
             src={assetUrl("/landing-community.jpg")}
             alt="Five friends laughing together on a grassy hill at sunset"
             fill
@@ -45,55 +35,33 @@ export function LandingShell({
             onError={() => setPhotoFailed(true)}
           />
         )}
-        <div className="absolute left-6 top-6 flex items-center gap-2 lg:left-8 lg:top-8">
-          <span className="hex-clip flex h-9 w-8 items-center justify-center bg-vk-violet font-display text-xl font-black text-white">
+        <div className="absolute left-4 top-4 flex items-center gap-2 sm:left-6 sm:top-6 lg:left-8 lg:top-8">
+          <span className="hex-clip flex h-9 w-8 items-center justify-center bg-vk-violet text-xl font-bold text-white">
             D
           </span>
-          <span className="font-display text-xl font-bold tracking-tight text-white drop-shadow-[0_1px_2px_rgba(0,0,0,0.4)]">
+          <span className="text-xl font-bold tracking-tight text-white drop-shadow-[0_1px_2px_rgba(0,0,0,0.4)]">
             Dixlen
           </span>
         </div>
-        <p className="absolute bottom-6 left-6 max-w-sm text-lg font-semibold leading-7 text-white drop-shadow-[0_1px_2px_rgba(0,0,0,0.5)] lg:bottom-10 lg:left-8">
+        <p className="absolute bottom-8 left-8 hidden max-w-sm text-lg font-semibold leading-7 text-white drop-shadow-[0_1px_2px_rgba(0,0,0,0.5)] lg:block">
           A place for the people you actually like talking to.
         </p>
       </div>
 
-      {/* Form side */}
-      <div className="flex items-center justify-center px-4 py-10 sm:px-8">
+      <div className="flex items-start justify-center px-4 py-6 sm:px-8 lg:items-center lg:py-10">
         <div className="w-full max-w-[440px]">
-          <div className="rounded-2xl border border-vk-border bg-white p-6 shadow-vk-over sm:p-8 dark:border-vk-dark-border dark:bg-vk-dark-card">
-            {children}
-          </div>
-          <div className="mt-6 flex items-center justify-center gap-4 text-xs font-medium text-vk-text-alt2">
-            <Link href="/privacy" className="hover:underline">
+          <div className="dx-card p-5 sm:p-8">{children}</div>
+          <nav
+            aria-label="Legal"
+            className="mt-2 flex items-center justify-center gap-2 text-[13px] font-medium text-vk-text-alt dark:text-vk-dark-muted"
+          >
+            <Link href="/privacy" className="flex min-h-11 items-center px-3 hover:underline">
               Privacy
             </Link>
-            <Link href="/terms" className="hover:underline">
+            <Link href="/terms" className="flex min-h-11 items-center px-3 hover:underline">
               Terms
             </Link>
-          </div>
-          <div className="mt-4 flex justify-center gap-1">
-            <Link
-              href="/login"
-              className={`rounded-[10px] px-4 py-2 text-sm font-semibold transition-colors ${
-                active === "login"
-                  ? "bg-vk-violet/10 text-vk-violet dark:bg-vk-violet/20 dark:text-vk-cyan-light"
-                  : "text-vk-text-alt hover:bg-vk-highlight dark:text-vk-dark-muted dark:hover:bg-vk-dark-alt"
-              }`}
-            >
-              Sign in
-            </Link>
-            <Link
-              href="/register"
-              className={`rounded-[10px] px-4 py-2 text-sm font-semibold transition-colors ${
-                active === "register"
-                  ? "bg-vk-violet/10 text-vk-violet dark:bg-vk-violet/20 dark:text-vk-cyan-light"
-                  : "text-vk-text-alt hover:bg-vk-highlight dark:text-vk-dark-muted dark:hover:bg-vk-dark-alt"
-              }`}
-            >
-              Create account
-            </Link>
-          </div>
+          </nav>
         </div>
       </div>
     </div>

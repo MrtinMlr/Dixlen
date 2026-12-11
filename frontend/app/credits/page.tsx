@@ -1,4 +1,4 @@
-// Credits — demo-only section (see marketplace/page.tsx). The points
+// Credits, demo-only section (see marketplace/page.tsx). The points
 // wallet: balance, how points are earned, and the recent ledger.
 "use client";
 
@@ -12,7 +12,7 @@ const EARN_RULES = [
   { action: "Create a post", points: 10 },
   { action: "Leave a comment", points: 5 },
   { action: "React to a post", points: 1 },
-  { action: "Finish a quest", points: "10–50" },
+  { action: "Finish a quest", points: "10 to 50" },
   { action: "Complete your profile", points: 20 },
 ];
 
@@ -31,29 +31,28 @@ export default function CreditsPage() {
   const balance = user?.points ?? 0;
 
   return (
-    <div>
+    <div className="mx-auto max-w-[880px]">
       <PageBanner
         title="Credits"
-        subtitle="Your points, what you earned them for, and how to earn more."
+        subtitle="Your points and where they came from."
       />
 
-      <div className="mt-4 grid gap-4 lg:grid-cols-[minmax(0,1fr)_340px]">
+      <div className="mt-2 grid gap-4 lg:grid-cols-[minmax(0,1fr)_320px]">
         <section className="space-y-4">
-          <article className="relative overflow-hidden rounded-xl bg-vk-violet p-7 text-white shadow-vk-card">
-            <img
-              src={creditArt()}
-              alt=""
-              aria-hidden="true"
-              className="absolute -right-2 -top-2 h-24 w-24 object-contain opacity-40"
-            />
-            <h2 className="relative text-sm font-bold text-white/80">Your balance</h2>
-            <p className="relative mt-1 text-5xl font-black tabular-nums">{balance}</p>
-            <p className="relative mt-2 text-sm font-semibold text-white/80">
-              points · worth nothing yet, worth everything later
-            </p>
+          <article className="dx-card flex items-center gap-4 p-5 sm:p-6">
+            <img src={creditArt()} alt="" aria-hidden="true" className="h-12 w-12 shrink-0 object-contain" />
+            <div>
+              <h2 className="text-sm font-semibold text-vk-text-alt dark:text-vk-dark-muted">Your balance</h2>
+              <p className="mt-0.5 text-[28px] font-bold leading-8 tabular-nums text-vk-text dark:text-vk-dark-text">
+                {balance} <span className="text-base font-semibold text-vk-text-alt dark:text-vk-dark-muted">points</span>
+              </p>
+              <p className="mt-1 text-[13px] text-vk-text-alt dark:text-vk-dark-muted">
+                Points are not money and cannot be bought or spent yet.
+              </p>
+            </div>
           </article>
 
-          <article className="rounded-xl bg-white p-7 shadow-vk-card dark:bg-vk-dark-card">
+          <article className="dx-card p-5 sm:p-6">
             <h2 className="text-base font-bold text-vk-text dark:text-vk-dark-text">
               Recent activity
             </h2>
@@ -61,10 +60,10 @@ export default function CreditsPage() {
               {DEMO_CREDIT_LEDGER.map((e) => (
                 <li key={e.id} className="flex items-center justify-between gap-3 py-3 first:pt-0 last:pb-0">
                   <span>
-                    <span className="block text-sm font-bold text-vk-text dark:text-vk-dark-text">
+                    <span className="block text-sm font-semibold text-vk-text dark:text-vk-dark-text">
                       {e.label}
                     </span>
-                    <span className="block text-xs font-medium text-vk-text-alt">
+                    <span className="block text-[13px] text-vk-text-alt dark:text-vk-dark-muted">
                       {new Date(e.created_at).toLocaleDateString("en-US", {
                         month: "short",
                         day: "numeric",
@@ -74,7 +73,7 @@ export default function CreditsPage() {
                     </span>
                   </span>
                   <span
-                    className={`text-sm font-black tabular-nums ${e.points >= 0 ? "text-vk-cyan-dark" : "text-vk-red"}`}
+                    className={`text-sm font-bold tabular-nums ${e.points >= 0 ? "text-vk-text dark:text-vk-dark-text" : "text-vk-red"}`}
                   >
                     {e.points >= 0 ? "+" : ""}
                     {e.points}
@@ -85,15 +84,15 @@ export default function CreditsPage() {
           </article>
         </section>
 
-        <aside className="h-fit rounded-xl bg-white p-7 shadow-vk-card dark:bg-vk-dark-card">
+        <aside className="dx-card h-fit p-5 sm:p-6">
           <h2 className="text-base font-bold text-vk-text dark:text-vk-dark-text">
             How to earn points
           </h2>
           <ul className="mt-4 space-y-3">
             {EARN_RULES.map((r) => (
-              <li key={r.action} className="flex items-center justify-between gap-3 text-sm font-medium text-vk-text-alt">
+              <li key={r.action} className="flex items-center justify-between gap-3 text-sm text-vk-text-alt dark:text-vk-dark-muted">
                 <span>{r.action}</span>
-                <span className="font-bold text-vk-violet dark:text-vk-cyan-light">
+                <span className="font-semibold tabular-nums text-vk-text dark:text-vk-dark-text">
                   +{r.points}
                 </span>
               </li>

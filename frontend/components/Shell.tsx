@@ -60,7 +60,7 @@ export function Shell({ children }: { children: React.ReactNode }) {
           alt="Dixlen"
           className="h-20 w-20 object-contain"
         />
-        <span className="font-display text-2xl font-black uppercase tracking-wide text-vk-text dark:text-vk-dark-text">
+        <span className="text-2xl font-bold tracking-tight text-vk-text dark:text-vk-dark-text">
           Dixlen
         </span>
         <span
@@ -79,7 +79,7 @@ export function Shell({ children }: { children: React.ReactNode }) {
       <TopBar />
       <SideRail />
       <main className="pt-14 lg:pl-20 xl:pl-60">
-        <div className="mx-auto w-full max-w-[1184px] px-4 pb-[100px] pt-6 lg:pb-10">
+        <div className="mx-auto w-full max-w-[1120px] px-4 pb-[calc(5.5rem+env(safe-area-inset-bottom))] pt-4 sm:px-6 lg:pb-12 lg:pt-6">
           {children}
         </div>
       </main>

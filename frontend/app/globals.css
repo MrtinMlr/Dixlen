@@ -4,64 +4,63 @@
 @custom-variant dark (&:where(.dark, .dark *));
 
 /* ------------------------------------------------------------------
-   Dixlen design system (2026-12-06 rebuild — the old template's
-   tokens are gone; this is Dixlen's own system, from the 7-platform
-   research in ~/workspace/research_notes/.../report.md §9).
+   Dixlen design system (2026-12-11 redesign, Jakob + Hick pass).
 
-   - Canvas: light theme default (white), dark theme first-class.
-   - ONE primary accent: violet #615DFA — primary buttons, links,
-     active nav state. Cyan #23D2E2 is a SECONDARY accent only
-     (small highlights, never a primary button or the active state).
-   - 8px spacing scale: use even Tailwind steps (2, 4, 6, 8…) so every
-     gap/padding lands on 8px. (Tailwind's --spacing stays 0.25rem;
-     do NOT change it — every other component relies on it.)
-   - 16px card radius; circular avatars everywhere.
-   - Hairline dividers, not heavy cards, in the feed — cards only
-     where the content IS the card (boards, group tiles).
-   - Type: one sans family (Inter), 15px feed body, 20–24px headings,
-     13px secondary text; the same scale on mobile and desktop.
+   Reading: a general social community for everyday people. Calm,
+   familiar, lively. People and their media carry the colour; the
+   chrome stays quiet. ENERGY 2 / RHYTHM 2 / MOTION 1.
 
-   Token names keep the `vk-` prefix: ~90 class references across
-   the app (PostCard, FeedClient, profile, groups, …) use them, so
-   renaming would touch every worker's files. The prefix is just a
-   name — the values below are Dixlen's, not the template's.
+   - One neutral family, ONE accent (violet #615DFA). Cyan tokens
+     remain only so legacy class names resolve; new UI must not use
+     cyan as a second accent.
+   - Hairlines over card soup. Restrained radius (14px surfaces,
+     10px controls, full pills only for avatars/chips/primary pill
+     actions). Almost no shadow; no glow, no gradient chrome, no
+     glass.
+   - Inter everywhere. 15px social body, 13px secondary, 20-24px
+     page titles. No uppercase tracked micro-labels in UI copy.
+   - Muted text meets WCAG AA on its surface in both themes
+     (text-alt and text-alt2 are both >= 4.5:1 on white).
+
+   Token names keep the `vk-` prefix: hundreds of class references
+   across the app use them. The prefix is just a name.
    ------------------------------------------------------------------ */
 @theme {
   --font-sans: var(--font-inter), ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
   --font-display: var(--font-inter), ui-sans-serif, system-ui, sans-serif;
 
-  /* Violet — the ONLY primary accent */
+  /* Violet, the only primary accent */
   --color-vk-violet: #615dfa;
-  --color-vk-violet-hover: #5753e4;
+  --color-vk-violet-hover: #504ce0;
   --color-vk-violet-dark: #45437f;
-  --color-vk-violet-soft: #efeffd;
-  /* Cyan — secondary accent only */
+  --color-vk-violet-soft: #eeeeff;
+  /* Cyan: legacy token only, not a second accent */
   --color-vk-cyan: #23d2e2;
   --color-vk-cyan-hover: #1bc5d4;
-  --color-vk-cyan-light: #41efff;
-  --color-vk-cyan-dark: #00c7d9;
-  /* Red (destructive / error) */
-  --color-vk-red: #fd4350;
-  --color-vk-red-hover: #dd343f;
-  /* Surfaces — light */
-  --color-vk-bg: #ffffff;
+  --color-vk-cyan-light: #a5a1ff;
+  --color-vk-cyan-dark: #00798a;
+  /* Red (destructive / error), text-safe on white */
+  --color-vk-red: #d92d3a;
+  --color-vk-red-hover: #b91f2c;
+  /* Surfaces, light */
+  --color-vk-bg: #fafafa;
   --color-vk-card: #ffffff;
-  --color-vk-card-alt: #f8f8fa;
-  --color-vk-highlight: #f4f4f6;
-  --color-vk-hover: #efeff2;
-  /* Text — light */
-  --color-vk-text: #191920;
-  --color-vk-text-alt: #5d606e;
-  --color-vk-text-alt2: #9a9eac;
-  /* Lines — light */
-  --color-vk-border: #e3e3e8;
+  --color-vk-card-alt: #f5f5f7;
+  --color-vk-highlight: #f0f0f3;
+  --color-vk-hover: #e9e9ee;
+  /* Text, light (all AA on white / bg) */
+  --color-vk-text: #17171c;
+  --color-vk-text-alt: #4f525e;
+  --color-vk-text-alt2: #686c78;
+  /* Lines, light */
+  --color-vk-border: #e2e2e8;
   --color-vk-divider: #ececf0;
   /* Progress */
-  --color-vk-progress-track: #e8e8ec;
+  --color-vk-progress-track: #e6e6ec;
   /* Status */
-  --color-vk-error: #f43f4e;
-  --color-vk-online: #22c55e;
-  /* Social brand colours (kept — used by share/auth surfaces) */
+  --color-vk-error: #d92d3a;
+  --color-vk-online: #1a9e4b;
+  /* Social brand colours (auth/share surfaces only) */
   --color-vk-fb: #3763d2;
   --color-vk-twitter: #1abcff;
   --color-vk-ig: #f8468d;
@@ -69,38 +68,39 @@
   --color-vk-yt: #fd434f;
   --color-vk-patreon: #ff7a51;
   --color-vk-discord: #7289da;
-  /* Dark mode surfaces — first-class, not an afterthought */
-  --color-vk-dark-bg: #0e0e11;
-  --color-vk-dark-card: #1a1a1e;
-  --color-vk-dark-alt: #232329;
-  --color-vk-dark-border: #2c2c34;
-  --color-vk-dark-text: #f4f4f5;
-  --color-vk-dark-muted: #a1a1aa;
-  --color-vk-dark-muted2: #71717a;
+  /* Dark mode, first-class */
+  --color-vk-dark-bg: #0c0c0f;
+  --color-vk-dark-card: #141419;
+  --color-vk-dark-alt: #1f1f26;
+  --color-vk-dark-border: #282830;
+  --color-vk-dark-text: #f2f2f4;
+  --color-vk-dark-muted: #b8b8c2;
+  --color-vk-dark-muted2: #9696a2;
 
-  /* Shadows — soft and restrained; the chrome disappears, the
-     content is the colour. */
-  --shadow-vk-card: 0 1px 2px 0 rgba(16, 17, 20, 0.05);
-  --shadow-vk-over: 0 8px 24px 0 rgba(16, 17, 20, 0.14);
-  --shadow-vk-over-dark: 0 12px 32px 0 rgba(0, 0, 0, 0.35);
-  --shadow-vk-over-big: 0 16px 48px 0 rgba(16, 17, 20, 0.16);
-  --shadow-vk-btn-violet: 0 4px 12px 0 rgba(97, 93, 250, 0.28);
-  --shadow-vk-btn-cyan: 0 4px 12px 0 rgba(35, 210, 226, 0.28);
-  --shadow-vk-btn-red: 0 4px 12px 0 rgba(253, 67, 80, 0.28);
-  --shadow-vk-btn-dark: 0 4px 10px 0 rgba(0, 0, 0, 0.25);
+  /* Shadows: surfaces are flat; only floating menus/dialogs lift. */
+  --shadow-vk-card: 0 1px 2px 0 rgba(16, 17, 20, 0.04);
+  --shadow-vk-over: 0 12px 32px 0 rgba(16, 17, 20, 0.16);
+  --shadow-vk-over-dark: 0 12px 32px 0 rgba(0, 0, 0, 0.45);
+  --shadow-vk-over-big: 0 16px 48px 0 rgba(16, 17, 20, 0.18);
+  --shadow-vk-btn-violet: 0 0 #0000;
+  --shadow-vk-btn-cyan: 0 0 #0000;
+  --shadow-vk-btn-red: 0 0 #0000;
+  --shadow-vk-btn-dark: 0 0 #0000;
 
-  --radius-vk-card: 16px;
+  --radius-vk-card: 14px;
   --radius-vk-btn: 10px;
 }
 
 /* NOTE: body background/color come from the Tailwind classes on <body> in
-   layout.tsx — do NOT set them here. An unlayered `body { background: … }`
-   rule would beat Tailwind's layered dark: utilities and break dark mode. */
+   layout.tsx. Do NOT set them here; an unlayered rule would beat
+   Tailwind's layered dark: utilities and break dark mode. */
 body {
   font-family: var(--font-inter), ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
   font-weight: 400;
   font-size: 0.9375rem;
-  line-height: 1.6;
+  line-height: 1.5;
+  overflow-x: clip;
+  -webkit-font-smoothing: antialiased;
 }
 
 h1,
@@ -109,16 +109,18 @@ h3,
 h4,
 h5,
 h6 {
-  /* Headings are 700 / tight line-height — and this unlayered rule
-     beats Tailwind's layered font-bold utilities, so it must say 700
-     here or every heading renders at 400 no matter what class it
-     carries. */
+  /* Unlayered, so it beats Tailwind's layered font utilities: keep
+     700 here or headings render at 400 regardless of class. */
   font-weight: 700;
   line-height: 1.2;
+  letter-spacing: -0.01em;
 }
 
-/* Every control says it can be used; disabled controls say they cannot. */
-button {
+button,
+a,
+summary,
+label[for],
+select {
   cursor: pointer;
 }
 button:disabled {
@@ -129,7 +131,8 @@ a:focus-visible,
 button:focus-visible,
 input:focus-visible,
 textarea:focus-visible,
-select:focus-visible {
+select:focus-visible,
+[tabindex]:focus-visible {
   outline: 2px solid #615dfa;
   outline-offset: 2px;
 }
@@ -140,6 +143,7 @@ select:focus-visible {
   *::after {
     animation-duration: 0.01ms !important;
     transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
   }
 }
 
@@ -148,13 +152,11 @@ select:focus-visible {
   color: #fff;
 }
 
-/* Pointy-top hexagon clip — used ONLY by the landing logo mark
-   (LandingShell) and nowhere else in the app; avatars are circles. */
+/* Pointy-top hexagon clip: landing logo mark only, never avatars. */
 .hex-clip {
   clip-path: polygon(50% 0%, 93.3% 25%, 93.3% 75%, 50% 100%, 6.7% 75%, 6.7% 25%);
 }
 
-/* Thin scrollbars that match the system. */
 * {
   scrollbar-width: thin;
   scrollbar-color: #c3c3cc transparent;
@@ -166,4 +168,278 @@ select:focus-visible {
 *::-webkit-scrollbar-thumb {
   background: #c3c3cc;
   border-radius: 3px;
+}
+
+/* ------------------------------------------------------------------
+   Shared primitives (dx-*). One button/input/tab language for every
+   surface so secondary routes cannot drift back into template UI.
+   Minimum touch height 44px on primary controls.
+   ------------------------------------------------------------------ */
+@layer components {
+  .dx-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.5rem;
+    min-height: 2.75rem;
+    padding: 0.5rem 1.125rem;
+    border-radius: 999px;
+    font-size: 0.875rem;
+    font-weight: 600;
+    line-height: 1.25;
+    white-space: nowrap;
+    transition: background-color 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+  }
+  .dx-btn:active {
+    transform: scale(0.98);
+  }
+  .dx-btn:disabled {
+    opacity: 0.45;
+    transform: none;
+  }
+  .dx-btn-primary {
+    background: #615dfa;
+    color: #fff;
+  }
+  .dx-btn-primary:hover:not(:disabled) {
+    background: #504ce0;
+  }
+  .dx-btn-secondary {
+    background: #f0f0f3;
+    color: #17171c;
+  }
+  .dx-btn-secondary:hover:not(:disabled) {
+    background: #e4e4ea;
+  }
+  .dark .dx-btn-secondary {
+    background: #26262e;
+    color: #f2f2f4;
+  }
+  .dark .dx-btn-secondary:hover:not(:disabled) {
+    background: #30303a;
+  }
+  .dx-btn-outline {
+    background: transparent;
+    color: #17171c;
+    border: 1px solid #d8d8e0;
+  }
+  .dx-btn-outline:hover:not(:disabled) {
+    background: #f5f5f7;
+  }
+  .dark .dx-btn-outline {
+    color: #f2f2f4;
+    border-color: #34343e;
+  }
+  .dark .dx-btn-outline:hover:not(:disabled) {
+    background: #1f1f26;
+  }
+  .dx-btn-danger {
+    background: transparent;
+    color: #d92d3a;
+  }
+  .dx-btn-danger:hover:not(:disabled) {
+    background: #fdf0f1;
+  }
+  .dark .dx-btn-danger:hover:not(:disabled) {
+    background: rgba(217, 45, 58, 0.12);
+  }
+  .dx-icon-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 2.75rem;
+    height: 2.75rem;
+    border-radius: 999px;
+    color: #4f525e;
+    transition: background-color 0.15s ease, color 0.15s ease;
+  }
+  .dx-icon-btn:hover {
+    background: #f0f0f3;
+    color: #17171c;
+  }
+  .dark .dx-icon-btn {
+    color: #b8b8c2;
+  }
+  .dark .dx-icon-btn:hover {
+    background: #1f1f26;
+    color: #f2f2f4;
+  }
+  .dx-input {
+    width: 100%;
+    min-height: 2.75rem;
+    padding: 0.625rem 0.875rem;
+    border-radius: 10px;
+    border: 1px solid #d8d8e0;
+    background: #fff;
+    color: #17171c;
+    font-size: 0.9375rem;
+  }
+  .dx-input::placeholder {
+    color: #686c78;
+  }
+  .dx-input:focus {
+    outline: 2px solid #615dfa;
+    outline-offset: 0;
+    border-color: transparent;
+  }
+  .dark .dx-input {
+    background: #141419;
+    border-color: #34343e;
+    color: #f2f2f4;
+  }
+  .dark .dx-input::placeholder {
+    color: #9696a2;
+  }
+  .dx-label {
+    display: block;
+    margin-bottom: 0.375rem;
+    font-size: 0.875rem;
+    font-weight: 600;
+    color: #17171c;
+  }
+  .dark .dx-label {
+    color: #f2f2f4;
+  }
+  /* Tab row: text tabs with a 2px underline for the active tab,
+     the grammar every social app uses. Max 4 visible. */
+  .dx-tabs {
+    display: flex;
+    gap: 0.25rem;
+    border-bottom: 1px solid #ececf0;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+  .dark .dx-tabs {
+    border-bottom-color: #282830;
+  }
+  .dx-tabs::-webkit-scrollbar {
+    display: none;
+  }
+  .dx-tab {
+    position: relative;
+    flex: 1 0 auto;
+    min-height: 2.75rem;
+    padding: 0.625rem 0.75rem;
+    font-size: 0.875rem;
+    font-weight: 500;
+    color: #686c78;
+    text-align: center;
+    white-space: nowrap;
+  }
+  .dx-tab:hover {
+    color: #17171c;
+    background: #f5f5f7;
+  }
+  .dark .dx-tab {
+    color: #9696a2;
+  }
+  .dark .dx-tab:hover {
+    color: #f2f2f4;
+    background: #1a1a20;
+  }
+  .dx-tab[aria-selected="true"],
+  .dx-tab[data-active="true"] {
+    color: #17171c;
+    font-weight: 700;
+  }
+  .dark .dx-tab[aria-selected="true"],
+  .dark .dx-tab[data-active="true"] {
+    color: #f2f2f4;
+  }
+  .dx-tab[aria-selected="true"]::after,
+  .dx-tab[data-active="true"]::after {
+    content: "";
+    position: absolute;
+    left: 50%;
+    bottom: -1px;
+    width: 3.5rem;
+    max-width: 80%;
+    height: 3px;
+    border-radius: 3px;
+    background: #615dfa;
+    transform: translateX(-50%);
+  }
+  /* Filter chip: one of at most three visible filters. */
+  .dx-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.375rem;
+    min-height: 2.25rem;
+    padding: 0.375rem 0.875rem;
+    border-radius: 999px;
+    border: 1px solid #e2e2e8;
+    background: #fff;
+    font-size: 0.875rem;
+    font-weight: 500;
+    color: #4f525e;
+    white-space: nowrap;
+  }
+  .dx-chip:hover {
+    background: #f5f5f7;
+  }
+  .dark .dx-chip {
+    background: #141419;
+    border-color: #34343e;
+    color: #b8b8c2;
+  }
+  .dark .dx-chip:hover {
+    background: #1f1f26;
+  }
+  .dx-chip[aria-pressed="true"],
+  .dx-chip[data-active="true"] {
+    background: #17171c;
+    border-color: #17171c;
+    color: #fff;
+    font-weight: 600;
+  }
+  .dark .dx-chip[aria-pressed="true"],
+  .dark .dx-chip[data-active="true"] {
+    background: #f2f2f4;
+    border-color: #f2f2f4;
+    color: #17171c;
+  }
+  /* Quiet surface: hairline border, no shadow soup. */
+  .dx-card {
+    background: #fff;
+    border: 1px solid #ececf0;
+    border-radius: 14px;
+  }
+  .dark .dx-card {
+    background: #141419;
+    border-color: #282830;
+  }
+  .dx-menu {
+    background: #fff;
+    border: 1px solid #ececf0;
+    border-radius: 14px;
+    box-shadow: 0 12px 32px rgba(16, 17, 20, 0.16);
+    padding: 0.375rem;
+  }
+  .dark .dx-menu {
+    background: #1a1a20;
+    border-color: #282830;
+    box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
+  }
+  .dx-menu-item {
+    display: flex;
+    align-items: center;
+    gap: 0.75rem;
+    width: 100%;
+    min-height: 2.75rem;
+    padding: 0.5rem 0.75rem;
+    border-radius: 10px;
+    font-size: 0.875rem;
+    font-weight: 500;
+    color: #17171c;
+    text-align: left;
+  }
+  .dx-menu-item:hover {
+    background: #f5f5f7;
+  }
+  .dark .dx-menu-item {
+    color: #f2f2f4;
+  }
+  .dark .dx-menu-item:hover {
+    background: #26262e;
+  }
 }

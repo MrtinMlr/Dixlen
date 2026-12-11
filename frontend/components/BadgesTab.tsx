@@ -43,7 +43,7 @@ function derivedUnlocked(
 function BadgeCard({ badge }: { badge: DemoBadge }) {
   return (
     <article
-      className={`rounded-xl bg-white p-6 shadow-vk-card dark:bg-vk-dark-card ${
+      className={`dx-card p-6 ${
         badge.unlocked ? "" : "opacity-70"
       }`}
     >
@@ -60,7 +60,7 @@ function BadgeCard({ badge }: { badge: DemoBadge }) {
         {badge.desc}
       </p>
       {badge.unlocked ? (
-        <p className="mt-3 text-xs font-bold text-vk-cyan-dark">Earned</p>
+        <p className="mt-3 text-xs font-semibold text-vk-violet">Earned</p>
       ) : (
         <p className="mt-3 text-xs font-bold text-vk-text-alt2">
           {badge.progress ?? "Not earned yet"}
@@ -73,7 +73,7 @@ function BadgeCard({ badge }: { badge: DemoBadge }) {
 export function BadgesTab({ username }: { username: string }) {
   if (!IS_DEMO) {
     return (
-      <div className="rounded-xl bg-white p-6 text-center shadow-vk-card dark:bg-vk-dark-card">
+      <div className="dx-card p-6 text-center">
         <p className="text-sm font-medium leading-6 text-vk-text-alt">
           Badges live here once the server supports them.
         </p>
@@ -120,7 +120,7 @@ export function BadgesTab({ username }: { username: string }) {
         . Badges are earned, never bought.
       </p>
 
-      <h3 className="mt-6 text-lg font-bold text-vk-text dark:text-vk-dark-text">
+      <h3 className="mt-6 text-base font-semibold text-vk-text dark:text-vk-dark-text">
         Milestone badges
       </h3>
       <div className="mt-3 grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
@@ -129,13 +129,12 @@ export function BadgesTab({ username }: { username: string }) {
         ))}
       </div>
 
-      <h3 className="mt-8 text-lg font-bold text-vk-text dark:text-vk-dark-text">
+      <h3 className="mt-8 text-base font-semibold text-vk-text dark:text-vk-dark-text">
         Tenure badges
       </h3>
       <p className="mt-1 text-sm font-medium leading-6 text-vk-text-alt">
-        Your tenure badge grows with how long you have been a member —
-        inside groups it grows with how long you have belonged to that
-        group. Tenure is time, not money.
+        Your tenure badge grows with how long you have been a member. Inside groups it grows with how long you have belonged to that
+        group. 
       </p>
       <div className="mt-3 space-y-3">
         {TENURE_STEPS.map((step) => {
@@ -143,7 +142,7 @@ export function BadgesTab({ username }: { username: string }) {
           return (
             <article
               key={step.days}
-              className={`flex items-center justify-between gap-3 rounded-xl bg-white p-4 shadow-vk-card dark:bg-vk-dark-card ${
+              className={`flex items-center justify-between gap-3 dx-card p-4 ${
                 earned ? "" : "opacity-70"
               }`}
             >
@@ -158,7 +157,7 @@ export function BadgesTab({ username }: { username: string }) {
               <span
                 className={`shrink-0 rounded-full px-3 py-1.5 text-xs font-bold ${
                   earned
-                    ? "bg-vk-violet/10 text-vk-violet dark:text-vk-cyan-light"
+                    ? "bg-vk-violet/10 text-vk-violet dark:text-vk-violet"
                     : "bg-vk-highlight text-vk-text-alt2 dark:bg-vk-dark-alt dark:text-vk-dark-muted"
                 }`}
               >
@@ -171,14 +170,14 @@ export function BadgesTab({ username }: { username: string }) {
 
       {groupTenure.length > 0 && (
         <>
-          <h3 className="mt-8 text-lg font-bold text-vk-text dark:text-vk-dark-text">
+          <h3 className="mt-8 text-base font-semibold text-vk-text dark:text-vk-dark-text">
             Tenure in groups
           </h3>
           <ul className="mt-3 space-y-3">
             {groupTenure.map((row) => (
               <li
                 key={row.slug}
-                className="flex items-center justify-between gap-3 rounded-xl bg-white p-4 shadow-vk-card dark:bg-vk-dark-card"
+                className="flex items-center justify-between gap-3 dx-card p-4"
               >
                 <span className="min-w-0 text-sm font-bold text-vk-text dark:text-vk-dark-text">
                   {groupNameFor(row.slug) ?? row.slug}

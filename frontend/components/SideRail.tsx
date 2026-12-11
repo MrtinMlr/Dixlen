@@ -51,21 +51,43 @@ function Badge({ count }: { count: number }) {
   );
 }
 
-const MORE_LINKS = [
-  { href: "/members", label: "Members", icon: <IconMembers className="h-5 w-5" /> },
-  { href: "/friends", label: "Friends", icon: <IconFriends className="h-5 w-5" /> },
-  { href: "/groups", label: "Groups", icon: <IconUsers className="h-5 w-5" /> },
-  { href: "/forums", label: "Forums", icon: <IconForum className="h-5 w-5" /> },
-  // Demo only — the marketplace is not open in the real app yet.
-  ...(IS_DEMO
-    ? [{ href: "/marketplace", label: "Marketplace", icon: <IconCart className="h-5 w-5" /> }]
-    : []),
-  { href: "/badges", label: "Badges", icon: <IconMedal className="h-5 w-5" /> },
-  { href: "/quests", label: "Quests", icon: <IconList className="h-5 w-5" /> },
-  { href: "/events", label: "Events", icon: <IconCalendar className="h-5 w-5" /> },
-  { href: "/notifications", label: "Notifications", icon: <IconBell className="h-5 w-5" /> },
-  { href: "/settings", label: "Settings", icon: <IconSettings className="h-5 w-5" /> },
+// More is grouped so ten secondary destinations scan as three
+// familiar clusters instead of one long undifferentiated list
+// (Hick: grouping cuts the effective choice count).
+const MORE_GROUPS: {
+  label: string;
+  links: { href: string; label: string; icon: React.ReactNode }[];
+}[] = [
+  {
+    label: "People",
+    links: [
+      { href: "/groups", label: "Groups", icon: <IconUsers className="h-5 w-5" /> },
+      { href: "/friends", label: "Friends", icon: <IconFriends className="h-5 w-5" /> },
+      { href: "/members", label: "Members", icon: <IconMembers className="h-5 w-5" /> },
+    ],
+  },
+  {
+    label: "Community",
+    links: [
+      { href: "/forums", label: "Forums", icon: <IconForum className="h-5 w-5" /> },
+      { href: "/events", label: "Events", icon: <IconCalendar className="h-5 w-5" /> },
+      // Demo only: the marketplace is not open in the real app yet.
+      ...(IS_DEMO
+        ? [{ href: "/marketplace", label: "Marketplace", icon: <IconCart className="h-5 w-5" /> }]
+        : []),
+    ],
+  },
+  {
+    label: "You",
+    links: [
+      { href: "/notifications", label: "Notifications", icon: <IconBell className="h-5 w-5" /> },
+      { href: "/badges", label: "Badges", icon: <IconMedal className="h-5 w-5" /> },
+      { href: "/quests", label: "Quests", icon: <IconList className="h-5 w-5" /> },
+      { href: "/settings", label: "Settings", icon: <IconSettings className="h-5 w-5" /> },
+    ],
+  },
 ];
+const MORE_LINKS = MORE_GROUPS.flatMap((g) => g.links);
 
 export function SideRail() {
   const { user } = useAuth();
@@ -149,7 +171,7 @@ export function SideRail() {
             type="button"
             onClick={() => setCreateOpen(true)}
             aria-label="Create post"
-            className="mt-1 flex h-12 w-12 items-center justify-center self-center rounded-full bg-vk-violet text-white shadow-vk-btn-violet transition-colors hover:bg-vk-violet-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-vk-violet xl:h-12 xl:w-full xl:rounded-[10px] xl:px-4 xl:shadow-vk-btn-violet"
+            className="mt-1 flex h-12 w-12 items-center justify-center self-center rounded-full bg-vk-violet text-white transition-colors hover:bg-vk-violet-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-vk-violet xl:h-12 xl:w-full xl:px-4"
           >
             <IconPlus className="h-6 w-6 shrink-0" />
             <span className="hidden text-sm font-bold xl:ml-2.5 xl:block">
@@ -211,34 +233,48 @@ export function SideRail() {
                   onClick={() => setMoreOpen(false)}
                   className="fixed inset-0 z-40 cursor-default bg-transparent"
                 />
-                <div className="absolute bottom-0 left-full z-50 ml-3 w-56 overflow-hidden rounded-2xl border border-vk-divider bg-white py-1 shadow-vk-over dark:border-vk-dark-border dark:bg-vk-dark-card">
-                  {MORE_LINKS.map((item) => {
-                    const active = isActive(item.href);
-                    return (
-                      <Link
-                        key={item.href}
-                        href={item.href}
-                        onClick={() => setMoreOpen(false)}
-                        aria-current={active ? "page" : undefined}
-                        className={`flex items-center gap-3 px-4 py-2.5 text-sm font-semibold transition-colors hover:bg-vk-highlight dark:hover:bg-vk-dark-alt ${
-                          active
-                            ? "text-vk-violet dark:text-vk-cyan-light"
-                            : "text-vk-text dark:text-vk-dark-text"
-                        }`}
-                      >
-                        <span className="flex h-5 w-5 items-center justify-center text-vk-text-alt2 dark:text-vk-dark-muted">
-                          {item.icon}
-                        </span>
-                        {item.label}
-                        {item.href === "/notifications" &&
-                          notifications > 0 && (
-                            <span className="ml-auto flex h-4 min-w-4 items-center justify-center rounded-full bg-vk-red px-1 text-[10px] font-bold leading-none text-white">
-                              {notifications > 99 ? "99+" : notifications}
+                <div className="dx-menu absolute bottom-0 left-full z-50 ml-3 max-h-[80vh] w-60 overflow-y-auto">
+                  {MORE_GROUPS.map((group, gi) => (
+                    <div
+                      key={group.label}
+                      className={
+                        gi > 0
+                          ? "mt-1 border-t border-vk-divider pt-1 dark:border-vk-dark-border"
+                          : ""
+                      }
+                    >
+                      <p className="px-3 pb-1 pt-2 text-xs font-semibold text-vk-text-alt2 dark:text-vk-dark-muted2">
+                        {group.label}
+                      </p>
+                      {group.links.map((item) => {
+                        const active = isActive(item.href);
+                        return (
+                          <Link
+                            key={item.href}
+                            href={item.href}
+                            onClick={() => setMoreOpen(false)}
+                            aria-current={active ? "page" : undefined}
+                            className={`dx-menu-item ${
+                              active
+                                ? "bg-vk-violet-soft font-semibold text-vk-violet dark:bg-vk-violet/15 dark:text-vk-cyan-light"
+                                : ""
+                            }`}
+                          >
+                            <span className="flex h-5 w-5 items-center justify-center text-vk-text-alt2 dark:text-vk-dark-muted">
+                              {item.icon}
                             </span>
-                          )}
-                      </Link>
-                    );
-                  })}
+                            {item.label}
+                            {item.href === "/notifications" &&
+                              notifications > 0 && (
+                                <span className="ml-auto flex h-4 min-w-4 items-center justify-center rounded-full bg-vk-red px-1 text-[10px] font-bold leading-none text-white">
+                                  {notifications > 99 ? "99+" : notifications}
+                                </span>
+                              )}
+                          </Link>
+                        );
+                      })}
+                    </div>
+                  ))}
                 </div>
               </>
             )}
@@ -252,7 +288,7 @@ export function SideRail() {
           tab shows the filled icon, the profile tab shows the user's
           real photo in a circle with a violet ring when active. */}
       <nav
-        className="fixed inset-x-0 bottom-0 z-40 flex h-16 items-center justify-around border-t border-vk-divider bg-white pb-[env(safe-area-inset-bottom)] dark:border-vk-dark-border dark:bg-vk-dark-card lg:hidden"
+        className="fixed inset-x-0 bottom-0 z-40 flex h-[calc(4rem+env(safe-area-inset-bottom))] items-start justify-around border-t border-vk-divider bg-white pt-2 dark:border-vk-dark-border dark:bg-vk-dark-card lg:hidden"
         aria-label="Sections"
       >
         <IgNavItem href="/" label="Home" active={homeActive}>
@@ -269,7 +305,7 @@ export function SideRail() {
           type="button"
           onClick={() => setCreateOpen(true)}
           aria-label="Create post"
-          className="flex h-12 w-12 -translate-y-2.5 items-center justify-center rounded-full bg-vk-violet text-white shadow-vk-btn-violet transition-colors hover:bg-vk-violet-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-vk-violet"
+          className="flex h-12 w-12 -translate-y-2.5 items-center justify-center rounded-full bg-vk-violet text-white ring-4 ring-white transition-colors hover:bg-vk-violet-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-vk-violet dark:ring-vk-dark-card"
         >
           <IconPlus className="h-6 w-6" />
         </button>

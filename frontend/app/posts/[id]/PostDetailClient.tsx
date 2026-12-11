@@ -6,20 +6,22 @@ import { PostCard } from "../../../components/PostCard";
 import { api, ApiError, type PostView } from "../../../lib/api";
 import { useAuth } from "../../../lib/auth";
 
-// Post detail: the full PostCard with all comments open, plus the same
-// comment composer PostCard already provides (comments are loaded and
-// rendered inside PostCard — no second comment system here).
+// Post detail: the same PostCard as the feed, in the same 640px
+// reading column, with comments open. One post, one way back, and
+// a retry when loading fails instead of a dead end.
 export default function PostDetailClient({ id }: { id: string }) {
   const { token } = useAuth();
   const [post, setPost] = useState<PostView | null>(null);
   const [loading, setLoading] = useState(true);
   const [notFound, setNotFound] = useState(false);
   const [error, setError] = useState("");
+  const [attempt, setAttempt] = useState(0);
 
   useEffect(() => {
     let cancelled = false;
     setLoading(true);
     setNotFound(false);
+    setError("");
     api
       .post(id, token)
       .then((res) => {
@@ -29,7 +31,9 @@ export default function PostDetailClient({ id }: { id: string }) {
         if (cancelled) return;
         if (err instanceof ApiError && err.status === 404) setNotFound(true);
         else
-          setError(err instanceof ApiError ? err.message : "Could not load the post.");
+          setError(
+            err instanceof ApiError ? err.message : "Could not load the post.",
+          );
       })
       .finally(() => {
         if (!cancelled) setLoading(false);
@@ -37,44 +41,70 @@ export default function PostDetailClient({ id }: { id: string }) {
     return () => {
       cancelled = true;
     };
-  }, [id, token]);
-
-  if (loading) {
-    return (
-      <p className="py-10 text-center text-sm font-medium text-vk-text-alt">
-        Loading post…
-      </p>
-    );
-  }
-
-  if (notFound || !post) {
-    return (
-      <div className="mx-auto max-w-2xl rounded-xl bg-white px-4 py-16 text-center shadow-vk-card dark:bg-vk-dark-card">
-        <h1 className="text-2xl font-bold text-vk-text dark:text-vk-dark-text">
-          No post here
-        </h1>
-        <p className="mt-2 font-medium text-vk-text-alt">
-          {error || "There is no post with that address on Dixlen."}
-        </p>
-        <Link
-          href="/"
-          className="mt-6 inline-block h-12 rounded-[10px] bg-vk-violet px-5 py-3 text-sm font-bold text-white shadow-vk-btn-violet hover:bg-vk-violet-hover"
-        >
-          Back to the feed
-        </Link>
-      </div>
-    );
-  }
+  }, [id, token, attempt]);
 
   return (
-    <div className="mx-auto max-w-2xl">
+    <div className="mx-auto w-full max-w-[640px]">
       <Link
         href="/"
-        className="mb-4 inline-block text-sm font-bold text-vk-cyan-dark hover:underline"
+        className="-ml-2 mb-2 inline-flex min-h-11 items-center rounded-full px-2 text-sm font-semibold text-vk-text-alt transition-colors hover:bg-vk-highlight hover:text-vk-text dark:text-vk-dark-muted dark:hover:bg-vk-dark-alt dark:hover:text-vk-dark-text"
       >
-        ← Back to the feed
+        Back to feed
       </Link>
-      <PostCard post={post} defaultCommentsOpen />
+
+      {loading && (
+        <div className="dx-card animate-pulse px-4 py-4 sm:px-5" aria-busy="true">
+          <p className="sr-only" role="status">
+            Loading post
+          </p>
+          <div className="flex items-center gap-3" aria-hidden="true">
+            <span className="h-11 w-11 shrink-0 rounded-full bg-vk-highlight dark:bg-vk-dark-alt" />
+            <span className="min-w-0 flex-1 space-y-2">
+              <span className="block h-3.5 w-36 max-w-full rounded bg-vk-highlight dark:bg-vk-dark-alt" />
+              <span className="block h-3 w-24 max-w-full rounded bg-vk-highlight dark:bg-vk-dark-alt" />
+            </span>
+          </div>
+          <div className="mt-4 space-y-2" aria-hidden="true">
+            <span className="block h-3.5 w-full rounded bg-vk-highlight dark:bg-vk-dark-alt" />
+            <span className="block h-3.5 w-4/5 rounded bg-vk-highlight dark:bg-vk-dark-alt" />
+            <span className="block h-3.5 w-3/5 rounded bg-vk-highlight dark:bg-vk-dark-alt" />
+          </div>
+        </div>
+      )}
+
+      {!loading && notFound && (
+        <div className="dx-card px-4 py-10 text-center sm:px-5">
+          <h1 className="text-lg font-bold text-vk-text dark:text-vk-dark-text">
+            This post is not here
+          </h1>
+          <p className="mx-auto mt-1 max-w-sm text-sm leading-6 text-vk-text-alt dark:text-vk-dark-muted">
+            It may have been deleted, or the link may be wrong.
+          </p>
+          <Link href="/" className="dx-btn dx-btn-primary mt-4">
+            Go to your feed
+          </Link>
+        </div>
+      )}
+
+      {!loading && !notFound && error && (
+        <div className="dx-card px-4 py-10 text-center sm:px-5" role="alert">
+          <h1 className="text-lg font-bold text-vk-text dark:text-vk-dark-text">
+            The post could not load
+          </h1>
+          <p className="mx-auto mt-1 max-w-sm text-sm leading-6 text-vk-text-alt dark:text-vk-dark-muted">
+            {error}
+          </p>
+          <button
+            type="button"
+            onClick={() => setAttempt((v) => v + 1)}
+            className="dx-btn dx-btn-primary mt-4"
+          >
+            Try again
+          </button>
+        </div>
+      )}
+
+      {!loading && post && <PostCard post={post} defaultCommentsOpen />}
     </div>
   );
 }

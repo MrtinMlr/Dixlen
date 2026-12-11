@@ -1,17 +1,11 @@
-// Messages — ONE unified Telegram-style list (2026-12-05): DMs, group
-// chats, channels and AI chats interleaved in a single list, sorted by
-// last activity. Group/channel/AI threads are demo content for now — in
-// the normal app only DMs render (the real backend has no group-chat
-// endpoint yet).
-//
-// Phase-1 DMs (rebuild): the list is organised by chat FOLDERS
-// (Telegram-style) — All / Friends / Groups / Unread / Archived, plus
-// folders the user creates — with pinned chats on top, archive + mute,
-// presence dots, DM streaks, a Notes row at the top of the inbox, and
-// the message-requests + permission model. Group DMs (up to 10 people)
-// live here with the other DMs; a group chat is NOT a DM with more
-// people — it lives inside its group (see the Groups folder, which
-// lists group-channel chats).
+// Messages: one familiar conversation list. Three filters stay
+// visible (All, Unread, Groups); everything else (Friends, Archived,
+// custom folders, Notes, who-can-message settings) lives in the
+// overflow menu so the inbox itself stays scannable. Unread is shown
+// by weight plus a count badge, never colour alone. Streaks and
+// Notes are quiet details, not competing chrome. On desktop the list
+// sits in the left pane with a calm empty pane beside it; opening a
+// thread keeps that two-pane layout (see [id]/ThreadClient).
 "use client";
 
 import Link from "next/link";
@@ -55,8 +49,7 @@ import {
   type MessageDelivery,
   type MessageSettings,
 } from "../../lib/demo-gamification";
-import { FlameIcon } from "../../components/Streaks";
-import { IconMute, IconPin, IconSearch, IconSettings } from "../../components/icons";
+import { IconCheck, IconDots, IconMute, IconPin, IconSearch, IconX } from "../../components/icons";
 
 type BuiltInFolder = "all" | "friends" | "groups" | "unread" | "archived";
 type FolderId = BuiltInFolder | string;
@@ -123,7 +116,7 @@ function AiAvatar({ id, size = "md" }: { id: string; size?: "md" | "sm" }) {
   );
   return (
     <span
-      className={`flex shrink-0 items-center justify-center rounded-full bg-white shadow-vk-card ${
+      className={`flex shrink-0 items-center justify-center rounded-full bg-white  ${
         size === "sm" ? "h-11 w-11" : "h-14 w-14"
       }`}
     >
@@ -186,7 +179,7 @@ function GroupDmAvatar({ members }: { members: string[] }) {
         );
       })}
       {members.length > 2 && (
-        <span className="absolute -bottom-0.5 -right-0.5 flex h-5 w-5 items-center justify-center rounded-full bg-vk-violet text-[10px] font-black text-white">
+        <span className="absolute -bottom-0.5 -right-0.5 flex h-5 w-5 items-center justify-center rounded-full bg-vk-violet text-[10px] font-semibold text-white">
           +{members.length - 2}
         </span>
       )}
@@ -228,12 +221,12 @@ function Row({
     <li>
       <Link
         href={item.href}
-        className="flex items-center gap-3 border-b border-vk-divider px-2 py-3 transition-colors hover:bg-vk-highlight dark:border-vk-dark-border dark:hover:bg-vk-dark-alt"
+        className="flex min-h-11 items-center gap-3 rounded-lg px-2 py-3 transition-colors hover:bg-vk-highlight dark:hover:bg-vk-dark-alt"
       >
         <ItemAvatar item={item} />
         <span className="min-w-0 flex-1">
           <span className="flex items-baseline justify-between gap-2">
-            <span className="flex min-w-0 items-center gap-1.5 truncate text-sm font-semibold text-vk-text dark:text-vk-dark-text">
+            <span className={`flex min-w-0 items-center gap-1.5 truncate text-[15px] text-vk-text dark:text-vk-dark-text ${item.unread > 0 ? "font-bold" : "font-semibold"}`}>
               {pinned && (
                 <IconPin
                   className="h-4 w-4 shrink-0 text-vk-text-alt2"
@@ -242,13 +235,13 @@ function Row({
               )}
               <span className="truncate">{item.title}</span>
               {item.groupDm && (
-                <span className="shrink-0 rounded-full bg-vk-highlight px-2 py-0.5 text-[10px] font-bold text-vk-text-alt dark:bg-vk-dark-alt dark:text-vk-dark-muted">
-                  Group DM · {item.groupDm.members.length + 1}
+                <span className="shrink-0 text-xs font-normal text-vk-text-alt2 dark:text-vk-dark-muted2">
+                  Group DM
                 </span>
               )}
               {item.kind === "ai" && (
-                <span className="shrink-0 rounded-full bg-vk-violet/10 px-2 py-0.5 text-[10px] font-black uppercase tracking-wide text-vk-violet dark:bg-vk-violet/20 dark:text-vk-cyan-light">
-                  AI
+                <span className="shrink-0 text-xs font-normal text-vk-text-alt2 dark:text-vk-dark-muted2">
+                  AI chat
                 </span>
               )}
               {item.muted && (
@@ -258,27 +251,23 @@ function Row({
                 />
               )}
             </span>
-            <span className="shrink-0 text-xs font-medium text-vk-text-alt2">
+            <span className={`shrink-0 text-xs ${item.unread > 0 ? "font-semibold text-vk-violet dark:text-vk-cyan-light" : "text-vk-text-alt2 dark:text-vk-dark-muted2"}`}>
               {item.at ? timeAgo(item.at) : ""}
             </span>
           </span>
           <span className="mt-0.5 flex items-start justify-between gap-2">
-            <span className="block min-w-0 truncate text-sm font-medium text-vk-text-alt">
-              {item.prefix ? (
-                <span className="font-semibold text-vk-cyan-dark">
-                  {item.prefix}:{" "}
-                </span>
-              ) : null}
+            <span className={`block min-w-0 truncate text-sm ${item.unread > 0 ? "font-semibold text-vk-text dark:text-vk-dark-text" : "text-vk-text-alt dark:text-vk-dark-muted"}`}>
+              {item.prefix ? <span className="font-semibold">{item.prefix}: </span> : null}
               {item.preview}
+              {item.unread > 0 && <span className="sr-only"> ({item.unread} unread)</span>}
             </span>
             <span className="flex shrink-0 items-center gap-1.5">
               {showStreak && (
                 <span
-                  className="mt-0.5 flex items-center gap-0.5 text-[11px] font-black text-orange-500"
-                  title={`${streak.days}-day DM streak — only you two can see this`}
+                  className="mt-0.5 text-xs text-vk-text-alt2 dark:text-vk-dark-muted2"
+                  title={`${streak.days}-day DM streak. Only you two can see this.`}
                 >
-                  <FlameIcon className="h-3.5 w-3.5" />
-                  {streak.days}
+                  Streak {streak.days}
                 </span>
               )}
               {item.unread > 0 && (
@@ -316,12 +305,23 @@ export default function MessagesPage() {
   const [requestsOpen, setRequestsOpen] = useState(false);
   const [requests, setRequests] = useState(DEMO_MESSAGE_REQUESTS);
   const [requestNotice, setRequestNotice] = useState("");
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [notesOpen, setNotesOpen] = useState(false);
   const [noteEditing, setNoteEditing] = useState(false);
   const [noteDraft, setNoteDraft] = useState("");
 
   useEffect(() => {
     if (!loading && !user) router.replace("/");
   }, [loading, user, router]);
+
+  useEffect(() => {
+    if (!menuOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setMenuOpen(false);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [menuOpen]);
 
   // Stored chat preferences (pinned / archived / muted / custom
   // folders / message settings / your Note) load after mount — the
@@ -533,12 +533,12 @@ export default function MessagesPage() {
 
   const acceptRequest = (id: string) => {
     setRequests((prev) => prev.filter((r) => r.id !== id));
-    setRequestNotice("Accepted — their messages will arrive in your inbox.");
+    setRequestNotice("Accepted. Their messages will arrive in your inbox.");
   };
 
   const declineRequest = (id: string) => {
     setRequests((prev) => prev.filter((r) => r.id !== id));
-    setRequestNotice("Declined — they won't be told, and can't message you again from this request.");
+    setRequestNotice("Declined. They will not be told, and cannot message you again from this request.");
   };
 
   if (loading || !user) {
@@ -549,51 +549,124 @@ export default function MessagesPage() {
     );
   }
 
+  const menuItem = (
+    label: string,
+    onClick: () => void,
+    opts?: { checked?: boolean; danger?: boolean },
+  ) => (
+    <button
+      key={label}
+      type="button"
+      role="menuitem"
+      onClick={() => {
+        onClick();
+        setMenuOpen(false);
+      }}
+      className={`dx-menu-item justify-between ${opts?.danger ? "text-vk-red" : ""}`}
+    >
+      <span>{label}</span>
+      {opts?.checked && <IconCheck className="h-4 w-4 shrink-0" aria-label="Selected" />}
+    </button>
+  );
+
   return (
-    <div className="mx-auto max-w-3xl">
-      {/* Telegram-style header: title + search + message settings. */}
-      <div className="flex items-center justify-between">
-        <h1 className="text-2xl font-bold text-vk-text dark:text-vk-dark-text">
+    <div>
+      <div className="flex items-center justify-between gap-3 pb-2 pt-1">
+        <h1 className="text-[22px] font-bold leading-tight text-vk-text dark:text-vk-dark-text">
           Messages
         </h1>
-        <div className="flex items-center gap-1">
-          <button
-            type="button"
-            onClick={() => {
-              setSettingsOpen((v) => !v);
-              setSearchOpen(false);
-            }}
-            aria-label={settingsOpen ? "Close message settings" : "Who can message you"}
-            aria-expanded={settingsOpen}
-            className="flex h-10 w-10 items-center justify-center rounded-full text-vk-text transition-colors hover:bg-vk-highlight dark:text-vk-dark-text dark:hover:bg-vk-dark-alt"
-          >
-            <IconSettings className="h-5 w-5" />
-          </button>
+        <div className="relative flex items-center gap-1">
           <button
             type="button"
             onClick={() => {
               setSearchOpen((v) => !v);
               setQuery("");
+              setMenuOpen(false);
             }}
             aria-label={searchOpen ? "Close search" : "Search chats"}
             aria-expanded={searchOpen}
-            className="flex h-10 w-10 items-center justify-center rounded-full text-vk-text transition-colors hover:bg-vk-highlight dark:text-vk-dark-text dark:hover:bg-vk-dark-alt"
+            className="dx-icon-btn"
           >
             <IconSearch className="h-5 w-5" />
           </button>
+          <button
+            type="button"
+            onClick={() => setMenuOpen((v) => !v)}
+            aria-label="More message options"
+            aria-haspopup="menu"
+            aria-expanded={menuOpen}
+            className="dx-icon-btn"
+          >
+            <IconDots className="h-5 w-5" />
+          </button>
+          {menuOpen && (
+            <>
+              <button
+                type="button"
+                aria-label="Close menu"
+                className="fixed inset-0 z-20 cursor-default"
+                onClick={() => setMenuOpen(false)}
+              />
+              <div role="menu" className="dx-menu absolute right-0 top-12 z-30 w-64">
+                {menuItem("Who can message you", () => setSettingsOpen((v) => !v), {
+                  checked: settingsOpen,
+                })}
+                {menuItem(notesOpen ? "Hide notes" : "Notes", () =>
+                  setNotesOpen((v) => !v),
+                )}
+                <div className="my-1 border-t border-vk-divider dark:border-vk-dark-border" />
+                {menuItem("Friends", () => setFolder("friends"), {
+                  checked: folder === "friends",
+                })}
+                {menuItem("Archived", () => setFolder("archived"), {
+                  checked: folder === "archived",
+                })}
+                {prefs.folders.map((f) =>
+                  menuItem(f.name, () => setFolder(f.id), {
+                    checked: folder === f.id,
+                  }),
+                )}
+                {menuItem("New folder", () => setFolderFormOpen(true))}
+                {activeCustomFolder &&
+                  menuItem(`Delete "${activeCustomFolder.name}" folder`, deleteFolder, {
+                    danger: true,
+                  })}
+              </div>
+            </>
+          )}
         </div>
       </div>
 
+      <div className="lg:grid lg:grid-cols-[380px_minmax(0,1fr)] lg:gap-8">
+        <div className="min-w-0">
       {searchOpen && (
-        <input
-          type="search"
-          value={query}
-          onChange={(e) => setQuery(e.target.value)}
-          placeholder="Search chats"
-          aria-label="Search chats"
-          autoFocus
-          className="mt-3 h-11 w-full rounded-full bg-vk-highlight px-4 text-sm font-semibold text-vk-text outline-none placeholder:text-vk-text-alt2 focus:ring-2 focus:ring-vk-violet/30 dark:bg-vk-dark-alt dark:text-vk-dark-text"
-        />
+        <div className="flex h-11 items-center gap-2 rounded-full bg-vk-highlight pl-4 pr-1.5 focus-within:bg-white focus-within:ring-2 focus-within:ring-vk-violet dark:bg-vk-dark-alt dark:focus-within:bg-vk-dark-card">
+          <IconSearch className="h-5 w-5 shrink-0 text-vk-text-alt2 dark:text-vk-dark-muted" />
+          <input
+            type="search"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key !== "Escape") return;
+              if (query) setQuery("");
+              else setSearchOpen(false);
+            }}
+            placeholder="Search chats"
+            aria-label="Search chats"
+            autoFocus
+            className="min-w-0 flex-1 bg-transparent text-[15px] text-vk-text outline-none placeholder:text-vk-text-alt2 dark:text-vk-dark-text dark:placeholder:text-vk-dark-muted2 [&::-webkit-search-cancel-button]:hidden"
+          />
+          {query && (
+            <button
+              type="button"
+              onClick={() => setQuery("")}
+              aria-label="Clear chat search"
+              className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full text-vk-text-alt hover:bg-vk-hover dark:text-vk-dark-muted dark:hover:bg-vk-dark-border"
+            >
+              <IconX className="h-4 w-4" />
+            </button>
+          )}
+        </div>
       )}
 
       {/* Who can message you (Pinterest's permission model): per
@@ -601,13 +674,23 @@ export default function MessagesPage() {
           Inbox / Requests / Don't deliver. Requests is the default
           for strangers. */}
       {settingsOpen && (
-        <section className="mt-4 rounded-xl bg-white p-6 shadow-vk-card dark:bg-vk-dark-card">
-          <h2 className="text-base font-bold text-vk-text dark:text-vk-dark-text">
-            Who can message you
-          </h2>
+        <section className="dx-card mt-4 p-5">
+          <div className="flex items-center justify-between gap-3">
+            <h2 className="text-base font-semibold text-vk-text dark:text-vk-dark-text">
+              Who can message you
+            </h2>
+            <button
+              type="button"
+              onClick={() => setSettingsOpen(false)}
+              aria-label="Close message settings"
+              className="dx-icon-btn -mr-2"
+            >
+              <IconX className="h-5 w-5" />
+            </button>
+          </div>
           <p className="mt-1 text-sm font-medium leading-6 text-vk-text-alt">
             Choose where each group&apos;s first message goes. Requests is
-            the default for strangers — their message waits for your yes.
+            the default for strangers. Their message waits for your yes.
           </p>
           <ul className="mt-4 space-y-4">
             {MESSAGE_SENDER_GROUPS.map((g) => (
@@ -648,8 +731,10 @@ export default function MessagesPage() {
         </section>
       )}
 
-      {/* Notes — 60-character statuses at the top of the inbox
-          (Instagram's Notes), expiring after 24 hours. */}
+      {/* Notes, opened from the overflow menu: 60-character statuses
+          expiring after 24 hours. Quiet by default, never competing
+          with the conversation list. */}
+      {notesOpen && (
       <div
         className="mt-4 flex gap-4 overflow-x-auto pb-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
         aria-label="Notes"
@@ -670,7 +755,7 @@ export default function MessagesPage() {
               size="sm"
               ring={false}
             />
-            <span className="absolute -bottom-0.5 -right-0.5 flex h-5 w-5 items-center justify-center rounded-full border-2 border-white bg-vk-violet text-xs font-black text-white dark:border-vk-dark-card">
+            <span className="absolute -bottom-0.5 -right-0.5 flex h-5 w-5 items-center justify-center rounded-full border-2 border-white bg-vk-violet text-xs font-semibold text-white dark:border-vk-dark-card">
               +
             </span>
           </span>
@@ -709,7 +794,7 @@ export default function MessagesPage() {
               </span>
               <span
                 className="line-clamp-2 text-center text-[11px] font-medium leading-4 text-vk-text-alt"
-                title={`${note.text} — expires in ${note.expiresInHours}h`}
+                title={`${note.text}. Expires in ${note.expiresInHours}h.`}
               >
                 {note.text}
               </span>
@@ -717,15 +802,16 @@ export default function MessagesPage() {
           );
         })}
       </div>
+      )}
 
-      {noteEditing && (
+      {notesOpen && noteEditing && (
         <div className="mt-3 flex gap-2">
           <input
             type="text"
             value={noteDraft}
             onChange={(e) => setNoteDraft(e.target.value.slice(0, NOTE_MAX_LENGTH))}
             maxLength={NOTE_MAX_LENGTH}
-            placeholder="Your note — up to 60 characters"
+            placeholder="Your note, up to 60 characters"
             aria-label="Your note"
             autoFocus
             className="h-11 min-w-0 flex-1 rounded-xl border border-vk-border bg-vk-card-alt px-4 text-sm font-medium outline-none placeholder:text-vk-text-alt2 focus:border-vk-violet dark:border-vk-dark-border dark:bg-vk-dark-alt dark:text-vk-dark-text"
@@ -736,89 +822,57 @@ export default function MessagesPage() {
           <button
             type="button"
             onClick={saveNote}
-            className="h-11 shrink-0 rounded-[10px] bg-vk-violet px-4 text-sm font-semibold text-white shadow-vk-btn-violet hover:bg-vk-violet-hover"
+            className="dx-btn dx-btn-primary shrink-0"
           >
             Save
           </button>
         </div>
       )}
 
-      {/* Chat folders (Telegram-style): All / Friends / Groups /
-          Unread / Archived, plus folders you create. Pinned chats sit
-          on top inside every folder. */}
-      <div
-        className="mt-4 flex gap-2 overflow-x-auto pb-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
-        role="tablist"
-        aria-label="Chat folders"
-      >
-        {BUILT_IN_FOLDERS.map((f) => {
-          const active = folder === f.key;
-          return (
-            <button
-              key={f.key}
-              type="button"
-              role="tab"
-              aria-selected={active}
-              onClick={() => setFolder(f.key)}
-              className={`flex shrink-0 items-center gap-1.5 rounded-full px-3.5 py-2 text-sm font-semibold transition-colors ${
-                active
-                  ? "bg-vk-violet text-white shadow-vk-btn-violet"
-                  : "bg-vk-highlight text-vk-text-alt hover:bg-vk-border/60 dark:bg-vk-dark-alt dark:text-vk-dark-muted dark:hover:bg-vk-dark-border"
-              }`}
-            >
-              {f.label}
-              <span
-                className={`flex h-5 min-w-5 items-center justify-center rounded-full px-1 text-[11px] font-bold ${
-                  active
-                    ? "bg-white/25 text-white"
-                    : "bg-vk-border/60 text-vk-text-alt dark:bg-vk-dark-border dark:text-vk-dark-muted"
-                }`}
-              >
-                {folderCount(f.key)}
+      {/* Three visible filters. Friends, Archived and custom folders
+          live in the overflow menu. Pinned chats stay on top. */}
+      <div className="mt-4 flex flex-wrap items-center gap-2" role="tablist" aria-label="Chat filters">
+        {BUILT_IN_FOLDERS.filter((f) =>
+          ["all", "unread", "groups"].includes(f.key),
+        ).map((f) => (
+          <button
+            key={f.key}
+            type="button"
+            role="tab"
+            aria-selected={folder === f.key}
+            onClick={() => setFolder(f.key)}
+            className="dx-chip min-h-11 px-4"
+            data-active={folder === f.key}
+          >
+            {f.label}
+            {f.key === "unread" && folderCount("unread") > 0 && (
+              <span aria-label={`${folderCount("unread")} unread chats`}>
+                {folderCount("unread")}
               </span>
-            </button>
-          );
-        })}
-        {prefs.folders.map((f) => {
-          const active = folder === f.id;
-          return (
+            )}
+          </button>
+        ))}
+        {(folder === "friends" || folder === "archived" || activeCustomFolder) && (
+          <span className="flex min-h-11 items-center gap-2 px-1 text-sm text-vk-text-alt dark:text-vk-dark-muted">
+            Showing{" "}
+            {activeCustomFolder
+              ? activeCustomFolder.name
+              : folder === "friends"
+                ? "Friends"
+                : "Archived"}
             <button
-              key={f.id}
               type="button"
-              role="tab"
-              aria-selected={active}
-              onClick={() => setFolder(f.id)}
-              className={`flex shrink-0 items-center gap-1.5 rounded-full px-3.5 py-2 text-sm font-semibold transition-colors ${
-                active
-                  ? "bg-vk-violet text-white shadow-vk-btn-violet"
-                  : "bg-vk-highlight text-vk-text-alt hover:bg-vk-border/60 dark:bg-vk-dark-alt dark:text-vk-dark-muted dark:hover:bg-vk-dark-border"
-              }`}
+              onClick={() => setFolder("all")}
+              className="flex min-h-11 items-center font-semibold text-vk-violet hover:underline dark:text-vk-cyan-light"
             >
-              {f.name}
-              <span
-                className={`flex h-5 min-w-5 items-center justify-center rounded-full px-1 text-[11px] font-bold ${
-                  active
-                    ? "bg-white/25 text-white"
-                    : "bg-vk-border/60 text-vk-text-alt dark:bg-vk-dark-border dark:text-vk-dark-muted"
-                }`}
-              >
-                {folderCount(f.id)}
-              </span>
+              Show all
             </button>
-          );
-        })}
-        <button
-          type="button"
-          onClick={() => setFolderFormOpen((v) => !v)}
-          aria-expanded={folderFormOpen}
-          className="flex shrink-0 items-center rounded-full bg-vk-highlight px-3.5 py-2 text-sm font-semibold text-vk-text-alt hover:bg-vk-border/60 dark:bg-vk-dark-alt dark:text-vk-dark-muted dark:hover:bg-vk-dark-border"
-        >
-          + New folder
-        </button>
+          </span>
+        )}
       </div>
 
       {folderFormOpen && (
-        <div className="mt-3 rounded-xl bg-white p-4 shadow-vk-card dark:bg-vk-dark-card">
+        <div className="dx-card mt-3 p-4">
           <input
             type="text"
             value={newFolderName}
@@ -838,9 +892,9 @@ export default function MessagesPage() {
                 return (
                   <label
                     key={k.key}
-                    className={`flex cursor-pointer items-center gap-2 rounded-full px-3 py-2 text-sm font-semibold ${
+                    className={`flex min-h-11 cursor-pointer items-center gap-2 rounded-full px-3 py-2 text-sm font-semibold ${
                       checked
-                        ? "bg-vk-violet/10 text-vk-violet dark:text-vk-cyan-light"
+                        ? "bg-vk-violet-soft text-vk-violet dark:bg-vk-dark-alt dark:text-vk-cyan-light"
                         : "bg-vk-highlight text-vk-text-alt dark:bg-vk-dark-alt dark:text-vk-dark-muted"
                     }`}
                   >
@@ -866,37 +920,27 @@ export default function MessagesPage() {
             type="button"
             onClick={createFolder}
             disabled={!newFolderName.trim() || newFolderKinds.length === 0}
-            className="mt-4 h-11 rounded-[10px] bg-vk-violet px-5 text-sm font-semibold text-white shadow-vk-btn-violet hover:bg-vk-violet-hover disabled:opacity-40"
+            className="dx-btn dx-btn-primary mt-4"
           >
             Create folder
           </button>
         </div>
       )}
 
-      {activeCustomFolder && (
-        <button
-          type="button"
-          onClick={deleteFolder}
-          className="mt-2 text-xs font-bold text-vk-text-alt2 hover:underline"
-        >
-          Delete the “{activeCustomFolder.name}” folder
-        </button>
-      )}
-
-      {/* Message requests — strangers wait here until you say yes. */}
+      {/* Message requests: strangers wait here until you say yes. */}
       {requests.length > 0 && (
-        <div className="mt-4 rounded-xl bg-white p-4 shadow-vk-card dark:bg-vk-dark-card">
+        <div className="dx-card mt-4 px-4 py-2">
           <button
             type="button"
             onClick={() => setRequestsOpen((v) => !v)}
             aria-expanded={requestsOpen}
-            className="flex w-full items-center justify-between gap-3 text-left"
+            className="flex min-h-11 w-full items-center justify-between gap-3 rounded-lg text-left"
           >
             <span className="text-sm font-bold text-vk-text dark:text-vk-dark-text">
               {requests.length} message{" "}
               {requests.length === 1 ? "request" : "requests"}
             </span>
-            <span className="text-xs font-bold text-vk-cyan-dark">
+            <span className="text-sm font-semibold text-vk-violet dark:text-vk-cyan-light">
               {requestsOpen ? "Hide" : "Review"}
             </span>
           </button>
@@ -938,14 +982,14 @@ export default function MessagesPage() {
                         <button
                           type="button"
                           onClick={() => acceptRequest(r.id)}
-                          className="h-9 rounded-[10px] bg-vk-violet px-4 text-xs font-bold text-white shadow-vk-btn-violet hover:bg-vk-violet-hover"
+                          className="dx-btn dx-btn-primary px-4"
                         >
                           Accept
                         </button>
                         <button
                           type="button"
                           onClick={() => declineRequest(r.id)}
-                          className="h-9 rounded-[10px] bg-vk-highlight px-4 text-xs font-bold text-vk-text-alt hover:bg-vk-border/60 dark:bg-vk-dark-alt dark:text-vk-dark-muted"
+                          className="dx-btn dx-btn-secondary px-4"
                         >
                           Decline
                         </button>
@@ -959,7 +1003,7 @@ export default function MessagesPage() {
         </div>
       )}
       {requestNotice && (
-        <p className="mt-3 rounded-xl bg-vk-violet/10 px-4 py-3 text-sm font-semibold text-vk-violet dark:bg-vk-violet/20 dark:text-vk-cyan-light">
+        <p role="status" className="mt-3 rounded-xl bg-vk-violet-soft px-4 py-3 text-sm font-medium text-vk-violet-dark dark:bg-vk-dark-alt dark:text-vk-cyan-light">
           {requestNotice}
         </p>
       )}
@@ -971,13 +1015,21 @@ export default function MessagesPage() {
       )}
 
       {pageLoading && (
-        <p className="py-10 text-center text-sm font-medium text-vk-text-alt">
-          Loading conversations…
-        </p>
+        <div className="mt-4 space-y-4" aria-busy="true" aria-label="Loading conversations">
+          {[0, 1, 2, 3].map((i) => (
+            <div key={i} className="flex items-center gap-3 px-2">
+              <span className="h-14 w-14 shrink-0 rounded-full bg-vk-highlight dark:bg-vk-dark-alt" />
+              <span className="min-w-0 flex-1 space-y-2">
+                <span className="block h-3.5 w-2/5 rounded bg-vk-highlight dark:bg-vk-dark-alt" />
+                <span className="block h-3 w-3/5 rounded bg-vk-highlight dark:bg-vk-dark-alt" />
+              </span>
+            </div>
+          ))}
+        </div>
       )}
 
       {!pageLoading && unavailable && (
-        <div className="mt-4 rounded-xl bg-white px-6 py-10 text-center shadow-vk-card dark:bg-vk-dark-card">
+        <div className="px-6 py-12 text-center">
           <h2 className="text-base font-semibold text-vk-text dark:text-vk-dark-text">
             Messages are not available yet
           </h2>
@@ -988,22 +1040,19 @@ export default function MessagesPage() {
       )}
 
       {!pageLoading && !unavailable && items.length === 0 && (
-        <div className="mt-4 rounded-xl bg-white px-6 py-10 text-center shadow-vk-card dark:bg-vk-dark-card">
+        <div className="px-6 py-12 text-center">
           <p className="mx-auto max-w-sm text-sm font-medium leading-6 text-vk-text-alt">
             No conversations yet. Visit a friend&apos;s profile and send them
             a message to start one.
           </p>
-          <Link
-            href="/friends"
-            className="mt-4 inline-block h-12 rounded-[10px] bg-vk-violet px-5 py-3 text-sm font-semibold text-white shadow-vk-btn-violet hover:bg-vk-violet-hover"
-          >
+          <Link href="/friends" className="dx-btn dx-btn-primary mt-4">
             Go to friends
           </Link>
         </div>
       )}
 
       {!pageLoading && !unavailable && items.length > 0 && (
-        <ul className="mt-2">
+        <ul className="mt-2 divide-y divide-vk-divider dark:divide-vk-dark-border">
           {visible.map((item) => (
             <Row
               key={item.id}
@@ -1012,12 +1061,41 @@ export default function MessagesPage() {
             />
           ))}
           {visible.length === 0 && (
-            <li className="py-10 text-center text-sm font-medium text-vk-text-alt">
-              Nothing here — try another folder.
+            <li className="py-10 text-center">
+              <p className="text-sm text-vk-text-alt dark:text-vk-dark-muted">
+                {query.trim()
+                  ? `No chats match "${query.trim()}".`
+                  : "Nothing in this view yet."}
+              </p>
+              <button
+                type="button"
+                onClick={() => {
+                  setQuery("");
+                  setFolder("all");
+                }}
+                className="dx-btn dx-btn-secondary mt-4"
+              >
+                Show all chats
+              </button>
             </li>
           )}
         </ul>
       )}
+        </div>
+        <aside className="hidden lg:block" aria-label="Conversation">
+          <div className="dx-card sticky top-20 flex min-h-[420px] flex-col items-center justify-center px-8 py-12 text-center">
+            <h2 className="text-base font-semibold text-vk-text dark:text-vk-dark-text">
+              Select a conversation
+            </h2>
+            <p className="mt-2 max-w-xs text-sm leading-6 text-vk-text-alt dark:text-vk-dark-muted">
+              Choose a chat on the left to read and reply here.
+            </p>
+            <Link href="/discover" className="dx-btn dx-btn-secondary mt-5">
+              Find people
+            </Link>
+          </div>
+        </aside>
+      </div>
     </div>
   );
 }

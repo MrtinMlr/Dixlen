@@ -1,20 +1,10 @@
-// Groups v1 — the group's own home (Discord's architecture,
-// Telegram's broadcast/discussion split).
-//
-// Inside a group the left rail switches to the group's channels:
-// an Announcements channel (admins only), text channels, forum
-// channels (threaded topics) and voice rooms. Voice rooms are
-// UI-ONLY in the demo — labelled "Voice rooms (demo preview)", never
-// a fake live call.
-//
-// Joining runs Rules Screening: the group's rules (up to 10) are
-// shown at join, the new member accepts them and picks interest
-// roles before they can post. Join modes: open / request-to-join /
-// invite link. Moderators get slow mode, keyword AutoMod, a report
-// queue and the audit log.
-//
-// Outside demo mode the channel/role data has no backend yet, so the
-// page falls back to the plain feed + members view it had before.
+// Group page. Three tabs max (Hick): Discussion first, then Members,
+// then About. Channels, roles, rules and moderation are secondary and
+// live in About or behind one channel picker, so they never compete
+// with the conversation. Rules are readable before joining, joining
+// runs rules screening, and the composer always says where a post
+// goes and who can see it. Voice rooms are UI-only in the demo and
+// labelled as a preview.
 "use client";
 
 import Link from "next/link";
@@ -61,10 +51,6 @@ function roleLabel(role: GroupRoleId): string {
   return GROUP_ROLES.find((r) => r.id === role)?.name ?? role;
 }
 
-function roleColor(role: GroupRoleId): string {
-  return GROUP_ROLES.find((r) => r.id === role)?.color ?? "#8f91ac";
-}
-
 export default function GroupClient({ slug }: { slug: string }) {
   const { token, user } = useAuth();
   const [group, setGroup] = useState<GroupView | null>(null);
@@ -104,6 +90,10 @@ export default function GroupClient({ slug }: { slug: string }) {
   const [automod, setAutomod] = useState<string[]>([]);
   const [newKeyword, setNewKeyword] = useState("");
   const [reports, setReports] = useState<GroupReport[]>([]);
+  const [tab, setTab] = useState<"discussion" | "members" | "about">(
+    "discussion",
+  );
+  const [safetyNotice, setSafetyNotice] = useState("");
 
   const selectedChannel: GroupChannel | null = useMemo(() => {
     if (!detail) return null;
@@ -280,25 +270,26 @@ export default function GroupClient({ slug }: { slug: string }) {
 
   if (loading) {
     return (
-      <p className="py-10 text-center text-sm font-medium text-vk-text-alt">
-        Loading group…
-      </p>
+      <div aria-label="Loading group" className="dx-card animate-pulse overflow-hidden">
+        <div className="h-28 bg-vk-highlight sm:h-36 dark:bg-vk-dark-alt" />
+        <div className="space-y-2 px-4 py-5 sm:px-6">
+          <div className="h-5 w-48 rounded bg-vk-highlight dark:bg-vk-dark-alt" />
+          <div className="h-4 w-64 rounded bg-vk-highlight dark:bg-vk-dark-alt" />
+        </div>
+      </div>
     );
   }
 
   if (notFound || !group) {
     return (
-      <div className="mx-auto max-w-2xl rounded-xl bg-white px-4 py-16 text-center shadow-vk-card dark:bg-vk-dark-card">
+      <div className="dx-card mx-auto max-w-2xl px-4 py-16 text-center">
         <h1 className="text-2xl font-semibold text-vk-text dark:text-vk-dark-text">
           No group here
         </h1>
         <p className="mt-2 font-medium text-vk-text-alt">
           {error || "There is no group with that address on Dixlen."}
         </p>
-        <Link
-          href="/groups"
-          className="mt-6 inline-block h-12 rounded-[10px] bg-vk-violet px-5 py-3 text-sm font-semibold text-white shadow-vk-btn-violet hover:bg-vk-violet-hover"
-        >
+        <Link href="/groups" className="dx-btn dx-btn-primary mt-6">
           Browse groups
         </Link>
       </div>
@@ -307,12 +298,103 @@ export default function GroupClient({ slug }: { slug: string }) {
 
   const canPost = group.is_member || group.visibility === "public";
 
+  const tabBar = (
+    <div role="tablist" aria-label="Group sections" className="dx-tabs mt-2">
+      {(
+        [
+          ["discussion", "Discussion"],
+          ["members", "Members"],
+          ["about", "About"],
+        ] as const
+      ).map(([key, label]) => (
+        <button
+          key={key}
+          type="button"
+          role="tab"
+          aria-selected={tab === key}
+          onClick={() => setTab(key)}
+          className="dx-tab"
+        >
+          {label}
+        </button>
+      ))}
+    </div>
+  );
+
+  // Report and block have no backend yet. They stay findable under
+  // About and say so plainly instead of pretending to work.
+  const safetyNotConnected = (what: string) => {
+    setSafetyNotice(
+      `${what} is not connected yet, so nothing was sent. The group rules and moderators are listed on this page.`,
+    );
+  };
+
+  const safetySection = (
+    <section className="dx-card p-5">
+      <h2 className="text-base font-semibold text-vk-text dark:text-vk-dark-text">
+        Safety
+      </h2>
+      <p className="mt-1 text-sm leading-6 text-vk-text-alt dark:text-vk-dark-muted">
+        If something here breaks the rules, report it. Blocking stops a
+        person from contacting you.
+      </p>
+      <div className="mt-3 flex flex-wrap gap-2">
+        <button
+          type="button"
+          onClick={() => safetyNotConnected("Reporting this group")}
+          className="dx-btn dx-btn-secondary"
+        >
+          Report group
+        </button>
+        {groupOwnerName(group) && groupOwnerName(group) !== user?.username && (
+          <button
+            type="button"
+            onClick={() =>
+              safetyNotConnected(`Blocking @${groupOwnerName(group)}`)
+            }
+            className="dx-btn dx-btn-secondary"
+          >
+            Block @{groupOwnerName(group)}
+          </button>
+        )}
+      </div>
+      {safetyNotice && (
+        <p
+          role="status"
+          className="mt-3 rounded-[10px] bg-vk-card-alt px-3.5 py-2.5 text-sm text-vk-text dark:bg-vk-dark-alt dark:text-vk-dark-text"
+        >
+          {safetyNotice}
+        </p>
+      )}
+    </section>
+  );
+
   // -- Shared bits: composer + post list -------------------------------
   const composer = user && canPost && (
     <form
       onSubmit={(e) => void submitPost(e)}
-      className="rounded-xl bg-white p-5 shadow-vk-card dark:bg-vk-dark-card"
+      className="dx-card p-4 sm:p-5"
     >
+      <p className="mb-3 text-[13px] leading-5 text-vk-text-alt dark:text-vk-dark-muted">
+        Posting in{" "}
+        <strong className="font-semibold text-vk-text dark:text-vk-dark-text">
+          {group.name}
+          {detail && selectedChannel ? `, #${selectedChannel.name}` : ""}
+        </strong>
+        .{" "}
+        {(detail ? detail.visibility === "public" : group.visibility === "public")
+          ? "Everyone can see this post."
+          : "Only group members can see this post."}{" "}
+        {detail && (
+          <button
+            type="button"
+            onClick={() => setTab("about")}
+            className="font-semibold text-vk-violet hover:underline"
+          >
+            Group rules apply
+          </button>
+        )}
+      </p>
       <div className="flex gap-3">
         <Avatar
           username={user.username}
@@ -324,9 +406,9 @@ export default function GroupClient({ slug }: { slug: string }) {
           onChange={(e) => setBody(e.target.value)}
           rows={3}
           maxLength={5000}
-          placeholder={`Share something with ${group.name}…`}
+          placeholder={`Share something with ${group.name}`}
           aria-label="Write a post in this group"
-          className="w-full resize-none rounded-xl border border-transparent bg-vk-card-alt px-3 py-2 text-[15px] font-medium leading-6 text-vk-text outline-none placeholder:text-vk-text-alt2 focus:border-vk-violet focus:bg-white dark:bg-vk-dark-alt dark:text-vk-dark-text dark:focus:bg-vk-dark-card"
+          className="dx-input resize-none"
         />
       </div>
       {postError && (
@@ -338,7 +420,7 @@ export default function GroupClient({ slug }: { slug: string }) {
         <button
           type="submit"
           disabled={!body.trim() || posting}
-          className="h-12 rounded-[10px] bg-vk-violet px-6 text-sm font-semibold text-white shadow-vk-btn-violet hover:bg-vk-violet-hover disabled:opacity-40"
+          className="dx-btn dx-btn-primary"
         >
           {posting ? "Posting…" : "Post"}
         </button>
@@ -349,7 +431,7 @@ export default function GroupClient({ slug }: { slug: string }) {
   const postList = (
     <>
       {posts.length === 0 && (
-        <div className="rounded-xl border border-dashed border-vk-border bg-white px-4 py-10 text-center shadow-vk-card dark:border-vk-dark-border dark:bg-vk-dark-card">
+        <div className="dx-card px-4 py-10 text-center">
           <h2 className="text-base font-semibold text-vk-text dark:text-vk-dark-text">
             Nothing posted here yet
           </h2>
@@ -366,7 +448,7 @@ export default function GroupClient({ slug }: { slug: string }) {
           type="button"
           onClick={() => void loadMore()}
           disabled={loadingMore}
-          className="h-12 w-full rounded-[10px] border border-vk-border bg-white text-sm font-semibold text-vk-text shadow-vk-card hover:bg-vk-highlight disabled:opacity-50 dark:border-vk-dark-border dark:bg-vk-dark-card dark:text-vk-dark-text dark:hover:bg-vk-dark-alt"
+          className="dx-btn dx-btn-secondary w-full"
         >
           {loadingMore ? "Loading…" : "Load more"}
         </button>
@@ -375,11 +457,13 @@ export default function GroupClient({ slug }: { slug: string }) {
   );
 
   // -- Legacy view (no channel data: the real app, for now) ------------
+  // Same three tabs as the demo view, so the page never changes shape.
   if (!detail) {
+    const isPrivate = group.visibility === "private";
     return (
       <div>
-        <section className="overflow-hidden rounded-xl bg-white shadow-vk-card dark:bg-vk-dark-card">
-          <div className="relative h-32 overflow-hidden">
+        <section className="dx-card overflow-hidden">
+          <div className="relative h-28 overflow-hidden bg-vk-highlight sm:h-36 dark:bg-vk-dark-alt">
             <img
               src={assetUrl(group.cover_url ?? "/vk/default-cover.png")}
               alt=""
@@ -387,81 +471,97 @@ export default function GroupClient({ slug }: { slug: string }) {
               className="h-full w-full object-cover"
             />
           </div>
-          <div className="px-7 pb-7 pt-5">
-            <div className="flex flex-wrap items-start justify-between gap-4">
-              <div>
-                <h1 className="text-2xl font-semibold text-vk-text dark:text-vk-dark-text">
+          <div className="px-4 pb-5 sm:px-6">
+            <div className="flex flex-wrap items-start justify-between gap-x-4 gap-y-3">
+              <div className="min-w-0 max-w-2xl">
+                <span className="relative -mt-8 mb-2 flex h-16 w-16 items-center justify-center rounded-full bg-vk-violet text-2xl font-bold text-white ring-4 ring-white dark:ring-vk-dark-card">
+                  {group.name.charAt(0)}
+                </span>
+                <h1 className="text-[22px] font-bold leading-tight text-vk-text dark:text-vk-dark-text">
                   {group.name}
                 </h1>
-                <p className="mt-1 flex flex-wrap items-center gap-2 text-sm font-medium text-vk-text-alt">
+                <p className="mt-1 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-sm text-vk-text-alt dark:text-vk-dark-muted">
                   <span className="inline-flex items-center gap-1">
-                    {group.visibility === "private" ? (
+                    {isPrivate ? (
                       <IconLock className="h-4 w-4" />
                     ) : (
                       <IconGlobe className="h-4 w-4" />
                     )}
-                    {group.visibility === "private" ? "Private" : "Public"}
+                    {isPrivate ? "Members-only" : "Public"}
                   </span>
-                  <span>·</span>
+                  <span aria-hidden="true">·</span>
                   <span>
-                    {groupMembersCount(group)} member{groupMembersCount(group) === 1 ? "" : "s"}
+                    {groupMembersCount(group)} member
+                    {groupMembersCount(group) === 1 ? "" : "s"}
                   </span>
-                  <span>·</span>
-                  <span>Created {timeAgo(group.created_at)}</span>
                 </p>
                 {group.description && (
-                  <p className="mt-3 max-w-2xl text-sm font-medium leading-6 text-vk-text dark:text-vk-dark-text">
+                  <p className="mt-2 text-sm leading-6 text-vk-text dark:text-vk-dark-text">
                     {group.description}
                   </p>
                 )}
-                {groupOwnerName(group) && (
-                  <p className="mt-2 text-xs font-medium text-vk-text-alt2">
-                    Started by{" "}
-                    <Link
-                      href={`/u/${groupOwnerName(group)}`}
-                      className="font-semibold text-vk-cyan-dark hover:underline"
-                    >
-                      @{groupOwnerName(group)}
-                    </Link>
-                  </p>
+                <p className="mt-2 text-[13px] text-vk-text-alt dark:text-vk-dark-muted">
+                  {isPrivate
+                    ? "Anyone can find this group, but only members can see posts."
+                    : "Anyone can find this group and see its posts."}
+                </p>
+              </div>
+              <div className="shrink-0 pt-1">
+                {!user ? (
+                  <Link href="/login" className="dx-btn dx-btn-primary">
+                    Sign in to join
+                  </Link>
+                ) : group.is_member ? (
+                  <span className="dx-btn dx-btn-secondary cursor-default">
+                    Joined
+                  </span>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => void toggleJoin()}
+                    disabled={busy}
+                    className="dx-btn dx-btn-primary"
+                  >
+                    {busy ? "Working…" : "Join group"}
+                  </button>
                 )}
               </div>
-              {user ? (
-                <button
-                  type="button"
-                  onClick={() => void toggleJoin()}
-                  disabled={busy}
-                  className={`h-12 shrink-0 rounded-[10px] px-5 text-sm font-semibold text-white transition-colors disabled:opacity-50 ${
-                    group.is_member
-                      ? "bg-vk-text hover:opacity-90 dark:bg-vk-dark-alt"
-                      : "bg-vk-violet shadow-vk-btn-violet hover:bg-vk-violet-hover"
-                  }`}
-                >
-                  {busy ? "Working…" : group.is_member ? "Leave group" : "Join group"}
-                </button>
-              ) : (
-                <Link
-                  href="/login"
-                  className="h-12 shrink-0 rounded-[10px] bg-vk-violet px-5 py-3 text-sm font-semibold text-white shadow-vk-btn-violet hover:bg-vk-violet-hover"
-                >
-                  Sign in to join
-                </Link>
-              )}
             </div>
             {error && (
-              <p role="alert" className="mt-4 text-sm font-semibold text-vk-error">
+              <p role="alert" className="mt-3 text-sm font-semibold text-vk-error">
                 {error}
               </p>
             )}
           </div>
         </section>
 
-        <div className="mt-4 grid gap-4 lg:grid-cols-[minmax(0,1fr)_300px]">
-          <main className="min-w-0 space-y-4">
+        {tabBar}
+
+        {tab === "discussion" && (
+          <main className="mt-4 space-y-4">
             {composer}
+            {user && !canPost && (
+              <section className="dx-card p-5">
+                <h2 className="text-base font-semibold text-vk-text dark:text-vk-dark-text">
+                  Members post here
+                </h2>
+                <p className="mt-1 text-sm leading-6 text-vk-text-alt dark:text-vk-dark-muted">
+                  You can look around first. Join the group when you want
+                  to post.
+                </p>
+                <button
+                  type="button"
+                  onClick={() => void toggleJoin()}
+                  disabled={busy}
+                  className="dx-btn dx-btn-primary mt-3"
+                >
+                  {busy ? "Working…" : "Join group"}
+                </button>
+              </section>
+            )}
             {!user && (
-              <section className="rounded-xl bg-white p-5 shadow-vk-card dark:bg-vk-dark-card">
-                <p className="text-sm font-medium text-vk-text-alt">
+              <section className="dx-card p-5">
+                <p className="text-sm text-vk-text-alt dark:text-vk-dark-muted">
                   <Link href="/login" className="font-semibold text-vk-violet hover:underline">
                     Sign in
                   </Link>{" "}
@@ -470,70 +570,27 @@ export default function GroupClient({ slug }: { slug: string }) {
               </section>
             )}
             {postList}
-          </main>
-          <aside className="space-y-4">
-            <section className="rounded-xl bg-white p-7 shadow-vk-card dark:bg-vk-dark-card">
-              <h2 className="text-base font-semibold text-vk-text dark:text-vk-dark-text">
-                Members ({members.length})
-              </h2>
-              {members.length === 0 ? (
-                <p className="mt-2 text-sm font-medium text-vk-text-alt">
-                  No members listed yet.
-                </p>
-              ) : (
-                <ul className="mt-4 space-y-3">
-                  {members.slice(0, 12).map((m) => (
-                    <li key={m.profile.id} className="flex items-center gap-3">
-                      <Link href={`/u/${m.profile.username}`} className="shrink-0">
-                        <Avatar
-                          username={m.profile.username}
-                          displayName={m.profile.display_name}
-                          avatarUrl={m.profile.avatar_url}
-                          size="sm"
-                        />
-                      </Link>
-                      <span className="min-w-0 flex-1">
-                        <Link
-                          href={`/u/${m.profile.username}`}
-                          className="block truncate text-sm font-semibold text-vk-text hover:underline dark:text-vk-dark-text"
-                        >
-                          {m.profile.display_name ?? m.profile.username}
-                        </Link>
-                        <span className="block text-xs font-medium text-vk-text-alt">
-                          {m.role}
-                        </span>
-                      </span>
-                    </li>
-                  ))}
-                </ul>
-              )}
-              {members.length > 12 && (
-                <p className="mt-3 text-xs font-medium text-vk-text-alt2">
-                  And {members.length - 12} more.
-                </p>
-              )}
-            </section>
             {topics && topics.length > 0 && (
-              <section className="rounded-xl bg-white p-7 shadow-vk-card dark:bg-vk-dark-card">
-                <div className="flex items-baseline justify-between">
+              <section className="dx-card p-5">
+                <div className="flex items-baseline justify-between gap-3">
                   <h2 className="text-base font-semibold text-vk-text dark:text-vk-dark-text">
                     Discussions
                   </h2>
                   <Link
                     href="/forums"
-                    className="text-xs font-semibold text-vk-cyan-dark hover:underline"
+                    className="inline-flex min-h-11 items-center text-sm font-semibold text-vk-violet hover:underline"
                   >
                     All forums
                   </Link>
                 </div>
-                <ul className="mt-4 space-y-3">
+                <ul className="mt-2 divide-y divide-vk-divider dark:divide-vk-dark-border">
                   {topics.map((t) => (
                     <li key={t.id}>
-                      <Link href={`/forums/${t.id}`} className="block">
+                      <Link href={`/forums/${t.id}`} className="block min-h-11 py-3">
                         <span className="block text-sm font-semibold text-vk-text hover:underline dark:text-vk-dark-text">
                           {t.title}
                         </span>
-                        <span className="mt-0.5 block text-xs font-medium text-vk-text-alt">
+                        <span className="mt-0.5 block text-[13px] text-vk-text-alt dark:text-vk-dark-muted">
                           by {t.author} · {t.replies} repl{t.replies === 1 ? "y" : "ies"} ·{" "}
                           {timeAgo(t.created_at)}
                         </span>
@@ -543,8 +600,98 @@ export default function GroupClient({ slug }: { slug: string }) {
                 </ul>
               </section>
             )}
-          </aside>
-        </div>
+          </main>
+        )}
+
+        {tab === "members" && (
+          <section className="dx-card mt-4 p-5">
+            <h2 className="text-base font-semibold text-vk-text dark:text-vk-dark-text">
+              Members ({members.length})
+            </h2>
+            {members.length === 0 ? (
+              <p className="mt-2 text-sm text-vk-text-alt dark:text-vk-dark-muted">
+                No members listed yet.
+              </p>
+            ) : (
+              <ul className="mt-3 divide-y divide-vk-divider dark:divide-vk-dark-border">
+                {members.map((m) => (
+                  <li key={m.profile.id}>
+                    <Link
+                      href={`/u/${m.profile.username}`}
+                      className="flex min-h-11 items-center gap-3 py-2.5"
+                    >
+                      <Avatar
+                        username={m.profile.username}
+                        displayName={m.profile.display_name}
+                        avatarUrl={m.profile.avatar_url}
+                        size="sm"
+                        ring={false}
+                      />
+                      <span className="min-w-0 flex-1">
+                        <span className="block truncate text-sm font-semibold text-vk-text dark:text-vk-dark-text">
+                          {m.profile.display_name ?? m.profile.username}
+                        </span>
+                        <span className="block text-[13px] capitalize text-vk-text-alt dark:text-vk-dark-muted">
+                          {m.role}
+                        </span>
+                      </span>
+                    </Link>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </section>
+        )}
+
+        {tab === "about" && (
+          <div className="mt-4 space-y-4">
+            <section className="dx-card p-5">
+              <h2 className="text-base font-semibold text-vk-text dark:text-vk-dark-text">
+                About this group
+              </h2>
+              <dl className="mt-3 space-y-2.5 text-sm">
+                <div className="flex flex-wrap gap-x-2">
+                  <dt className="font-semibold text-vk-text dark:text-vk-dark-text">Visibility</dt>
+                  <dd className="text-vk-text-alt dark:text-vk-dark-muted">
+                    {isPrivate
+                      ? "Members-only. Only members can see posts."
+                      : "Public. Everyone can see posts."}
+                  </dd>
+                </div>
+                <div className="flex flex-wrap gap-x-2">
+                  <dt className="font-semibold text-vk-text dark:text-vk-dark-text">Created</dt>
+                  <dd className="text-vk-text-alt dark:text-vk-dark-muted">
+                    {timeAgo(group.created_at)}
+                  </dd>
+                </div>
+                {groupOwnerName(group) && (
+                  <div className="flex flex-wrap gap-x-2">
+                    <dt className="font-semibold text-vk-text dark:text-vk-dark-text">Started by</dt>
+                    <dd>
+                      <Link
+                        href={`/u/${groupOwnerName(group)}`}
+                        className="font-semibold text-vk-violet hover:underline"
+                      >
+                        @{groupOwnerName(group)}
+                      </Link>
+                    </dd>
+                  </div>
+                )}
+              </dl>
+              {group.is_member && (
+                <button
+                  type="button"
+                  onClick={() => void toggleJoin()}
+                  disabled={busy}
+                  className="dx-btn dx-btn-danger mt-4"
+                >
+                  {busy ? "Working…" : "Leave group"}
+                </button>
+              )}
+            </section>
+            {safetySection}
+          </div>
+        )}
       </div>
     );
   }
@@ -564,7 +711,7 @@ export default function GroupClient({ slug }: { slug: string }) {
       channels: detail.channels.filter((c) => c.kind === "forum"),
     },
     {
-      label: "Voice rooms · demo preview",
+      label: "Voice rooms (demo preview)",
       channels: detail.channels.filter((c) => c.kind === "voice"),
     },
   ].filter((g) => g.channels.length > 0);
@@ -588,35 +735,37 @@ export default function GroupClient({ slug }: { slug: string }) {
         detail={detail}
         isMember={group.is_member}
         busy={busy}
+        requestSent={requestSent}
         onJoinClick={() => setShowJoin(true)}
         onLeave={() => void toggleJoin()}
+        onReadRules={() => setTab("about")}
       />
+      {tabBar}
       {error && (
         <p role="alert" className="mt-4 text-sm font-semibold text-vk-error">
           {error}
         </p>
       )}
       {requestSent && (
-        <p className="mt-4 rounded-xl border border-vk-cyan/30 bg-cyan-50 px-4 py-3 text-sm font-semibold text-vk-cyan-dark dark:bg-cyan-950/40">
-          Request sent — an admin will review it. In the demo there is no
+        <p className="mt-4 rounded-[10px] bg-vk-card-alt px-4 py-3 text-sm text-vk-text dark:bg-vk-dark-alt dark:text-vk-dark-text">
+          Request sent. An admin will review it. In this demo there is no
           admin inbox yet, so nothing else happens.
         </p>
       )}
 
       {/* Rules Screening — shown at join, before the member can post. */}
       {showJoin && !group.is_member && (
-        <section className="mt-4 rounded-xl bg-white p-7 shadow-vk-card dark:bg-vk-dark-card">
+        <section className="dx-card mt-4 p-4 sm:p-6" aria-label="Group rules before joining">
           <h2 className="text-lg font-semibold text-vk-text dark:text-vk-dark-text">
             Before you join {group.name}
           </h2>
           <p className="mt-1 text-sm font-medium leading-6 text-vk-text-alt">
-            Every group has rules. Read them, accept them, pick your
-            interests — then you can post.
+            Read the rules and accept them before you join. Picking interests is optional.
           </p>
           <ol className="mt-4 space-y-3">
             {detail.rules.map((rule, i) => (
               <li key={rule.id} className="flex gap-3">
-                <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-vk-violet/10 text-xs font-bold text-vk-violet dark:bg-vk-violet/20 dark:text-vk-cyan-light">
+                <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-vk-violet/10 text-xs font-bold text-vk-violet">
                   {i + 1}
                 </span>
                 <span>
@@ -636,8 +785,7 @@ export default function GroupClient({ slug }: { slug: string }) {
                 Pick your interests
               </h3>
               <p className="mt-0.5 text-xs font-medium text-vk-text-alt">
-                Self-assignable roles — they show next to your name in the
-                group.
+                These show next to your name in the group. You can skip this.
               </p>
               <div className="mt-2 flex flex-wrap gap-2">
                 {detail.interestRoles.map((r) => {
@@ -648,12 +796,7 @@ export default function GroupClient({ slug }: { slug: string }) {
                       type="button"
                       onClick={() => togglePickedRole(r.id)}
                       aria-pressed={picked}
-                      className={`rounded-full border px-3 py-1.5 text-xs font-semibold transition-colors ${
-                        picked
-                          ? "border-transparent text-white"
-                          : "border-vk-border text-vk-text-alt hover:border-vk-violet hover:text-vk-violet dark:border-vk-dark-border dark:text-vk-dark-muted"
-                      }`}
-                      style={picked ? { backgroundColor: r.color } : undefined}
+                      className="dx-chip min-h-11 px-4"
                     >
                       {r.label}
                     </button>
@@ -662,12 +805,12 @@ export default function GroupClient({ slug }: { slug: string }) {
               </div>
             </div>
           )}
-          <label className="mt-5 flex cursor-pointer items-start gap-3">
+          <label className="mt-5 flex min-h-11 cursor-pointer items-center gap-3">
             <input
               type="checkbox"
               checked={rulesAccepted}
               onChange={(e) => setRulesAccepted(e.target.checked)}
-              className="mt-1 accent-[#615dfa]"
+              className="h-5 w-5 shrink-0 accent-[#615dfa]"
             />
             <span className="text-sm font-semibold text-vk-text dark:text-vk-dark-text">
               I have read the rules and I agree to follow them.
@@ -678,7 +821,7 @@ export default function GroupClient({ slug }: { slug: string }) {
               type="button"
               onClick={() => void confirmJoin()}
               disabled={!rulesAccepted || busy}
-              className="h-12 rounded-[10px] bg-vk-violet px-5 text-sm font-semibold text-white shadow-vk-btn-violet hover:bg-vk-violet-hover disabled:opacity-40"
+              className="dx-btn dx-btn-primary"
             >
               {busy
                 ? "Working…"
@@ -691,7 +834,7 @@ export default function GroupClient({ slug }: { slug: string }) {
             <button
               type="button"
               onClick={() => setShowJoin(false)}
-              className="h-12 rounded-[10px] px-5 text-sm font-semibold text-vk-text-alt hover:bg-vk-highlight dark:text-vk-dark-muted dark:hover:bg-vk-dark-alt"
+              className="dx-btn dx-btn-secondary"
             >
               Cancel
             </button>
@@ -699,476 +842,545 @@ export default function GroupClient({ slug }: { slug: string }) {
         </section>
       )}
 
-      <div className="mt-4 grid gap-4 lg:grid-cols-[240px_minmax(0,1fr)_300px]">
-        {/* Channel rail — the group's nav (Discord's model). */}
-        <nav
-          aria-label="Group channels"
-          className="rounded-xl bg-white p-4 shadow-vk-card dark:bg-vk-dark-card lg:sticky lg:top-4 lg:self-start"
-        >
+      {tab === "discussion" && (
+      <main className="mt-4 min-w-0 space-y-4">
+        {/* One channel picker instead of a permanent channel rail:
+            the conversation stays the page, channels are a choice
+            inside it. The full list also lives under About. */}
+        <div className="flex flex-wrap items-end gap-3">
+          <label className="min-w-0 flex-1 sm:max-w-xs">
+            <span className="dx-label">Channel</span>
+            <select
+              value={selectedChannel?.id ?? ""}
+              onChange={(e) => setSelectedChannelId(e.target.value)}
+              className="dx-input"
+              aria-label="Choose a channel"
+            >
+              {channelGroups.map((g) => (
+                <optgroup key={g.label} label={g.label}>
+                  {g.channels.map((c) => (
+                    <option key={c.id} value={c.id}>
+                      {c.kind === "voice" || c.kind === "forum"
+                        ? c.name
+                        : `#${c.name}`}
+                    </option>
+                  ))}
+                </optgroup>
+              ))}
+            </select>
+          </label>
           <Link
             href="/groups"
-            className="mb-3 block text-xs font-semibold text-vk-cyan-dark hover:underline"
+            className="inline-flex min-h-11 items-center text-sm font-semibold text-vk-violet hover:underline"
           >
-            ← All groups
+            All groups
           </Link>
-          {channelGroups.map((g) => (
-            <div key={g.label} className="mt-3 first:mt-0">
-              <h3 className="px-2.5 pb-1 text-[11px] font-bold uppercase tracking-wide text-vk-text-alt2">
-                {g.label}
-              </h3>
-              <ul className="space-y-0.5">
-                {g.channels.map((c) => (
-                  <li key={c.id}>
-                    <ChannelRow
-                      channel={{ ...c, slowModeSeconds: slowModes[c.id] ?? c.slowModeSeconds }}
-                      active={selectedChannel?.id === c.id}
-                      onSelect={(ch) => setSelectedChannelId(ch.id)}
+        </div>
+
+        {!group.is_member && !showJoin && (
+          <section className="dx-card p-5">
+            <h2 className="text-base font-semibold text-vk-text dark:text-vk-dark-text">
+              {detail.visibility === "public"
+                ? "You are viewing as a guest"
+                : "Members post here"}
+            </h2>
+            <p className="mt-1 text-sm leading-6 text-vk-text-alt dark:text-vk-dark-muted">
+              Look around first. The rules are under About, and joining
+              asks you to accept them before you can post.
+            </p>
+            <div className="mt-3 flex flex-wrap gap-2">
+              <button
+                type="button"
+                onClick={() => setShowJoin(true)}
+                disabled={busy || requestSent}
+                className="dx-btn dx-btn-primary"
+              >
+                {requestSent
+                  ? "Request sent"
+                  : detail.joinMode === "request"
+                    ? "Request to join"
+                    : "Join group"}
+              </button>
+              <button
+                type="button"
+                onClick={() => setTab("about")}
+                className="dx-btn dx-btn-secondary"
+              >
+                Read the rules
+              </button>
+            </div>
+          </section>
+        )}
+        {selectedChannel && (
+          <div className="dx-card px-5 py-4">
+            <h2 className="flex flex-wrap items-center gap-2 text-base font-semibold text-vk-text dark:text-vk-dark-text">
+              {selectedChannel.kind === "voice" ? (
+                <IconHeadphones className="h-5 w-5 text-vk-text-alt2" />
+              ) : selectedChannel.kind === "forum" ? (
+                <IconForum className="h-5 w-5 text-vk-text-alt2" />
+              ) : (
+                <span className="text-vk-text-alt2">#</span>
+              )}
+              {selectedChannel.name}
+              <span className="rounded-full bg-vk-highlight px-2 py-0.5 text-xs font-medium text-vk-text-alt dark:bg-vk-dark-alt dark:text-vk-dark-muted">
+                {channelKindLabel(selectedChannel.kind)}
+              </span>
+            </h2>
+            <p className="mt-1 text-sm font-medium leading-6 text-vk-text-alt">
+              {selectedChannel.description}
+            </p>
+            {(slowModes[selectedChannel.id] ?? 0) > 0 && (
+              <p className="mt-1 text-xs font-semibold text-vk-text-alt2">
+                Slow mode is on: one message every{" "}
+                {slowModes[selectedChannel.id]}s.
+              </p>
+            )}
+          </div>
+        )}
+
+        {selectedChannel?.kind === "announcements" && (
+          <>
+            <p className="rounded-[10px] bg-vk-card-alt px-4 py-3 text-[13px] text-vk-text-alt dark:bg-vk-dark-alt dark:text-vk-dark-muted">
+              Announcements are posted by admins only. This is the group broadcast channel.
+            </p>
+            {detail.pinned.map((p) => (
+              <article
+                key={p.id}
+                className="dx-card p-5"
+              >
+                <p className="flex items-center gap-2 text-xs font-semibold text-vk-text-alt2">
+                  <IconPin className="h-4 w-4" />
+                  Pinned by {p.author} · {timeAgo(p.created_at)}
+                </p>
+                <p className="mt-2 text-sm font-medium leading-6 text-vk-text dark:text-vk-dark-text">
+                  {p.body}
+                </p>
+              </article>
+            ))}
+            {isMod && composer}
+            {postList}
+          </>
+        )}
+
+        {selectedChannel?.kind === "text" && (
+          <>
+            {composer}
+            {!user && (
+              <section className="dx-card p-5">
+                <p className="text-sm font-medium text-vk-text-alt">
+                  <Link href="/login" className="font-semibold text-vk-violet hover:underline">
+                    Sign in
+                  </Link>{" "}
+                  to post in this group.
+                </p>
+              </section>
+            )}
+            {postList}
+          </>
+        )}
+
+        {selectedChannel?.kind === "forum" && (
+          <>
+            {topics && topics.length > 0 ? (
+              <section className="dx-card overflow-hidden">
+                {topics.map((t, i) => (
+                  <Link
+                    key={t.id}
+                    href={`/forums/${t.id}`}
+                    className={`flex items-start gap-3 px-5 py-4 transition-colors hover:bg-vk-highlight dark:hover:bg-vk-dark-alt ${
+                      i > 0 ? "border-t border-vk-divider dark:border-vk-dark-border" : ""
+                    }`}
+                  >
+                    <IconForum className="mt-0.5 h-5 w-5 shrink-0 text-vk-text-alt2" />
+                    <span className="min-w-0">
+                      <span className="block text-sm font-semibold text-vk-text hover:underline dark:text-vk-dark-text">
+                        {t.title}
+                      </span>
+                      <span className="mt-0.5 block text-xs font-medium text-vk-text-alt">
+                        by {t.author} · {t.replies} repl{t.replies === 1 ? "y" : "ies"} ·{" "}
+                        {timeAgo(t.created_at)}
+                      </span>
+                    </span>
+                  </Link>
+                ))}
+              </section>
+            ) : (
+              <div className="dx-card px-4 py-10 text-center">
+                <h2 className="text-base font-semibold text-vk-text dark:text-vk-dark-text">
+                  No topics yet
+                </h2>
+                <p className="mx-auto mt-1 max-w-sm text-sm font-medium leading-6 text-vk-text-alt">
+                  Forum topics are one post per conversation, persistent and searchable.
+                </p>
+              </div>
+            )}
+            <Link
+              href="/forums"
+              className="inline-flex min-h-11 items-center text-sm font-semibold text-vk-violet hover:underline"
+            >
+              Browse all forums
+            </Link>
+          </>
+        )}
+
+        {selectedChannel?.kind === "voice" && (
+          <section className="dx-card p-5">
+            <h2 className="flex items-center gap-2 text-base font-semibold text-vk-text dark:text-vk-dark-text">
+              <IconHeadphones className="h-5 w-5 text-vk-text-alt2" />
+              Voice rooms (demo preview)
+            </h2>
+            <p className="mt-2 text-sm font-medium leading-6 text-vk-text-alt">
+              Voice rooms are drop-in: no call to start, just join and talk. In this demo they are UI-only. No live call happens,
+              and nobody can hear you. The people below are shown as
+              being in the room for the preview.
+            </p>
+            {voiceMembers.length > 0 ? (
+              <ul className="mt-4 space-y-3">
+                {voiceMembers.map((m) => (
+                  <li key={m.profile.id} className="flex items-center gap-3">
+                    <Avatar
+                      username={m.profile.username}
+                      displayName={m.profile.display_name}
+                      avatarUrl={m.profile.avatar_url}
+                      size="sm"
+                      online="online"
                     />
+                    <span className="min-w-0 flex-1">
+                      <span className="block truncate text-sm font-semibold text-vk-text dark:text-vk-dark-text">
+                        {m.profile.display_name ?? m.profile.username}
+                      </span>
+                      <span className="block text-[13px] text-vk-text-alt dark:text-vk-dark-muted">
+                        In voice (demo preview)
+                      </span>
+                    </span>
                   </li>
                 ))}
               </ul>
-            </div>
-          ))}
-          <p className="mt-4 border-t border-vk-divider px-2.5 pt-3 text-[11px] font-medium leading-5 text-vk-text-alt2 dark:border-vk-dark-border">
-            Channels are added only when one gets too noisy — a group
-            starts with 8–12, not 40.
-          </p>
-        </nav>
-
-        {/* Active channel */}
-        <main className="min-w-0 space-y-4">
-          {selectedChannel && (
-            <div className="rounded-xl bg-white px-5 py-4 shadow-vk-card dark:bg-vk-dark-card">
-              <h2 className="flex flex-wrap items-center gap-2 text-base font-semibold text-vk-text dark:text-vk-dark-text">
-                {selectedChannel.kind === "voice" ? (
-                  <IconHeadphones className="h-5 w-5 text-vk-text-alt2" />
-                ) : selectedChannel.kind === "forum" ? (
-                  <IconForum className="h-5 w-5 text-vk-text-alt2" />
-                ) : (
-                  <span className="text-vk-text-alt2">#</span>
-                )}
-                {selectedChannel.name}
-                <span className="rounded-full bg-vk-highlight px-2 py-0.5 text-[11px] font-bold uppercase text-vk-text-alt2 dark:bg-vk-dark-alt">
-                  {channelKindLabel(selectedChannel.kind)}
-                </span>
-              </h2>
-              <p className="mt-1 text-sm font-medium leading-6 text-vk-text-alt">
-                {selectedChannel.description}
+            ) : (
+              <p className="mt-4 text-sm font-medium text-vk-text-alt">
+                Nobody is in this room right now.
               </p>
-              {(slowModes[selectedChannel.id] ?? 0) > 0 && (
-                <p className="mt-1 text-xs font-semibold text-vk-text-alt2">
-                  Slow mode is on: one message every{" "}
-                  {slowModes[selectedChannel.id]}s.
-                </p>
-              )}
-            </div>
-          )}
+            )}
+            <button
+              type="button"
+              disabled
+              title="Voice rooms are UI-only in the demo. No live call."
+              className="dx-btn dx-btn-primary mt-5 cursor-not-allowed"
+            >
+              Join voice (demo preview)
+            </button>
+          </section>
+        )}
+      </main>
+      )}
 
-          {selectedChannel?.kind === "announcements" && (
-            <>
-              <p className="rounded-xl bg-vk-violet/5 px-4 py-3 text-xs font-semibold text-vk-text-alt dark:bg-vk-violet/10">
-                Announcements are posted by admins only — this is the
-                group&apos;s broadcast channel.
-              </p>
-              {detail.pinned.map((p) => (
-                <article
-                  key={p.id}
-                  className="rounded-xl bg-white p-5 shadow-vk-card dark:bg-vk-dark-card"
-                >
-                  <p className="flex items-center gap-2 text-xs font-semibold text-vk-text-alt2">
-                    <IconPin className="h-4 w-4" />
-                    Pinned by {p.author} · {timeAgo(p.created_at)}
-                  </p>
-                  <p className="mt-2 text-sm font-medium leading-6 text-vk-text dark:text-vk-dark-text">
-                    {p.body}
-                  </p>
-                </article>
-              ))}
-              {isMod && composer}
-              {postList}
-            </>
-          )}
-
-          {selectedChannel?.kind === "text" && (
-            <>
-              {composer}
-              {!user && (
-                <section className="rounded-xl bg-white p-5 shadow-vk-card dark:bg-vk-dark-card">
-                  <p className="text-sm font-medium text-vk-text-alt">
-                    <Link href="/login" className="font-semibold text-vk-violet hover:underline">
-                      Sign in
-                    </Link>{" "}
-                    to post in this group.
-                  </p>
-                </section>
-              )}
-              {postList}
-            </>
-          )}
-
-          {selectedChannel?.kind === "forum" && (
-            <>
-              {topics && topics.length > 0 ? (
-                <section className="overflow-hidden rounded-xl bg-white shadow-vk-card dark:bg-vk-dark-card">
-                  {topics.map((t, i) => (
-                    <Link
-                      key={t.id}
-                      href={`/forums/${t.id}`}
-                      className={`flex items-start gap-3 px-5 py-4 transition-colors hover:bg-vk-highlight dark:hover:bg-vk-dark-alt ${
-                        i > 0 ? "border-t border-vk-divider dark:border-vk-dark-border" : ""
-                      }`}
-                    >
-                      <IconForum className="mt-0.5 h-5 w-5 shrink-0 text-vk-text-alt2" />
-                      <span className="min-w-0">
-                        <span className="block text-sm font-semibold text-vk-text hover:underline dark:text-vk-dark-text">
-                          {t.title}
-                        </span>
-                        <span className="mt-0.5 block text-xs font-medium text-vk-text-alt">
-                          by {t.author} · {t.replies} repl{t.replies === 1 ? "y" : "ies"} ·{" "}
-                          {timeAgo(t.created_at)}
-                        </span>
-                      </span>
-                    </Link>
-                  ))}
-                </section>
-              ) : (
-                <div className="rounded-xl border border-dashed border-vk-border bg-white px-4 py-10 text-center shadow-vk-card dark:border-vk-dark-border dark:bg-vk-dark-card">
-                  <h2 className="text-base font-semibold text-vk-text dark:text-vk-dark-text">
-                    No topics yet
-                  </h2>
-                  <p className="mx-auto mt-1 max-w-sm text-sm font-medium leading-6 text-vk-text-alt">
-                    Forum topics are one post per conversation — persistent
-                    and searchable, unlike chat.
-                  </p>
-                </div>
-              )}
-              <Link
-                href="/forums"
-                className="inline-block text-sm font-semibold text-vk-cyan-dark hover:underline"
-              >
-                Browse all forums →
-              </Link>
-            </>
-          )}
-
-          {selectedChannel?.kind === "voice" && (
-            <section className="rounded-xl bg-white p-7 shadow-vk-card dark:bg-vk-dark-card">
-              <h2 className="flex items-center gap-2 text-base font-semibold text-vk-text dark:text-vk-dark-text">
-                <IconHeadphones className="h-5 w-5 text-vk-text-alt2" />
-                Voice rooms (demo preview)
-              </h2>
-              <p className="mt-2 text-sm font-medium leading-6 text-vk-text-alt">
-                Voice rooms are drop-in: no call to start, just join and
-                talk. In this demo they are UI-only — no live call happens,
-                and nobody can hear you. The people below are shown as
-                being in the room for the preview.
-              </p>
-              {voiceMembers.length > 0 ? (
-                <ul className="mt-4 space-y-3">
-                  {voiceMembers.map((m) => (
-                    <li key={m.profile.id} className="flex items-center gap-3">
+      {tab === "members" && (
+        <div className="mt-4 space-y-4">
+        <section className="dx-card p-5">
+          <h2 className="flex items-center gap-2 text-base font-semibold text-vk-text dark:text-vk-dark-text">
+            <IconMembers className="h-5 w-5 text-vk-text-alt2" />
+            Members ({detail.membersByRole.length})
+          </h2>
+          {membersByRole.map((g) => (
+            <div key={g.role} className="mt-4">
+              <h3 className="text-sm font-semibold text-vk-text dark:text-vk-dark-text">
+                {roleLabel(g.role)} ({g.members.length})
+              </h3>
+              <ul className="mt-2 space-y-3">
+                {g.members.map((m) => (
+                  <li key={m.profile.id} className="flex min-h-11 items-center gap-3">
+                    <Link href={`/u/${m.profile.username}`} className="shrink-0">
                       <Avatar
                         username={m.profile.username}
                         displayName={m.profile.display_name}
                         avatarUrl={m.profile.avatar_url}
                         size="sm"
-                        online="online"
                       />
-                      <span className="min-w-0 flex-1">
-                        <span className="block truncate text-sm font-semibold text-vk-text dark:text-vk-dark-text">
-                          {m.profile.display_name ?? m.profile.username}
-                        </span>
-                        <span className="block text-xs font-medium text-vk-online">
-                          In voice · speaking
-                        </span>
-                      </span>
-                    </li>
-                  ))}
-                </ul>
-              ) : (
-                <p className="mt-4 text-sm font-medium text-vk-text-alt">
-                  Nobody is in this room right now.
-                </p>
-              )}
-              <button
-                type="button"
-                disabled
-                title="Voice rooms are UI-only in the demo — no live call."
-                className="mt-5 h-12 cursor-not-allowed rounded-[10px] bg-vk-violet px-5 text-sm font-semibold text-white opacity-40"
-              >
-                Join voice (demo preview)
-              </button>
-            </section>
-          )}
-        </main>
-
-        {/* Right rail: rules, leaderboard, members by role, moderation. */}
-        <aside className="space-y-4">
-          {/* Rules — published here, not just a count in the header:
-              every visitor can read them before joining, and the
-              header's "Read the rules" link scrolls to this section.
-              Joining still runs Rules Screening (accept + pick roles)
-              before a member can post. */}
-          <section
-            id="group-rules"
-            className="scroll-mt-20 rounded-xl bg-white p-7 shadow-vk-card dark:bg-vk-dark-card"
-          >
-            <h2 className="text-base font-semibold text-vk-text dark:text-vk-dark-text">
-              Group rules ({detail.rules.length})
-            </h2>
-            <p className="mt-1 text-xs font-medium leading-5 text-vk-text-alt">
-              Read them before you join — every member agrees to follow
-              them.
-            </p>
-            <ol className="mt-4 space-y-3">
-              {detail.rules.map((rule, i) => (
-                <li key={rule.id} className="flex gap-3">
-                  <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-vk-violet/10 text-xs font-bold text-vk-violet dark:bg-vk-violet/20 dark:text-vk-cyan-light">
-                    {i + 1}
-                  </span>
-                  <span>
-                    <span className="block text-sm font-semibold text-vk-text dark:text-vk-dark-text">
-                      {rule.title}
-                    </span>
-                    <span className="block text-sm font-medium leading-6 text-vk-text-alt">
-                      {rule.detail}
-                    </span>
-                  </span>
-                </li>
-              ))}
-            </ol>
-          </section>
-
-          <GroupLeaderboard groupSlug={slug} />
-
-          <section className="rounded-xl bg-white p-7 shadow-vk-card dark:bg-vk-dark-card">
-            <h2 className="flex items-center gap-2 text-base font-semibold text-vk-text dark:text-vk-dark-text">
-              <IconMembers className="h-5 w-5 text-vk-text-alt2" />
-              Members ({detail.membersByRole.length})
-            </h2>
-            {membersByRole.map((g) => (
-              <div key={g.role} className="mt-4">
-                <h3
-                  className="text-[11px] font-bold uppercase tracking-wide"
-                  style={{ color: roleColor(g.role) }}
-                >
-                  {roleLabel(g.role)} — {g.members.length}
-                </h3>
-                <ul className="mt-2 space-y-3">
-                  {g.members.map((m) => (
-                    <li key={m.profile.id} className="flex items-start gap-3">
-                      <Link href={`/u/${m.profile.username}`} className="shrink-0">
-                        <Avatar
-                          username={m.profile.username}
-                          displayName={m.profile.display_name}
-                          avatarUrl={m.profile.avatar_url}
-                          size="sm"
-                        />
+                    </Link>
+                    <span className="min-w-0 flex-1">
+                      <Link
+                        href={`/u/${m.profile.username}`}
+                        className="block truncate text-sm font-semibold text-vk-text hover:underline dark:text-vk-dark-text"
+                      >
+                        {m.profile.display_name ?? m.profile.username}
                       </Link>
-                      <span className="min-w-0 flex-1">
-                        <Link
-                          href={`/u/${m.profile.username}`}
-                          className="block truncate text-sm font-semibold hover:underline"
-                          style={{ color: roleColor(g.role) }}
-                        >
-                          {m.profile.display_name ?? m.profile.username}
-                        </Link>
-                        {(m.interestRoles.length > 0 || m.earnedRoles.length > 0) && (
-                          <span className="mt-1 flex flex-wrap gap-1">
-                            {m.interestRoles.map((r) => (
-                              <span
-                                key={r}
-                                className="rounded-full bg-vk-violet/10 px-2 py-0.5 text-[10px] font-bold text-vk-violet dark:bg-vk-violet/20 dark:text-vk-cyan-light"
-                              >
-                                {r}
-                              </span>
-                            ))}
-                            {m.earnedRoles.map((r) => (
-                              <span
-                                key={r}
-                                className="rounded-full bg-vk-highlight px-2 py-0.5 text-[10px] font-bold text-vk-text-alt2 dark:bg-vk-dark-alt"
-                              >
-                                {r}
-                              </span>
-                            ))}
-                          </span>
-                        )}
-                      </span>
-                    </li>
-                  ))}
-                </ul>
-              </div>
-            ))}
-          </section>
-
-          {isMod && (
-            <section className="rounded-xl bg-white p-7 shadow-vk-card dark:bg-vk-dark-card">
-              <h2 className="flex items-center gap-2 text-base font-semibold text-vk-text dark:text-vk-dark-text">
-                <IconModShield className="h-5 w-5 text-vk-text-alt2" />
-                Moderation
-              </h2>
-              <p className="mt-1 text-xs font-medium leading-5 text-vk-text-alt">
-                You are a {myRole} here. Changes below are demo-only — they
-                reset when the page reloads.
-              </p>
-
-              <h3 className="mt-5 text-sm font-semibold text-vk-text dark:text-vk-dark-text">
-                Slow mode
-              </h3>
-              <label className="mt-2 flex items-center gap-2 text-xs font-semibold text-vk-text-alt">
-                {selectedChannel ? `#${selectedChannel.name}` : "Channel"}
-                <select
-                  value={slowModes[selectedChannel?.id ?? ""] ?? 0}
-                  disabled={!selectedChannel}
-                  onChange={(e) =>
-                    setSlowModes((prev) => ({
-                      ...prev,
-                      [selectedChannel?.id ?? ""]: Number(e.target.value),
-                    }))
-                  }
-                  className="h-9 rounded-[10px] border border-vk-border bg-white px-2 text-sm font-semibold text-vk-text outline-none dark:border-vk-dark-border dark:bg-vk-dark-card dark:text-vk-dark-text"
-                >
-                  {[0, 10, 30, 60, 300].map((s) => (
-                    <option key={s} value={s}>
-                      {s === 0 ? "Off" : `${s}s between messages`}
-                    </option>
-                  ))}
-                </select>
-              </label>
-
-              <h3 className="mt-5 text-sm font-semibold text-vk-text dark:text-vk-dark-text">
-                Keyword AutoMod
-              </h3>
-              <p className="mt-0.5 text-xs font-medium text-vk-text-alt">
-                Messages containing these words are held for review.
-              </p>
-              <ul className="mt-2 space-y-1.5">
-                {automod.map((k) => (
-                  <li
-                    key={k}
-                    className="flex items-center justify-between gap-2 rounded-lg bg-vk-card-alt px-3 py-2 text-sm font-semibold text-vk-text dark:bg-vk-dark-alt dark:text-vk-dark-text"
-                  >
-                    <span className="truncate">{k}</span>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setAutomod((prev) => prev.filter((x) => x !== k))
-                      }
-                      className="shrink-0 text-xs font-semibold text-vk-error hover:underline"
-                    >
-                      Remove
-                    </button>
+                      {(m.interestRoles.length > 0 || m.earnedRoles.length > 0) && (
+                        <span className="mt-1 flex flex-wrap gap-1">
+                          {m.interestRoles.map((r) => (
+                            <span
+                              key={r}
+                              className="rounded-full bg-vk-violet/10 px-2 py-0.5 text-xs font-medium text-vk-violet"
+                            >
+                              {r}
+                            </span>
+                          ))}
+                          {m.earnedRoles.map((r) => (
+                            <span
+                              key={r}
+                              className="rounded-full bg-vk-highlight px-2 py-0.5 text-xs font-medium text-vk-text-alt dark:bg-vk-dark-alt dark:text-vk-dark-muted"
+                            >
+                              {r}
+                            </span>
+                          ))}
+                        </span>
+                      )}
+                    </span>
                   </li>
                 ))}
               </ul>
-              <form
-                onSubmit={(e) => {
-                  e.preventDefault();
-                  const kw = newKeyword.trim().toLowerCase();
-                  if (!kw || automod.includes(kw)) return;
-                  setAutomod((prev) => [...prev, kw]);
-                  setNewKeyword("");
-                }}
-                className="mt-2 flex gap-2"
+            </div>
+          ))}
+        </section>
+          <GroupLeaderboard groupSlug={slug} />
+        </div>
+      )}
+
+      {tab === "about" && (
+        <div className="mt-4 space-y-4">
+        <section
+          id="group-rules"
+          className="dx-card scroll-mt-20 p-5"
+        >
+          <h2 className="text-base font-semibold text-vk-text dark:text-vk-dark-text">
+            Group rules ({detail.rules.length})
+          </h2>
+          <p className="mt-1 text-xs font-medium leading-5 text-vk-text-alt">
+            Every member agrees to follow these. Moderators can remove posts that break them.
+          </p>
+          <ol className="mt-4 space-y-3">
+            {detail.rules.map((rule, i) => (
+              <li key={rule.id} className="flex gap-3">
+                <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-vk-violet/10 text-xs font-bold text-vk-violet">
+                  {i + 1}
+                </span>
+                <span>
+                  <span className="block text-sm font-semibold text-vk-text dark:text-vk-dark-text">
+                    {rule.title}
+                  </span>
+                  <span className="block text-sm font-medium leading-6 text-vk-text-alt">
+                    {rule.detail}
+                  </span>
+                </span>
+              </li>
+            ))}
+          </ol>
+        </section>
+      <section className="dx-card p-5">
+        <h2 className="text-base font-semibold text-vk-text dark:text-vk-dark-text">
+          Channels
+        </h2>
+        <p className="mt-1 text-sm leading-6 text-vk-text-alt dark:text-vk-dark-muted">
+          Pick a channel to open it in Discussion.
+        </p>
+        {channelGroups.map((g) => (
+          <div key={g.label} className="mt-4">
+            <h3 className="px-2.5 pb-1 text-[13px] font-semibold text-vk-text-alt dark:text-vk-dark-muted">
+              {g.label}
+            </h3>
+            <ul className="space-y-0.5">
+              {g.channels.map((c) => (
+                <li key={c.id}>
+                  <ChannelRow
+                    channel={{ ...c, slowModeSeconds: slowModes[c.id] ?? c.slowModeSeconds }}
+                    active={selectedChannel?.id === c.id}
+                    onSelect={(ch) => { setSelectedChannelId(ch.id); setTab("discussion"); }}
+                  />
+                </li>
+              ))}
+            </ul>
+          </div>
+        ))}
+      </section>
+          <section className="dx-card p-5">
+            <h2 className="text-base font-semibold text-vk-text dark:text-vk-dark-text">
+              Roles
+            </h2>
+            <ul className="mt-3 space-y-3">
+              {GROUP_ROLES.map((r) => (
+                <li key={r.id} className="text-sm leading-6">
+                  <span className="font-semibold text-vk-text dark:text-vk-dark-text">
+                    {r.name}
+                  </span>
+                  <span className="text-vk-text-alt dark:text-vk-dark-muted">
+                    {" "}{r.description} Can: {r.permissions.join(", ").toLowerCase()}.
+                  </span>
+                </li>
+              ))}
+            </ul>
+            {(detail.joinMode === "invite" || group.is_member) && (
+              <p className="mt-4 break-all rounded-[10px] bg-vk-card-alt px-3.5 py-2.5 text-sm text-vk-text dark:bg-vk-dark-alt dark:text-vk-dark-text">
+                Invite link: {detail.inviteCode}
+              </p>
+            )}
+          </section>
+          {safetySection}
+        {isMod && (
+          <section className="dx-card p-5">
+            <h2 className="flex items-center gap-2 text-base font-semibold text-vk-text dark:text-vk-dark-text">
+              <IconModShield className="h-5 w-5 text-vk-text-alt2" />
+              Moderation
+            </h2>
+            <p className="mt-1 text-xs font-medium leading-5 text-vk-text-alt">
+              You are a {myRole} here. Changes below are demo-only and reset when the page reloads.
+            </p>
+
+            <h3 className="mt-5 text-sm font-semibold text-vk-text dark:text-vk-dark-text">
+              Slow mode
+            </h3>
+            <label className="mt-2 flex items-center gap-2 text-xs font-semibold text-vk-text-alt">
+              {selectedChannel ? `#${selectedChannel.name}` : "Channel"}
+              <select
+                value={slowModes[selectedChannel?.id ?? ""] ?? 0}
+                disabled={!selectedChannel}
+                onChange={(e) =>
+                  setSlowModes((prev) => ({
+                    ...prev,
+                    [selectedChannel?.id ?? ""]: Number(e.target.value),
+                  }))
+                }
+                className="dx-input w-auto"
               >
-                <input
-                  type="text"
-                  value={newKeyword}
-                  onChange={(e) => setNewKeyword(e.target.value)}
-                  placeholder="Add a keyword…"
-                  aria-label="Add an AutoMod keyword"
-                  className="h-10 min-w-0 flex-1 rounded-xl border border-vk-border bg-vk-card-alt px-3 text-sm font-semibold outline-none placeholder:text-sm placeholder:font-medium placeholder:text-vk-text-alt2 focus:border-vk-violet focus:bg-white dark:border-vk-dark-border dark:bg-vk-dark-alt dark:text-vk-dark-text dark:focus:bg-vk-dark-card"
-                />
-                <button
-                  type="submit"
-                  disabled={!newKeyword.trim()}
-                  className="h-10 shrink-0 rounded-[10px] bg-vk-violet px-4 text-xs font-semibold text-white hover:bg-vk-violet-hover disabled:opacity-40"
+                {[0, 10, 30, 60, 300].map((s) => (
+                  <option key={s} value={s}>
+                    {s === 0 ? "Off" : `${s}s between messages`}
+                  </option>
+                ))}
+              </select>
+            </label>
+
+            <h3 className="mt-5 text-sm font-semibold text-vk-text dark:text-vk-dark-text">
+              Keyword AutoMod
+            </h3>
+            <p className="mt-0.5 text-xs font-medium text-vk-text-alt">
+              Messages containing these words are held for review.
+            </p>
+            <ul className="mt-2 space-y-1.5">
+              {automod.map((k) => (
+                <li
+                  key={k}
+                  className="flex min-h-11 items-center justify-between gap-2 rounded-[10px] bg-vk-card-alt px-3 py-2 text-sm font-semibold text-vk-text dark:bg-vk-dark-alt dark:text-vk-dark-text"
                 >
-                  Add
-                </button>
-              </form>
-
-              <h3 className="mt-5 text-sm font-semibold text-vk-text dark:text-vk-dark-text">
-                Reports {openReports.length > 0 && `(${openReports.length} open)`}
-              </h3>
-              {reports.length === 0 ? (
-                <p className="mt-1 text-xs font-medium text-vk-text-alt">
-                  No reports — the queue is empty.
-                </p>
-              ) : (
-                <ul className="mt-2 space-y-2">
-                  {reports.map((r) => (
-                    <li
-                      key={r.id}
-                      className="rounded-lg bg-vk-card-alt px-3 py-2 dark:bg-vk-dark-alt"
-                    >
-                      <p className="text-xs font-semibold text-vk-text dark:text-vk-dark-text">
-                        {r.reason} — {r.target}
-                      </p>
-                      <p className="mt-0.5 text-[11px] font-medium text-vk-text-alt">
-                        Reported by {r.reporter} · {timeAgo(r.created_at)} ·{" "}
-                        {r.status}
-                      </p>
-                      {r.status === "open" && (
-                        <span className="mt-1.5 flex gap-2">
-                          <button
-                            type="button"
-                            onClick={() =>
-                              setReports((prev) =>
-                                prev.map((x) =>
-                                  x.id === r.id ? { ...x, status: "resolved" } : x,
-                                ),
-                              )
-                            }
-                            className="text-[11px] font-semibold text-vk-cyan-dark hover:underline"
-                          >
-                            Resolve
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() =>
-                              setReports((prev) =>
-                                prev.map((x) =>
-                                  x.id === r.id ? { ...x, status: "dismissed" } : x,
-                                ),
-                              )
-                            }
-                            className="text-[11px] font-semibold text-vk-text-alt hover:underline"
-                          >
-                            Dismiss
-                          </button>
-                        </span>
-                      )}
-                    </li>
-                  ))}
-                </ul>
-              )}
-
-              <h3 className="mt-5 text-sm font-semibold text-vk-text dark:text-vk-dark-text">
-                Audit log
-              </h3>
-              <ul className="mt-2 space-y-2">
-                {detail.auditLog.map((entry) => (
-                  <li
-                    key={entry.id}
-                    className="text-xs font-medium leading-5 text-vk-text-alt"
+                  <span className="truncate">{k}</span>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setAutomod((prev) => prev.filter((x) => x !== k))
+                    }
+                    className="inline-flex min-h-11 shrink-0 items-center text-sm font-semibold text-vk-error hover:underline"
                   >
-                    <span className="font-semibold text-vk-text dark:text-vk-dark-text">
-                      {entry.action}
-                    </span>{" "}
-                    by {entry.actor}
-                    {entry.target ? ` — ${entry.target}` : ""} ·{" "}
-                    {timeAgo(entry.created_at)}
-                    {entry.note && (
-                      <span className="block text-vk-text-alt2">{entry.note}</span>
+                    Remove
+                  </button>
+                </li>
+              ))}
+            </ul>
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                const kw = newKeyword.trim().toLowerCase();
+                if (!kw || automod.includes(kw)) return;
+                setAutomod((prev) => [...prev, kw]);
+                setNewKeyword("");
+              }}
+              className="mt-2 flex gap-2"
+            >
+              <input
+                type="text"
+                value={newKeyword}
+                onChange={(e) => setNewKeyword(e.target.value)}
+                placeholder="Add a keyword"
+                aria-label="Add an AutoMod keyword"
+                className="dx-input min-w-0 flex-1"
+              />
+              <button
+                type="submit"
+                disabled={!newKeyword.trim()}
+                className="dx-btn dx-btn-primary shrink-0"
+              >
+                Add
+              </button>
+            </form>
+
+            <h3 className="mt-5 text-sm font-semibold text-vk-text dark:text-vk-dark-text">
+              Reports {openReports.length > 0 && `(${openReports.length} open)`}
+            </h3>
+            {reports.length === 0 ? (
+              <p className="mt-1 text-xs font-medium text-vk-text-alt">
+                No reports. The queue is empty.
+              </p>
+            ) : (
+              <ul className="mt-2 space-y-2">
+                {reports.map((r) => (
+                  <li
+                    key={r.id}
+                    className="rounded-[10px] bg-vk-card-alt px-3 py-2 dark:bg-vk-dark-alt"
+                  >
+                    <p className="text-xs font-semibold text-vk-text dark:text-vk-dark-text">
+                      {r.reason}: {r.target}
+                    </p>
+                    <p className="mt-0.5 text-[13px] text-vk-text-alt">
+                      Reported by {r.reporter} · {timeAgo(r.created_at)} ·{" "}
+                      {r.status}
+                    </p>
+                    {r.status === "open" && (
+                      <span className="flex gap-4">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setReports((prev) =>
+                              prev.map((x) =>
+                                x.id === r.id ? { ...x, status: "resolved" } : x,
+                              ),
+                            )
+                          }
+                          className="inline-flex min-h-11 items-center text-sm font-semibold text-vk-violet hover:underline"
+                        >
+                          Resolve
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setReports((prev) =>
+                              prev.map((x) =>
+                                x.id === r.id ? { ...x, status: "dismissed" } : x,
+                              ),
+                            )
+                          }
+                          className="inline-flex min-h-11 items-center text-sm font-semibold text-vk-text-alt hover:underline dark:text-vk-dark-muted"
+                        >
+                          Dismiss
+                        </button>
+                      </span>
                     )}
                   </li>
                 ))}
               </ul>
-            </section>
-          )}
-        </aside>
-      </div>
+            )}
+
+            <h3 className="mt-5 text-sm font-semibold text-vk-text dark:text-vk-dark-text">
+              Audit log
+            </h3>
+            <ul className="mt-2 space-y-2">
+              {detail.auditLog.map((entry) => (
+                <li
+                  key={entry.id}
+                  className="text-xs font-medium leading-5 text-vk-text-alt"
+                >
+                  <span className="font-semibold text-vk-text dark:text-vk-dark-text">
+                    {entry.action}
+                  </span>{" "}
+                  by {entry.actor}
+                  {entry.target ? `: ${entry.target}` : ""} ·{" "}
+                  {timeAgo(entry.created_at)}
+                  {entry.note && (
+                    <span className="block text-vk-text-alt2">{entry.note}</span>
+                  )}
+                </li>
+              ))}
+            </ul>
+          </section>
+        )}
+        </div>
+      )}
     </div>
   );
 }

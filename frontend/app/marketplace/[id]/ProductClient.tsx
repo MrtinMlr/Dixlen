@@ -1,4 +1,4 @@
-// Product detail — demo-only section (see marketplace/page.tsx).
+// Product detail, demo-only section (see marketplace/page.tsx).
 "use client";
 
 import Link from "next/link";
@@ -42,16 +42,16 @@ export default function ProductClient({ slug }: { slug: string }) {
     product = demoProduct(slug);
   } catch {
     return (
-      <div className="mx-auto max-w-2xl rounded-xl bg-white px-6 py-16 text-center shadow-vk-card dark:bg-vk-dark-card">
-        <h1 className="text-2xl font-semibold text-vk-text dark:text-vk-dark-text">
+      <div className="dx-card mx-auto max-w-xl px-6 py-12 text-center">
+        <h1 className="text-xl font-bold text-vk-text dark:text-vk-dark-text">
           No product here
         </h1>
-        <p className="mx-auto mt-2 max-w-md font-medium leading-6 text-vk-text-alt">
+        <p className="mx-auto mt-2 max-w-md text-sm leading-6 text-vk-text-alt dark:text-vk-dark-muted">
           There is no product with that address on Dixlen.
         </p>
         <Link
           href="/marketplace"
-          className="mt-6 inline-block h-12 rounded-[10px] bg-vk-violet px-5 py-3 text-sm font-semibold text-white shadow-vk-btn-violet hover:bg-vk-violet-hover"
+          className="dx-btn dx-btn-primary mt-6"
         >
           Browse the marketplace
         </Link>
@@ -65,8 +65,8 @@ export default function ProductClient({ slug }: { slug: string }) {
 
   return (
     <div>
-      <p className="text-sm font-semibold text-vk-text-alt">
-        <Link href="/marketplace" className="text-vk-cyan-dark hover:underline">
+      <p className="text-sm text-vk-text-alt dark:text-vk-dark-muted">
+        <Link href="/marketplace" className="font-semibold text-vk-violet hover:underline">
           Marketplace
         </Link>
         {" / "}
@@ -74,34 +74,34 @@ export default function ProductClient({ slug }: { slug: string }) {
       </p>
 
       <div className="mt-4 grid gap-4 lg:grid-cols-[minmax(0,1fr)_340px]">
-        <div className="overflow-hidden rounded-xl bg-white shadow-vk-card dark:bg-vk-dark-card">
+        <div className="dx-card overflow-hidden">
           <div
-            className={`flex aspect-[16/9] items-center justify-center bg-gradient-to-br ${gradientForKey(product.id)}`}
+            className={`flex aspect-[16/9] items-center justify-center ${gradientForKey(product.id)}`}
           >
-            <span className="text-6xl font-black tracking-wide text-white">
+            <span aria-hidden="true" className="text-5xl font-bold text-white">
               {initials(product.name)}
             </span>
           </div>
-          <div className="p-7">
-            <h1 className="text-2xl font-bold text-vk-text dark:text-vk-dark-text">
+          <div className="p-5 sm:p-6">
+            <h1 className="text-xl font-bold text-vk-text dark:text-vk-dark-text">
               {product.name}
             </h1>
-            <p className="mt-3 text-sm font-medium leading-6 text-vk-text dark:text-vk-dark-text">
+            <p className="mt-3 text-[15px] leading-7 text-vk-text dark:text-vk-dark-text">
               {product.description}
             </p>
-            <dl className="mt-5 space-y-2 border-t border-vk-divider pt-5 text-sm font-medium text-vk-text-alt dark:border-vk-dark-border">
+            <dl className="mt-5 space-y-2 border-t border-vk-divider pt-5 text-sm text-vk-text-alt dark:border-vk-dark-border dark:text-vk-dark-muted">
               <div className="flex justify-between gap-2">
-                <dt className="font-semibold text-vk-text-alt2">License</dt>
+                <dt className="font-semibold text-vk-text-alt dark:text-vk-dark-muted">License</dt>
                 <dd>{product.license}</dd>
               </div>
               <div className="flex justify-between gap-2">
-                <dt className="font-semibold text-vk-text-alt2">Rating</dt>
+                <dt className="font-semibold text-vk-text-alt dark:text-vk-dark-muted">Rating</dt>
                 <dd>
                   ★ {product.rating.toFixed(1)} · {product.sales} sold
                 </dd>
               </div>
               <div className="flex justify-between gap-2">
-                <dt className="font-semibold text-vk-text-alt2">Category</dt>
+                <dt className="font-semibold text-vk-text-alt dark:text-vk-dark-muted">Category</dt>
                 <dd>{product.category}</dd>
               </div>
             </dl>
@@ -109,11 +109,11 @@ export default function ProductClient({ slug }: { slug: string }) {
         </div>
 
         <aside className="space-y-4">
-          <section className="rounded-xl bg-white p-7 shadow-vk-card dark:bg-vk-dark-card">
-            <p className="text-3xl font-bold text-vk-text dark:text-vk-dark-text">
+          <section className="dx-card p-5 sm:p-6">
+            <p className="text-[28px] font-bold leading-8 text-vk-text dark:text-vk-dark-text">
               {money(product.price)}
             </p>
-            <p className="mt-1 text-sm font-medium text-vk-text-alt">
+            <p className="mt-1 text-sm text-vk-text-alt dark:text-vk-dark-muted">
               One-time payment · {product.license}
             </p>
             <button
@@ -123,41 +123,42 @@ export default function ProductClient({ slug }: { slug: string }) {
                 setAdded(true);
                 window.setTimeout(() => setAdded(false), 3000);
               }}
-              className="mt-5 flex h-12 w-full items-center justify-center gap-2 rounded-[10px] bg-vk-violet text-sm font-semibold text-white shadow-vk-btn-violet hover:bg-vk-violet-hover"
+              className="dx-btn dx-btn-primary mt-5 w-full"
             >
               <IconCart className="h-5 w-5" />
               {added ? "Added to cart" : "Add to cart"}
             </button>
             {added && (
-              <p role="status" className="mt-3 text-center text-sm font-semibold text-vk-cyan-dark">
-                <Link href="/marketplace/cart" className="underline">
+              <p role="status" className="mt-3 text-center text-sm">
+                <Link href="/marketplace/cart" className="font-semibold text-vk-violet hover:underline">
                   View cart
                 </Link>
               </p>
             )}
-            <p className="mt-4 text-xs font-medium leading-5 text-vk-text-alt2">
-              Static preview — checkout is disabled. Buying needs the live
-              server.
+            <p className="mt-4 text-[13px] leading-5 text-vk-text-alt dark:text-vk-dark-muted">
+              Static preview. Checkout is disabled and buying needs the live server.
             </p>
           </section>
 
-          <section className="rounded-xl bg-white p-7 shadow-vk-card dark:bg-vk-dark-card">
+          <section className="dx-card p-5 sm:p-6">
             <h2 className="text-base font-bold text-vk-text dark:text-vk-dark-text">
               Sold by
             </h2>
             <Link
               href={`/u/${product.seller_username}`}
-              className="mt-4 flex items-center gap-3"
+              className="mt-3 flex min-h-11 items-center gap-3"
             >
               <Avatar
                 username={product.seller_username}
                 displayName={product.seller}
+                size="sm"
+                ring={false}
               />
               <span>
                 <span className="block text-sm font-bold text-vk-text hover:underline dark:text-vk-dark-text">
                   {product.seller}
                 </span>
-                <span className="block text-xs font-medium text-vk-text-alt">
+                <span className="block text-[13px] text-vk-text-alt dark:text-vk-dark-muted">
                   @{product.seller_username}
                 </span>
               </span>
@@ -168,7 +169,7 @@ export default function ProductClient({ slug }: { slug: string }) {
 
       {related.length > 0 && (
         <section className="mt-8">
-          <h2 className="text-lg font-bold text-vk-text dark:text-vk-dark-text">
+          <h2 className="text-base font-bold text-vk-text dark:text-vk-dark-text">
             More like this
           </h2>
           <div className="mt-4 grid gap-4 sm:grid-cols-2 xl:grid-cols-3">

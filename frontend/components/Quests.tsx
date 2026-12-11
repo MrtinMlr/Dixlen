@@ -37,7 +37,7 @@ export function Quests() {
   return (
     <div>
       <p className="text-sm font-medium leading-6 text-vk-text-alt">
-        Weekly community quests — opt in, finish by Sunday. Rewards are
+        Weekly community quests. Opt in, finish by Sunday. Rewards are
         badges and profile decorations. Never cash, never random, never
         sponsored.
       </p>
@@ -69,7 +69,7 @@ export function Quests() {
                     <p className="mt-1 text-sm font-medium leading-6 text-vk-text-alt">
                       {q.desc}
                     </p>
-                    <p className="mt-2 text-sm font-bold text-vk-cyan-dark">
+                    <p className="mt-2 text-sm font-semibold text-vk-text-alt dark:text-vk-dark-muted">
                       Reward: {q.rewardLabel}
                     </p>
                   </div>
@@ -97,7 +97,7 @@ export function Quests() {
                   aria-label={q.name}
                 >
                   <div
-                    className={`h-full rounded-full ${complete ? "bg-vk-cyan" : "bg-vk-violet"}`}
+                    className="h-full rounded-full bg-vk-violet"
                     style={{ width: `${pct}%` }}
                   />
                 </div>
@@ -107,13 +107,13 @@ export function Quests() {
               </div>
               {!joined && !complete && (
                 <p className="mt-3 text-xs font-medium leading-5 text-vk-text-alt2">
-                  You are not in this quest — join to start counting
+                  You are not in this quest yet. Join to start counting
                   progress.
                 </p>
               )}
               {complete && (
-                <p className="mt-3 text-xs font-bold text-vk-cyan-dark">
-                  Completed — {q.rewardLabel} earned.
+                <p className="mt-3 text-xs font-semibold text-vk-violet dark:text-vk-cyan-light">
+                  Completed. {q.rewardLabel} earned.
                 </p>
               )}
             </article>

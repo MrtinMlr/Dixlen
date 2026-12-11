@@ -55,7 +55,7 @@ export function CollectionsTab({
 
   if (!isOwn) {
     return (
-      <div className="mt-3 rounded-xl bg-white px-6 py-10 text-center shadow-vk-card dark:bg-vk-dark-card">
+      <div className="mt-3 dx-card px-6 py-10 text-center">
         <p className="flex items-center justify-center gap-2 text-sm font-bold text-vk-text dark:text-vk-dark-text">
           <IconLock className="h-4 w-4" /> Saved is private
         </p>
@@ -92,11 +92,11 @@ export function CollectionsTab({
   if (open) {
     return (
       <section className="mt-3">
-        <div className="flex flex-wrap items-center gap-3 rounded-xl bg-white px-5 py-4 shadow-vk-card dark:bg-vk-dark-card">
+        <div className="flex flex-wrap items-center gap-3 dx-card px-5 py-4">
           <button
             type="button"
             onClick={() => setOpenId(null)}
-            className="text-sm font-bold text-vk-cyan-dark hover:underline"
+            className="inline-flex min-h-11 items-center text-sm font-semibold text-vk-violet hover:underline"
           >
             ← All collections
           </button>
@@ -110,9 +110,9 @@ export function CollectionsTab({
             </span>
           </h2>
           <span
-            className={`rounded-full px-2 py-0.5 text-[11px] font-bold ${
+            className={`rounded-full px-2 py-0.5 text-xs font-semibold ${
               open.shared
-                ? "bg-vk-cyan/15 text-vk-cyan-dark"
+                ? "bg-vk-violet/10 text-vk-violet"
                 : "bg-vk-hover text-vk-text-alt2 dark:bg-vk-dark-alt"
             }`}
           >
@@ -121,7 +121,7 @@ export function CollectionsTab({
           <button
             type="button"
             onClick={() => toggleCollectionShared(username, open.id)}
-            className="text-xs font-bold text-vk-text-alt hover:text-vk-text dark:text-vk-dark-muted dark:hover:text-vk-dark-text"
+            className="inline-flex min-h-11 items-center text-sm font-semibold text-vk-text-alt hover:text-vk-text dark:text-vk-dark-muted dark:hover:text-vk-dark-text"
           >
             {open.shared ? "Make private" : "Share"}
           </button>
@@ -129,7 +129,7 @@ export function CollectionsTab({
             <button
               type="button"
               onClick={() => void copyLink(open)}
-              className="text-xs font-bold text-vk-cyan-dark hover:underline"
+              className="inline-flex min-h-11 items-center text-sm font-semibold text-vk-violet hover:underline"
             >
               {copied ? "Link copied" : "Copy link"}
             </button>
@@ -141,7 +141,7 @@ export function CollectionsTab({
                 deleteCollection(username, open.id);
                 setOpenId(null);
               }}
-              className="text-xs font-bold text-vk-error hover:underline"
+              className="inline-flex min-h-11 items-center text-sm font-semibold text-vk-error hover:underline"
             >
               Delete collection
             </button>
@@ -149,9 +149,8 @@ export function CollectionsTab({
         </div>
 
         {open.postIds.length === 0 ? (
-          <p className="mt-3 rounded-xl bg-white px-6 py-8 text-center text-sm font-medium text-vk-text-alt shadow-vk-card dark:bg-vk-dark-card">
-            Nothing saved here yet — tap ⋯ on any post, then “Save to
-            collection”.
+          <p className="mt-3 dx-card px-6 py-8 text-center text-sm font-medium text-vk-text-alt">
+            Nothing saved here yet. Tap the menu on any post, then Save to collection.
           </p>
         ) : (
           <div className="mt-3 space-y-3">
@@ -161,7 +160,7 @@ export function CollectionsTab({
                 return (
                   <div
                     key={postId}
-                    className="flex items-center justify-between rounded-xl bg-white px-5 py-4 shadow-vk-card dark:bg-vk-dark-card"
+                    className="flex items-center justify-between dx-card px-5 py-4"
                   >
                     <p className="text-sm font-medium text-vk-text-alt">
                       A saved post that isn&apos;t in the current feed.
@@ -171,7 +170,7 @@ export function CollectionsTab({
                       onClick={() =>
                         removePostFromCollection(username, postId, open.id)
                       }
-                      className="text-xs font-bold text-vk-error hover:underline"
+                      className="inline-flex min-h-11 items-center text-sm font-semibold text-vk-error hover:underline"
                     >
                       Remove
                     </button>
@@ -194,7 +193,7 @@ export function CollectionsTab({
                             e.target.value,
                           )
                         }
-                        className="h-8 rounded-lg border border-vk-border bg-white px-2 text-xs font-bold outline-none dark:border-vk-dark-border dark:bg-vk-dark-card dark:text-vk-dark-text"
+                        className="h-11 rounded-lg border border-vk-border bg-white px-2 text-xs font-bold outline-none dark:border-vk-dark-border dark:bg-vk-dark-card dark:text-vk-dark-text"
                       >
                         {collections.map((c) => (
                           <option key={c.id} value={c.id}>
@@ -208,7 +207,7 @@ export function CollectionsTab({
                       onClick={() =>
                         removePostFromCollection(username, postId, open.id)
                       }
-                      className="text-xs font-bold text-vk-error hover:underline"
+                      className="inline-flex min-h-11 items-center text-sm font-semibold text-vk-error hover:underline"
                     >
                       Remove
                     </button>
@@ -237,14 +236,14 @@ export function CollectionsTab({
         <button
           type="button"
           onClick={() => setShowNew((v) => !v)}
-          className="flex items-center gap-1.5 text-sm font-bold text-vk-cyan-dark hover:underline"
+          className="inline-flex min-h-11 items-center gap-1.5 text-sm font-semibold text-vk-violet hover:underline"
         >
           <IconPlus className="h-4 w-4" /> New collection
         </button>
       </div>
 
       {showNew && (
-        <div className="mt-3 flex gap-2 rounded-xl bg-white p-4 shadow-vk-card dark:bg-vk-dark-card">
+        <div className="mt-3 flex gap-2 dx-card p-4">
           <input
             type="text"
             value={newName}
@@ -254,13 +253,13 @@ export function CollectionsTab({
               if (e.key === "Enter") create();
             }}
             placeholder="Collection name, e.g. Weekend reads"
-            className="h-12 min-w-0 flex-1 rounded-xl border border-vk-border bg-vk-card-alt px-4 text-sm font-semibold outline-none placeholder:text-vk-text-alt2 focus:border-vk-violet dark:border-vk-dark-border dark:bg-vk-dark-alt dark:text-vk-dark-text"
+            className="dx-input min-w-0 flex-1" aria-label="Collection name"
           />
           <button
             type="button"
             onClick={create}
             disabled={!newName.trim()}
-            className="h-12 shrink-0 rounded-[10px] bg-vk-violet px-5 text-sm font-bold text-white shadow-vk-btn-violet hover:bg-vk-violet-hover disabled:opacity-40"
+            className="dx-btn dx-btn-primary shrink-0"
           >
             Create
           </button>
@@ -268,8 +267,8 @@ export function CollectionsTab({
       )}
 
       {collections.length === 0 ? (
-        <p className="mt-3 rounded-xl bg-white px-6 py-8 text-center text-sm font-medium text-vk-text-alt shadow-vk-card dark:bg-vk-dark-card">
-          Nothing saved yet — tap ⋯ on any post, then “Save to collection”.
+        <p className="mt-3 dx-card px-6 py-8 text-center text-sm font-medium text-vk-text-alt">
+          Nothing saved yet. Tap the menu on any post, then Save to collection.
         </p>
       ) : (
         <div className="mt-3 grid grid-cols-2 gap-3 sm:grid-cols-3">
@@ -280,7 +279,7 @@ export function CollectionsTab({
                 key={c.id}
                 type="button"
                 onClick={() => setOpenId(c.id)}
-                className="overflow-hidden rounded-xl bg-white text-left shadow-vk-card transition-transform hover:-translate-y-0.5 dark:bg-vk-dark-card"
+                className="overflow-hidden rounded-xl bg-white text-left transition-transform hover:-translate-y-0.5 dark:bg-vk-dark-card"
               >
                 <span className="block aspect-[4/3] w-full overflow-hidden bg-vk-highlight dark:bg-vk-dark-alt">
                   {cover ? (

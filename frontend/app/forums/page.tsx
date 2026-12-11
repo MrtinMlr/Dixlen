@@ -12,7 +12,7 @@ import {
   type GroupView,
 } from "../../lib/api";
 import { useAuth } from "../../lib/auth";
-import { IconForum, IconGlobe, IconLock } from "../../components/icons";
+import { IconGlobe, IconLock } from "../../components/icons";
 
 export default function ForumsPage() {
   const { token } = useAuth();
@@ -43,51 +43,53 @@ export default function ForumsPage() {
   }, [token]);
 
   return (
-    <div>
-      {/* Banner */}
+    <div className="mx-auto max-w-[760px]">
       <PageBanner
         title="Forums"
-        subtitle="Every group is a forum board — pick one and join the conversation."
+        subtitle="Each group has its own board. Pick one and join the conversation."
         art="forums"
       />
 
       {error && (
         <p
           role="alert"
-          className="mt-4 rounded-xl border border-vk-error/30 bg-red-50 px-4 py-3 text-sm font-bold text-vk-error"
+          className="mt-4 rounded-[10px] border border-vk-error/30 bg-red-50 px-4 py-3 text-sm font-medium text-vk-error dark:bg-red-950/40"
         >
           {error}
         </p>
       )}
 
       {loading && (
-        <p className="py-10 text-center text-sm font-medium text-vk-text-alt">
+        <p className="py-10 text-center text-sm text-vk-text-alt dark:text-vk-dark-muted">
           Loading forums…
         </p>
       )}
 
       {!loading && unavailable && (
-        <div className="mt-4 rounded-xl bg-white px-6 py-10 text-center shadow-vk-card dark:bg-vk-dark-card">
+        <div className="dx-card mt-4 px-6 py-10 text-center">
           <h2 className="text-base font-bold text-vk-text dark:text-vk-dark-text">
             Forums are not available yet
           </h2>
-          <p className="mx-auto mt-2 max-w-md text-sm font-medium leading-6 text-vk-text-alt">
-            The groups service is still being set up. Check back soon.
+          <p className="mx-auto mt-2 max-w-md text-sm leading-6 text-vk-text-alt dark:text-vk-dark-muted">
+            The groups service is still being set up.
           </p>
+          <Link href="/" className="dx-btn dx-btn-primary mt-5">
+            Back to the feed
+          </Link>
         </div>
       )}
 
       {!loading && !unavailable && groups.length === 0 && (
-        <div className="mt-4 rounded-xl bg-white px-6 py-10 text-center shadow-vk-card dark:bg-vk-dark-card">
+        <div className="dx-card mt-4 px-6 py-10 text-center">
           <h2 className="text-base font-bold text-vk-text dark:text-vk-dark-text">
             No forums yet
           </h2>
-          <p className="mx-auto mt-2 max-w-md text-sm font-medium leading-6 text-vk-text-alt">
+          <p className="mx-auto mt-2 max-w-md text-sm leading-6 text-vk-text-alt dark:text-vk-dark-muted">
             Forums open when the first groups are created.
           </p>
           <Link
             href="/groups/new"
-            className="mt-4 inline-block h-12 rounded-[10px] bg-vk-violet px-5 py-3 text-sm font-bold text-white shadow-vk-btn-violet hover:bg-vk-violet-hover"
+            className="dx-btn dx-btn-primary mt-5"
           >
             Create a group
           </Link>
@@ -95,35 +97,33 @@ export default function ForumsPage() {
       )}
 
       {!loading && !unavailable && groups.length > 0 && (
-        <div className="mt-4 overflow-hidden rounded-xl bg-white shadow-vk-card dark:bg-vk-dark-card">
-          {groups.map((g, i) => (
+        <div className="dx-card mt-4 divide-y divide-vk-divider overflow-hidden dark:divide-vk-dark-border">
+          {groups.map((g) => (
             <Link
               key={g.id}
               href={`/groups/${g.slug}`}
-              className={`flex items-center gap-4 px-7 py-5 transition-colors hover:bg-vk-highlight dark:hover:bg-vk-dark-alt ${
-                i > 0 ? "border-t border-vk-divider dark:border-vk-dark-border" : ""
-              }`}
+className="flex items-center gap-3 px-4 py-3.5 transition-colors hover:bg-vk-highlight dark:hover:bg-vk-dark-alt sm:px-5"
             >
-              <span className="flex h-14 w-14 shrink-0 items-center justify-center rounded-full bg-vk-violet text-xl font-bold text-white">
+              <span aria-hidden="true" className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-vk-violet-soft text-base font-bold text-vk-violet-dark dark:bg-vk-dark-alt dark:text-vk-dark-muted">
                 {g.name.charAt(0)}
               </span>
               <span className="min-w-0 flex-1">
                 <span className="flex flex-wrap items-center gap-2">
-                  <span className="text-base font-bold text-vk-text dark:text-vk-dark-text">
+                  <span className="text-[15px] font-bold text-vk-text dark:text-vk-dark-text">
                     {g.name}
                   </span>
                   {g.tag && (
-                    <span className="rounded-full bg-vk-violet/10 px-2.5 py-0.5 text-[11px] font-bold uppercase text-vk-violet dark:bg-vk-violet/20 dark:text-vk-cyan-light">
+                    <span className="rounded-full bg-vk-highlight px-2.5 py-0.5 text-[11px] font-semibold text-vk-text-alt dark:bg-vk-dark-alt dark:text-vk-dark-muted">
                       {g.tag}
                     </span>
                   )}
                 </span>
                 {g.description && (
-                  <span className="mt-0.5 block truncate text-sm font-medium text-vk-text-alt">
+                  <span className="mt-0.5 block truncate text-sm text-vk-text-alt dark:text-vk-dark-muted">
                     {g.description}
                   </span>
                 )}
-                <span className="mt-1 flex flex-wrap items-center gap-x-3 text-xs font-bold text-vk-text-alt2">
+                <span className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-[13px] text-vk-text-alt dark:text-vk-dark-muted">
                   <span className="inline-flex items-center gap-1">
                     {g.visibility === "private" ? (
                       <IconLock className="h-4 w-4" />
@@ -142,7 +142,7 @@ export default function ForumsPage() {
                   <span>Created {timeAgo(g.created_at)}</span>
                 </span>
               </span>
-              <IconForum className="h-5 w-5 shrink-0 text-vk-text-alt2" />
+              <span aria-hidden="true" className="shrink-0 text-vk-text-alt2 dark:text-vk-dark-muted2">›</span>
             </Link>
           ))}
         </div>

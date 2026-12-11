@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { api, ApiError, type PostView } from "../lib/api";
 import { useAuth } from "../lib/auth";
 import { IS_DEMO } from "../lib/demo";
@@ -12,36 +12,37 @@ import {
   setCarouselImages,
   useDrafts,
 } from "../lib/demo-feed";
+import { Avatar } from "./Avatar";
 import {
   IconCalendar,
   IconCamera,
+  IconCheck,
   IconFilm,
   IconGlobe,
   IconHashtag,
   IconLock,
-  IconPen,
   IconPlus,
   IconPoll,
   IconUsers,
   IconX,
 } from "./icons";
 
-// One composer for every format (research §7): Text · Photo/Carousel ·
-// Short video · Poll · Story · Live · Event. The AUDIENCE PICKER comes
-// FIRST — Everyone / Friends / Close Friends / a Group — set before
-// writing, not after. Posting into a group (groupId prop, from the
-// group page) locks the audience to that group.
+// One composer, familiar shape (Jakob): your avatar and name, one
+// audience chip, a text box, and one dominant Post button. Photo is
+// the only format shown up front; poll, short video, story, live and
+// event sit behind "More" (Hick: seven equal format buttons made
+// people choose a format before they had anything to say).
 //
-// What actually works in the demo:
-//   Text / Photo / Poll — real posts through the existing mock path
-//   (api.createPost); Poll and Short-video extras are attached to the
-//   returned post client-side (the API has no poll/video fields yet),
-//   so they survive in the feed for the session.
-//   Story — lands in the Stories row for the session (no story endpoint
-//   yet). Short video — link-based (paste a YouTube link); there is no
-//   upload yet, and the composer says so.
-//   Live / Event — honest DRAFTS, clearly labelled, never fake posts:
-//   no stream is started, nothing is published.
+// The audience defaults to Everyone and is stated in plain words
+// right above the Post button, so who can see a post is never a
+// surprise. Drafts survive closing the composer and posting errors:
+// the in-progress text is kept in sessionStorage and only cleared
+// after a successful post or an explicit Discard.
+//
+// What actually works in the demo (unchanged): text, photo and poll
+// post through api.createPost; poll and video extras attach to the
+// returned post client-side. Story lands in the Stories row for the
+// session. Live and Event save honest drafts; nothing is published.
 
 const MAX_BODY = 1000;
 const MAX_PHOTOS = 10;
@@ -49,21 +50,84 @@ const MAX_PHOTOS = 10;
 type Format = "text" | "photo" | "video" | "poll" | "story" | "live" | "event";
 type Audience = "everyone" | "friends" | "close_friends" | "group";
 
-const FORMATS: { key: Format; label: string; icon: React.ReactNode }[] = [
-  { key: "text", label: "Text", icon: <IconPen className="h-5 w-5" /> },
-  { key: "photo", label: "Photo", icon: <IconCamera className="h-5 w-5" /> },
-  { key: "video", label: "Short video", icon: <IconFilm className="h-5 w-5" /> },
-  { key: "poll", label: "Poll", icon: <IconPoll className="h-5 w-5" /> },
-  { key: "story", label: "Story", icon: <IconPlus className="h-5 w-5" /> },
-  { key: "live", label: "Live", icon: <IconGlobe className="h-5 w-5" /> },
-  { key: "event", label: "Event", icon: <IconCalendar className="h-5 w-5" /> },
+const MORE_FORMATS: {
+  key: Format;
+  label: string;
+  hint: string;
+  icon: React.ReactNode;
+}[] = [
+  {
+    key: "poll",
+    label: "Poll",
+    hint: "Ask a question with options",
+    icon: <IconPoll className="h-5 w-5" />,
+  },
+  {
+    key: "video",
+    label: "Short video",
+    hint: "Link a YouTube video",
+    icon: <IconFilm className="h-5 w-5" />,
+  },
+  {
+    key: "story",
+    label: "Story",
+    hint: "Shows for 24 hours",
+    icon: <IconPlus className="h-5 w-5" />,
+  },
+  {
+    key: "live",
+    label: "Live",
+    hint: "Saves a draft, streaming is not available yet",
+    icon: <IconGlobe className="h-5 w-5" />,
+  },
+  {
+    key: "event",
+    label: "Event",
+    hint: "Saves a draft, nobody is invited yet",
+    icon: <IconCalendar className="h-5 w-5" />,
+  },
 ];
 
-const AUDIENCES: { key: Audience; label: string; icon: React.ReactNode }[] = [
-  { key: "everyone", label: "Everyone", icon: <IconGlobe className="h-4 w-4" /> },
-  { key: "friends", label: "Friends", icon: <IconUsers className="h-4 w-4" /> },
-  { key: "close_friends", label: "Close Friends", icon: <IconLock className="h-4 w-4" /> },
-  { key: "group", label: "Group", icon: <IconUsers className="h-4 w-4" /> },
+const FORMAT_LABELS: Record<Format, string> = {
+  text: "Text post",
+  photo: "Photo post",
+  video: "Short video",
+  poll: "Poll",
+  story: "Story",
+  live: "Live draft",
+  event: "Event draft",
+};
+
+const AUDIENCES: {
+  key: Audience;
+  label: string;
+  hint: string;
+  icon: React.ReactNode;
+}[] = [
+  {
+    key: "everyone",
+    label: "Everyone",
+    hint: "Anyone on Dixlen can see this post.",
+    icon: <IconGlobe className="h-4 w-4" />,
+  },
+  {
+    key: "friends",
+    label: "Friends",
+    hint: "Only your friends can see this post.",
+    icon: <IconUsers className="h-4 w-4" />,
+  },
+  {
+    key: "close_friends",
+    label: "Close Friends",
+    hint: "Only your Close Friends list can see this post.",
+    icon: <IconLock className="h-4 w-4" />,
+  },
+  {
+    key: "group",
+    label: "Group",
+    hint: "Only members of the group you pick can see this post.",
+    icon: <IconUsers className="h-4 w-4" />,
+  },
 ];
 
 const POLL_DURATIONS = [
@@ -72,22 +136,54 @@ const POLL_DURATIONS = [
   { key: "1w", label: "1 week", ms: 7 * 86400000 },
 ];
 
-const INPUT_CLS =
-  "h-12 w-full rounded-xl border border-vk-border bg-white px-4 text-sm font-semibold outline-none placeholder:font-medium placeholder:text-vk-text-alt2 focus:border-vk-violet dark:border-vk-dark-border dark:bg-vk-dark-card dark:text-vk-dark-text";
+function Chevron({ open }: { open: boolean }) {
+  return (
+    <svg
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth={2}
+      strokeLinecap="round"
+      aria-hidden="true"
+      className={`h-4 w-4 shrink-0 transition-transform ${open ? "rotate-180" : ""}`}
+    >
+      <path d="m6 9 6 6 6-6" />
+    </svg>
+  );
+}
+
+interface SavedDraft {
+  format: Format;
+  audience: Audience;
+  groupChoice: string;
+  body: string;
+  photoUrls: string[];
+  videoTitle: string;
+  videoUrl: string;
+  pollQuestion: string;
+  pollOptions: string[];
+  pollDuration: string;
+  storyImage: string;
+  storyCaption: string;
+  liveTitle: string;
+  eventTitle: string;
+  eventDate: string;
+  eventPlace: string;
+}
 
 export function Composer({
   onPosted,
   groupId,
 }: {
   onPosted: (post: PostView) => void;
-  /** Post into this group (API group_id). */
+  /** Post into this group (API group_id). Audience is locked to it. */
   groupId?: string;
 }) {
   const { user, token } = useAuth();
   const [format, setFormat] = useState<Format>("text");
-  const [audience, setAudience] = useState<Audience>(
-    groupId ? "group" : "everyone",
-  );
+  const [audience, setAudience] = useState<Audience>(groupId ? "group" : "everyone");
+  const [audienceOpen, setAudienceOpen] = useState(false);
+  const [moreOpen, setMoreOpen] = useState(false);
   const [myGroups, setMyGroups] = useState(
     IS_DEMO ? DEMO_GROUPS.filter((g) => g.is_member) : [],
   );
@@ -109,9 +205,112 @@ export function Composer({
   const [eventPlace, setEventPlace] = useState("");
   const [error, setError] = useState("");
   const [posting, setPosting] = useState(false);
-  const [justEarned, setJustEarned] = useState(false);
   const [notice, setNotice] = useState("");
   const drafts = useDrafts();
+  const audienceRef = useRef<HTMLDivElement>(null);
+  const moreRef = useRef<HTMLDivElement>(null);
+
+  const draftKey = `dixlen-composer-draft:${groupId ?? "feed"}`;
+  const [draftLoaded, setDraftLoaded] = useState(false);
+
+  // Restore an unfinished draft (closing the composer must not lose
+  // what someone was writing). Runs once, client-side only.
+  useEffect(() => {
+    try {
+      const raw = window.sessionStorage.getItem(draftKey);
+      if (raw) {
+        const d = JSON.parse(raw) as Partial<SavedDraft>;
+        if (d.format) setFormat(d.format);
+        if (d.audience && !groupId) setAudience(d.audience);
+        if (d.groupChoice) setGroupChoice(d.groupChoice);
+        if (typeof d.body === "string") setBody(d.body);
+        if (Array.isArray(d.photoUrls) && d.photoUrls.length > 0)
+          setPhotoUrls(d.photoUrls);
+        if (typeof d.videoTitle === "string") setVideoTitle(d.videoTitle);
+        if (typeof d.videoUrl === "string") setVideoUrl(d.videoUrl);
+        if (typeof d.pollQuestion === "string") setPollQuestion(d.pollQuestion);
+        if (Array.isArray(d.pollOptions) && d.pollOptions.length >= 2)
+          setPollOptions(d.pollOptions);
+        if (typeof d.pollDuration === "string") setPollDuration(d.pollDuration);
+        if (typeof d.storyImage === "string") setStoryImage(d.storyImage);
+        if (typeof d.storyCaption === "string") setStoryCaption(d.storyCaption);
+        if (typeof d.liveTitle === "string") setLiveTitle(d.liveTitle);
+        if (typeof d.eventTitle === "string") setEventTitle(d.eventTitle);
+        if (typeof d.eventDate === "string") setEventDate(d.eventDate);
+        if (typeof d.eventPlace === "string") setEventPlace(d.eventPlace);
+      }
+    } catch {
+      /* storage unavailable: composer still works in memory */
+    }
+    setDraftLoaded(true);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [draftKey]);
+
+  const isDirty =
+    body.trim() !== "" ||
+    photoUrls.some((u) => u.trim()) ||
+    videoTitle.trim() !== "" ||
+    videoUrl.trim() !== "" ||
+    pollQuestion.trim() !== "" ||
+    pollOptions.some((o) => o.trim()) ||
+    storyImage.trim() !== "" ||
+    storyCaption.trim() !== "" ||
+    liveTitle.trim() !== "" ||
+    eventTitle.trim() !== "" ||
+    eventPlace.trim() !== "";
+
+  // Keep the draft saved as it changes; clear it when the composer is
+  // empty (posted or discarded).
+  useEffect(() => {
+    if (!draftLoaded) return;
+    try {
+      if (!isDirty) {
+        window.sessionStorage.removeItem(draftKey);
+        return;
+      }
+      const d: SavedDraft = {
+        format,
+        audience,
+        groupChoice,
+        body,
+        photoUrls,
+        videoTitle,
+        videoUrl,
+        pollQuestion,
+        pollOptions,
+        pollDuration,
+        storyImage,
+        storyCaption,
+        liveTitle,
+        eventTitle,
+        eventDate,
+        eventPlace,
+      };
+      window.sessionStorage.setItem(draftKey, JSON.stringify(d));
+    } catch {
+      /* storage unavailable */
+    }
+  }, [
+    draftLoaded,
+    draftKey,
+    isDirty,
+    format,
+    audience,
+    groupChoice,
+    body,
+    photoUrls,
+    videoTitle,
+    videoUrl,
+    pollQuestion,
+    pollOptions,
+    pollDuration,
+    storyImage,
+    storyCaption,
+    liveTitle,
+    eventTitle,
+    eventDate,
+    eventPlace,
+  ]);
 
   // Non-demo: the groups I'm a member of, for the audience picker.
   useEffect(() => {
@@ -134,18 +333,49 @@ export function Composer({
     };
   }, [token]);
 
-  // Signed-in only: guests are gated out at the Shell / server feed
-  // gate and never reach the composer.
+  // Escape closes either menu; a click outside does too.
+  useEffect(() => {
+    if (!audienceOpen && !moreOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setAudienceOpen(false);
+        setMoreOpen(false);
+      }
+    };
+    const onClick = (e: MouseEvent) => {
+      if (audienceRef.current && !audienceRef.current.contains(e.target as Node)) {
+        setAudienceOpen(false);
+      }
+      if (moreRef.current && !moreRef.current.contains(e.target as Node)) {
+        setMoreOpen(false);
+      }
+    };
+    document.addEventListener("keydown", onKey);
+    document.addEventListener("mousedown", onClick);
+    return () => {
+      document.removeEventListener("keydown", onKey);
+      document.removeEventListener("mousedown", onClick);
+    };
+  }, [audienceOpen, moreOpen]);
+
+  // Signed-in only: guests are gated out at the Shell and never
+  // reach the composer.
   if (!user || !token) return null;
 
   const audienceLockedToGroup = Boolean(groupId);
   const chosenGroup = myGroups.find((g) => g.id === groupChoice);
+  const audienceInfo =
+    AUDIENCES.find((a) => a.key === audience) ?? AUDIENCES[0];
   const audienceLabel =
+    audience === "group" && chosenGroup
+      ? chosenGroup.name
+      : audienceInfo.label;
+  const visibilityLine =
     audience === "group"
       ? chosenGroup
-        ? `Group: ${chosenGroup.name}`
-        : "Group"
-      : AUDIENCES.find((a) => a.key === audience)?.label ?? "Everyone";
+        ? `Only members of ${chosenGroup.name} can see this post.`
+        : "Only members of the group you pick can see this post."
+      : audienceInfo.hint;
 
   const reset = () => {
     setBody("");
@@ -161,19 +391,33 @@ export function Composer({
     setEventDate("");
     setEventPlace("");
     setError("");
+    setFormat("text");
   };
 
   const discard = () => {
     reset();
     setNotice("");
+    try {
+      window.sessionStorage.removeItem(draftKey);
+    } catch {
+      /* storage unavailable */
+    }
+  };
+
+  const pickFormat = (next: Format) => {
+    setFormat(next);
+    setError("");
+    setNotice("");
+    setMoreOpen(false);
   };
 
   const insertHashtag = () => {
     setBody((prev) => (prev ? `${prev} #` : "#"));
   };
 
-  /** Post Text / Photo / Poll / Short video through the mock path, then
-      attach the format extras the API does not store yet. */
+  /** Post text / photo / poll / short video through the existing
+      path, then attach the format extras the API does not store yet.
+      On error nothing is cleared: the draft stays exactly as typed. */
   const submitPost = async () => {
     const text = body.trim();
     if (posting) return;
@@ -182,21 +426,13 @@ export function Composer({
     try {
       const cleanPhotoUrls = photoUrls.map((u) => u.trim()).filter(Boolean);
       const post = await api.createPost(token, {
-        // A poll with no context posts its question as the body;
-        // PostCard hides the body when it equals the poll question.
-        body:
-          format === "poll"
-            ? text || pollQuestion.trim()
-            : text,
+        body: format === "poll" ? text || pollQuestion.trim() : text,
         image_url:
           format === "photo" && cleanPhotoUrls.length > 0
             ? cleanPhotoUrls[0]
             : undefined,
-        group_id:
-          audience === "group" && groupChoice ? groupChoice : groupId,
+        group_id: audience === "group" && groupChoice ? groupChoice : groupId,
       });
-      // Attachments the API does not store yet — kept on the returned
-      // post so the feed renders them this session.
       if (format === "photo" && cleanPhotoUrls.length > 1) {
         setCarouselImages(post.id, cleanPhotoUrls.slice(1));
       }
@@ -216,24 +452,19 @@ export function Composer({
             .map((label) => ({ label, votes: 0 })),
           ends_at: new Date(
             Date.now() +
-              (POLL_DURATIONS.find((d) => d.key === pollDuration)?.ms ??
-                86400000),
+              (POLL_DURATIONS.find((d) => d.key === pollDuration)?.ms ?? 86400000),
           ).toISOString(),
         };
       }
       post.visibility =
-        audience === "everyone"
-          ? "public"
-          : audience === "group"
-            ? "public"
-            : audience;
+        audience === "everyone" || audience === "group" ? "public" : audience;
       reset();
       onPosted(post);
-      setJustEarned(true);
-      window.setTimeout(() => setJustEarned(false), 4000);
     } catch (err) {
       setError(
-        err instanceof ApiError ? err.message : "Could not post. Try again.",
+        err instanceof ApiError
+          ? `${err.message} Your draft is still here.`
+          : "Could not post. Your draft is still here, try again.",
       );
     } finally {
       setPosting(false);
@@ -249,9 +480,7 @@ export function Composer({
     setStoryImage("");
     setStoryCaption("");
     setError("");
-    setNotice(
-      "Story added — it shows at the top of the feed for 24 hours (this session in the demo).",
-    );
+    setNotice("Story added. It shows at the top of the feed for 24 hours.");
   };
 
   const submitDraft = () => {
@@ -262,9 +491,7 @@ export function Composer({
       }
       addDraft("live", liveTitle.trim(), `Audience: ${audienceLabel}`);
       setLiveTitle("");
-      setNotice(
-        "Live draft saved — no stream has started. Going live isn't available yet.",
-      );
+      setNotice("Live draft saved. No stream has started.");
     } else {
       if (!eventTitle.trim()) {
         setError("Give your event a title first.");
@@ -279,7 +506,7 @@ export function Composer({
       setEventTitle("");
       setEventDate("");
       setEventPlace("");
-      setNotice("Event draft saved — it isn't published yet.");
+      setNotice("Event draft saved. It is not published yet.");
     }
     setError("");
   };
@@ -308,124 +535,151 @@ export function Composer({
     void submitPost();
   };
 
-  return (
-    <section className="rounded-xl bg-white shadow-vk-card dark:bg-vk-dark-card">
-      {/* Audience picker — FIRST, before writing. */}
-      <div className="border-b border-vk-divider px-5 pb-3 pt-4 dark:border-vk-dark-border sm:px-7">
-        <p className="text-xs font-bold uppercase text-vk-text-alt2">
-          Who can see this?
-        </p>
-        <div className="mt-2 flex flex-wrap gap-2">
-          {AUDIENCES.map((a) => {
-            if (a.key === "group" && audienceLockedToGroup) {
-              // Locked to the group this composer posts into.
-              return (
-                <span
-                  key={a.key}
-                  className="flex h-9 items-center gap-1.5 rounded-full bg-vk-violet px-3 text-xs font-bold text-white"
-                >
-                  {a.icon} Group
-                </span>
-              );
-            }
-            if (a.key === "group" && myGroups.length === 0) return null;
-            const active = audience === a.key;
-            return (
-              <button
-                key={a.key}
-                type="button"
-                onClick={() => setAudience(a.key)}
-                aria-pressed={active}
-                className={`flex h-9 items-center gap-1.5 rounded-full px-3 text-xs font-bold transition-colors ${
-                  active
-                    ? "bg-vk-violet text-white shadow-vk-btn-violet"
-                    : "bg-vk-highlight text-vk-text hover:bg-vk-border dark:bg-vk-dark-alt dark:text-vk-dark-text"
-                }`}
-              >
-                {a.icon}
-                {a.label}
-              </button>
-            );
-          })}
-        </div>
-        {audience === "group" && !audienceLockedToGroup && (
-          <select
-            value={groupChoice}
-            onChange={(e) => setGroupChoice(e.target.value)}
-            aria-label="Choose a group"
-            className="mt-2 h-10 w-full rounded-xl border border-vk-border bg-white px-3 text-sm font-bold outline-none dark:border-vk-dark-border dark:bg-vk-dark-card dark:text-vk-dark-text"
-          >
-            {myGroups.map((g) => (
-              <option key={g.id} value={g.id}>
-                {g.name}
-              </option>
-            ))}
-          </select>
-        )}
-        {audience === "close_friends" && (
-          <p className="mt-2 text-xs font-medium leading-5 text-vk-text-alt">
-            Only your Close Friends will see this. Manage the list on your
-            profile.
-          </p>
-        )}
-      </div>
+  const showBodyField =
+    format === "text" || format === "photo" || format === "video" || format === "poll";
 
-      {/* Format picker */}
-      <div
-        role="tablist"
-        aria-label="Post format"
-        className="flex flex-wrap gap-2 border-b border-vk-divider px-5 py-3 dark:border-vk-dark-border sm:px-7"
-      >
-        {FORMATS.map((f) => {
-          const active = format === f.key;
-          return (
-            <button
-              key={f.key}
-              type="button"
-              role="tab"
-              aria-selected={active}
-              onClick={() => {
-                setFormat(f.key);
-                setError("");
-                setNotice("");
-              }}
-              className={`flex h-9 items-center gap-1.5 rounded-full px-3 text-xs font-bold transition-colors ${
-                active
-                  ? "bg-vk-violet text-white shadow-vk-btn-violet"
-                  : "bg-vk-highlight text-vk-text hover:bg-vk-border dark:bg-vk-dark-alt dark:text-vk-dark-text"
-              }`}
-            >
-              {f.icon}
-              {f.label}
-            </button>
-          );
-        })}
+  return (
+    <section aria-label="Create a post" className="dx-card px-4 py-4 sm:px-5">
+      {/* Who is posting, and the one audience control. */}
+      <div className="flex flex-wrap items-start gap-3">
+        <Avatar
+          username={user.username}
+          displayName={user.display_name}
+          avatarUrl={user.avatar_url}
+          size="sm"
+          ring={false}
+        />
+        <div className="min-w-0 flex-1">
+          <p className="truncate text-[15px] font-bold leading-5 text-vk-text dark:text-vk-dark-text">
+            {user.display_name ?? user.username}
+          </p>
+          <div className="relative mt-1" ref={audienceRef}>
+            {audienceLockedToGroup ? (
+              <span className="dx-chip min-h-11 cursor-default">
+                <IconUsers className="h-4 w-4" />
+                <span className="max-w-[180px] truncate">{audienceLabel}</span>
+              </span>
+            ) : (
+              <button
+                type="button"
+                onClick={() => setAudienceOpen((v) => !v)}
+                aria-expanded={audienceOpen}
+                aria-haspopup="menu"
+                aria-label={`Who can see this post: ${audienceLabel}. Change audience`}
+                className="dx-chip min-h-11"
+              >
+                {audienceInfo.icon}
+                <span className="max-w-[180px] truncate">{audienceLabel}</span>
+                <Chevron open={audienceOpen} />
+              </button>
+            )}
+            {audienceOpen && (
+              <div
+                role="menu"
+                aria-label="Who can see this post"
+                className="dx-menu absolute left-0 top-full z-50 mt-1 w-64 max-w-[calc(100vw-3rem)]"
+              >
+                <p className="px-3 pb-1 pt-2 text-sm font-bold text-vk-text dark:text-vk-dark-text">
+                  Who can see this post?
+                </p>
+                {AUDIENCES.map((a) => {
+                  if (a.key === "group" && myGroups.length === 0) return null;
+                  const active = audience === a.key;
+                  return (
+                    <button
+                      key={a.key}
+                      type="button"
+                      role="menuitemradio"
+                      aria-checked={active}
+                      onClick={() => {
+                        setAudience(a.key);
+                        if (a.key !== "group") setAudienceOpen(false);
+                      }}
+                      className="dx-menu-item items-start"
+                    >
+                      <span className="mt-0.5 shrink-0 text-vk-text-alt dark:text-vk-dark-muted">
+                        {a.icon}
+                      </span>
+                      <span className="min-w-0 flex-1">
+                        <span className="block font-semibold">{a.label}</span>
+                        <span className="block text-[13px] leading-5 text-vk-text-alt2 dark:text-vk-dark-muted2">
+                          {a.hint}
+                        </span>
+                      </span>
+                      {active && (
+                        <IconCheck className="mt-1 h-4 w-4 shrink-0 text-vk-violet" />
+                      )}
+                    </button>
+                  );
+                })}
+                {audience === "group" && myGroups.length > 0 && (
+                  <div className="px-3 pb-2 pt-1">
+                    <label htmlFor="composer-group" className="dx-label">
+                      Choose a group
+                    </label>
+                    <select
+                      id="composer-group"
+                      value={groupChoice}
+                      onChange={(e) => setGroupChoice(e.target.value)}
+                      className="dx-input"
+                    >
+                      {myGroups.map((g) => (
+                        <option key={g.id} value={g.id}>
+                          {g.name}
+                        </option>
+                      ))}
+                    </select>
+                    <button
+                      type="button"
+                      onClick={() => setAudienceOpen(false)}
+                      className="dx-btn dx-btn-primary mt-2 w-full"
+                    >
+                      Done
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        </div>
+        {format !== "text" && (
+          <button
+            type="button"
+            onClick={() => pickFormat("text")}
+            aria-label={`Remove ${FORMAT_LABELS[format].toLowerCase()}, back to a text post`}
+            className="dx-chip min-h-11 shrink-0"
+          >
+            {FORMAT_LABELS[format]}
+            <IconX className="h-4 w-4" />
+          </button>
+        )}
       </div>
 
       {/* Format body */}
-      <div className="bg-vk-card-alt px-5 py-4 dark:bg-vk-dark-alt sm:px-7">
-        {(format === "text" || format === "photo") && (
-          <>
-            <textarea
-              value={body}
-              onChange={(e) => setBody(e.target.value)}
-              rows={3}
-              maxLength={MAX_BODY}
-              placeholder={`Hi ${user.display_name ?? user.username}! Share your post here…`}
-              aria-label="Write a post"
-              className="w-full resize-none bg-transparent text-[15px] font-medium leading-6 text-vk-text outline-none placeholder:font-medium placeholder:text-vk-text-alt2 dark:text-vk-dark-text"
-            />
-            <p className="pb-1 text-right text-xs font-bold text-vk-text-alt2">
-              {MAX_BODY - body.length}/{MAX_BODY}
-            </p>
-          </>
+      <div className="mt-3">
+        {showBodyField && (
+          <textarea
+            value={body}
+            onChange={(e) => setBody(e.target.value)}
+            rows={format === "text" || format === "photo" ? 3 : 2}
+            maxLength={MAX_BODY}
+            placeholder={
+              format === "video"
+                ? "Say something about this video (optional)"
+                : format === "poll"
+                  ? "Say something about this poll (optional)"
+                  : "What's on your mind?"
+            }
+            aria-label="Write a post"
+            className="w-full min-w-0 resize-none break-words bg-transparent text-base leading-6 text-vk-text outline-none placeholder:text-vk-text-alt2 dark:text-vk-dark-text dark:placeholder:text-vk-dark-muted2 sm:text-[15px]"
+          />
         )}
 
         {format === "photo" && (
-          <div className="space-y-2 pb-1">
-            <p className="text-xs font-bold text-vk-text-alt">
-              Photos — up to {MAX_PHOTOS}. The first is the cover; the rest
-              appear as a carousel on the post.
+          <div className="space-y-2">
+            <p className="text-sm text-vk-text-alt dark:text-vk-dark-muted">
+              Add up to {MAX_PHOTOS} photo links. The first is the cover, the
+              rest appear as a carousel.
             </p>
             {photoUrls.map((url, i) => (
               <div key={i} className="flex gap-2">
@@ -437,12 +691,9 @@ export function Composer({
                       prev.map((u, j) => (j === i ? e.target.value : u)),
                     )
                   }
-                  placeholder={
-                    i === 0
-                      ? "Image URL — paste a link to a photo"
-                      : `Photo ${i + 1} URL`
-                  }
-                  className={INPUT_CLS}
+                  placeholder={i === 0 ? "Paste a link to a photo" : `Photo ${i + 1} link`}
+                  aria-label={`Photo ${i + 1} link`}
+                  className="dx-input min-w-0 flex-1"
                 />
                 {photoUrls.length > 1 && (
                   <button
@@ -451,7 +702,7 @@ export function Composer({
                       setPhotoUrls((prev) => prev.filter((_, j) => j !== i))
                     }
                     aria-label={`Remove photo ${i + 1}`}
-                    className="flex h-12 w-12 shrink-0 items-center justify-center rounded-xl text-vk-text-alt2 hover:bg-vk-highlight hover:text-vk-text dark:text-vk-dark-muted"
+                    className="dx-icon-btn shrink-0"
                   >
                     <IconX className="h-5 w-5" />
                   </button>
@@ -462,7 +713,7 @@ export function Composer({
               <button
                 type="button"
                 onClick={() => setPhotoUrls((prev) => [...prev, ""])}
-                className="flex h-10 items-center gap-1.5 text-sm font-bold text-vk-cyan-dark hover:underline"
+                className="flex min-h-11 items-center gap-1.5 text-sm font-semibold text-vk-violet hover:underline"
               >
                 <IconPlus className="h-4 w-4" /> Add another photo
               </button>
@@ -471,10 +722,9 @@ export function Composer({
         )}
 
         {format === "video" && (
-          <div className="space-y-2 pb-1">
-            <p className="text-xs font-bold text-vk-text-alt">
-              Short video — link a YouTube video. Uploading video files
-              isn&apos;t available yet.
+          <div className="space-y-2">
+            <p className="text-sm text-vk-text-alt dark:text-vk-dark-muted">
+              Link a YouTube video. Uploading video files is not available yet.
             </p>
             <input
               type="text"
@@ -482,36 +732,30 @@ export function Composer({
               maxLength={120}
               onChange={(e) => setVideoTitle(e.target.value)}
               placeholder="Video title"
-              className={INPUT_CLS}
+              aria-label="Video title"
+              className="dx-input"
             />
             <input
               type="url"
               value={videoUrl}
               onChange={(e) => setVideoUrl(e.target.value)}
-              placeholder="YouTube link, e.g. https://www.youtube.com/watch?v=…"
-              className={INPUT_CLS}
-            />
-            <textarea
-              value={body}
-              onChange={(e) => setBody(e.target.value)}
-              rows={2}
-              maxLength={MAX_BODY}
-              placeholder="Say something about this video (optional)…"
-              aria-label="Video description"
-              className="w-full resize-none rounded-xl border border-vk-border bg-white px-4 py-3 text-[15px] font-medium leading-6 text-vk-text outline-none placeholder:font-medium placeholder:text-vk-text-alt2 dark:border-vk-dark-border dark:bg-vk-dark-card dark:text-vk-dark-text"
+              placeholder="YouTube link"
+              aria-label="YouTube link"
+              className="dx-input"
             />
           </div>
         )}
 
         {format === "poll" && (
-          <div className="space-y-2 pb-1">
+          <div className="space-y-2">
             <input
               type="text"
               value={pollQuestion}
               maxLength={200}
               onChange={(e) => setPollQuestion(e.target.value)}
-              placeholder="Ask a question…"
-              className={INPUT_CLS}
+              placeholder="Ask a question"
+              aria-label="Poll question"
+              className="dx-input"
             />
             {pollOptions.map((opt, i) => (
               <div key={i} className="flex gap-2">
@@ -525,7 +769,8 @@ export function Composer({
                     )
                   }
                   placeholder={`Option ${i + 1}`}
-                  className={INPUT_CLS}
+                  aria-label={`Poll option ${i + 1}`}
+                  className="dx-input min-w-0 flex-1"
                 />
                 {pollOptions.length > 2 && (
                   <button
@@ -534,7 +779,7 @@ export function Composer({
                       setPollOptions((prev) => prev.filter((_, j) => j !== i))
                     }
                     aria-label={`Remove option ${i + 1}`}
-                    className="flex h-12 w-12 shrink-0 items-center justify-center rounded-xl text-vk-text-alt2 hover:bg-vk-highlight hover:text-vk-text dark:text-vk-dark-muted"
+                    className="dx-icon-btn shrink-0"
                   >
                     <IconX className="h-5 w-5" />
                   </button>
@@ -545,26 +790,17 @@ export function Composer({
               <button
                 type="button"
                 onClick={() => setPollOptions((prev) => [...prev, ""])}
-                className="flex h-10 items-center gap-1.5 text-sm font-bold text-vk-cyan-dark hover:underline"
+                className="flex min-h-11 items-center gap-1.5 text-sm font-semibold text-vk-violet hover:underline"
               >
                 <IconPlus className="h-4 w-4" /> Add option
               </button>
             )}
-            <textarea
-              value={body}
-              onChange={(e) => setBody(e.target.value)}
-              rows={2}
-              maxLength={MAX_BODY}
-              placeholder="Say something about this poll (optional)…"
-              aria-label="Poll context"
-              className="w-full resize-none rounded-xl border border-vk-border bg-white px-4 py-3 text-[15px] font-medium leading-6 text-vk-text outline-none placeholder:font-medium placeholder:text-vk-text-alt2 dark:border-vk-dark-border dark:bg-vk-dark-card dark:text-vk-dark-text"
-            />
-            <label className="flex items-center gap-2 text-xs font-bold text-vk-text-alt">
+            <label className="flex min-h-11 items-center gap-2 text-sm font-medium text-vk-text-alt dark:text-vk-dark-muted">
               Poll runs for
               <select
                 value={pollDuration}
                 onChange={(e) => setPollDuration(e.target.value)}
-                className="h-9 rounded-lg border border-vk-border bg-white px-2 text-xs font-bold outline-none dark:border-vk-dark-border dark:bg-vk-dark-card dark:text-vk-dark-text"
+                className="dx-input w-auto"
               >
                 {POLL_DURATIONS.map((d) => (
                   <option key={d.key} value={d.key}>
@@ -577,17 +813,18 @@ export function Composer({
         )}
 
         {format === "story" && (
-          <div className="space-y-2 pb-1">
-            <p className="text-xs font-bold text-vk-text-alt">
-              Story — visible for 24 hours in the Stories row, then gone
+          <div className="space-y-2">
+            <p className="text-sm text-vk-text-alt dark:text-vk-dark-muted">
+              Your story shows in the Stories row for 24 hours, then it is gone
               unless you save it as a highlight.
             </p>
             <input
               type="url"
               value={storyImage}
               onChange={(e) => setStoryImage(e.target.value)}
-              placeholder="Image URL — paste a link to a photo"
-              className={INPUT_CLS}
+              placeholder="Paste a link to a photo"
+              aria-label="Story image link"
+              className="dx-input"
             />
             <input
               type="text"
@@ -595,49 +832,52 @@ export function Composer({
               maxLength={120}
               onChange={(e) => setStoryCaption(e.target.value)}
               placeholder="Caption (optional)"
-              className={INPUT_CLS}
+              aria-label="Story caption"
+              className="dx-input"
             />
           </div>
         )}
 
         {format === "live" && (
-          <div className="space-y-2 pb-1">
-            <p className="text-xs font-bold text-vk-text-alt">
-              Live — streaming isn&apos;t available yet, so this saves a
-              draft. Nothing goes live, nothing is published.
+          <div className="space-y-2">
+            <p className="text-sm text-vk-text-alt dark:text-vk-dark-muted">
+              Streaming is not available yet, so this saves a draft. Nothing
+              goes live and nothing is published.
             </p>
             <input
               type="text"
               value={liveTitle}
               maxLength={120}
               onChange={(e) => setLiveTitle(e.target.value)}
-              placeholder="Stream title, e.g. Cosplay build, live Q&A"
-              className={INPUT_CLS}
+              placeholder="Stream title"
+              aria-label="Stream title"
+              className="dx-input"
             />
           </div>
         )}
 
         {format === "event" && (
-          <div className="space-y-2 pb-1">
-            <p className="text-xs font-bold text-vk-text-alt">
-              Event — saved as a draft for now. It isn&apos;t published and
-              nobody is invited yet.
+          <div className="space-y-2">
+            <p className="text-sm text-vk-text-alt dark:text-vk-dark-muted">
+              Saved as a draft for now. It is not published and nobody is
+              invited yet.
             </p>
             <input
               type="text"
               value={eventTitle}
               maxLength={120}
               onChange={(e) => setEventTitle(e.target.value)}
-              placeholder="Event title, e.g. Weekend photo walk"
-              className={INPUT_CLS}
+              placeholder="Event title"
+              aria-label="Event title"
+              className="dx-input"
             />
-            <div className="flex gap-2">
+            <div className="flex flex-col gap-2 sm:flex-row">
               <input
                 type="date"
                 value={eventDate}
                 onChange={(e) => setEventDate(e.target.value)}
                 aria-label="Event date"
-                className={INPUT_CLS}
+                className="dx-input min-w-0 flex-1"
               />
               <input
                 type="text"
@@ -645,58 +885,124 @@ export function Composer({
                 maxLength={120}
                 onChange={(e) => setEventPlace(e.target.value)}
                 placeholder="Where?"
-                className={INPUT_CLS}
+                aria-label="Event place"
+                className="dx-input min-w-0 flex-1"
               />
             </div>
           </div>
         )}
 
         {error && (
-          <p role="alert" className="pb-1 pt-2 text-sm font-bold text-vk-error">
+          <p role="alert" className="pt-2 text-sm font-semibold text-vk-error">
             {error}
-          </p>
-        )}
-        {justEarned && (
-          <p className="pb-1 pt-2 text-sm font-bold text-amber-600 dark:text-amber-400">
-            +10 points earned!
           </p>
         )}
         {notice && (
           <p
             role="status"
-            className="pb-1 pt-2 text-sm font-bold text-emerald-700 dark:text-emerald-400"
+            className="pt-2 text-sm font-semibold text-emerald-700 dark:text-emerald-400"
           >
             {notice}
           </p>
         )}
       </div>
 
-      {/* Footer */}
-      <div className="flex min-h-[76px] items-center justify-between border-t border-vk-divider px-5 dark:border-vk-dark-border sm:px-7">
-        <div className="flex items-center">
-          {(format === "text" || format === "photo") && (
-            <button
-              type="button"
-              onClick={insertHashtag}
-              aria-label="Insert hashtag"
-              title="Insert hashtag"
-              className="flex h-10 w-10 items-center justify-center rounded-xl text-vk-text-alt2 transition-colors hover:text-vk-text dark:text-vk-dark-muted dark:hover:text-vk-dark-text"
-            >
-              <IconHashtag className="h-5 w-5" />
-            </button>
-          )}
-          <span className="ml-1 hidden text-xs font-medium text-vk-text-alt2 sm:block">
-            Posting as {audienceLabel}
-          </span>
-        </div>
-        <div className="flex items-center">
+      {/* Visibility, stated plainly before posting. */}
+      <p className="mt-2 flex items-center gap-1.5 text-[13px] text-vk-text-alt2 dark:text-vk-dark-muted2">
+        <span className="shrink-0">{audienceInfo.icon}</span>
+        {visibilityLine}
+      </p>
+
+      {/* Footer: Photo and More on the left, one dominant Post. */}
+      <div className="mt-2 flex flex-wrap items-center gap-1 border-t border-vk-divider pt-2 dark:border-vk-dark-border">
+        <button
+          type="button"
+          aria-pressed={format === "photo"}
+          onClick={() => pickFormat(format === "photo" ? "text" : "photo")}
+          className={`flex min-h-11 items-center gap-1.5 rounded-full px-3 text-sm font-semibold transition-colors hover:bg-vk-highlight dark:hover:bg-vk-dark-alt ${
+            format === "photo"
+              ? "text-vk-violet"
+              : "text-vk-text-alt dark:text-vk-dark-muted"
+          }`}
+        >
+          <IconCamera className="h-5 w-5" />
+          Photo
+        </button>
+        <div className="relative" ref={moreRef}>
           <button
             type="button"
-            onClick={discard}
-            className="mr-1.5 h-12 w-20 text-sm font-bold text-vk-text-alt2 transition-colors hover:text-vk-text dark:text-vk-dark-muted dark:hover:text-vk-dark-text"
+            onClick={() => setMoreOpen((v) => !v)}
+            aria-expanded={moreOpen}
+            aria-haspopup="menu"
+            className="flex min-h-11 items-center gap-1 rounded-full px-3 text-sm font-semibold text-vk-text-alt transition-colors hover:bg-vk-highlight dark:text-vk-dark-muted dark:hover:bg-vk-dark-alt"
           >
-            Discard
+            More
+            <Chevron open={moreOpen} />
           </button>
+          {moreOpen && (
+            <div
+              role="menu"
+              aria-label="More post formats"
+              className="dx-menu absolute bottom-full left-1/2 z-50 mb-1 w-64 max-w-[calc(100vw-3rem)] -translate-x-1/2"
+            >
+              {MORE_FORMATS.map((f) => (
+                <button
+                  key={f.key}
+                  type="button"
+                  role="menuitem"
+                  onClick={() => pickFormat(f.key)}
+                  className="dx-menu-item items-start"
+                >
+                  <span className="mt-0.5 shrink-0 text-vk-text-alt dark:text-vk-dark-muted">
+                    {f.icon}
+                  </span>
+                  <span className="min-w-0 flex-1">
+                    <span className="block font-semibold">{f.label}</span>
+                    <span className="block text-[13px] leading-5 text-vk-text-alt2 dark:text-vk-dark-muted2">
+                      {f.hint}
+                    </span>
+                  </span>
+                  {format === f.key && (
+                    <IconCheck className="mt-1 h-4 w-4 shrink-0 text-vk-violet" />
+                  )}
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+        {(format === "text" || format === "photo") && (
+          <button
+            type="button"
+            onClick={insertHashtag}
+            aria-label="Insert hashtag"
+            title="Insert hashtag"
+            className="dx-icon-btn"
+          >
+            <IconHashtag className="h-5 w-5" />
+          </button>
+        )}
+        <div className="ml-auto flex items-center gap-1">
+          {body.length > MAX_BODY - 200 && showBodyField && (
+            <span
+              className={`text-xs font-semibold ${
+                MAX_BODY - body.length < 50
+                  ? "text-vk-error"
+                  : "text-vk-text-alt2 dark:text-vk-dark-muted2"
+              }`}
+              aria-live="polite"
+            >
+              {MAX_BODY - body.length} left
+            </span>
+          )}
+          {isDirty && (
+            <button
+              type="button"
+              onClick={discard}
+              className="flex min-h-11 items-center rounded-full px-3 text-sm font-semibold text-vk-text-alt transition-colors hover:bg-vk-highlight hover:text-vk-text dark:text-vk-dark-muted dark:hover:bg-vk-dark-alt dark:hover:text-vk-dark-text"
+            >
+              Discard
+            </button>
+          )}
           <button
             type="button"
             onClick={submit}
@@ -705,32 +1011,29 @@ export function Composer({
                 ? posting
                 : !canPost || posting
             }
-            className="h-12 min-w-20 rounded-[10px] bg-vk-violet px-4 text-sm font-bold text-white shadow-vk-btn-violet transition-colors hover:bg-vk-violet-hover disabled:cursor-not-allowed disabled:opacity-40"
+            className="dx-btn dx-btn-primary min-w-24"
           >
-            {posting ? "Posting…" : actionLabel}
+            {posting ? "Posting..." : actionLabel}
           </button>
         </div>
       </div>
 
-      {/* Drafts — Live / Event drafts, clearly labelled, never posts. */}
+      {/* Saved live/event drafts, clearly not published. */}
       {drafts.length > 0 && (
-        <div className="border-t border-vk-divider px-5 py-4 dark:border-vk-dark-border sm:px-7">
-          <h3 className="text-xs font-bold uppercase text-vk-text-alt2">
-            Drafts — not published
+        <div className="mt-3 border-t border-vk-divider pt-3 dark:border-vk-dark-border">
+          <h3 className="text-sm font-bold text-vk-text dark:text-vk-dark-text">
+            Drafts, not published
           </h3>
-          <ul className="mt-2 space-y-2">
+          <ul className="mt-1 divide-y divide-vk-divider dark:divide-vk-dark-border">
             {drafts.map((d) => (
-              <li
-                key={d.id}
-                className="flex items-start justify-between gap-3 rounded-xl bg-vk-highlight px-3 py-2.5 dark:bg-vk-dark-alt"
-              >
+              <li key={d.id} className="flex items-center justify-between gap-3 py-1">
                 <span className="min-w-0">
-                  <span className="block truncate text-sm font-bold text-vk-text dark:text-vk-dark-text">
+                  <span className="block truncate text-sm font-semibold text-vk-text dark:text-vk-dark-text">
                     {d.kind === "live" ? "Live draft: " : "Event draft: "}
                     {d.title}
                   </span>
-                  <span className="block truncate text-xs font-medium text-vk-text-alt">
-                    {d.detail} ·{" "}
+                  <span className="block truncate text-[13px] text-vk-text-alt2 dark:text-vk-dark-muted2">
+                    {d.detail}.{" "}
                     {d.kind === "live"
                       ? "No stream has started."
                       : "Nobody has been invited."}
@@ -739,7 +1042,7 @@ export function Composer({
                 <button
                   type="button"
                   onClick={() => removeDraft(d.id)}
-                  className="shrink-0 text-xs font-bold text-vk-error hover:underline"
+                  className="flex min-h-11 shrink-0 items-center rounded-full px-3 text-sm font-semibold text-vk-error hover:bg-red-50 dark:hover:bg-red-950/40"
                 >
                   Delete
                 </button>

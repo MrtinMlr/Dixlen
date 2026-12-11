@@ -39,7 +39,7 @@ export function DmStreakBadge({ conversationId }: { conversationId: string }) {
   return (
     <span
       className="flex shrink-0 items-center gap-1 rounded-full bg-orange-100 px-2.5 py-1 text-xs font-black text-orange-600 dark:bg-orange-900/40 dark:text-orange-300"
-      title="DM streak — only you two can see this"
+      title="DM streak. Only you two can see this"
     >
       <FlameIcon className="h-3.5 w-3.5" />
       {streak.days}-day streak
@@ -82,7 +82,7 @@ export function Streaks() {
         </h3>
         <p className="mt-1 text-sm font-medium leading-6 text-vk-text-alt">
           Streaks are off. Turn them on to count your daily visits and
-          your daily messages with friends — only you see your visit
+          your daily messages with friends. Only you see your visit
           streak, and only you and your friend see a DM streak.
         </p>
         <button
@@ -105,7 +105,7 @@ export function Streaks() {
           <div>
             <h3 className="flex items-center gap-2 text-base font-bold text-vk-text dark:text-vk-dark-text">
               <FlameIcon className="h-5 w-5 text-orange-500" />
-              Visit streak — {visit.current} {visit.current === 1 ? "day" : "days"}
+              Visit streak: {visit.current} {visit.current === 1 ? "day" : "days"}
             </h3>
             <p className="mt-1 text-sm font-medium leading-6 text-vk-text-alt">
               You have opened Dixlen {visit.current} days in a row. Your
@@ -113,10 +113,10 @@ export function Streaks() {
             </p>
             <p className="mt-2 text-sm font-medium leading-6 text-vk-text-alt">
               {paused
-                ? "Paused — your streak is frozen while paused. Resume any time."
+                ? "Paused. Your streak is frozen while paused. Resume any time."
                 : freezeUsed
-                  ? "Your one freeze is used up — it saved a missed day before."
-                  : "One freeze available — it saves your streak if you miss a day."}
+                  ? "Your one freeze is used up. It saved a missed day before."
+                  : "One freeze available. It saves your streak if you miss a day."}
             </p>
           </div>
           <span className="shrink-0 rounded-full bg-orange-100 px-3 py-1.5 text-sm font-black text-orange-600 dark:bg-orange-900/40 dark:text-orange-300">
@@ -156,7 +156,7 @@ export function Streaks() {
         </h3>
         <p className="mt-1 text-sm font-medium leading-6 text-vk-text-alt">
           Message a friend every day to keep a streak with them. Only the
-          two of you can see it — if a streak ends, it just disappears.
+          two of you can see it. If a streak ends, it just disappears.
         </p>
         <ul className="mt-4 space-y-4">
           {DEMO_DM_STREAKS.map((s) => {
@@ -181,7 +181,7 @@ export function Streaks() {
                           ? "One freeze available"
                           : `Freeze used${s.freezeUsedAt ? ` on ${s.freezeUsedAt.slice(0, 10)}` : ""}`
                         : "Streak starts with your first daily message"
-                      : "Streaks off with this friend — turn on to start counting"}
+                      : "Streaks off with this friend. Turn on to start counting"}
                   </span>
                 </span>
                 {s.optedIn && s.days > 0 && (

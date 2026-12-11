@@ -1,31 +1,30 @@
-// GroupHeader — the group's cover + identity block. Shows what a
-// visitor needs before joining: what the group is, who can see it,
-// how you get in, and the rules count. Visibility is stated here,
-// never assumed — group posts are never public-by-default to
-// non-members.
+// GroupHeader: cover, name, privacy, member count, one primary
+// action (Join group, or Joined when already a member). Everything
+// else (copy invite link, report, leave) lives in the More menu, with
+// the safety and destructive items separated at the bottom. Visibility
+// is stated in words, never assumed: group posts are not public by
+// default to non-members.
 "use client";
 
 import Link from "next/link";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { assetUrl } from "../lib/asset";
 import {
+  fmtK,
   groupMembersCount,
   groupOwnerName,
   timeAgo,
   type GroupView,
 } from "../lib/api";
 import type { GroupDetail } from "../lib/demo-groups";
-import { IconGlobe, IconLink, IconLock } from "./icons";
+import { IconCheck, IconDots, IconGlobe, IconLock } from "./icons";
 
-function visibilityLabel(detail: GroupDetail): {
-  label: string;
-  note: string;
-} {
+function visibilityLabel(detail: GroupDetail): { label: string; note: string } {
   switch (detail.visibility) {
     case "public":
       return {
         label: "Public",
-        note: "Anyone can find this group. Posts are visible to everyone.",
+        note: "Anyone can find this group and see its posts.",
       };
     case "members-only":
       return {
@@ -35,7 +34,7 @@ function visibilityLabel(detail: GroupDetail): {
     case "hidden":
       return {
         label: "Hidden",
-        note: "Only reachable by invite link — it does not appear in search or the directory.",
+        note: "Only reachable by invite link. It does not appear in search or the directory.",
       };
   }
 }
@@ -43,9 +42,9 @@ function visibilityLabel(detail: GroupDetail): {
 function joinModeLabel(detail: GroupDetail): string {
   switch (detail.joinMode) {
     case "open":
-      return "Open — join right away";
+      return "Anyone can join";
     case "request":
-      return "Request to join — an admin approves you";
+      return "Request to join";
     case "invite":
       return "Invite only";
   }
@@ -56,36 +55,68 @@ export function GroupHeader({
   detail,
   isMember,
   busy,
+  requestSent,
   onJoinClick,
   onLeave,
+  onReadRules,
 }: {
   group: GroupView;
   detail: GroupDetail;
   isMember: boolean;
   busy: boolean;
-  /** Opens the Rules Screening + interest-role picker. */
+  /** A join request is waiting for an admin. */
+  requestSent?: boolean;
+  /** Opens the rules screening step before joining. */
   onJoinClick: () => void;
   onLeave: () => void;
+  /** Jump to the rules (About tab). Falls back to an anchor. */
+  onReadRules?: () => void;
 }) {
-  const [copied, setCopied] = useState(false);
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [notice, setNotice] = useState("");
+  const menuRef = useRef<HTMLDivElement>(null);
   const vis = visibilityLabel(detail);
   const members = groupMembersCount(group);
+  const owner = groupOwnerName(group);
 
-  const copyInvite = async () => {
+  useEffect(() => {
+    if (!menuOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setMenuOpen(false);
+    };
+    const onClick = (e: MouseEvent) => {
+      if (menuRef.current && !menuRef.current.contains(e.target as Node)) {
+        setMenuOpen(false);
+      }
+    };
+    document.addEventListener("keydown", onKey);
+    document.addEventListener("mousedown", onClick);
+    return () => {
+      document.removeEventListener("keydown", onKey);
+      document.removeEventListener("mousedown", onClick);
+    };
+  }, [menuOpen]);
+
+  const copyText = async (text: string, done: string) => {
+    setMenuOpen(false);
     try {
-      await navigator.clipboard.writeText(
-        `https://${detail.inviteCode}`,
-      );
-      setCopied(true);
-      setTimeout(() => setCopied(false), 2000);
+      await navigator.clipboard.writeText(text);
+      setNotice(done);
     } catch {
-      setCopied(false);
+      setNotice("Copying is not available in this browser.");
     }
   };
 
+  const notConnected = (what: string) => {
+    setMenuOpen(false);
+    setNotice(
+      `${what} is not connected yet, so nothing was sent. Group rules and moderators are listed under About.`,
+    );
+  };
+
   return (
-    <section className="overflow-hidden rounded-xl bg-white shadow-vk-card dark:bg-vk-dark-card">
-      <div className="relative h-32 overflow-hidden">
+    <section className="dx-card overflow-hidden">
+      <div className="relative h-28 overflow-hidden bg-vk-highlight sm:h-36 dark:bg-vk-dark-alt">
         <img
           src={assetUrl(group.cover_url ?? "/vk/default-cover.png")}
           alt=""
@@ -93,13 +124,16 @@ export function GroupHeader({
           className="h-full w-full object-cover"
         />
       </div>
-      <div className="px-7 pb-7 pt-5">
-        <div className="flex flex-wrap items-start justify-between gap-4">
-          <div className="min-w-0">
-            <h1 className="text-2xl font-semibold text-vk-text dark:text-vk-dark-text">
+      <div className="px-4 pb-5 sm:px-6">
+        <div className="flex flex-wrap items-start justify-between gap-x-4 gap-y-3">
+          <div className="min-w-0 max-w-2xl">
+            <span className="relative -mt-8 mb-2 flex h-16 w-16 items-center justify-center rounded-full bg-vk-violet text-2xl font-bold text-white ring-4 ring-white dark:ring-vk-dark-card">
+              {group.name.charAt(0)}
+            </span>
+            <h1 className="text-[22px] font-bold leading-tight text-vk-text dark:text-vk-dark-text">
               {group.name}
             </h1>
-            <p className="mt-1 flex flex-wrap items-center gap-2 text-sm font-medium text-vk-text-alt">
+            <p className="mt-1 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-sm text-vk-text-alt dark:text-vk-dark-muted">
               <span className="inline-flex items-center gap-1" title={vis.note}>
                 {detail.visibility === "public" ? (
                   <IconGlobe className="h-4 w-4" />
@@ -108,89 +142,150 @@ export function GroupHeader({
                 )}
                 {vis.label}
               </span>
-              <span>·</span>
+              <span aria-hidden="true">·</span>
               <span>
-                {members} member{members === 1 ? "" : "s"}
+                {fmtK(members)} member{members === 1 ? "" : "s"}
               </span>
-              <span>·</span>
+              <span aria-hidden="true">·</span>
               <span>{joinModeLabel(detail)}</span>
-              <span>·</span>
-              <span>Created {timeAgo(group.created_at)}</span>
             </p>
             {group.description && (
-              <p className="mt-3 max-w-2xl text-sm font-medium leading-6 text-vk-text dark:text-vk-dark-text">
+              <p className="mt-2 text-sm leading-6 text-vk-text dark:text-vk-dark-text">
                 {group.description}
               </p>
             )}
-            {groupOwnerName(group) && (
-              <p className="mt-2 text-xs font-medium text-vk-text-alt2">
-                Started by{" "}
-                <Link
-                  href={`/u/${groupOwnerName(group)}`}
-                  className="font-semibold text-vk-cyan-dark hover:underline"
-                >
-                  @{groupOwnerName(group)}
-                </Link>
-              </p>
-            )}
-            <p className="mt-2 text-xs font-medium text-vk-text-alt2">
-              {detail.rules.length} rule{detail.rules.length === 1 ? "" : "s"} ·{" "}
-              {detail.channels.length} channels ·{" "}
-              <a
-                href="#group-rules"
-                className="font-semibold text-vk-cyan-dark hover:underline"
-              >
-                Read the rules
-              </a>{" "}
-              before you join.
-            </p>
-          </div>
-          <div className="flex shrink-0 flex-col items-end gap-2">
-            {isMember ? (
+            <p className="mt-2 text-[13px] text-vk-text-alt dark:text-vk-dark-muted">
+              {vis.note}{" "}
               <button
                 type="button"
-                onClick={onLeave}
-                disabled={busy}
-                className="h-12 rounded-[10px] bg-vk-text px-5 text-sm font-semibold text-white transition-colors hover:opacity-90 disabled:opacity-50 dark:bg-vk-dark-alt"
+                onClick={onReadRules}
+                className="font-semibold text-vk-violet hover:underline"
               >
-                {busy ? "Working…" : "Leave group"}
-              </button>
+                Read the rules
+              </button>{" "}
+              before you join or post.
+            </p>
+            <p className="mt-1 text-[13px] text-vk-text-alt2 dark:text-vk-dark-muted">
+              Created {timeAgo(group.created_at)}
+              {owner && (
+                <>
+                  {" · Started by "}
+                  <Link
+                    href={`/u/${owner}`}
+                    className="font-semibold text-vk-violet hover:underline"
+                  >
+                    @{owner}
+                  </Link>
+                </>
+              )}
+            </p>
+          </div>
+
+          <div className="flex shrink-0 items-center gap-2 pt-1">
+            {isMember ? (
+              <span
+                className="dx-btn dx-btn-secondary cursor-default"
+                aria-label="You are a member of this group"
+              >
+                <IconCheck className="h-4 w-4" /> Joined
+              </span>
+            ) : requestSent ? (
+              <span className="dx-btn dx-btn-secondary cursor-default">
+                Request sent
+              </span>
             ) : (
               <button
                 type="button"
                 onClick={onJoinClick}
                 disabled={busy}
-                className="h-12 rounded-[10px] bg-vk-violet px-5 text-sm font-semibold text-white shadow-vk-btn-violet hover:bg-vk-violet-hover disabled:opacity-50"
+                className="dx-btn dx-btn-primary"
               >
-                {detail.joinMode === "request"
-                  ? "Request to join"
-                  : detail.joinMode === "invite"
-                    ? "Join with invite link"
+                {busy
+                  ? "Working…"
+                  : detail.joinMode === "request"
+                    ? "Request to join"
                     : "Join group"}
               </button>
             )}
-            <Link
-              href={`/groups/${group.slug}`}
-              className="text-xs font-semibold text-vk-cyan-dark hover:underline"
-            >
-              Open the group chat →
-            </Link>
+            <div className="relative" ref={menuRef}>
+              <button
+                type="button"
+                onClick={() => setMenuOpen((v) => !v)}
+                aria-haspopup="menu"
+                aria-expanded={menuOpen}
+                aria-label="More group actions"
+                className="dx-icon-btn border border-vk-border dark:border-vk-dark-border"
+              >
+                <IconDots className="h-5 w-5" />
+              </button>
+              {menuOpen && (
+                <div
+                  role="menu"
+                  className="dx-menu absolute right-0 top-full z-30 mt-2 w-64"
+                >
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="dx-menu-item"
+                    onClick={() =>
+                      void copyText(window.location.href, "Group link copied.")
+                    }
+                  >
+                    Copy link to group
+                  </button>
+                  {(isMember || detail.joinMode === "invite") && (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      className="dx-menu-item"
+                      onClick={() =>
+                        void copyText(
+                          `https://${detail.inviteCode}`,
+                          "Invite link copied.",
+                        )
+                      }
+                    >
+                      Copy invite link
+                    </button>
+                  )}
+                  <div
+                    aria-hidden="true"
+                    className="my-1.5 border-t border-vk-divider dark:border-vk-dark-border"
+                  />
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="dx-menu-item"
+                    onClick={() => notConnected("Reporting a group")}
+                  >
+                    Report group
+                  </button>
+                  {isMember && (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      disabled={busy}
+                      className="dx-menu-item font-semibold text-vk-error disabled:opacity-50"
+                      onClick={() => {
+                        setMenuOpen(false);
+                        onLeave();
+                      }}
+                    >
+                      Leave group
+                    </button>
+                  )}
+                </div>
+              )}
+            </div>
           </div>
         </div>
-        {(detail.joinMode === "invite" || isMember) && (
-          <div className="mt-4 flex flex-wrap items-center gap-2 rounded-xl bg-vk-card-alt px-4 py-3 dark:bg-vk-dark-alt">
-            <IconLink className="h-4 w-4 shrink-0 text-vk-text-alt2" />
-            <code className="min-w-0 flex-1 truncate text-sm font-semibold text-vk-text dark:text-vk-dark-text">
-              {detail.inviteCode}
-            </code>
-            <button
-              type="button"
-              onClick={() => void copyInvite()}
-              className="h-9 shrink-0 rounded-[10px] bg-vk-violet/10 px-3 text-xs font-semibold text-vk-violet hover:bg-vk-violet/20 dark:bg-vk-violet/20 dark:text-vk-cyan-light"
-            >
-              {copied ? "Copied!" : "Copy invite link"}
-            </button>
-          </div>
+        {notice && (
+          <p
+            role="status"
+            className="mt-3 rounded-[10px] bg-vk-card-alt px-3.5 py-2.5 text-sm text-vk-text dark:bg-vk-dark-alt dark:text-vk-dark-text"
+          >
+            {notice}
+          </p>
         )}
       </div>
     </section>

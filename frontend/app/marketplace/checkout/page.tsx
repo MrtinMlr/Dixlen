@@ -1,4 +1,4 @@
-// Checkout — demo-only section (see marketplace/page.tsx). There is no
+// Checkout, demo-only section (see marketplace/page.tsx). There is no
 // payment here: the demo is a static preview, so this page shows the
 // order summary and says plainly that checkout is disabled.
 "use client";
@@ -32,24 +32,24 @@ export default function CheckoutPage() {
   const total = cartTotal(cart);
 
   return (
-    <div className="mx-auto max-w-2xl">
-      <h1 className="text-2xl font-bold text-vk-text dark:text-vk-dark-text">
+    <div className="mx-auto max-w-[640px]">
+      <h1 className="text-[22px] font-bold text-vk-text dark:text-vk-dark-text">
         Checkout
       </h1>
 
-      <section className="mt-4 rounded-xl bg-white p-7 shadow-vk-card dark:bg-vk-dark-card">
+      <section className="dx-card mt-4 p-5 sm:p-6">
         <h2 className="text-base font-bold text-vk-text dark:text-vk-dark-text">
           Order summary
         </h2>
         {lines.length === 0 ? (
-          <p className="mt-3 text-sm font-medium leading-6 text-vk-text-alt">
+          <p className="mt-3 text-sm leading-6 text-vk-text-alt dark:text-vk-dark-muted">
             Your cart is empty.{" "}
-            <Link href="/marketplace" className="font-semibold text-vk-cyan-dark hover:underline">
+            <Link href="/marketplace" className="font-semibold text-vk-violet hover:underline">
               Browse the marketplace
             </Link>
           </p>
         ) : (
-          <ul className="mt-4 space-y-2 text-sm font-medium text-vk-text-alt">
+          <ul className="mt-4 space-y-2 text-sm text-vk-text-alt dark:text-vk-dark-muted">
             {lines.map(({ product, qty }) => (
               <li key={product.id} className="flex justify-between gap-2">
                 <span>
@@ -72,18 +72,18 @@ export default function CheckoutPage() {
         </div>
       </section>
 
-      <section className="mt-4 rounded-xl border border-amber-200 bg-amber-50 p-7 dark:border-amber-900 dark:bg-amber-950/40">
-        <h2 className="text-base font-bold text-amber-800 dark:text-amber-300">
+      <section className="dx-card mt-4 p-5 sm:p-6">
+        <h2 className="text-base font-bold text-vk-text dark:text-vk-dark-text">
           Checkout is disabled in this preview
         </h2>
-        <p className="mt-2 text-sm font-medium leading-6 text-amber-800 dark:text-amber-300">
-          This is a static preview of Dixlen — there is no payment here and
+        <p className="mt-2 text-sm leading-6 text-vk-text-alt dark:text-vk-dark-muted">
+          This is a static preview of Dixlen. There is no payment here and
           no order is placed. Checkout will work once the marketplace is
           connected to the live server.
         </p>
         <Link
           href="/marketplace/cart"
-          className="mt-5 inline-flex h-12 items-center rounded-[10px] bg-vk-violet px-5 text-sm font-semibold text-white shadow-vk-btn-violet hover:bg-vk-violet-hover"
+          className="dx-btn dx-btn-primary mt-5"
         >
           Back to the cart
         </Link>

@@ -1,24 +1,20 @@
-// Discover — the discovery tab (research, Synthesis §6: Pinterest's
-// search + Related Pins, TikTok's fair exposure made transparent,
-// YouTube's Subs). Search on top, trending topics, "Groups for you",
-// "People you may know" (friends-of-friends first), and Related posts
-// under every open post.
+// Discover: search first, then familiar scannable rows for topics,
+// groups, people and posts. Three tabs at most (All, People, Groups).
+// Every suggestion keeps its reason as one quiet line, so a newcomer
+// can look around safely and pick one low-risk first step: follow a
+// person or join a group. Nobody is pushed to post.
 //
-// Every recommendation carries its reason — discovery here is always
-// explainable. Demo-only: built from lib/demo-discovery.ts. In the
-// normal app there is no discovery backend yet, so it renders an
-// honest "not open yet" state.
+// Demo-only data from lib/demo-discovery.ts. In the normal app there
+// is no discovery backend yet, so it renders an honest empty state.
 "use client";
 
 import Link from "next/link";
 import { useState } from "react";
 import { Avatar } from "../../components/Avatar";
 import { NotOpenYet } from "../../components/DemoSections";
-import { GroupTile } from "../../components/GroupTile";
 import { PageBanner } from "../../components/PageBanner";
-import { PostCard } from "../../components/PostCard";
 import { SearchBar } from "../../components/SearchBar";
-import { api } from "../../lib/api";
+import { api, groupMembersCount, type GroupView } from "../../lib/api";
 import { useAuth } from "../../lib/auth";
 import { IS_DEMO } from "../../lib/demo";
 import { DEMO_POSTS } from "../../lib/demo-data";
@@ -30,11 +26,21 @@ import {
   relatedPostsFor,
 } from "../../lib/demo-discovery";
 import { friendsInGroup } from "../../lib/demo-groups";
-import { IconUserPlus } from "../../components/icons";
+
+type Tab = "all" | "people" | "groups";
+
+const TABS: { key: Tab; label: string }[] = [
+  { key: "all", label: "All" },
+  { key: "people", label: "People" },
+  { key: "groups", label: "Groups" },
+];
 
 export default function DiscoverPage() {
   const { token, user } = useAuth();
+  const [tab, setTab] = useState<Tab>("all");
   const [followed, setFollowed] = useState<Set<string>>(new Set());
+  // slug -> joined, overriding the group's own is_member once tapped.
+  const [joined, setJoined] = useState<Record<string, boolean>>({});
 
   if (!IS_DEMO) {
     return (
@@ -48,8 +54,6 @@ export default function DiscoverPage() {
   const trending = DEMO_TRENDING_TOPICS;
   const groups = groupsForYou(6);
   const people = peopleYouMayKnow(6);
-  // Featured post for the Related-posts section: the most-reacted
-  // demo post, with its graduated-exposure note shown honestly.
   const featured = DEMO_POSTS[0];
   const related = featured ? relatedPostsFor(featured, 4) : [];
   const exposure = featured ? exposureFor(featured) : null;
@@ -57,17 +61,35 @@ export default function DiscoverPage() {
   const toggleFollow = async (username: string) => {
     if (!token || !user) return;
     const isFollowing = followed.has(username);
+    // Optimistic: the button answers at once, and reverts on failure.
+    setFollowed((prev) => {
+      const next = new Set(prev);
+      if (isFollowing) next.delete(username);
+      else next.add(username);
+      return next;
+    });
     try {
       if (isFollowing) await api.unfollow(token, username);
       else await api.follow(token, username);
+    } catch {
       setFollowed((prev) => {
         const next = new Set(prev);
-        if (isFollowing) next.delete(username);
-        else next.add(username);
+        if (isFollowing) next.add(username);
+        else next.delete(username);
         return next;
       });
+    }
+  };
+
+  const toggleJoin = async (group: GroupView) => {
+    if (!token || !user) return;
+    const isJoined = joined[group.slug] ?? group.is_member;
+    setJoined((prev) => ({ ...prev, [group.slug]: !isJoined }));
+    try {
+      if (isJoined) await api.leaveGroup(token, group.slug);
+      else await api.joinGroup(token, group.slug);
     } catch {
-      /* follow stays as it was; the button is honest about failure */
+      setJoined((prev) => ({ ...prev, [group.slug]: isJoined }));
     }
   };
 
@@ -79,162 +101,318 @@ export default function DiscoverPage() {
     return `${names[0]}, ${names[1]} and ${names.length - 2} more friends are members`;
   };
 
-  return (
-    <div>
-      <PageBanner
-        title="Discover"
-        subtitle="New people, new groups, new ideas — and always a reason why you're seeing them."
-        art="feed"
-      />
+  const groupRows = (limit: number) => (
+    <ul className="divide-y divide-vk-divider dark:divide-vk-dark-border">
+      {groups.slice(0, limit).map(({ group, reason }) => {
+        const members = groupMembersCount(group);
+        const isJoined = joined[group.slug] ?? group.is_member;
+        const why = friendsLabel(group.slug) || reason;
+        return (
+          <li key={group.id} className="flex items-center gap-3 py-3">
+            <Link
+              href={`/groups/${group.slug}`}
+              className="flex min-h-11 min-w-0 flex-1 items-center gap-3 rounded-lg"
+            >
+              <span
+                aria-hidden="true"
+                className="flex h-12 w-12 shrink-0 items-center justify-center rounded-full bg-vk-violet-soft text-base font-bold text-vk-violet dark:bg-vk-dark-alt dark:text-vk-cyan-light"
+              >
+                {group.name.charAt(0)}
+              </span>
+              <span className="min-w-0">
+                <span className="block truncate text-[15px] font-semibold text-vk-text dark:text-vk-dark-text">
+                  {group.name}
+                </span>
+                <span className="block truncate text-[13px] text-vk-text-alt dark:text-vk-dark-muted">
+                  {group.visibility === "public" ? "Public" : "Members-only"}
+                  {" · "}
+                  {members} member{members === 1 ? "" : "s"}
+                  {why ? ` · ${why}` : ""}
+                </span>
+                {group.description && (
+                  <span className="mt-0.5 line-clamp-1 block text-[13px] text-vk-text-alt2 dark:text-vk-dark-muted2">
+                    {group.description}
+                  </span>
+                )}
+              </span>
+            </Link>
+            {user && (
+              <button
+                type="button"
+                onClick={() => void toggleJoin(group)}
+                aria-pressed={isJoined}
+                className={`dx-btn shrink-0 px-4 ${isJoined ? "dx-btn-secondary" : "dx-btn-primary"}`}
+              >
+                {isJoined ? "Joined" : "Join"}
+              </button>
+            )}
+          </li>
+        );
+      })}
+    </ul>
+  );
 
-      <div className="mt-4">
-        <SearchBar placeholder="Search Dixlen" />
+  const peopleRows = (limit: number) => (
+    <ul className="divide-y divide-vk-divider dark:divide-vk-dark-border">
+      {people.slice(0, limit).map(({ profile, reason }) => {
+        const isFollowing = followed.has(profile.username);
+        return (
+          <li key={profile.id} className="flex items-center gap-3 py-3">
+            <Link
+              href={`/u/${profile.username}`}
+              className="flex min-h-11 min-w-0 flex-1 items-center gap-3 rounded-lg"
+            >
+              <Avatar
+                username={profile.username}
+                displayName={profile.display_name}
+                avatarUrl={profile.avatar_url}
+                size="sm"
+                ring={false}
+              />
+              <span className="min-w-0">
+                <span className="block truncate text-[15px] font-semibold text-vk-text dark:text-vk-dark-text">
+                  {profile.display_name ?? profile.username}
+                </span>
+                <span className="block truncate text-[13px] text-vk-text-alt dark:text-vk-dark-muted">
+                  @{profile.username} · {reason}
+                </span>
+                {profile.bio && (
+                  <span className="mt-0.5 line-clamp-1 block text-[13px] text-vk-text-alt2 dark:text-vk-dark-muted2">
+                    {profile.bio}
+                  </span>
+                )}
+              </span>
+            </Link>
+            {user && (
+              <button
+                type="button"
+                onClick={() => void toggleFollow(profile.username)}
+                aria-pressed={isFollowing}
+                className={`dx-btn shrink-0 px-4 ${isFollowing ? "dx-btn-secondary" : "dx-btn-primary"}`}
+              >
+                {isFollowing ? "Following" : "Follow"}
+              </button>
+            )}
+          </li>
+        );
+      })}
+    </ul>
+  );
+
+  return (
+    <div className="mx-auto max-w-2xl">
+      <PageBanner title="Discover" subtitle="People, groups and topics to explore." />
+
+      <SearchBar placeholder="Search Dixlen" />
+      <p className="mt-3 text-sm text-vk-text-alt dark:text-vk-dark-muted">
+        Look around first. When something looks interesting, follow a person
+        or join a group. You do not need to post anything.
+      </p>
+
+      <div className="dx-tabs mt-4" role="tablist" aria-label="Discover">
+        {TABS.map((t) => (
+          <button
+            key={t.key}
+            type="button"
+            role="tab"
+            aria-selected={tab === t.key}
+            onClick={() => setTab(t.key)}
+            className="dx-tab"
+          >
+            {t.label}
+          </button>
+        ))}
       </div>
 
-      {/* Trending topics */}
-      <section className="mt-6">
-        <h2 className="text-base font-semibold text-vk-text dark:text-vk-dark-text">
-          Trending topics
-        </h2>
-        <ul className="mt-3 flex flex-wrap gap-2">
-          {trending.map((t) => (
-            <li key={t.id}>
-              <Link
-                href={`/search?q=${encodeURIComponent(t.label)}`}
-                title={t.reason}
-                className="flex items-center gap-2 rounded-full bg-white px-4 py-2 text-sm font-semibold text-vk-text shadow-vk-card transition-colors hover:bg-vk-highlight dark:bg-vk-dark-card dark:text-vk-dark-text dark:hover:bg-vk-dark-alt"
+      {tab === "all" && (
+        <>
+          {trending.length > 0 && (
+            <section className="mt-6" aria-labelledby="discover-trending">
+              <h2
+                id="discover-trending"
+                className="text-base font-semibold text-vk-text dark:text-vk-dark-text"
               >
-                #{t.label}
-                <span className="rounded-full bg-vk-violet/10 px-2 py-0.5 text-[11px] font-bold text-vk-violet dark:bg-vk-violet/20 dark:text-vk-cyan-light">
-                  {t.posts} post{t.posts === 1 ? "" : "s"}
-                </span>
-              </Link>
-            </li>
-          ))}
-        </ul>
-        <p className="mt-2 text-xs font-medium text-vk-text-alt2">
-          Trending means people are actually talking about it — counts come
-          from posts and forum topics.
-        </p>
-      </section>
+                Trending topics
+              </h2>
+              <ul className="mt-3 flex flex-wrap gap-2">
+                {trending.map((t) => (
+                  <li key={t.id}>
+                    <Link
+                      href={`/search?q=${encodeURIComponent(t.label)}`}
+                      title={t.reason}
+                      className="dx-chip min-h-11 px-4"
+                    >
+                      <span className="font-semibold text-vk-text dark:text-vk-dark-text">
+                        #{t.label}
+                      </span>
+                      <span className="text-vk-text-alt2 dark:text-vk-dark-muted2">
+                        {t.posts} post{t.posts === 1 ? "" : "s"}
+                      </span>
+                    </Link>
+                  </li>
+                ))}
+              </ul>
+            </section>
+          )}
 
-      {/* Groups for you */}
-      <section className="mt-8">
-        <div className="flex items-baseline justify-between">
-          <h2 className="text-base font-semibold text-vk-text dark:text-vk-dark-text">
-            Groups for you
-          </h2>
-          <Link
-            href="/groups"
-            className="text-xs font-semibold text-vk-cyan-dark hover:underline"
-          >
-            Browse all groups
-          </Link>
-        </div>
-        <div className="mt-3 grid gap-4 sm:grid-cols-2">
-          {groups.map(({ group, reason }) => (
-            <GroupTile
-              key={group.id}
-              group={group}
-              reason={reason}
-              friendsLabel={friendsLabel(group.slug) || undefined}
-            />
-          ))}
-        </div>
-      </section>
-
-      {/* People you may know — friends-of-friends first */}
-      <section className="mt-8">
-        <h2 className="text-base font-semibold text-vk-text dark:text-vk-dark-text">
-          People you may know
-        </h2>
-        <p className="mt-0.5 text-xs font-medium text-vk-text-alt">
-          Friends of your friends first — never strangers.
-        </p>
-        <ul className="mt-3 space-y-2">
-          {people.map(({ profile, reason }) => {
-            const isFollowing = followed.has(profile.username);
-            return (
-              <li
-                key={profile.id}
-                className="flex items-center gap-3 rounded-xl bg-white p-4 shadow-vk-card dark:bg-vk-dark-card"
+          <section className="mt-8" aria-labelledby="discover-groups">
+            <div className="flex items-center justify-between gap-3">
+              <h2
+                id="discover-groups"
+                className="text-base font-semibold text-vk-text dark:text-vk-dark-text"
               >
-                <Link href={`/u/${profile.username}`} className="shrink-0">
-                  <Avatar
-                    username={profile.username}
-                    displayName={profile.display_name}
-                    avatarUrl={profile.avatar_url}
-                    size="md"
-                  />
-                </Link>
-                <span className="min-w-0 flex-1">
-                  <Link
-                    href={`/u/${profile.username}`}
-                    className="block truncate text-sm font-semibold text-vk-text hover:underline dark:text-vk-dark-text"
-                  >
-                    {profile.display_name ?? profile.username}
-                  </Link>
-                  <span className="block truncate text-xs font-medium text-vk-text-alt">
-                    @{profile.username} · {reason}
-                  </span>
-                  {profile.bio && (
-                    <span className="mt-0.5 block truncate text-xs font-medium text-vk-text-alt2">
-                      {profile.bio}
-                    </span>
-                  )}
-                </span>
-                {user && (
-                  <button
-                    type="button"
-                    onClick={() => void toggleFollow(profile.username)}
-                    className={`flex h-10 shrink-0 items-center gap-1.5 rounded-[10px] px-4 text-xs font-semibold text-white transition-colors ${
-                      isFollowing
-                        ? "bg-vk-text hover:opacity-90 dark:bg-vk-dark-alt"
-                        : "bg-vk-violet shadow-vk-btn-violet hover:bg-vk-violet-hover"
-                    }`}
-                  >
-                    <IconUserPlus className="h-4 w-4" />
-                    {isFollowing ? "Following" : "Follow"}
-                  </button>
-                )}
-              </li>
-            );
-          })}
-        </ul>
-      </section>
-
-      {/* Related posts — under every open post (Pinterest's engine). */}
-      {featured && related.length > 0 && (
-        <section className="mt-8">
-          <h2 className="text-base font-semibold text-vk-text dark:text-vk-dark-text">
-            Related posts
-          </h2>
-          <p className="mt-0.5 text-xs font-medium text-vk-text-alt">
-            Related to{" "}
-            <Link
-              href={`/posts/${featured.id}`}
-              className="font-semibold text-vk-cyan-dark hover:underline"
-            >
-              {featured.author.display_name ?? featured.author.username}
-              &apos;s post
-            </Link>
-            {exposure && (
-              <>
-                {" "}· shown to {exposure.shownTo} people so far —{" "}
-                {exposure.stage.toLowerCase()}
-              </>
-            )}
-          </p>
-          <div className="mt-3 space-y-4">
-            {related.map(({ post, reason }) => (
-              <div key={post.id}>
-                <PostCard post={post} />
-                <p className="mt-1 pl-1 text-xs font-semibold text-vk-text-alt2">
-                  Why this? {reason}
+                Groups for you
+              </h2>
+              <button
+                type="button"
+                onClick={() => setTab("groups")}
+                className="flex min-h-11 items-center px-2 text-sm font-semibold text-vk-violet hover:underline dark:text-vk-cyan-light"
+              >
+                See all
+              </button>
+            </div>
+            {groups.length > 0 ? (
+              groupRows(4)
+            ) : (
+              <div className="py-8 text-center">
+                <p className="text-sm text-vk-text-alt dark:text-vk-dark-muted">
+                  No group suggestions yet.
                 </p>
+                <Link href="/groups" className="dx-btn dx-btn-primary mt-4">
+                  Browse groups
+                </Link>
               </div>
-            ))}
-          </div>
+            )}
+          </section>
+
+          <section className="mt-8" aria-labelledby="discover-people">
+            <div className="flex items-center justify-between gap-3">
+              <h2
+                id="discover-people"
+                className="text-base font-semibold text-vk-text dark:text-vk-dark-text"
+              >
+                People you may know
+              </h2>
+              <button
+                type="button"
+                onClick={() => setTab("people")}
+                className="flex min-h-11 items-center px-2 text-sm font-semibold text-vk-violet hover:underline dark:text-vk-cyan-light"
+              >
+                See all
+              </button>
+            </div>
+            {people.length > 0 ? (
+              peopleRows(4)
+            ) : (
+              <div className="py-8 text-center">
+                <p className="text-sm text-vk-text-alt dark:text-vk-dark-muted">
+                  No people to suggest yet.
+                </p>
+                <Link href="/search" className="dx-btn dx-btn-primary mt-4">
+                  Search for people
+                </Link>
+              </div>
+            )}
+          </section>
+
+          {featured && related.length > 0 && (
+            <section className="mt-8" aria-labelledby="discover-posts">
+              <h2
+                id="discover-posts"
+                className="text-base font-semibold text-vk-text dark:text-vk-dark-text"
+              >
+                Posts to explore
+              </h2>
+              <p className="mt-1 text-[13px] text-vk-text-alt dark:text-vk-dark-muted">
+                Related to{" "}
+                <Link
+                  href={`/posts/${featured.id}`}
+                  className="font-semibold text-vk-violet hover:underline dark:text-vk-cyan-light"
+                >
+                  {featured.author.display_name ?? featured.author.username}
+                  &apos;s post
+                </Link>
+                .
+                {exposure
+                  ? ` New posts reach a small group first, then more people. This one has reached ${exposure.shownTo} people so far.`
+                  : ""}
+              </p>
+              <ul className="mt-2 divide-y divide-vk-divider dark:divide-vk-dark-border">
+                {related.map(({ post, reason }) => (
+                  <li key={post.id}>
+                    <Link
+                      href={`/posts/${post.id}`}
+                      className="flex min-h-11 items-start gap-3 rounded-lg py-3"
+                    >
+                      <Avatar
+                        username={post.author.username}
+                        displayName={post.author.display_name}
+                        avatarUrl={post.author.avatar_url}
+                        size="sm"
+                        ring={false}
+                      />
+                      <span className="min-w-0 flex-1">
+                        <span className="block truncate text-[15px] font-semibold text-vk-text dark:text-vk-dark-text">
+                          {post.author.display_name ?? post.author.username}
+                        </span>
+                        <span className="mt-0.5 line-clamp-2 block text-sm text-vk-text-alt dark:text-vk-dark-muted">
+                          {post.body}
+                        </span>
+                        <span className="mt-1 block text-[13px] text-vk-text-alt2 dark:text-vk-dark-muted2">
+                          {reason}
+                        </span>
+                      </span>
+                    </Link>
+                  </li>
+                ))}
+              </ul>
+            </section>
+          )}
+        </>
+      )}
+
+      {tab === "people" && (
+        <section className="mt-4" aria-label="People you may know">
+          <p className="text-sm text-vk-text-alt dark:text-vk-dark-muted">
+            Friends of your friends first.
+          </p>
+          {people.length > 0 ? (
+            peopleRows(6)
+          ) : (
+            <div className="py-10 text-center">
+              <p className="text-sm text-vk-text-alt dark:text-vk-dark-muted">
+                No people to suggest yet.
+              </p>
+              <Link href="/search" className="dx-btn dx-btn-primary mt-4">
+                Search for people
+              </Link>
+            </div>
+          )}
+        </section>
+      )}
+
+      {tab === "groups" && (
+        <section className="mt-4" aria-label="Groups for you">
+          {groups.length > 0 ? (
+            <>
+              {groupRows(6)}
+              <Link
+                href="/groups"
+                className="mt-2 flex min-h-11 items-center justify-center text-sm font-semibold text-vk-violet hover:underline dark:text-vk-cyan-light"
+              >
+                Browse all groups
+              </Link>
+            </>
+          ) : (
+            <div className="py-10 text-center">
+              <p className="text-sm text-vk-text-alt dark:text-vk-dark-muted">
+                No group suggestions yet.
+              </p>
+              <Link href="/groups" className="dx-btn dx-btn-primary mt-4">
+                Browse groups
+              </Link>
+            </div>
+          )}
         </section>
       )}
     </div>

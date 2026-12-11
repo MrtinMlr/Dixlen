@@ -1,4 +1,4 @@
-// Cart — demo-only section (see marketplace/page.tsx). The totals use
+// Cart, demo-only section (see marketplace/page.tsx). The totals use
 // the corrected math: the three starter items ($12 + $6 + $26) are
 // $44.00, not $60.
 "use client";
@@ -13,7 +13,6 @@ import {
   useDemoCart,
 } from "../../../lib/demo-cart";
 import { NotOpenYet, money } from "../../../components/DemoSections";
-import { ProductTile } from "../page";
 
 export default function CartPage() {
   const cart = useDemoCart();
@@ -40,16 +39,16 @@ export default function CartPage() {
 
   if (lines.length === 0) {
     return (
-      <div className="mx-auto max-w-2xl rounded-xl bg-white px-6 py-16 text-center shadow-vk-card dark:bg-vk-dark-card">
-        <h1 className="text-2xl font-semibold text-vk-text dark:text-vk-dark-text">
+      <div className="dx-card mx-auto max-w-xl px-6 py-12 text-center">
+        <h1 className="text-xl font-bold text-vk-text dark:text-vk-dark-text">
           Your cart is empty
         </h1>
-        <p className="mx-auto mt-2 max-w-md font-medium leading-6 text-vk-text-alt">
+        <p className="mx-auto mt-2 max-w-md text-sm leading-6 text-vk-text-alt dark:text-vk-dark-muted">
           Add something from the marketplace and it will show up here.
         </p>
         <Link
           href="/marketplace"
-          className="mt-6 inline-block h-12 rounded-[10px] bg-vk-violet px-5 py-3 text-sm font-semibold text-white shadow-vk-btn-violet hover:bg-vk-violet-hover"
+          className="dx-btn dx-btn-primary mt-6"
         >
           Browse the marketplace
         </Link>
@@ -59,10 +58,10 @@ export default function CartPage() {
 
   return (
     <div>
-      <h1 className="text-2xl font-bold text-vk-text dark:text-vk-dark-text">
+      <h1 className="text-[22px] font-bold text-vk-text dark:text-vk-dark-text">
         Shopping cart
       </h1>
-      <p className="mt-1 text-sm font-medium text-vk-text-alt">
+      <p className="mt-1 text-sm text-vk-text-alt dark:text-vk-dark-muted">
         {lines.reduce((a, l) => a + l.qty, 0)} item
         {lines.reduce((a, l) => a + l.qty, 0) === 1 ? "" : "s"} · digital
         goods, no shipping
@@ -73,15 +72,15 @@ export default function CartPage() {
           {lines.map(({ product, qty }) => (
             <article
               key={product.id}
-              className="flex flex-wrap items-center gap-4 rounded-xl bg-white p-5 shadow-vk-card dark:bg-vk-dark-card"
+              className="dx-card flex flex-wrap items-center gap-x-4 gap-y-3 p-4 sm:p-5"
             >
               <Link
                 href={`/marketplace/${product.slug}`}
-                className="text-base font-bold text-vk-text hover:underline dark:text-vk-dark-text"
+                className="text-[15px] font-bold text-vk-text hover:underline dark:text-vk-dark-text"
               >
                 {product.name}
               </Link>
-              <span className="text-sm font-medium text-vk-text-alt">
+              <span className="text-sm text-vk-text-alt dark:text-vk-dark-muted">
                 by {product.seller}
               </span>
               <span className="ml-auto flex items-center gap-2">
@@ -89,7 +88,7 @@ export default function CartPage() {
                   type="button"
                   onClick={() => setQty(product.id, qty - 1)}
                   aria-label={`Decrease quantity of ${product.name}`}
-                  className="flex h-9 w-9 items-center justify-center rounded-lg border border-vk-border text-base font-bold text-vk-text hover:bg-vk-highlight dark:border-vk-dark-border dark:text-vk-dark-text"
+                  className="flex h-11 w-11 items-center justify-center rounded-full border border-vk-border text-base font-bold text-vk-text hover:bg-vk-highlight dark:border-vk-dark-border dark:text-vk-dark-text dark:hover:bg-vk-dark-alt"
                 >
                   −
                 </button>
@@ -100,7 +99,7 @@ export default function CartPage() {
                   type="button"
                   onClick={() => setQty(product.id, qty + 1)}
                   aria-label={`Increase quantity of ${product.name}`}
-                  className="flex h-9 w-9 items-center justify-center rounded-lg border border-vk-border text-base font-bold text-vk-text hover:bg-vk-highlight dark:border-vk-dark-border dark:text-vk-dark-text"
+                  className="flex h-11 w-11 items-center justify-center rounded-full border border-vk-border text-base font-bold text-vk-text hover:bg-vk-highlight dark:border-vk-dark-border dark:text-vk-dark-text dark:hover:bg-vk-dark-alt"
                 >
                   +
                 </button>
@@ -111,7 +110,7 @@ export default function CartPage() {
               <button
                 type="button"
                 onClick={() => removeFromCart(product.id)}
-                className="text-sm font-semibold text-vk-red hover:underline"
+                className="dx-btn dx-btn-danger"
               >
                 Remove
               </button>
@@ -120,17 +119,17 @@ export default function CartPage() {
           <button
             type="button"
             onClick={clearCart}
-            className="text-sm font-semibold text-vk-text-alt hover:underline"
+            className="dx-btn dx-btn-secondary"
           >
             Clear the cart
           </button>
         </div>
 
-        <aside className="h-fit rounded-xl bg-white p-7 shadow-vk-card dark:bg-vk-dark-card">
+        <aside className="dx-card h-fit p-5 sm:p-6">
           <h2 className="text-base font-bold text-vk-text dark:text-vk-dark-text">
             Order summary
           </h2>
-          <dl className="mt-4 space-y-2 text-sm font-medium text-vk-text-alt">
+          <dl className="mt-4 space-y-2 text-sm text-vk-text-alt dark:text-vk-dark-muted">
             <div className="flex justify-between gap-2">
               <dt>Subtotal</dt>
               <dd className="font-bold text-vk-text dark:text-vk-dark-text">
@@ -154,13 +153,12 @@ export default function CartPage() {
           </dl>
           <Link
             href="/marketplace/checkout"
-            className="mt-5 flex h-12 items-center justify-center rounded-[10px] bg-vk-violet text-sm font-semibold text-white shadow-vk-btn-violet hover:bg-vk-violet-hover"
+            className="dx-btn dx-btn-primary mt-5 w-full"
           >
             Go to checkout
           </Link>
-          <p className="mt-3 text-xs font-medium leading-5 text-vk-text-alt2">
-            Static preview — checkout is disabled. Buying needs the live
-            server.
+          <p className="mt-3 text-[13px] leading-5 text-vk-text-alt dark:text-vk-dark-muted">
+            Static preview. Checkout is disabled and buying needs the live server.
           </p>
         </aside>
       </div>

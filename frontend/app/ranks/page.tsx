@@ -1,4 +1,4 @@
-// Ranks — demo-only section (see marketplace/page.tsx). The ladder
+// Ranks, demo-only section (see marketplace/page.tsx). The ladder
 // comes from the app's own rank rules (lib/rank.ts); the member counts
 // are mock numbers, and Marina's current rank is highlighted.
 "use client";
@@ -41,24 +41,20 @@ export default function RanksPage() {
   const leaders = [...DEMO_USERS].sort((a, b) => b.points - a.points).slice(0, 5);
 
   return (
-    <div>
+    <div className="mx-auto max-w-[880px]">
       <PageBanner
         title="Ranks"
         subtitle={`You are ${myRank.name} with ${myPoints} points. Earn points by posting, reacting and finishing quests.`}
       />
 
-      <div className="mt-4 grid gap-4 lg:grid-cols-[minmax(0,1fr)_340px]">
-        <section className="space-y-4">
+      <div className="mt-2 grid gap-4 lg:grid-cols-[minmax(0,1fr)_320px]">
+        <section className="dx-card h-fit divide-y divide-vk-divider overflow-hidden dark:divide-vk-dark-border">
           {RANKS.map((r) => {
             const current = r.name === myRank.name;
             return (
               <article
                 key={r.name}
-                className={`rounded-xl p-6 shadow-vk-card ${
-                  current
-                    ? "bg-vk-violet text-white"
-                    : "bg-white dark:bg-vk-dark-card"
-                }`}
+                className={`p-4 sm:p-5 ${current ? "bg-vk-violet-soft dark:bg-vk-dark-alt" : ""}`}
               >
                 <div className="flex items-center justify-between gap-3">
                   <div className="flex items-center gap-4">
@@ -66,37 +62,37 @@ export default function RanksPage() {
                       src={rankArt(r.name)}
                       alt=""
                       aria-hidden="true"
-                      className="h-12 w-12 shrink-0 object-contain"
+                      className="h-10 w-10 shrink-0 object-contain"
                     />
                     <div>
                       <h2
-                        className={`text-base font-bold ${current ? "text-white" : "text-vk-text dark:text-vk-dark-text"}`}
+className="text-[15px] font-bold text-vk-text dark:text-vk-dark-text"
                       >
                         {r.name}
                         {current && (
-                          <span className="ml-2 rounded-full bg-white/20 px-2.5 py-1 text-xs font-bold">
+                          <span className="ml-2 rounded-full bg-white px-2.5 py-0.5 text-[11px] font-semibold text-vk-violet-dark dark:bg-vk-dark-card dark:text-vk-dark-muted">
                             Your rank
                           </span>
                         )}
                       </h2>
                       <p
-                        className={`mt-0.5 text-sm font-medium ${current ? "text-white/80" : "text-vk-text-alt"}`}
+className="mt-0.5 text-sm text-vk-text-alt dark:text-vk-dark-muted"
                       >
                         {r.blurb}
                       </p>
                     </div>
                   </div>
                   <span
-                    className={`shrink-0 text-right text-sm font-bold ${current ? "text-white" : "text-vk-text-alt2"}`}
+className="shrink-0 text-right text-sm font-semibold tabular-nums text-vk-text-alt dark:text-vk-dark-muted"
                   >
                     {r.minPoints}+ pts
-                    <span className="block text-xs font-medium">
+                    <span className="block text-[13px] font-normal">
                       {MEMBERS_PER_RANK[r.name] ?? 0} members
                     </span>
                   </span>
                 </div>
                 {current && next && (
-                  <p className="mt-4 text-sm font-semibold text-white/90">
+                  <p className="mt-3 text-sm font-medium text-vk-text-alt dark:text-vk-dark-muted">
                     {next.minPoints - myPoints} points to {next.name}.
                   </p>
                 )}
@@ -105,15 +101,15 @@ export default function RanksPage() {
           })}
         </section>
 
-        <aside className="h-fit rounded-xl bg-white p-7 shadow-vk-card dark:bg-vk-dark-card">
+        <aside className="dx-card h-fit p-5 sm:p-6">
           <h2 className="text-base font-bold text-vk-text dark:text-vk-dark-text">
             Top members
           </h2>
           <ul className="mt-4 space-y-4">
             {leaders.map((u, i) => (
               <li key={u.username}>
-                <Link href={`/u/${u.username}`} className="flex items-center gap-3">
-                  <span className="w-5 text-sm font-black text-vk-text-alt2">
+                <Link href={`/u/${u.username}`} className="flex min-h-11 items-center gap-3">
+                  <span className="w-5 text-sm font-semibold tabular-nums text-vk-text-alt dark:text-vk-dark-muted">
                     {i + 1}
                   </span>
                   <Avatar
@@ -123,14 +119,14 @@ export default function RanksPage() {
                     ring={false}
                   />
                   <span className="min-w-0 flex-1">
-                    <span className="block truncate text-sm font-bold text-vk-text hover:underline dark:text-vk-dark-text">
+                    <span className="block truncate text-sm font-semibold text-vk-text hover:underline dark:text-vk-dark-text">
                       {u.display_name}
                     </span>
-                    <span className="block text-xs font-medium text-vk-text-alt">
+                    <span className="block text-[13px] text-vk-text-alt dark:text-vk-dark-muted">
                       {rankForPoints(u.points).name}
                     </span>
                   </span>
-                  <span className="text-sm font-bold text-vk-violet dark:text-vk-cyan-light">
+                  <span className="text-sm font-semibold tabular-nums text-vk-text-alt dark:text-vk-dark-muted">
                     {u.points} pts
                   </span>
                 </Link>

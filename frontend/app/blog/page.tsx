@@ -1,4 +1,4 @@
-// Blog — demo-only section (see marketplace/page.tsx). Community
+// Blog, demo-only section (see marketplace/page.tsx). Community
 // articles from the demo members.
 "use client";
 
@@ -19,28 +19,28 @@ export default function BlogPage() {
   }
 
   return (
-    <div>
+    <div className="mx-auto max-w-[760px]">
       <PageBanner
         title="Blog"
-        subtitle="Longer reads from the community — guides, stories and opinions."
+        subtitle="Longer reads from the community: guides, stories and opinions."
       />
 
-      <div className="mt-4 space-y-4">
+      <div className="dx-card mt-2 divide-y divide-vk-divider overflow-hidden dark:divide-vk-dark-border">
         {DEMO_BLOG_POSTS.map((b) => (
           <article
             key={b.slug}
-            className="rounded-xl bg-white p-7 shadow-vk-card dark:bg-vk-dark-card"
+className="p-5 sm:p-6"
           >
             <Link
               href={`/blog/${b.slug}`}
-              className="text-xl font-bold leading-8 text-vk-text hover:underline dark:text-vk-dark-text"
+              className="text-lg font-bold leading-7 text-vk-text hover:underline dark:text-vk-dark-text"
             >
               {b.title}
             </Link>
-            <p className="mt-2 text-sm font-medium leading-6 text-vk-text-alt">
+            <p className="mt-1.5 text-sm leading-6 text-vk-text-alt dark:text-vk-dark-muted">
               {b.excerpt}
             </p>
-            <p className="mt-4 flex items-center gap-2 text-sm font-medium text-vk-text-alt">
+            <p className="mt-3 flex items-center gap-2 text-[13px] text-vk-text-alt dark:text-vk-dark-muted">
               <Avatar
                 username={b.author}
                 displayName={demoAuthor(b.author).display_name}

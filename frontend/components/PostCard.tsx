@@ -13,9 +13,12 @@ import {
 } from "../lib/api";
 import { useAuth } from "../lib/auth";
 import { assetUrl } from "../lib/asset";
+import { IS_DEMO } from "../lib/demo";
 import {
   demoGroupById,
   getCarouselImages,
+  isFavoriteAuthor,
+  toggleFavoriteAuthor,
   whyForPost,
 } from "../lib/demo-feed";
 import {
@@ -26,9 +29,32 @@ import {
   removePostFromCollection,
   savePostToCollection,
 } from "../lib/demo-identity";
-import { levelForPoints } from "../lib/rank";
 import { Avatar } from "./Avatar";
-import { IconDots, IconImage, IconInfo, IconVerified } from "./icons";
+import {
+  IconChat,
+  IconCheck,
+  IconDots,
+  IconIgBookmark,
+  IconImage,
+  IconInfo,
+  IconMute,
+  IconShare,
+  IconThumbsUp,
+  IconVerified,
+  IconX,
+} from "./icons";
+
+// A post the way people already know it (Jakob): avatar, name,
+// handle and time, a menu at the right, content, then four actions
+// at most: Like, Comment, Share, Save. Everything else (copy link,
+// favorites, why am I seeing this, and the safety actions) lives in
+// the menu, grouped, with mute / block / report separated at the
+// bottom where they are easy to find but hard to hit by accident.
+//
+// There is no report, mute or block endpoint yet, in the demo or
+// the real API, so those flows say so plainly instead of faking
+// success. No level badge, Pro pill or points chip on the card:
+// gamification does not compete with the post itself.
 
 export const REACTIONS = [
   { key: "like", emoji: "👍", label: "Like" },
@@ -54,31 +80,30 @@ function youtubeId(url: string | null | undefined): string | null {
   }
 }
 
-// Demo-only rich media, rendered like the theme's full-bleed post media:
-// a real YouTube embed for video, a real image for photo, and the GIF
-// still on a dark tile (no real GIF asset ships in the template zip —
-// the Forum illustrations are 64x64, so they show as a still, not a
-// full-bleed image). A failed image falls back to a dark tile.
-function MediaTile({
-  media,
-}: {
-  media: NonNullable<PostView["media"]>;
-}) {
+// Full-bleed media inside the card padding (px-4 / sm:px-5).
+const BLEED = "mt-3 -mx-4 w-[calc(100%+2rem)] sm:-mx-5 sm:w-[calc(100%+2.5rem)]";
+
+function MediaTile({ media }: { media: NonNullable<PostView["media"]> }) {
   const [failed, setFailed] = useState(false);
   const darkTile = (
     <div className="flex aspect-video w-full flex-col items-center justify-center bg-vk-text px-4 dark:bg-vk-dark-alt">
       <span className="flex h-14 w-14 items-center justify-center rounded-full bg-white/20">
         {media.kind === "video" ? (
-          <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" className="ml-1 h-7 w-7 text-white">
+          <svg
+            viewBox="0 0 24 24"
+            fill="currentColor"
+            aria-hidden="true"
+            className="ml-1 h-7 w-7 text-white"
+          >
             <path d="M8 5.5v13l11-6.5z" />
           </svg>
         ) : media.kind === "gif" ? (
-          <span className="text-base font-black tracking-wide text-white">GIF</span>
+          <span className="text-base font-bold text-white">GIF</span>
         ) : (
           <IconImage className="h-7 w-7 text-white" />
         )}
       </span>
-      <span className="mt-3 block max-w-full truncate px-4 text-center text-sm font-bold text-white">
+      <span className="mt-3 block max-w-full break-words px-4 text-center text-sm font-semibold text-white">
         {media.title}
       </span>
     </div>
@@ -88,7 +113,7 @@ function MediaTile({
     const id = youtubeId(media.url);
     if (id) {
       return (
-        <div className="mt-4 -mx-5 w-[calc(100%+2.5rem)] sm:-mx-7 sm:w-[calc(100%+3.5rem)]">
+        <div className={BLEED}>
           <iframe
             src={`https://www.youtube.com/embed/${id}`}
             title={media.title}
@@ -100,9 +125,15 @@ function MediaTile({
       );
     }
     return (
-      <div className="mt-4 -mx-5 w-[calc(100%+2.5rem)] sm:-mx-7 sm:w-[calc(100%+3.5rem)]">
+      <div className={BLEED}>
         {media.url ? (
-          <a href={media.url} target="_blank" rel="noreferrer" aria-label={`Watch video: ${media.title}`}>
+          <a
+            href={media.url}
+            target="_blank"
+            rel="noreferrer"
+            aria-label={`Watch video: ${media.title}`}
+            className="block"
+          >
             {darkTile}
           </a>
         ) : (
@@ -114,21 +145,21 @@ function MediaTile({
 
   if (media.kind === "gif") {
     return (
-      <div className="relative mt-4 -mx-5 w-[calc(100%+2.5rem)] sm:-mx-7 sm:w-[calc(100%+3.5rem)]">
+      <div className={`relative ${BLEED}`}>
         <div className="flex aspect-video w-full flex-col items-center justify-center bg-vk-text px-4 dark:bg-vk-dark-alt">
           {media.url && !failed ? (
             <img
               src={media.url}
               alt={media.title}
-              className="h-40 w-40 object-contain"
+              className="h-40 w-40 max-w-full object-contain"
               onError={() => setFailed(true)}
             />
           ) : (
-            <span className="flex h-14 w-14 items-center justify-center rounded-full bg-white/20 text-base font-black tracking-wide text-white">
+            <span className="flex h-14 w-14 items-center justify-center rounded-full bg-white/20 text-base font-bold text-white">
               GIF
             </span>
           )}
-          <span className="mt-3 block max-w-full truncate px-4 text-center text-sm font-bold text-white">
+          <span className="mt-3 block max-w-full break-words px-4 text-center text-sm font-semibold text-white">
             {media.title}
           </span>
         </div>
@@ -142,28 +173,21 @@ function MediaTile({
   // photo
   if (media.url && !failed) {
     return (
-      <div className="mt-4 -mx-5 w-[calc(100%+2.5rem)] sm:-mx-7 sm:w-[calc(100%+3.5rem)]">
+      <div className={BLEED}>
         <img
           src={media.url}
           alt={media.title}
-          className="block h-auto w-full"
+          className="block h-auto max-h-[560px] w-full object-cover"
           onError={() => setFailed(true)}
         />
       </div>
     );
   }
-  return (
-    <div className="mt-4 -mx-5 w-[calc(100%+2.5rem)] sm:-mx-7 sm:w-[calc(100%+3.5rem)]">
-      {darkTile}
-    </div>
-  );
+  return <div className={BLEED}>{darkTile}</div>;
 }
 
-// Demo-only poll, as the theme's .poll-box: a nested box (32px/28px,
-// over-box shadow) with the question, the options as bordered rows, a
-// 140px Vote button, and results as gradient progress bars
-// (#615DFA→#41EFFF on #E7E8EE) with a meta line under each. Voting is
-// local state (the real API has no poll endpoint yet).
+// Poll: a quiet bordered box inside the card. Voting is local state
+// (the real API has no poll endpoint yet).
 function PollBox({ poll }: { poll: NonNullable<PostView["poll"]> }) {
   const [selected, setSelected] = useState<number | null>(null);
   const [voted, setVoted] = useState<number | null>(null);
@@ -177,65 +201,69 @@ function PollBox({ poll }: { poll: NonNullable<PostView["poll"]> }) {
     );
   };
   return (
-    <div className="mt-4 rounded-xl bg-white px-7 py-8 shadow-vk-over dark:bg-vk-dark-card">
-      <p className="text-base font-bold text-vk-text dark:text-vk-dark-text">
+    <div className="mt-3 rounded-xl border border-vk-divider px-4 py-4 dark:border-vk-dark-border sm:px-5">
+      <p className="break-words text-[15px] font-bold text-vk-text dark:text-vk-dark-text">
         {poll.question}
       </p>
-      <p className="mt-1 text-sm font-medium leading-6 text-vk-text-alt">
+      <p className="mt-0.5 text-[13px] text-vk-text-alt2 dark:text-vk-dark-muted2">
         Poll ends {timeAgo(poll.ends_at)}
       </p>
       {voted === null ? (
-        <div className="mt-7 space-y-2.5">
+        <div className="mt-3 space-y-2">
           {options.map((o, i) => (
             <button
               key={o.label}
               type="button"
               onClick={() => setSelected(i)}
               aria-pressed={selected === i}
-              className={`flex h-[54px] w-full items-center rounded-xl border px-[18px] text-left text-base font-bold transition-colors ${
+              className={`flex min-h-11 w-full items-center break-words rounded-xl border px-4 py-2 text-left text-[15px] font-semibold transition-colors ${
                 selected === i
-                  ? "border-vk-violet bg-vk-violet/5 text-vk-violet dark:text-vk-cyan-light"
-                  : "border-vk-border bg-white text-vk-text hover:border-vk-violet dark:border-vk-dark-border dark:bg-vk-dark-card dark:text-vk-dark-text"
+                  ? "border-vk-violet bg-vk-violet-soft text-vk-violet dark:bg-vk-dark-alt"
+                  : "border-vk-border text-vk-text hover:border-vk-violet dark:border-vk-dark-border dark:text-vk-dark-text"
               }`}
             >
               {o.label}
             </button>
           ))}
-          <div className="pt-7">
-            <button
-              type="button"
-              onClick={vote}
-              disabled={selected === null}
-              className="h-12 w-[140px] rounded-[10px] bg-vk-violet text-sm font-bold text-white shadow-vk-btn-violet transition-colors hover:bg-vk-violet-hover disabled:opacity-40"
-            >
-              Vote
-            </button>
-          </div>
+          <button
+            type="button"
+            onClick={vote}
+            disabled={selected === null}
+            className="dx-btn dx-btn-primary mt-1 min-w-24"
+          >
+            Vote
+          </button>
         </div>
       ) : (
-        <div className="mt-7 space-y-[22px]">
+        <div className="mt-3 space-y-3">
           {options.map((o, i) => {
             const pct = total > 0 ? Math.round((o.votes / total) * 100) : 0;
             return (
               <div key={o.label}>
-                <div className="h-1 w-full max-w-[472px] overflow-hidden rounded-full bg-vk-progress-track">
+                <div className="flex items-baseline justify-between gap-3">
+                  <p className="min-w-0 break-words text-sm font-semibold text-vk-text dark:text-vk-dark-text">
+                    {o.label}
+                    {voted === i && (
+                      <span className="ml-2 font-medium text-vk-violet">
+                        Your vote
+                      </span>
+                    )}
+                  </p>
+                  <p className="shrink-0 text-sm text-vk-text-alt dark:text-vk-dark-muted">
+                    {pct}% · {o.votes} vote{o.votes === 1 ? "" : "s"}
+                  </p>
+                </div>
+                <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-vk-progress-track dark:bg-vk-dark-alt">
                   <div
-                    className="h-full rounded-full bg-gradient-to-r from-vk-violet to-vk-cyan-light"
+                    className="h-full rounded-full bg-vk-violet"
                     style={{ width: `${pct}%` }}
                   />
                 </div>
-                <p className="mt-2.5 text-sm font-bold text-vk-text dark:text-vk-dark-text">
-                  {o.label}
-                  <span className="ml-2 font-medium text-vk-text-alt">
-                    {pct}% · {o.votes} vote{o.votes === 1 ? "" : "s"}
-                    {voted === i ? " · Your vote" : ""}
-                  </span>
-                </p>
               </div>
             );
           })}
-          <p className="text-xs font-bold text-vk-cyan-dark">
-            Thanks for voting — {total} votes so far.
+          <p className="text-[13px] text-vk-text-alt2 dark:text-vk-dark-muted2">
+            {total} vote{total === 1 ? "" : "s"} so far.
           </p>
         </div>
       )}
@@ -243,21 +271,22 @@ function PollBox({ poll }: { poll: NonNullable<PostView["poll"]> }) {
   );
 }
 
-// The action sentence after the author's name, from the post's activity
-// kind / media / poll — the theme's feed shows "posted an update",
-// "uploaded a video", "replied to the topic …", "joined the group …",
-// "shared a post", not a bare name + timestamp.
+// Only real activity gets a sentence after the name ("joined the
+// group X"). A plain post, photo, video or poll needs no narration;
+// the content below says it.
 function ActionSentence({ post }: { post: PostView }) {
   const target = post.activity_target ? (
     <Link
       href={post.activity_target_href ?? "#"}
-      className="font-semibold text-vk-cyan hover:underline"
+      className="font-semibold text-vk-violet hover:underline"
     >
       {post.activity_target}
     </Link>
   ) : null;
   const text = (s: string) => (
-    <span className="font-medium text-vk-text-alt">{s} </span>
+    <span className="font-normal text-vk-text-alt dark:text-vk-dark-muted">
+      {s}{" "}
+    </span>
   );
   switch (post.activity_kind) {
     case "forum_topic":
@@ -303,14 +332,12 @@ function ActionSentence({ post }: { post: PostView }) {
         </>
       );
     default:
-      break;
+      return null;
   }
-  if (post.media?.kind === "video") return text("uploaded a video");
-  if (post.media?.kind === "gif") return text("shared a GIF");
-  if (post.media?.kind === "photo" || post.image_url) return text("shared a photo");
-  if (post.poll) return text("created a poll");
-  return text("posted an update");
 }
+
+type SafetyAction = "mute" | "block" | "report";
+type MenuView = "main" | "save" | "confirm" | "done";
 
 export function PostCard({
   post: initialPost,
@@ -331,26 +358,24 @@ export function PostCard({
   const [replyTo, setReplyTo] = useState<CommentView | null>(null);
   const [commentError, setCommentError] = useState("");
   const [commenting, setCommenting] = useState(false);
-  const [reacting, setReacting] = useState(false);
-  // A post image that fails to load (e.g. a static asset not deployed
-  // yet in the Pages demo) hides instead of showing a broken image.
   const [imageFailed, setImageFailed] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
-  const [menuView, setMenuView] = useState<"main" | "save">("main");
+  const [menuView, setMenuView] = useState<MenuView>("main");
+  const [safetyAction, setSafetyAction] = useState<SafetyAction>("report");
   const [newCollectionName, setNewCollectionName] = useState("");
   const [whyOpen, setWhyOpen] = useState(false);
   const [copied, setCopied] = useState(false);
   const [pickerOpen, setPickerOpen] = useState(false);
   const [linkCopied, setLinkCopied] = useState(false);
+  const [, setSaveTick] = useState(0);
   const menuRef = useRef<HTMLDivElement>(null);
   const pickerRef = useRef<HTMLDivElement>(null);
 
   const author = displayNameOf(post.author);
+  const isOwnPost = me?.username === post.author.username;
 
-  // Keep the card in sync when the feed refreshes the post (e.g. the
-  // silent signed-in refresh after server rendering merges in
-  // my_reaction / reaction counts). Local state (comments, menu) is
-  // untouched — only the post data is replaced with server truth.
+  // Keep the card in sync when the feed refreshes the post (the
+  // silent signed-in refresh merges in my_reaction and counts).
   useEffect(() => {
     setPost(initialPost);
   }, [initialPost]);
@@ -365,8 +390,18 @@ export function PostCard({
         setPickerOpen(false);
       }
     };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setMenuOpen(false);
+        setPickerOpen(false);
+      }
+    };
     document.addEventListener("mousedown", onDocClick);
-    return () => document.removeEventListener("mousedown", onDocClick);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("mousedown", onDocClick);
+      document.removeEventListener("keydown", onKey);
+    };
   }, [menuOpen, pickerOpen]);
 
   const loadComments = useCallback(async () => {
@@ -386,16 +421,23 @@ export function PostCard({
     if (commentsOpen && comments === null) void loadComments();
   }, [commentsOpen, comments, loadComments]);
 
+  // Optimistic: the reaction shows immediately and rolls back if
+  // the request fails.
   const onReact = async (reaction: string) => {
-    // Guests are sent to sign in (and back here) instead of seeing a
-    // dead disabled button.
     if (!token) {
       router.push(loginHref);
       return;
     }
-    if (reacting) return;
-    if (post.my_reaction === reaction) return; // already set
-    setReacting(true);
+    if (post.my_reaction === reaction) return;
+    const previous = post;
+    setPost((p) => {
+      const counts = { ...p.reaction_counts };
+      if (p.my_reaction) {
+        counts[p.my_reaction] = Math.max(0, (counts[p.my_reaction] ?? 0) - 1);
+      }
+      counts[reaction] = (counts[reaction] ?? 0) + 1;
+      return { ...p, my_reaction: reaction, reaction_counts: counts };
+    });
     try {
       const res = await api.react(token, post.id, reaction);
       setPost((p) => ({
@@ -404,9 +446,21 @@ export function PostCard({
         reaction_counts: res.reaction_counts,
       }));
     } catch {
-      // Reaction failures are non-fatal; the counts simply stay as-is.
-    } finally {
-      setReacting(false);
+      setPost(previous);
+    }
+  };
+
+  const onLikeButton = () => {
+    if (!token) {
+      router.push(loginHref);
+      return;
+    }
+    // No reaction yet: one tap likes. Already reacted: open the
+    // picker to change it, instead of silently switching to Like.
+    if (!post.my_reaction) {
+      void onReact("like");
+    } else {
+      setPickerOpen((v) => !v);
     }
   };
 
@@ -426,135 +480,155 @@ export function PostCard({
       setReplyTo(null);
     } catch (err) {
       setCommentError(
-        err instanceof ApiError ? err.message : "Could not comment.",
+        err instanceof ApiError
+          ? `${err.message} Your comment is still here.`
+          : "Could not comment. Your comment is still here.",
       );
     } finally {
       setCommenting(false);
     }
   };
 
-  const copyPostText = async () => {
-    setMenuOpen(false);
+  const copyText = async (value: string, done: () => void) => {
     try {
-      await navigator.clipboard.writeText(post.body);
-      setCopied(true);
-      window.setTimeout(() => setCopied(false), 2000);
+      await navigator.clipboard.writeText(value);
+      done();
     } catch {
-      /* clipboard unavailable — nothing to show */
+      /* clipboard unavailable */
     }
   };
 
-  const sharePost = async () => {
-    try {
-      await navigator.clipboard.writeText(
-        `${window.location.origin}/posts/${post.id}`,
-      );
+  const copyPostText = () =>
+    void copyText(post.body, () => {
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 2000);
+    });
+
+  const sharePost = () =>
+    void copyText(`${window.location.origin}/posts/${post.id}`, () => {
       setLinkCopied(true);
       window.setTimeout(() => setLinkCopied(false), 2000);
-    } catch {
-      /* clipboard unavailable — nothing to show */
-    }
-  };
+    });
 
   const topLevel = (comments ?? []).filter((c) => !c.parent_id);
   const repliesOf = (parentId: string) =>
     (comments ?? []).filter((c) => c.parent_id === parentId);
   const total = totalReactions(post.reaction_counts);
   const myReaction = REACTIONS.find((r) => r.key === post.my_reaction);
-  // The three most-used reactions, for the footer faces.
-  const topReactions = [...REACTIONS]
-    .map((r) => ({ ...r, count: post.reaction_counts[r.key] ?? 0 }))
-    .filter((r) => r.count > 0)
-    .sort((a, b) => b.count - a.count)
-    .slice(0, 3);
   const shares = post.shares_count ?? 0;
-  // The level badge shows only when the author carries points (the demo
-  // sets them; the real API sends no points on authors yet).
-  const authorLevel =
-    post.author.points !== undefined
-      ? levelForPoints(post.author.points)
-      : undefined;
-  // Group chip: posts that belong to a group show the group (research
-  // §7 — group posts show the group chip on the card). Demo-only
-  // resolution: the real API sends a group id with no name attached.
   const postGroup = post.group_id ? demoGroupById(post.group_id) : undefined;
-  // Audience label: Friends / Close Friends posts say so next to the
-  // timestamp; Everyone posts say nothing.
   const audienceLabel =
     post.visibility === "friends"
       ? "Friends only"
       : post.visibility === "close_friends"
         ? "Close Friends only"
         : null;
-  // Carousel extras from the Composer's Photo format (demo): the first
-  // photo is image_url; the rest live in lib/demo-feed.ts.
   const carouselExtras = getCarouselImages(post.id);
-  // A poll whose body is just its question would show the question
-  // twice (body + PollBox) — the Composer posts the question as the
-  // body when there is no context, so hide the body in that case.
   const showBody = post.body && !(post.poll && post.body === post.poll.question);
-  // Save state for the ⋯ menu (demo collections, session-only).
   const myCollections = me ? collectionsFor(me.username) : [];
   const savedHere = me ? collectionsContaining(me.username, post.id) : [];
   const isSaved = me ? isPostSaved(me.username, post.id) : false;
+  const authorIsFavorite = !isOwnPost && isFavoriteAuthor(post.author.username);
+
+  // Footer Save: one tap saves to your first collection (creating
+  // "Saved posts" if needed); tapping again unsaves everywhere.
+  // Choosing a specific collection stays in the menu.
+  const toggleSave = () => {
+    if (!me) {
+      router.push(loginHref);
+      return;
+    }
+    if (isSaved) {
+      for (const id of savedHere) {
+        removePostFromCollection(me.username, post.id, id);
+      }
+    } else {
+      const target =
+        myCollections[0] ?? createCollection(me.username, "Saved posts");
+      savePostToCollection(me.username, post.id, target.id);
+    }
+    setSaveTick((v) => v + 1);
+  };
+
+  const safetyCopy: Record<
+    SafetyAction,
+    { title: string; body: string; confirm: string }
+  > = {
+    mute: {
+      title: `Mute @${post.author.username}?`,
+      body: "You would stop seeing their posts, without them knowing.",
+      confirm: "Mute",
+    },
+    block: {
+      title: `Block @${post.author.username}?`,
+      body: "They would not be able to see your posts or contact you.",
+      confirm: "Block",
+    },
+    report: {
+      title: "Report this post?",
+      body: "A moderator would review it against the community rules.",
+      confirm: "Report",
+    },
+  };
+
+  const actionBtn =
+    "flex min-h-11 flex-1 items-center justify-center gap-1.5 rounded-full px-1 text-sm font-semibold transition-colors hover:bg-vk-highlight dark:hover:bg-vk-dark-alt";
 
   return (
-    <article className="rounded-xl bg-white px-5 py-6 shadow-vk-card sm:px-7 sm:py-8 dark:bg-vk-dark-card">
-      {/* Header: .user-status — avatar + name/tick/pill/action on line 1,
-          timestamp on line 2, "…" menu at the right. */}
+    <article className="dx-card min-w-0 px-4 py-4 sm:px-5">
+      {/* Header: avatar, name, handle and time, menu at the right. */}
       <div className="flex items-start gap-3">
-        <Link href={`/u/${post.author.username}`} className="shrink-0">
+        <Link
+          href={`/u/${post.author.username}`}
+          className="shrink-0 rounded-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-vk-violet"
+          aria-label={`${author.name}'s profile`}
+        >
           <Avatar
             username={post.author.username}
             displayName={post.author.display_name}
             avatarUrl={post.author.avatar_url}
-            level={authorLevel}
+            size="sm"
+            ring={false}
           />
         </Link>
-        <div className="min-w-0 flex-1 pt-0.5">
-          <p className="flex flex-wrap items-center gap-x-1.5 text-sm leading-5">
+        <div className="min-w-0 flex-1">
+          <p className="flex flex-wrap items-center gap-x-1.5 text-[15px] leading-5">
             <Link
               href={`/u/${post.author.username}`}
-              className="font-bold text-vk-text hover:underline dark:text-vk-dark-text"
+              className="max-w-full truncate font-bold text-vk-text hover:underline dark:text-vk-dark-text"
             >
               {author.name}
             </Link>
             {post.author.verified && (
               <IconVerified className="h-4 w-4 shrink-0" aria-label="Verified" />
             )}
-            {post.author.pro && (
-              <span className="rounded-full bg-vk-violet px-2 py-0.5 text-[11px] font-bold leading-none text-white">
-                Pro Member
-              </span>
-            )}
             <ActionSentence post={post} />
           </p>
-          <p className="mt-0.5 flex flex-wrap items-center gap-x-2 text-xs font-medium text-vk-text-alt">
-            {postGroup && (
-              <Link
-                href={`/groups/${postGroup.slug}`}
-                className="flex items-center gap-1 rounded-full bg-vk-highlight px-2 py-0.5 text-[11px] font-bold text-vk-violet hover:bg-vk-border dark:bg-vk-dark-alt dark:text-vk-cyan-light"
-              >
-                <span className="flex h-3.5 w-3.5 items-center justify-center rounded-full bg-vk-violet text-[9px] font-black text-white">
-                  {postGroup.name.charAt(0)}
-                </span>
-                {postGroup.name}
-              </Link>
-            )}
+          <p className="mt-0.5 flex flex-wrap items-center gap-x-1.5 text-[13px] text-vk-text-alt2 dark:text-vk-dark-muted2">
+            <span className="max-w-[160px] truncate">@{post.author.username}</span>
+            <span aria-hidden="true">·</span>
             <span>{timeAgo(post.created_at)}</span>
+            {postGroup && (
+              <>
+                <span aria-hidden="true">·</span>
+                <Link
+                  href={`/groups/${postGroup.slug}`}
+                  className="max-w-[160px] truncate font-semibold text-vk-violet hover:underline"
+                >
+                  {postGroup.name}
+                </Link>
+              </>
+            )}
             {audienceLabel && (
-              <span className="rounded-full bg-vk-highlight px-2 py-0.5 text-[11px] font-bold text-vk-text-alt2 dark:bg-vk-dark-alt">
-                {audienceLabel}
-              </span>
+              <>
+                <span aria-hidden="true">·</span>
+                <span>{audienceLabel}</span>
+              </>
             )}
           </p>
-          {showBody && (
-            <p className="mt-2 whitespace-pre-wrap break-words text-sm font-medium leading-6 text-vk-text dark:text-vk-dark-text">
-              {post.body}
-            </p>
-          )}
         </div>
-        <div className="relative shrink-0" ref={menuRef}>
+
+        <div className="relative -mr-2 shrink-0" ref={menuRef}>
           <button
             type="button"
             onClick={() => {
@@ -562,65 +636,152 @@ export function PostCard({
               setMenuOpen((v) => !v);
             }}
             aria-label="Post options"
-            className="flex h-[22px] w-[22px] items-center justify-center rounded-lg text-vk-text-alt2 transition-colors hover:bg-vk-highlight hover:text-vk-text dark:text-vk-dark-muted dark:hover:bg-vk-dark-alt"
+            aria-expanded={menuOpen}
+            aria-haspopup="menu"
+            className="dx-icon-btn"
           >
-            <IconDots className="h-[22px] w-[22px]" />
+            <IconDots className="h-5 w-5" />
           </button>
           {menuOpen && (
             <div
-              className={`absolute right-0 z-10 mt-2 overflow-hidden rounded-xl bg-white shadow-vk-over-dark dark:bg-vk-dark-card ${
-                menuView === "save" ? "w-64" : "w-52"
-              }`}
+              role="menu"
+              aria-label="Post options"
+              className="dx-menu absolute right-0 top-full z-50 mt-1 w-64 max-w-[calc(100vw-2rem)]"
             >
-              {menuView === "main" ? (
+              {menuView === "main" && (
                 <>
                   <Link
                     href={`/u/${post.author.username}`}
                     onClick={() => setMenuOpen(false)}
-                    className="block px-4 py-2.5 text-sm font-bold text-vk-text hover:bg-vk-highlight dark:text-vk-dark-text dark:hover:bg-vk-dark-alt"
+                    role="menuitem"
+                    className="dx-menu-item"
                   >
                     View profile
                   </Link>
                   <button
                     type="button"
-                    onClick={() => void copyPostText()}
-                    className="block w-full px-4 py-2.5 text-left text-sm font-bold text-vk-text hover:bg-vk-highlight dark:text-vk-dark-text dark:hover:bg-vk-dark-alt"
+                    role="menuitem"
+                    onClick={() => {
+                      sharePost();
+                      setMenuOpen(false);
+                    }}
+                    className="dx-menu-item"
                   >
-                    {copied ? "Copied!" : "Copy post text"}
+                    Copy link
                   </button>
+                  {post.body && (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        copyPostText();
+                        setMenuOpen(false);
+                      }}
+                      className="dx-menu-item"
+                    >
+                      {copied ? "Copied" : "Copy post text"}
+                    </button>
+                  )}
                   {me && (
                     <button
                       type="button"
+                      role="menuitem"
                       onClick={() => setMenuView("save")}
-                      className="block w-full px-4 py-2.5 text-left text-sm font-bold text-vk-text hover:bg-vk-highlight dark:text-vk-dark-text dark:hover:bg-vk-dark-alt"
+                      className="dx-menu-item"
                     >
-                      {isSaved ? "Saved ✓ — change collection" : "Save to collection"}
+                      {isSaved ? "Saved. Change collection" : "Save to collection"}
+                    </button>
+                  )}
+                  {me && !isOwnPost && (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      aria-pressed={authorIsFavorite}
+                      onClick={() => {
+                        toggleFavoriteAuthor(post.author.username);
+                        setSaveTick((v) => v + 1);
+                        setMenuOpen(false);
+                      }}
+                      className="dx-menu-item justify-between"
+                    >
+                      {authorIsFavorite
+                        ? `Remove @${post.author.username} from Favorites`
+                        : `Add @${post.author.username} to Favorites`}
+                      {authorIsFavorite && (
+                        <IconCheck className="h-4 w-4 shrink-0 text-vk-violet" />
+                      )}
                     </button>
                   )}
                   <button
                     type="button"
+                    role="menuitem"
                     onClick={() => {
                       setMenuOpen(false);
                       setWhyOpen((v) => !v);
                     }}
-                    className="flex w-full items-center gap-1.5 px-4 py-2.5 text-left text-sm font-bold text-vk-text hover:bg-vk-highlight dark:text-vk-dark-text dark:hover:bg-vk-dark-alt"
+                    className="dx-menu-item"
                   >
                     <IconInfo className="h-4 w-4 shrink-0" />
                     Why am I seeing this?
                   </button>
+
+                  {!isOwnPost && (
+                    <>
+                      <div
+                        className="my-1.5 border-t border-vk-divider dark:border-vk-dark-border"
+                        aria-hidden="true"
+                      />
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={() => {
+                          setSafetyAction("mute");
+                          setMenuView("confirm");
+                        }}
+                        className="dx-menu-item"
+                      >
+                        <IconMute className="h-4 w-4 shrink-0" />
+                        Mute @{post.author.username}
+                      </button>
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={() => {
+                          setSafetyAction("block");
+                          setMenuView("confirm");
+                        }}
+                        className="dx-menu-item text-vk-error"
+                      >
+                        Block @{post.author.username}
+                      </button>
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={() => {
+                          setSafetyAction("report");
+                          setMenuView("confirm");
+                        }}
+                        className="dx-menu-item text-vk-error"
+                      >
+                        Report post
+                      </button>
+                    </>
+                  )}
                 </>
-              ) : (
+              )}
+
+              {menuView === "save" && me && (
                 <>
                   <button
                     type="button"
                     onClick={() => setMenuView("main")}
-                    className="block w-full px-4 py-2.5 text-left text-sm font-bold text-vk-cyan-dark hover:bg-vk-highlight dark:hover:bg-vk-dark-alt"
+                    className="dx-menu-item font-semibold text-vk-violet"
                   >
-                    ← Back
+                    Back
                   </button>
                   {myCollections.length === 0 && (
-                    <p className="px-4 py-2 text-xs font-medium leading-5 text-vk-text-alt">
-                      No collections yet — create one below.
+                    <p className="px-3 py-2 text-sm leading-6 text-vk-text-alt dark:text-vk-dark-muted">
+                      No collections yet. Create one below.
                     </p>
                   )}
                   {myCollections.map((c) => {
@@ -629,23 +790,25 @@ export function PostCard({
                       <button
                         key={c.id}
                         type="button"
+                        aria-pressed={inHere}
                         onClick={() => {
                           if (inHere) {
-                            removePostFromCollection(me!.username, post.id, c.id);
+                            removePostFromCollection(me.username, post.id, c.id);
                           } else {
-                            savePostToCollection(me!.username, post.id, c.id);
+                            savePostToCollection(me.username, post.id, c.id);
                           }
+                          setSaveTick((v) => v + 1);
                         }}
-                        className="flex w-full items-center justify-between px-4 py-2.5 text-left text-sm font-bold text-vk-text hover:bg-vk-highlight dark:text-vk-dark-text dark:hover:bg-vk-dark-alt"
+                        className="dx-menu-item justify-between"
                       >
                         <span className="min-w-0 truncate">{c.name}</span>
                         {inHere && (
-                          <span className="ml-2 shrink-0 text-vk-cyan-dark">✓</span>
+                          <IconCheck className="h-4 w-4 shrink-0 text-vk-violet" />
                         )}
                       </button>
                     );
                   })}
-                  <div className="flex gap-1.5 border-t border-vk-divider p-2 dark:border-vk-dark-border">
+                  <div className="flex gap-2 border-t border-vk-divider p-2 dark:border-vk-dark-border">
                     <input
                       type="text"
                       value={newCollectionName}
@@ -654,58 +817,112 @@ export function PostCard({
                       onKeyDown={(e) => {
                         if (e.key === "Enter" && newCollectionName.trim()) {
                           const made = createCollection(
-                            me!.username,
+                            me.username,
                             newCollectionName,
                           );
-                          savePostToCollection(me!.username, post.id, made.id);
+                          savePostToCollection(me.username, post.id, made.id);
                           setNewCollectionName("");
+                          setSaveTick((v) => v + 1);
                         }
                       }}
-                      placeholder="New collection…"
-                      className="h-9 min-w-0 flex-1 rounded-lg border border-vk-border bg-vk-card-alt px-2.5 text-xs font-semibold outline-none placeholder:text-vk-text-alt2 focus:border-vk-violet dark:border-vk-dark-border dark:bg-vk-dark-alt dark:text-vk-dark-text"
+                      placeholder="New collection"
+                      aria-label="New collection name"
+                      className="dx-input min-w-0 flex-1"
                     />
                     <button
                       type="button"
                       disabled={!newCollectionName.trim()}
                       onClick={() => {
                         const made = createCollection(
-                          me!.username,
+                          me.username,
                           newCollectionName,
                         );
-                        savePostToCollection(me!.username, post.id, made.id);
+                        savePostToCollection(me.username, post.id, made.id);
                         setNewCollectionName("");
+                        setSaveTick((v) => v + 1);
                       }}
-                      className="h-9 shrink-0 rounded-lg bg-vk-violet px-3 text-xs font-bold text-white disabled:opacity-40"
+                      className="dx-btn dx-btn-primary shrink-0 px-4"
                     >
                       Save
                     </button>
                   </div>
                 </>
               )}
+
+              {menuView === "confirm" && (
+                <div className="px-3 py-2">
+                  <p className="break-words text-[15px] font-bold text-vk-text dark:text-vk-dark-text">
+                    {safetyCopy[safetyAction].title}
+                  </p>
+                  <p className="mt-1 text-sm leading-6 text-vk-text-alt dark:text-vk-dark-muted">
+                    {safetyCopy[safetyAction].body}
+                  </p>
+                  <div className="mt-3 flex gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setMenuView("main")}
+                      className="dx-btn dx-btn-secondary flex-1"
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setMenuView("done")}
+                      className="dx-btn flex-1 bg-vk-error text-white hover:bg-vk-red-hover"
+                    >
+                      {safetyCopy[safetyAction].confirm}
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {menuView === "done" && (
+                <div className="px-3 py-2">
+                  <p className="text-[15px] font-bold text-vk-text dark:text-vk-dark-text">
+                    Thanks for telling us
+                  </p>
+                  <p className="mt-1 text-sm leading-6 text-vk-text-alt dark:text-vk-dark-muted">
+                    {IS_DEMO
+                      ? "This is a demo, so nothing was sent and nothing changed."
+                      : "This is not available yet, so nothing was sent and nothing changed."}
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => setMenuOpen(false)}
+                    className="dx-btn dx-btn-primary mt-3 w-full"
+                  >
+                    Done
+                  </button>
+                </div>
+              )}
             </div>
           )}
         </div>
       </div>
 
-      {/* "Why am I seeing this?" — the feed's ranking, in plain
-          language, on the card that raised the question. */}
       {whyOpen && (
-        <div className="mt-3 flex items-start gap-2 rounded-xl bg-vk-highlight px-3 py-2.5 dark:bg-vk-dark-alt">
-          <IconInfo className="mt-0.5 h-4 w-4 shrink-0 text-vk-cyan-dark" />
-          <p className="min-w-0 flex-1 text-xs font-medium leading-5 text-vk-text dark:text-vk-dark-text">
-            {whyForPost(post)} Home ranks posts by your Favorites, people
-            you follow, and recent activity — saves and comments weigh more
-            than likes. Following is newest first, with no suggestions.
+        <div className="mt-3 flex items-start gap-2 rounded-xl bg-vk-highlight px-3 py-2 dark:bg-vk-dark-alt">
+          <IconInfo className="mt-2.5 h-4 w-4 shrink-0 text-vk-text-alt dark:text-vk-dark-muted" />
+          <p className="min-w-0 flex-1 py-2 text-sm leading-6 text-vk-text dark:text-vk-dark-text">
+            {whyForPost(post)} Home ranks posts by your Favorites, people you
+            follow, and recent activity. Following is newest first, with no
+            suggestions.
           </p>
           <button
             type="button"
             onClick={() => setWhyOpen(false)}
             aria-label="Close explanation"
-            className="shrink-0 text-sm font-bold text-vk-text-alt2 hover:text-vk-text dark:hover:text-vk-dark-text"
+            className="dx-icon-btn shrink-0"
           >
-            ×
+            <IconX className="h-4 w-4" />
           </button>
         </div>
+      )}
+
+      {showBody && (
+        <p className="mt-2 whitespace-pre-wrap break-words text-[15px] leading-6 text-vk-text dark:text-vk-dark-text">
+          {post.body}
+        </p>
       )}
 
       {post.media && <MediaTile media={post.media} />}
@@ -713,18 +930,16 @@ export function PostCard({
       {post.poll && <PollBox poll={post.poll} />}
 
       {post.image_url && !imageFailed && (
-        <div className="mt-4 -mx-5 w-[calc(100%+2.5rem)] sm:-mx-7 sm:w-[calc(100%+3.5rem)]">
+        <div className={BLEED}>
           <img
             src={post.image_url}
             alt="Post image"
-            className="block h-auto w-full"
+            className="block h-auto max-h-[560px] w-full object-cover"
             onError={() => setImageFailed(true)}
           />
         </div>
       )}
 
-      {/* Carousel extras (Composer Photo format, demo): the remaining
-          photos as a swipeable strip under the cover photo. */}
       {carouselExtras.length > 0 && (
         <div className="mt-2 flex gap-2 overflow-x-auto pb-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
           {carouselExtras.map((url, i) => (
@@ -732,7 +947,7 @@ export function PostCard({
               key={`${post.id}-extra-${i}`}
               src={assetUrl(url)}
               alt={`Photo ${i + 2} of ${carouselExtras.length + 1}`}
-              className="h-40 w-auto shrink-0 rounded-lg object-cover"
+              className="h-40 w-auto max-w-[85%] shrink-0 rounded-lg object-cover"
               onError={(e) => {
                 (e.target as HTMLImageElement).style.display = "none";
               }}
@@ -741,67 +956,65 @@ export function PostCard({
         </div>
       )}
 
-      {/* Footer: .content-actions — reaction faces + count on the left,
-          "N Comments" / "N Shares" on the right. */}
-      <div className="mt-4 flex h-[52px] items-center justify-between border-t border-vk-divider dark:border-vk-dark-border">
-        <div className="relative" ref={pickerRef}>
+      {/* Four actions, no more: Like, Comment, Share, Save. */}
+      <div className="relative mt-2 flex items-center gap-1 border-t border-vk-divider pt-1 dark:border-vk-dark-border">
+        <div className="flex flex-1" ref={pickerRef}>
           <button
             type="button"
-            onClick={() => {
-              if (!token) {
-                router.push(loginHref);
-                return;
-              }
-              setPickerOpen((v) => !v);
-            }}
+            onClick={onLikeButton}
+            aria-pressed={Boolean(myReaction)}
+            aria-expanded={myReaction ? pickerOpen : undefined}
             aria-label={
               myReaction
-                ? `Your reaction: ${myReaction.label}`
-                : "React to this post"
+                ? `Your reaction is ${myReaction.label}. Change reaction`
+                : "Like this post"
             }
-            aria-expanded={pickerOpen}
-            className="flex items-center"
+            className={`${actionBtn} ${
+              myReaction
+                ? "text-vk-violet"
+                : "text-vk-text-alt dark:text-vk-dark-muted"
+            }`}
           >
-            {total > 0 ? (
-              <>
-                <span className="flex items-center">
-                  {topReactions.map((r, i) => (
-                    <span
-                      key={r.key}
-                      aria-hidden="true"
-                      className={`flex h-6 w-6 items-center justify-center rounded-full bg-white text-lg leading-none dark:bg-vk-dark-card ${
-                        i === 0 ? "" : "-ml-1.5"
-                      }`}
-                    >
-                      {r.emoji}
-                    </span>
-                  ))}
-                </span>
-                <span className="ml-2 text-sm font-bold text-vk-text dark:text-vk-dark-text">
-                  {total}
-                </span>
-              </>
-            ) : (
-              <span className="text-sm font-bold text-vk-text-alt transition-colors hover:text-vk-text dark:text-vk-dark-muted dark:hover:text-vk-dark-text">
-                {myReaction ? myReaction.label : "React"}
-              </span>
+            <IconThumbsUp className="h-5 w-5 shrink-0" />
+            <span className="truncate">
+              {myReaction ? myReaction.label : "Like"}
+              {total > 0 ? ` ${total}` : ""}
+            </span>
+            {myReaction && (
+              <svg
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth={2}
+                strokeLinecap="round"
+                aria-hidden="true"
+                className="h-3.5 w-3.5 shrink-0"
+              >
+                <path d="m6 9 6 6 6-6" />
+              </svg>
             )}
           </button>
           {pickerOpen && (
-            <div className="absolute bottom-full left-0 z-10 mb-2 flex gap-1 rounded-full bg-white p-1.5 shadow-vk-over-dark dark:bg-vk-dark-card">
+            <div
+              role="menu"
+              aria-label="Choose a reaction"
+              className="dx-menu absolute bottom-full left-0 z-50 mb-1 flex max-w-[calc(100vw-2rem)] gap-0.5 overflow-x-auto"
+            >
               {REACTIONS.map((r) => (
                 <button
                   key={r.key}
                   type="button"
+                  role="menuitemradio"
+                  aria-checked={post.my_reaction === r.key}
                   title={r.label}
                   aria-label={r.label}
                   onClick={() => {
                     setPickerOpen(false);
                     void onReact(r.key);
                   }}
-                  className={`flex h-9 w-9 items-center justify-center rounded-full text-lg transition-transform hover:scale-125 ${
+                  className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-full text-xl transition-transform hover:scale-110 ${
                     post.my_reaction === r.key
-                      ? "bg-vk-cyan/15 ring-2 ring-vk-cyan"
+                      ? "bg-vk-violet-soft ring-2 ring-vk-violet dark:bg-vk-dark-alt"
                       : ""
                   }`}
                 >
@@ -811,34 +1024,63 @@ export function PostCard({
             </div>
           )}
         </div>
-        <div className="flex items-center gap-4">
-          <button
-            type="button"
-            onClick={() => setCommentsOpen((v) => !v)}
-            className="text-xs font-bold text-vk-text-alt transition-colors hover:text-vk-text dark:text-vk-dark-muted dark:hover:text-vk-dark-text"
-          >
-            {post.comments_count} Comment{post.comments_count === 1 ? "" : "s"}
-          </button>
-          <button
-            type="button"
-            onClick={() => void sharePost()}
-            className="text-xs font-bold text-vk-text-alt transition-colors hover:text-vk-text dark:text-vk-dark-muted dark:hover:text-vk-dark-text"
-          >
-            {linkCopied ? "Link copied" : `${shares} Share${shares === 1 ? "" : "s"}`}
-          </button>
-        </div>
+        <button
+          type="button"
+          onClick={() => setCommentsOpen((v) => !v)}
+          aria-expanded={commentsOpen}
+          className={`${actionBtn} text-vk-text-alt dark:text-vk-dark-muted`}
+        >
+          <IconChat className="h-5 w-5 shrink-0" />
+          <span className="truncate">
+            Comment{post.comments_count > 0 ? ` ${post.comments_count}` : ""}
+          </span>
+        </button>
+        <button
+          type="button"
+          onClick={sharePost}
+          aria-label="Copy link to this post"
+          className={`${actionBtn} text-vk-text-alt dark:text-vk-dark-muted`}
+        >
+          <IconShare className="h-[18px] w-[18px] shrink-0" />
+          <span className="truncate">
+            {linkCopied ? "Link copied" : `Share${shares > 0 ? ` ${shares}` : ""}`}
+          </span>
+        </button>
+        <button
+          type="button"
+          onClick={toggleSave}
+          aria-pressed={isSaved}
+          aria-label={isSaved ? "Remove from saved posts" : "Save this post"}
+          className={`${actionBtn} ${
+            isSaved ? "text-vk-violet" : "text-vk-text-alt dark:text-vk-dark-muted"
+          }`}
+        >
+          <IconIgBookmark filled={isSaved} className="h-5 w-5 shrink-0" />
+          <span className="truncate">{isSaved ? "Saved" : "Save"}</span>
+        </button>
       </div>
 
       {commentsOpen && (
-        <div className="mt-4 border-t border-vk-divider pt-4 dark:border-vk-dark-border">
+        <div className="mt-2 border-t border-vk-divider pt-3 dark:border-vk-dark-border">
           {commentsLoading && (
-            <p className="py-2 text-sm font-medium text-vk-text-alt">
-              Loading comments…
-            </p>
+            <div className="space-y-3 py-1" aria-busy="true">
+              <p className="sr-only" role="status">
+                Loading comments
+              </p>
+              {[0, 1].map((i) => (
+                <div key={i} className="flex animate-pulse items-start gap-2.5" aria-hidden="true">
+                  <span className="h-9 w-9 shrink-0 rounded-full bg-vk-highlight dark:bg-vk-dark-alt" />
+                  <span className="min-w-0 flex-1 space-y-2 rounded-xl bg-vk-highlight px-3 py-3 dark:bg-vk-dark-alt">
+                    <span className="block h-3 w-28 max-w-full rounded bg-vk-border dark:bg-vk-dark-border" />
+                    <span className="block h-3 w-3/4 rounded bg-vk-border dark:bg-vk-dark-border" />
+                  </span>
+                </div>
+              ))}
+            </div>
           )}
           {!commentsLoading && topLevel.length === 0 && (
-            <p className="py-2 text-sm font-medium text-vk-text-alt">
-              No comments yet — be the first to say something.
+            <p className="py-1 text-sm text-vk-text-alt dark:text-vk-dark-muted">
+              No comments yet. Be the first to say something.
             </p>
           )}
           {topLevel.map((c) => (
@@ -854,17 +1096,17 @@ export function PostCard({
           {token ? (
             <div className="mt-3">
               {replyTo && (
-                <p className="mb-1.5 text-xs font-bold text-vk-text-alt">
-                  Replying to{" "}
-                  <span className="text-vk-cyan-dark">
+                <p className="mb-1 flex flex-wrap items-center gap-1 text-[13px] text-vk-text-alt dark:text-vk-dark-muted">
+                  Replying to
+                  <span className="font-semibold text-vk-violet">
                     @{replyTo.author.username}
-                  </span>{" "}
+                  </span>
                   <button
                     type="button"
                     onClick={() => setReplyTo(null)}
-                    className="ml-1 font-bold text-vk-text-alt2 underline"
+                    className="flex min-h-11 items-center px-2 font-semibold text-vk-text-alt2 underline dark:text-vk-dark-muted2"
                   >
-                    cancel
+                    Cancel
                   </button>
                 </p>
               )}
@@ -879,29 +1121,30 @@ export function PostCard({
                     }
                   }}
                   maxLength={2000}
-                  placeholder="Write a comment…"
-                  className="h-12 min-w-0 flex-1 rounded-xl border border-vk-border bg-vk-card-alt px-4 text-sm font-medium outline-none placeholder:text-vk-text-alt2 focus:border-vk-violet dark:border-vk-dark-border dark:bg-vk-dark-alt dark:text-vk-dark-text"
+                  placeholder="Write a comment"
+                  aria-label="Write a comment"
+                  className="dx-input min-w-0 flex-1"
                 />
                 <button
                   type="button"
                   onClick={() => void onComment()}
                   disabled={!commentBody.trim() || commenting}
-                  className="h-12 shrink-0 rounded-[10px] bg-vk-violet px-4 text-sm font-bold text-white shadow-vk-btn-violet hover:bg-vk-violet-hover disabled:opacity-40"
+                  className="dx-btn dx-btn-primary shrink-0"
                 >
-                  {commenting ? "…" : "Reply"}
+                  {commenting ? "Posting..." : "Reply"}
                 </button>
               </div>
               {commentError && (
-                <p role="alert" className="mt-1.5 text-sm font-bold text-vk-error">
+                <p role="alert" className="mt-1.5 text-sm font-semibold text-vk-error">
                   {commentError}
                 </p>
               )}
             </div>
           ) : (
-            <p className="mt-3 text-sm font-medium text-vk-text-alt">
+            <p className="mt-3 text-sm text-vk-text-alt dark:text-vk-dark-muted">
               <Link
                 href={loginHref}
-                className="font-bold text-vk-cyan-dark hover:underline"
+                className="font-semibold text-vk-violet hover:underline"
               >
                 Sign in
               </Link>{" "}
@@ -927,46 +1170,51 @@ function CommentItem({
 }) {
   const author = displayNameOf(comment.author);
   return (
-    <div className="py-2">
+    <div className="py-1.5">
       <div className="flex items-start gap-2.5">
-        <Link href={`/u/${comment.author.username}`} className="shrink-0">
+        <Link
+          href={`/u/${comment.author.username}`}
+          className="shrink-0 rounded-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-vk-violet"
+          aria-label={`${author.name}'s profile`}
+        >
           <Avatar
             username={comment.author.username}
             displayName={comment.author.display_name}
             avatarUrl={comment.author.avatar_url}
             size="sm"
+            ring={false}
           />
         </Link>
-        <div className="min-w-0 flex-1 rounded-xl rounded-tl-sm bg-vk-highlight px-3 py-2 dark:bg-vk-dark-alt">
-          <div className="flex flex-wrap items-baseline gap-x-2">
+        <div className="min-w-0 flex-1 rounded-2xl rounded-tl-md bg-vk-highlight px-3 py-2 dark:bg-vk-dark-alt">
+          <p className="flex flex-wrap items-baseline gap-x-2">
             <Link
               href={`/u/${comment.author.username}`}
-              className="text-sm font-bold text-vk-text hover:underline dark:text-vk-dark-text"
+              className="max-w-full truncate text-sm font-bold text-vk-text hover:underline dark:text-vk-dark-text"
             >
               {author.name}
             </Link>
-            <span className="text-xs font-bold text-vk-text-alt2">
+            <span className="text-xs text-vk-text-alt2 dark:text-vk-dark-muted2">
               {timeAgo(comment.created_at)}
             </span>
-          </div>
-          <p className="mt-0.5 whitespace-pre-wrap break-words text-sm font-medium leading-6 text-vk-text dark:text-vk-dark-text">
+          </p>
+          <p className="mt-0.5 whitespace-pre-wrap break-words text-sm leading-6 text-vk-text dark:text-vk-dark-text">
             {comment.body}
           </p>
         </div>
       </div>
-      <div className="ml-11 mt-1 flex gap-3">
-        {signedIn && (
+      {signedIn && (
+        <div className="ml-[54px]">
           <button
             type="button"
             onClick={() => onReply(comment)}
-            className="text-xs font-bold text-vk-text-alt hover:text-vk-cyan-dark"
+            className="-ml-2 flex min-h-11 items-center rounded-full px-2 text-[13px] font-semibold text-vk-text-alt transition-colors hover:bg-vk-highlight hover:text-vk-text dark:text-vk-dark-muted dark:hover:bg-vk-dark-alt dark:hover:text-vk-dark-text"
           >
             Reply
           </button>
-        )}
-      </div>
+        </div>
+      )}
       {replies.length > 0 && (
-        <div className="ml-6 border-l-2 border-vk-divider pl-3 dark:border-vk-dark-border">
+        <div className="ml-5 border-l border-vk-divider pl-3 dark:border-vk-dark-border sm:ml-8">
           {replies.map((r) => (
             <CommentItem
               key={r.id}

@@ -1,4 +1,4 @@
-// Streams — demo-only section (see marketplace/page.tsx). Live streams
+// Streams, demo-only section (see marketplace/page.tsx). Live streams
 // from the demo community, with a viewer count and a note that the
 // video itself needs the live server.
 "use client";
@@ -24,45 +24,54 @@ export default function StreamsPage() {
   const offline = DEMO_STREAMS.filter((s) => !s.live);
 
   return (
-    <div>
+    <div className="mx-auto max-w-[960px]">
       <PageBanner
         title="Streams"
-        subtitle={`${live.length} live right now. Tap a stream to open the streamer's profile.`}
+        subtitle={`${live.length} live right now. Opening a stream goes to the streamer's profile in this preview.`}
       />
 
-      <h2 className="mt-6 text-lg font-bold text-vk-text dark:text-vk-dark-text">
+      <h2 className="mt-4 text-base font-bold text-vk-text dark:text-vk-dark-text">
         Live now
       </h2>
+      {live.length === 0 && (
+        <div className="dx-card mt-3 px-6 py-10 text-center">
+          <h3 className="text-base font-bold text-vk-text dark:text-vk-dark-text">Nobody is live</h3>
+          <p className="mx-auto mt-2 max-w-md text-sm leading-6 text-vk-text-alt dark:text-vk-dark-muted">
+            Live streams will show up here when people start one.
+          </p>
+          <Link href="/" className="dx-btn dx-btn-primary mt-5">Back to the feed</Link>
+        </div>
+      )}
       <div className="mt-3 grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
         {live.map((s) => {
           const name = demoAuthor(s.username).display_name;
           return (
           <article
             key={s.id}
-            className="overflow-hidden rounded-xl bg-white shadow-vk-card dark:bg-vk-dark-card"
+            className="dx-card overflow-hidden"
           >
             <Link
               href={`/u/${s.username}`}
-              className={`relative flex aspect-[16/9] items-center justify-center bg-gradient-to-br ${gradientForKey(s.id)}`}
+              className={`relative flex aspect-[16/9] items-center justify-center ${gradientForKey(s.id)}`}
               aria-label={`${name}'s stream: ${s.title}`}
             >
-              <span className="absolute left-3 top-3 flex items-center gap-1.5 rounded-md bg-vk-red px-2 py-1 text-[11px] font-black tracking-wide text-white">
+              <span className="absolute left-3 top-3 flex items-center gap-1.5 rounded-md bg-vk-red px-2 py-1 text-[11px] font-bold text-white">
                 <span className="h-2 w-2 rounded-full bg-white" />
-                LIVE
+                Live
               </span>
-              <span className="absolute bottom-3 right-3 rounded-md bg-black/50 px-2 py-1 text-xs font-bold text-white">
+              <span className="absolute bottom-3 right-3 rounded-md bg-black/60 px-2 py-1 text-xs font-semibold text-white">
                 {s.viewers.toLocaleString("en-US")} watching
               </span>
-              <IconFilm className="h-10 w-10 text-white" />
+              <IconFilm className="h-9 w-9 text-white" />
             </Link>
-            <div className="p-5">
+            <div className="p-4">
               <Link
                 href={`/u/${s.username}`}
-                className="block text-base font-bold leading-6 text-vk-text hover:underline dark:text-vk-dark-text"
+                className="block text-[15px] font-bold leading-6 text-vk-text hover:underline dark:text-vk-dark-text"
               >
                 {s.title}
               </Link>
-              <p className="mt-2 flex items-center gap-2 text-sm font-medium text-vk-text-alt">
+              <p className="mt-2 flex items-center gap-2 text-[13px] text-vk-text-alt dark:text-vk-dark-muted">
                 <Avatar
                   username={s.username}
                   displayName={name}
@@ -81,30 +90,26 @@ export default function StreamsPage() {
 
       {offline.length > 0 && (
         <>
-          <h2 className="mt-8 text-lg font-bold text-vk-text dark:text-vk-dark-text">
+          <h2 className="mt-8 text-base font-bold text-vk-text dark:text-vk-dark-text">
             Offline
           </h2>
-          <div className="mt-3 grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
+          <div className="dx-card mt-3 divide-y divide-vk-divider overflow-hidden dark:divide-vk-dark-border">
             {offline.map((s) => {
               const name = demoAuthor(s.username).display_name;
               return (
                 <article
                   key={s.id}
-                  className="flex items-center gap-4 rounded-xl bg-white p-5 opacity-70 shadow-vk-card dark:bg-vk-dark-card"
+                  className="flex items-center gap-3 px-4 py-3.5 sm:px-5"
                 >
-                  <Avatar
-                    username={s.username}
-                    displayName={name}
-                    ring={false}
-                  />
+                  <Avatar username={s.username} displayName={name} size="sm" ring={false} />
                   <div className="min-w-0">
                     <Link
                       href={`/u/${s.username}`}
-                      className="block truncate text-base font-bold text-vk-text hover:underline dark:text-vk-dark-text"
+                      className="block truncate text-[15px] font-bold text-vk-text hover:underline dark:text-vk-dark-text"
                     >
                       {name}
                     </Link>
-                    <p className="truncate text-sm font-medium text-vk-text-alt">
+                    <p className="truncate text-[13px] text-vk-text-alt dark:text-vk-dark-muted">
                       {s.title} · {s.game}
                     </p>
                   </div>
@@ -115,8 +120,8 @@ export default function StreamsPage() {
         </>
       )}
 
-      <p className="mt-6 text-sm font-medium leading-6 text-vk-text-alt">
-        Static preview — the stream video itself needs the live server.
+      <p className="mt-6 text-[13px] leading-5 text-vk-text-alt dark:text-vk-dark-muted">
+        Static preview. The stream video itself needs the live server.
       </p>
     </div>
   );

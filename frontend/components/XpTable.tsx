@@ -12,7 +12,7 @@ export function XpTable() {
           What earns XP
         </h3>
         <p className="mt-1 text-sm font-medium leading-6 text-vk-text-alt">
-          XP rewards what you do for the community — not how popular you
+          XP rewards what you do for the community, not how popular you
           are.
         </p>
         <ul className="mt-4 space-y-4">
@@ -62,7 +62,7 @@ export function XpTable() {
 
       <section className="rounded-xl bg-white p-6 shadow-vk-card dark:bg-vk-dark-card">
         <h3 className="text-base font-bold text-vk-text dark:text-vk-dark-text">
-          Levels unlock privileges — not power
+          Levels unlock privileges, not power
         </h3>
         <p className="mt-1 text-sm font-medium leading-6 text-vk-text-alt">
           A higher level opens things you can do, never things you can do{" "}
@@ -100,8 +100,8 @@ export function XpTable() {
           ))}
         </ol>
         <p className="mt-4 text-sm font-medium leading-6 text-vk-text-alt">
-          Your XP lives on your profile — it is not shown on the feed.{" "}
-          <Link href="/ranks" className="font-bold text-vk-cyan-dark hover:underline">
+          Your XP lives on your profile. It is not shown on the feed.{" "}
+          <Link href="/ranks" className="font-semibold text-vk-violet hover:underline dark:text-vk-cyan-light">
             See the rank ladder
           </Link>
         </p>

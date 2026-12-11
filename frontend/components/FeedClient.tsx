@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useRef, useState } from "react";
+import { Composer } from "./Composer";
 import { PostCard } from "./PostCard";
 import {
   api,
@@ -27,22 +28,20 @@ import {
   toggleFavoriteGroup,
   useFavorites,
 } from "../lib/demo-feed";
-import { DEMO_BADGES, DEMO_QUESTS } from "../lib/demo-data";
-import { badgeArt, questArt } from "../lib/demo-art";
-import { levelForPoints } from "../lib/rank";
 import { Avatar } from "./Avatar";
-import { IconGlobe, IconInfo, IconLock } from "./icons";
+import { IconCheck, IconGlobe, IconInfo, IconLock } from "./icons";
 import { StoriesRow } from "./Stories";
 
-// Feed, copied from the 1.3.0 theme's newsfeed
-// (buddypress/activity/index.php): stories → filter tabs
-// (only "All Updates" + a "Show: Everything" dropdown) → posts, in a
-// 3-column grid (220px / 1fr / 220px, 24px gaps at >=1366px; 2 columns
-// 32.43% / 66.22% at 1024-1365px with the right column under the left;
-// 1 column below that, content first). Sidebars are NOT sticky.
-// Left widgets: Newest Members + Quests. Right widgets: Popular Groups
-// + Badges. (The previous Profile Completion / Stats Box / Reactions
-// Received widgets were inventions with no template counterpart.)
+// Home feed, rebuilt on familiar social patterns (Jakob) with as few
+// simultaneous choices as possible (Hick):
+//   stories row -> composer -> three feed tabs -> posts.
+// One 640px reading column. The right rail (wide screens only) holds
+// two quiet modules, Suggested people and Popular groups, separated
+// by hairlines instead of cards. Quests and badges no longer compete
+// with posts here; they live on their own pages.
+// The old ten-option "Show" dropdown and the "How your feed works"
+// panel are folded into small secondary disclosures next to the tabs,
+// so the reading path stays: read, react, comment.
 
 export interface FeedClientProps {
   /** First page of posts, fetched on the server and rendered into the HTML. */
@@ -69,15 +68,15 @@ type ShowFilter =
 
 const SHOW_OPTIONS: { key: ShowFilter; label: string }[] = [
   { key: "everything", label: "Everything" },
-  { key: "status", label: "Status" },
-  { key: "shares", label: "Shares" },
-  { key: "media", label: "Media" },
+  { key: "status", label: "Text posts" },
   { key: "photos", label: "Photos" },
   { key: "videos", label: "Videos" },
-  { key: "friendships", label: "Friendships" },
-  { key: "new_groups", label: "New Groups" },
-  { key: "forum_topics", label: "Forum Topics" },
-  { key: "forum_replies", label: "Forum Replies" },
+  { key: "media", label: "All media" },
+  { key: "shares", label: "Shares" },
+  { key: "friendships", label: "New friendships" },
+  { key: "new_groups", label: "New groups" },
+  { key: "forum_topics", label: "Forum topics" },
+  { key: "forum_replies", label: "Forum replies" },
 ];
 
 function matchesShow(post: PostView, show: ShowFilter): boolean {
@@ -85,18 +84,15 @@ function matchesShow(post: PostView, show: ShowFilter): boolean {
     case "everything":
       return true;
     case "status":
-      return (
-        !post.activity_kind &&
-        !post.media &&
-        !post.poll &&
-        !post.image_url
-      );
+      return !post.activity_kind && !post.media && !post.poll && !post.image_url;
     case "shares":
       return post.activity_kind === "share";
     case "media":
       return Boolean(post.media || post.image_url);
     case "photos":
-      return Boolean(post.image_url || post.media?.kind === "photo" || post.media?.kind === "gif");
+      return Boolean(
+        post.image_url || post.media?.kind === "photo" || post.media?.kind === "gif",
+      );
     case "videos":
       return post.media?.kind === "video";
     case "friendships":
@@ -110,32 +106,56 @@ function matchesShow(post: PostView, show: ShowFilter): boolean {
   }
 }
 
-function Widget({
+/** Quiet right-rail module: a heading, hairline, rows. No card. */
+function RailModule({
   title,
   href,
   children,
 }: {
   title: string;
-  href?: string;
+  href: string;
   children: React.ReactNode;
 }) {
   return (
-    <section className="rounded-xl bg-white px-7 py-8 shadow-vk-card dark:bg-vk-dark-card">
-      <div className="flex items-baseline justify-between">
-        <h2 className="text-base font-bold text-vk-text dark:text-vk-dark-text">
+    <section aria-label={title}>
+      <div className="flex items-center justify-between gap-2">
+        <h2 className="text-[15px] font-bold text-vk-text dark:text-vk-dark-text">
           {title}
         </h2>
-        {href && (
-          <Link
-            href={href}
-            className="text-xs font-bold text-vk-cyan-dark hover:underline"
-          >
-            See all
-          </Link>
-        )}
+        <Link
+          href={href}
+          className="flex min-h-11 items-center text-sm font-semibold text-vk-violet hover:underline"
+        >
+          See all
+        </Link>
       </div>
-      <div className="mt-9">{children}</div>
+      <div className="border-t border-vk-divider pt-2 dark:border-vk-dark-border">
+        {children}
+      </div>
     </section>
+  );
+}
+
+function PostSkeleton() {
+  return (
+    <div className="dx-card animate-pulse px-4 py-4 sm:px-5" aria-hidden="true">
+      <div className="flex items-center gap-3">
+        <span className="h-11 w-11 shrink-0 rounded-full bg-vk-highlight dark:bg-vk-dark-alt" />
+        <span className="min-w-0 flex-1 space-y-2">
+          <span className="block h-3.5 w-36 max-w-full rounded bg-vk-highlight dark:bg-vk-dark-alt" />
+          <span className="block h-3 w-24 max-w-full rounded bg-vk-highlight dark:bg-vk-dark-alt" />
+        </span>
+      </div>
+      <div className="mt-4 space-y-2">
+        <span className="block h-3.5 w-full rounded bg-vk-highlight dark:bg-vk-dark-alt" />
+        <span className="block h-3.5 w-4/5 rounded bg-vk-highlight dark:bg-vk-dark-alt" />
+      </div>
+      <div className="mt-4 flex gap-6 border-t border-vk-divider pt-3 dark:border-vk-dark-border">
+        <span className="h-3.5 w-14 rounded bg-vk-highlight dark:bg-vk-dark-alt" />
+        <span className="h-3.5 w-20 rounded bg-vk-highlight dark:bg-vk-dark-alt" />
+        <span className="h-3.5 w-14 rounded bg-vk-highlight dark:bg-vk-dark-alt" />
+      </div>
+    </div>
   );
 }
 
@@ -155,27 +175,21 @@ export function FeedClient({
   const [feedLoading, setFeedLoading] = useState(initialError !== "");
   const [feedError, setFeedError] = useState(initialError);
   const [loadingMore, setLoadingMore] = useState(false);
-  // The theme's feed has one tab ("All Updates") + a "Show" dropdown.
   const [show, setShow] = useState<ShowFilter>("everything");
-  const [showOpen, setShowOpen] = useState(false);
-  // Feed switcher (research §2): Home (ranked) | Following (strictly
-  // chronological, no suggestions) | Favorites (up to 50 people/groups,
-  // also boosted in Home).
-  const [feedTab, setFeedTab] = useState<"home" | "following" | "favorites">(
-    "home",
-  );
+  const [filterOpen, setFilterOpen] = useState(false);
+  // Feed switcher: Home (ranked) | Following (strictly chronological,
+  // no suggestions) | Favorites (up to 50 people/groups).
+  const [feedTab, setFeedTab] = useState<"home" | "following" | "favorites">("home");
   const [howOpen, setHowOpen] = useState(false);
   const favorites = useFavorites();
   const [favoriteCapNote, setFavoriteCapNote] = useState("");
-  // People the signed-in user follows — the Following filter. Demo:
-  // the fixed demo graph. Real app: fetched once on mount.
   const [followingUsernames, setFollowingUsernames] = useState<string[]>(
     IS_DEMO ? DEMO_FOLLOWING : [],
   );
-  const [newestMembers, setNewestMembers] = useState<ProfileView[]>([]);
+  const [suggestedPeople, setSuggestedPeople] = useState<ProfileView[]>([]);
   const [popularGroups, setPopularGroups] = useState<GroupView[]>([]);
-  // The silent signed-in refresh below runs once per mount.
   const refreshedRef = useRef(false);
+  const filterRef = useRef<HTMLDivElement>(null);
 
   const loadFeed = useCallback(
     async (next?: { before: string; before_id: string }) => {
@@ -206,14 +220,12 @@ export function FeedClient({
       .members(token, 6, 0)
       .then((res) => {
         if (!cancelled)
-          setNewestMembers(
-            res.members
-              .filter((m) => m.username !== user?.username)
-              .slice(0, 5),
+          setSuggestedPeople(
+            res.members.filter((m) => m.username !== user?.username).slice(0, 5),
           );
       })
       .catch(() => {
-        /* widget stays hidden */
+        /* rail module stays hidden */
       });
     api
       .groups(token, { limit: 5 })
@@ -221,9 +233,8 @@ export function FeedClient({
         if (!cancelled) setPopularGroups(res.groups.slice(0, 5));
       })
       .catch(() => {
-        /* widget stays hidden */
+        /* rail module stays hidden */
       });
-    // Real app only: the Following tab needs the follow list.
     if (!IS_DEMO) {
       api
         .followingList(token)
@@ -242,17 +253,14 @@ export function FeedClient({
 
   useEffect(() => {
     if (loading) return;
-    // The server fetch failed — retry from the client with the loading state.
     if (initialError) {
       setFeedLoading(true);
       void loadFeed().finally(() => setFeedLoading(false));
       return;
     }
-    // Posts are already on the page from the server. For signed-in users,
-    // silently refresh once with the token so per-user reaction states
-    // (my_reaction) show — the server has no token, so it renders them
-    // generic. The posts stay visible the whole time; only the reaction
-    // highlights/counts are merged in.
+    // Posts are already on the page from the server. For signed-in
+    // users, silently refresh once with the token so per-user reaction
+    // states (my_reaction) show. Posts stay visible throughout.
     if (token && !refreshedRef.current) {
       refreshedRef.current = true;
       void (async () => {
@@ -261,8 +269,6 @@ export function FeedClient({
           setPosts((prev) => {
             const byId = new Map(prev.map((p) => [p.id, p]));
             const freshIds = new Set(res.posts.map((p) => p.id));
-            // Posts created locally after the server render (e.g. just
-            // posted) are newer than everything the refresh returns.
             const localOnly = prev.filter((p) => !freshIds.has(p.id));
             const merged = res.posts.map((fp) => {
               const existing = byId.get(fp.id);
@@ -278,21 +284,37 @@ export function FeedClient({
             return [...localOnly, ...merged];
           });
           if (res.next_before && res.next_before_id) {
-            setCursor({
-              before: res.next_before,
-              before_id: res.next_before_id,
-            });
+            setCursor({ before: res.next_before, before_id: res.next_before_id });
             setHasMore(true);
           } else {
             setCursor(null);
             setHasMore(false);
           }
         } catch {
-          // Keep the server-rendered posts; reaction states stay generic.
+          // Keep the server-rendered posts.
         }
       })();
     }
   }, [loading, token, initialError, loadFeed]);
+
+  // Escape closes the filter menu; a click outside does too.
+  useEffect(() => {
+    if (!filterOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setFilterOpen(false);
+    };
+    const onClick = (e: MouseEvent) => {
+      if (filterRef.current && !filterRef.current.contains(e.target as Node)) {
+        setFilterOpen(false);
+      }
+    };
+    document.addEventListener("keydown", onKey);
+    document.addEventListener("mousedown", onClick);
+    return () => {
+      document.removeEventListener("keydown", onKey);
+      document.removeEventListener("mousedown", onClick);
+    };
+  }, [filterOpen]);
 
   const loadMore = async () => {
     if (!cursor || loadingMore) return;
@@ -301,10 +323,12 @@ export function FeedClient({
     setLoadingMore(false);
   };
 
-  // The tab decides the order; the Show dropdown and the search query
-  // filter on top of it. Home is ranked (Favorites boosted, 3-in-a-row
-  // cap — see lib/demo-feed.ts); Following and Favorites are strictly
-  // newest-first.
+  const retry = async () => {
+    setFeedLoading(true);
+    await loadFeed();
+    setFeedLoading(false);
+  };
+
   const tabPosts =
     feedTab === "home"
       ? rankHomePosts(posts)
@@ -326,443 +350,442 @@ export function FeedClient({
     return matchesShow(p, show);
   });
 
-  const showLabel =
-    SHOW_OPTIONS.find((o) => o.key === show)?.label ?? "Everything";
-  const quests = IS_DEMO ? DEMO_QUESTS.slice(0, 5) : [];
-  const badges = IS_DEMO ? DEMO_BADGES.slice(0, 5) : [];
+  const showLabel = SHOW_OPTIONS.find((o) => o.key === show)?.label ?? "Everything";
+  const favoriteTotal = favorites.authors.length + favorites.groups.length;
+
+  const emptyState = q
+    ? {
+        title: "Nothing matches that search",
+        body: "Try a different word, or clear the search to see your whole feed.",
+        action: (
+          <button
+            type="button"
+            onClick={() => router.push("/")}
+            className="dx-btn dx-btn-primary mt-4"
+          >
+            Clear search
+          </button>
+        ),
+      }
+    : show !== "everything"
+      ? {
+          title: `No ${showLabel.toLowerCase()} here yet`,
+          body: "This filter is empty right now. Everything shows every post.",
+          action: (
+            <button
+              type="button"
+              onClick={() => setShow("everything")}
+              className="dx-btn dx-btn-primary mt-4"
+            >
+              Show everything
+            </button>
+          ),
+        }
+      : feedTab === "following"
+        ? {
+            title: "Nothing from people you follow yet",
+            body: "Follow people and their newest posts will show up here, in order, with no suggestions.",
+            action: (
+              <Link href="/members" className="dx-btn dx-btn-primary mt-4">
+                Find people to follow
+              </Link>
+            ),
+          }
+        : feedTab === "favorites"
+          ? {
+              title: "No favorites yet",
+              body: `Pick up to ${FAVORITES_MAX} people and groups. Their posts live here and come first in Home.`,
+              action: (
+                <button
+                  type="button"
+                  onClick={() => setHowOpen(true)}
+                  className="dx-btn dx-btn-primary mt-4"
+                >
+                  Choose favorites
+                </button>
+              ),
+            }
+          : {
+              title: "Your feed is quiet",
+              body: "Follow people or join a group and their posts will show up here. Or share the first post yourself, above.",
+              action: (
+                <Link href="/members" className="dx-btn dx-btn-primary mt-4">
+                  Find people to follow
+                </Link>
+              ),
+            };
 
   return (
-    <div>
-      {/* No Newsfeed banner — removed (Martin, 2026-12-05), so the
-          stories row is the first thing on the page. */}
-      <div className="grid gap-6 lg:grid-cols-[32.43%_minmax(0,1fr)] min-[1366px]:grid-cols-[220px_minmax(0,1fr)_220px]">
-        {/* Left column */}
-        <aside className="order-2 space-y-6 lg:order-none lg:col-start-1 lg:row-start-1 min-[1366px]:col-start-1 min-[1366px]:row-start-1">
-          {newestMembers.length > 0 && (
-            <Widget title="Newest Members" href="/members">
-              <ul className="space-y-5">
-                {newestMembers.map((m) => (
-                  <li key={m.id}>
-                    <Link href={`/u/${m.username}`} className="flex items-center gap-3">
-                      <Avatar
-                        username={m.username}
-                        displayName={m.display_name}
-                        avatarUrl={m.avatar_url}
-                        size="md"
-                        level={levelForPoints(m.points)}
-                      />
-                      <span className="min-w-0">
-                        <span className="block truncate text-sm font-bold text-vk-text dark:text-vk-dark-text">
-                          {m.display_name ?? m.username}
-                        </span>
-                        <span className="block truncate text-xs font-medium text-vk-text-alt">
-                          @{m.username}
-                        </span>
-                      </span>
-                    </Link>
-                  </li>
-                ))}
-              </ul>
-            </Widget>
-          )}
+    <div className="mx-auto grid w-full max-w-[1000px] justify-center gap-10 xl:grid-cols-[minmax(0,640px)_300px]">
+      {/* Reading column */}
+      <main className="w-full min-w-0 max-w-[640px] space-y-4 justify-self-center xl:justify-self-stretch">
+        <h1 className="sr-only">Home feed</h1>
 
-          {quests.length > 0 && (
-            <Widget title="Quests" href="/quests">
-              <ul className="space-y-5">
-                {quests.map((quest) => {
-                  const pct =
-                    quest.total > 0
-                      ? Math.min(100, Math.round((quest.done / quest.total) * 100))
-                      : 0;
-                  return (
-                    <li key={quest.id}>
-                      <Link href="/quests" className="flex items-start gap-3">
-                        <img
-                          src={questArt(quest.id, quest.done)}
-                          alt=""
-                          aria-hidden="true"
-                          className="h-11 w-11 shrink-0 object-contain"
-                        />
-                        <span className="min-w-0 flex-1">
-                          <span className="block truncate text-sm font-bold text-vk-text dark:text-vk-dark-text">
-                            {quest.name}
-                          </span>
-                          <span className="block truncate text-xs font-medium text-vk-text-alt">
-                            {quest.desc}
-                          </span>
-                          <span className="mt-2 block h-1 overflow-hidden rounded-full bg-vk-progress-track">
-                            <span
-                              className="block h-full rounded-full bg-gradient-to-r from-vk-violet to-vk-cyan-light"
-                              style={{ width: `${pct}%` }}
-                            />
-                          </span>
-                        </span>
-                      </Link>
-                    </li>
-                  );
-                })}
-              </ul>
-            </Widget>
-          )}
-        </aside>
+        {IS_DEMO && feedTab === "home" && !q && <StoriesRow />}
 
-        {/* Center — feed */}
-        <main className="order-1 min-w-0 w-full max-w-[680px] justify-self-center space-y-6 lg:order-none lg:col-start-2 lg:row-start-1 lg:row-span-2 min-[1366px]:col-start-2 min-[1366px]:row-start-1 min-[1366px]:row-span-1">
-          {/* Stories row (demo only) — Instagram-style, at the very
-              top of the Home feed. No inline composer here anymore:
-              posting lives in the + sheet (mobile nav). */}
-          {IS_DEMO && feedTab === "home" && <StoriesRow />}
+        {!q && (
+          <div id="create-post" className="scroll-mt-20">
+            <Composer
+              onPosted={(post) => {
+                setPosts((prev) => [post, ...prev.filter((p) => p.id !== post.id)]);
+                setFeedTab("home");
+                setShow("everything");
+              }}
+            />
+          </div>
+        )}
 
-          {/* Feed switcher: Home | Following | Favorites (research §2),
-              with the Show filter kept at the right. */}
-          <div className="flex h-14 items-center justify-between gap-2 rounded-xl bg-white px-4 shadow-vk-card dark:bg-vk-dark-card sm:px-7">
-            <div
-              role="tablist"
-              aria-label="Feed"
-              className="flex h-14 items-stretch gap-1 sm:gap-2"
-            >
-              {(
-                [
-                  { key: "home", label: "Home" },
-                  { key: "following", label: "Following" },
-                  { key: "favorites", label: "Favorites" },
-                ] as const
-              ).map((t) => (
-                <button
-                  key={t.key}
-                  type="button"
-                  role="tab"
-                  aria-selected={feedTab === t.key}
-                  onClick={() => setFeedTab(t.key)}
-                  className={`flex items-center border-b-4 px-1 text-sm font-bold transition-colors sm:px-2 ${
-                    feedTab === t.key
-                      ? "border-vk-cyan text-vk-text dark:text-vk-dark-text"
-                      : "border-transparent text-vk-text-alt2 hover:text-vk-text dark:text-vk-dark-muted dark:hover:text-vk-dark-text"
-                  }`}
-                >
-                  {t.label}
-                  {t.key === "favorites" && favorites.authors.length + favorites.groups.length > 0 && (
-                    <span className="ml-1.5 rounded-full bg-vk-highlight px-1.5 py-0.5 text-[11px] font-bold text-vk-text-alt dark:bg-vk-dark-alt">
-                      {favorites.authors.length + favorites.groups.length}
-                    </span>
-                  )}
-                </button>
-              ))}
-            </div>
-            <div className="relative">
+        {/* Three quiet tabs, plus two small secondary controls:
+            a filter menu and the feed explanation. */}
+        <div>
+        <div className="flex items-end justify-between gap-2">
+          <div role="tablist" aria-label="Feed" className="dx-tabs min-w-0 flex-1 border-b-0">
+            {(
+              [
+                { key: "home", label: "Home" },
+                { key: "following", label: "Following" },
+                { key: "favorites", label: "Favorites" },
+              ] as const
+            ).map((t) => (
+              <button
+                key={t.key}
+                type="button"
+                role="tab"
+                aria-selected={feedTab === t.key}
+                onClick={() => setFeedTab(t.key)}
+                className="dx-tab"
+              >
+                {t.label}
+                {t.key === "favorites" && favoriteTotal > 0 && (
+                  <span className="ml-1 text-xs font-semibold text-vk-text-alt2 dark:text-vk-dark-muted2">
+                    {favoriteTotal}
+                  </span>
+                )}
+              </button>
+            ))}
+          </div>
+          <div className="flex shrink-0 items-center">
+            <div className="relative" ref={filterRef}>
               <button
                 type="button"
-                onClick={() => setShowOpen((v) => !v)}
-                aria-expanded={showOpen}
-                aria-haspopup="true"
-                className="flex items-center gap-1.5 text-sm font-bold text-vk-text-alt transition-colors hover:text-vk-text dark:text-vk-dark-muted dark:hover:text-vk-dark-text"
+                onClick={() => setFilterOpen((v) => !v)}
+                aria-expanded={filterOpen}
+                aria-haspopup="menu"
+                className={`flex min-h-11 items-center gap-1 rounded-full px-3 text-sm font-semibold transition-colors hover:bg-vk-highlight dark:hover:bg-vk-dark-alt ${
+                  show === "everything"
+                    ? "text-vk-text-alt dark:text-vk-dark-muted"
+                    : "text-vk-violet"
+                }`}
               >
-                Show: {showLabel}
-                <span
+                {show === "everything" ? "Filter" : showLabel}
+                <svg
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth={2}
+                  strokeLinecap="round"
                   aria-hidden="true"
-                  className={`inline-block h-0 w-0 border-x-4 border-t-[5px] border-x-transparent border-t-current transition-transform ${
-                    showOpen ? "rotate-180" : ""
-                  }`}
-                />
+                  className={`h-4 w-4 transition-transform ${filterOpen ? "rotate-180" : ""}`}
+                >
+                  <path d="m6 9 6 6 6-6" />
+                </svg>
               </button>
-              {showOpen && (
-                <>
-                  <button
-                    type="button"
-                    aria-label="Close menu"
-                    tabIndex={-1}
-                    onClick={() => setShowOpen(false)}
-                    className="fixed inset-0 z-40 cursor-default bg-transparent"
-                  />
-                  <div className="absolute right-0 top-full z-50 mt-2 w-48 overflow-hidden rounded-xl border border-vk-divider bg-white py-1 shadow-vk-over-dark dark:border-vk-dark-border dark:bg-vk-dark-card">
-                    {SHOW_OPTIONS.map((o) => (
-                      <button
-                        key={o.key}
-                        type="button"
-                        onClick={() => {
-                          setShow(o.key);
-                          setShowOpen(false);
-                        }}
-                        className={`block w-full px-4 py-2.5 text-left text-sm font-semibold transition-colors hover:bg-vk-highlight dark:hover:bg-vk-dark-alt ${
-                          show === o.key
-                            ? "text-vk-violet dark:text-vk-cyan-light"
-                            : "text-vk-text dark:text-vk-dark-text"
-                        }`}
-                      >
-                        {o.label}
-                      </button>
-                    ))}
-                  </div>
-                </>
+              {filterOpen && (
+                <div
+                  role="menu"
+                  aria-label="Filter posts"
+                  className="dx-menu absolute right-0 top-full z-50 mt-1 max-h-[70vh] w-56 overflow-y-auto"
+                >
+                  {SHOW_OPTIONS.map((o) => (
+                    <button
+                      key={o.key}
+                      type="button"
+                      role="menuitemradio"
+                      aria-checked={show === o.key}
+                      onClick={() => {
+                        setShow(o.key);
+                        setFilterOpen(false);
+                      }}
+                      className="dx-menu-item justify-between"
+                    >
+                      {o.label}
+                      {show === o.key && (
+                        <IconCheck className="h-4 w-4 shrink-0 text-vk-violet" />
+                      )}
+                    </button>
+                  ))}
+                </div>
               )}
             </div>
-          </div>
-
-          {/* "How your feed works" — the ranking signals, published
-              in-app in plain language (research §2), plus the Favorites
-              manager (up to 50 people/groups). */}
-          <div className="rounded-xl bg-white shadow-vk-card dark:bg-vk-dark-card">
             <button
               type="button"
               onClick={() => setHowOpen((v) => !v)}
               aria-expanded={howOpen}
-              className="flex w-full items-center gap-2 px-5 py-3 text-left text-sm font-bold text-vk-text dark:text-vk-dark-text"
+              aria-label="How your feed works"
+              title="How your feed works"
+              className="dx-icon-btn"
             >
-              <IconInfo className="h-4 w-4 shrink-0 text-vk-cyan-dark" />
-              How your feed works
-              <span
-                aria-hidden="true"
-                className={`ml-auto inline-block h-0 w-0 border-x-4 border-t-[5px] border-x-transparent border-t-current transition-transform ${
-                  howOpen ? "rotate-180" : ""
-                }`}
-              />
+              <IconInfo className="h-5 w-5" />
             </button>
-            {howOpen && (
-              <div className="border-t border-vk-divider px-5 py-4 dark:border-vk-dark-border">
-                <ul className="space-y-1.5 text-sm font-medium leading-6 text-vk-text-alt">
-                  <li>
-                    <strong className="text-vk-text dark:text-vk-dark-text">Home</strong>{" "}
-                    is ranked: your Favorites first, then people you
-                    follow, then groups you&apos;re in, then suggested
-                    posts. Saves and thoughtful comments weigh more than
-                    likes, and no one person fills more than 3 posts in a
-                    row.
-                  </li>
-                  <li>
-                    <strong className="text-vk-text dark:text-vk-dark-text">Following</strong>{" "}
-                    is strictly newest first — only people you follow, no
-                    suggestions, ever.
-                  </li>
-                  <li>
-                    <strong className="text-vk-text dark:text-vk-dark-text">Favorites</strong>{" "}
-                    holds up to 50 people and groups. Their posts show
-                    here and are boosted in Home.
-                  </li>
-                  <li>
-                    Every post explains itself — tap ⋯ on any card, then
-                    “Why am I seeing this?”
-                  </li>
-                </ul>
-
-                <h3 className="mt-4 text-xs font-bold uppercase text-vk-text-alt2">
-                  Your Favorites — {favoriteCount()} / {FAVORITES_MAX}
-                </h3>
-                {favoriteCapNote && (
-                  <p role="alert" className="mt-1 text-xs font-bold text-vk-error">
-                    {favoriteCapNote}
-                  </p>
-                )}
-                <ul className="mt-2 space-y-1">
-                  {followingUsernames.map((username) => {
-                    const fav = isFavoriteAuthor(username);
-                    return (
-                      <li
-                        key={username}
-                        className="flex items-center justify-between gap-2"
-                      >
-                        <span className="min-w-0 truncate text-sm font-semibold text-vk-text dark:text-vk-dark-text">
-                          @{username}
-                        </span>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            const ok = toggleFavoriteAuthor(username);
-                            setFavoriteCapNote(
-                              ok
-                                ? ""
-                                : `Favorites is full (${FAVORITES_MAX}). Remove one first.`,
-                            );
-                          }}
-                          aria-pressed={fav}
-                          aria-label={`${fav ? "Remove" : "Add"} @${username} ${fav ? "from" : "to"} Favorites`}
-                          className={`shrink-0 text-lg leading-none ${
-                            fav
-                              ? "text-amber-500"
-                              : "text-vk-text-alt2 hover:text-amber-500"
-                          }`}
-                        >
-                          {fav ? "★" : "☆"}
-                        </button>
-                      </li>
-                    );
-                  })}
-                  {(IS_DEMO
-                    ? DEMO_GROUPS.filter((g) => g.is_member)
-                    : popularGroups.filter((g) => g.is_member)
-                  ).map((g) => {
-                    const fav = isFavoriteGroup(g.id);
-                    return (
-                      <li
-                        key={g.id}
-                        className="flex items-center justify-between gap-2"
-                      >
-                        <span className="min-w-0 truncate text-sm font-semibold text-vk-text dark:text-vk-dark-text">
-                          {g.name}{" "}
-                          <span className="font-medium text-vk-text-alt">
-                            (group)
-                          </span>
-                        </span>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            const ok = toggleFavoriteGroup(g.id);
-                            setFavoriteCapNote(
-                              ok
-                                ? ""
-                                : `Favorites is full (${FAVORITES_MAX}). Remove one first.`,
-                            );
-                          }}
-                          aria-pressed={fav}
-                          aria-label={`${fav ? "Remove" : "Add"} ${g.name} ${fav ? "from" : "to"} Favorites`}
-                          className={`shrink-0 text-lg leading-none ${
-                            fav
-                              ? "text-amber-500"
-                              : "text-vk-text-alt2 hover:text-amber-500"
-                          }`}
-                        >
-                          {fav ? "★" : "☆"}
-                        </button>
-                      </li>
-                    );
-                  })}
-                </ul>
-              </div>
-            )}
           </div>
+        </div>
+        <div className="border-b border-vk-divider dark:border-vk-dark-border" />
+        </div>
 
-          {q && (
-            <div className="flex items-center justify-between rounded-xl bg-white px-5 py-3 shadow-vk-card dark:bg-vk-dark-card">
-              <p className="text-sm font-bold text-vk-text dark:text-vk-dark-text">
-                Results for “{q}” — {visiblePosts.length} post
-                {visiblePosts.length === 1 ? "" : "s"}
+        {howOpen && (
+          <section
+            aria-label="How your feed works"
+            className="dx-card px-4 py-4 sm:px-5"
+          >
+            <h2 className="text-[15px] font-bold text-vk-text dark:text-vk-dark-text">
+              How your feed works
+            </h2>
+            <ul className="mt-2 space-y-1.5 text-sm leading-6 text-vk-text-alt dark:text-vk-dark-muted">
+              <li>
+                <strong className="font-semibold text-vk-text dark:text-vk-dark-text">
+                  Home
+                </strong>{" "}
+                is ranked: your Favorites first, then people you follow, then
+                your groups, then suggested posts. No one person fills more
+                than 3 posts in a row.
+              </li>
+              <li>
+                <strong className="font-semibold text-vk-text dark:text-vk-dark-text">
+                  Following
+                </strong>{" "}
+                is strictly newest first, only people you follow, no
+                suggestions.
+              </li>
+              <li>
+                <strong className="font-semibold text-vk-text dark:text-vk-dark-text">
+                  Favorites
+                </strong>{" "}
+                holds up to {FAVORITES_MAX} people and groups, boosted in Home.
+                Every post can explain itself from its menu: Why am I seeing
+                this?
+              </li>
+            </ul>
+
+            <h3 className="mt-5 text-sm font-bold text-vk-text dark:text-vk-dark-text">
+              Your favorites ({favoriteCount()} of {FAVORITES_MAX})
+            </h3>
+            {favoriteCapNote && (
+              <p role="alert" className="mt-1 text-sm font-semibold text-vk-error">
+                {favoriteCapNote}
               </p>
-              <button
-                type="button"
-                onClick={() => router.push("/")}
-                className="text-sm font-bold text-vk-cyan-dark hover:underline"
-              >
-                Clear
-              </button>
-            </div>
-          )}
+            )}
+            <ul className="mt-1 divide-y divide-vk-divider dark:divide-vk-dark-border">
+              {followingUsernames.map((username) => {
+                const fav = isFavoriteAuthor(username);
+                return (
+                  <li
+                    key={username}
+                    className="flex min-h-11 items-center justify-between gap-3 py-1"
+                  >
+                    <span className="min-w-0 truncate text-sm font-medium text-vk-text dark:text-vk-dark-text">
+                      @{username}
+                    </span>
+                    <button
+                      type="button"
+                      aria-pressed={fav}
+                      onClick={() => {
+                        const ok = toggleFavoriteAuthor(username);
+                        setFavoriteCapNote(
+                          ok
+                            ? ""
+                            : `Favorites is full (${FAVORITES_MAX}). Remove one first.`,
+                        );
+                      }}
+                      className="dx-chip min-h-11 shrink-0"
+                    >
+                      {fav ? "Favorited" : "Add to favorites"}
+                    </button>
+                  </li>
+                );
+              })}
+              {(IS_DEMO
+                ? DEMO_GROUPS.filter((g) => g.is_member)
+                : popularGroups.filter((g) => g.is_member)
+              ).map((g) => {
+                const fav = isFavoriteGroup(g.id);
+                return (
+                  <li
+                    key={g.id}
+                    className="flex min-h-11 items-center justify-between gap-3 py-1"
+                  >
+                    <span className="min-w-0 truncate text-sm font-medium text-vk-text dark:text-vk-dark-text">
+                      {g.name}{" "}
+                      <span className="text-vk-text-alt2 dark:text-vk-dark-muted2">
+                        (group)
+                      </span>
+                    </span>
+                    <button
+                      type="button"
+                      aria-pressed={fav}
+                      onClick={() => {
+                        const ok = toggleFavoriteGroup(g.id);
+                        setFavoriteCapNote(
+                          ok
+                            ? ""
+                            : `Favorites is full (${FAVORITES_MAX}). Remove one first.`,
+                        );
+                      }}
+                      className="dx-chip min-h-11 shrink-0"
+                    >
+                      {fav ? "Favorited" : "Add to favorites"}
+                    </button>
+                  </li>
+                );
+              })}
+            </ul>
+          </section>
+        )}
 
-          {feedLoading && (
-            <p className="py-8 text-center text-sm font-medium text-vk-text-alt">
-              Loading the feed…
+        {q && (
+          <div className="flex items-center justify-between gap-3">
+            <p className="min-w-0 truncate text-sm font-semibold text-vk-text dark:text-vk-dark-text">
+              Results for “{q}”: {visiblePosts.length} post
+              {visiblePosts.length === 1 ? "" : "s"}
             </p>
-          )}
-          {feedError && (
-            <p
-              role="alert"
-              className="rounded-xl border border-vk-error/30 bg-red-50 px-4 py-3 text-sm font-bold text-vk-error"
-            >
-              {feedError}
-            </p>
-          )}
-          {!feedLoading && !feedError && visiblePosts.length === 0 && (
-            <div className="rounded-xl border border-dashed border-vk-border bg-white px-4 py-10 text-center shadow-vk-card dark:border-vk-dark-border dark:bg-vk-dark-card">
-              <h2 className="mt-2 text-base font-bold text-vk-text dark:text-vk-dark-text">
-                {q
-                  ? "Nothing matches that search"
-                  : show !== "everything"
-                    ? "Nothing in this filter yet"
-                    : feedTab === "following"
-                      ? "Nothing from people you follow yet"
-                      : feedTab === "favorites"
-                        ? "No favorites yet"
-                        : "The feed is quiet… for now"}
-              </h2>
-              <p className="mx-auto mt-1 max-w-sm text-sm font-medium leading-6 text-vk-text-alt">
-                {q
-                  ? "Try a different word or clear the search to see everything."
-                  : show !== "everything"
-                    ? "Try Everything to see every post."
-                    : feedTab === "following"
-                      ? "Follow people and their newest posts will show up here, in order — no suggestions, ever."
-                      : feedTab === "favorites"
-                        ? "Star people and groups in “How your feed works” above — up to 50 — and their posts will live here and get boosted in Home."
-                        : "No posts yet. Be the first to share a thought, a photo, or something you made — the first post earns 10 points."}
-              </p>
-            </div>
-          )}
-          {visiblePosts.map((post) => (
-            <PostCard key={post.id} post={post} />
-          ))}
-
-          {hasMore && !q && (
             <button
               type="button"
-              onClick={() => void loadMore()}
-              disabled={loadingMore}
-              className="mx-auto block px-4 py-4 text-sm font-bold text-vk-text-alt2 transition-colors hover:text-vk-text disabled:opacity-50 dark:text-vk-dark-muted dark:hover:text-vk-dark-text"
+              onClick={() => router.push("/")}
+              className="flex min-h-11 shrink-0 items-center text-sm font-semibold text-vk-violet hover:underline"
             >
-              {loadingMore ? "Loading…" : "Load More"}
+              Clear
             </button>
-          )}
-        </main>
+          </div>
+        )}
 
-        {/* Right column */}
-        <aside className="order-3 space-y-6 lg:col-start-1 lg:row-start-2 min-[1366px]:col-start-3 min-[1366px]:row-start-1">
-          {popularGroups.length > 0 && (
-            <Widget title="Popular Groups" href="/groups">
-              <ul className="space-y-5">
-                {popularGroups.map((g) => (
-                  <li key={g.id}>
-                    <Link href={`/groups/${g.slug}`} className="flex items-center gap-3">
-                      <span className="flex h-14 w-14 shrink-0 items-center justify-center rounded-full bg-vk-violet text-base font-bold text-white">
-                        {g.name.charAt(0)}
-                      </span>
-                      <span className="min-w-0 flex-1">
-                        <span className="block truncate text-sm font-bold text-vk-text dark:text-vk-dark-text">
-                          {g.name}
-                        </span>
-                        <span className="block text-xs font-medium text-vk-text-alt">
-                          {groupMembersCount(g)} member
-                          {groupMembersCount(g) === 1 ? "" : "s"}
-                        </span>
-                      </span>
-                      <span className="shrink-0 text-vk-text-alt2">
-                        {g.visibility === "private" ? (
-                          <IconLock className="h-5 w-5" />
-                        ) : (
-                          <IconGlobe className="h-5 w-5" />
-                        )}
-                      </span>
-                    </Link>
-                  </li>
-                ))}
-              </ul>
-            </Widget>
-          )}
+        {feedLoading && (
+          <div className="space-y-4" aria-busy="true">
+            <p className="sr-only" role="status">
+              Loading the feed
+            </p>
+            <PostSkeleton />
+            <PostSkeleton />
+            <PostSkeleton />
+          </div>
+        )}
 
-          {badges.length > 0 && (
-            <Widget title="Badges" href="/badges">
-              <ul className="space-y-5">
-                {badges.map((b) => (
-                  <li key={b.id}>
-                    <Link href="/badges" className="flex items-start gap-3">
-                      <img
-                        src={badgeArt(b.id)}
-                        alt=""
-                        aria-hidden="true"
-                        className="h-12 w-11 shrink-0 object-contain"
-                      />
-                      <span className="min-w-0">
-                        <span className="block truncate text-sm font-bold text-vk-text dark:text-vk-dark-text">
-                          {b.name}
-                        </span>
-                        <span className="block text-xs font-medium leading-5 text-vk-text-alt">
-                          {b.desc}
-                        </span>
+        {feedError && !feedLoading && (
+          <div className="dx-card px-4 py-5 text-center sm:px-5" role="alert">
+            <h2 className="text-[15px] font-bold text-vk-text dark:text-vk-dark-text">
+              The feed could not load
+            </h2>
+            <p className="mx-auto mt-1 max-w-sm text-sm leading-6 text-vk-text-alt dark:text-vk-dark-muted">
+              {feedError}
+            </p>
+            <button
+              type="button"
+              onClick={() => void retry()}
+              className="dx-btn dx-btn-primary mt-4"
+            >
+              Try again
+            </button>
+          </div>
+        )}
+
+        {!feedLoading && !feedError && visiblePosts.length === 0 && (
+          <div className="dx-card px-4 py-10 text-center sm:px-5">
+            <h2 className="text-base font-bold text-vk-text dark:text-vk-dark-text">
+              {emptyState.title}
+            </h2>
+            <p className="mx-auto mt-1 max-w-sm text-sm leading-6 text-vk-text-alt dark:text-vk-dark-muted">
+              {emptyState.body}
+            </p>
+            {emptyState.action}
+          </div>
+        )}
+
+        {visiblePosts.map((post) => (
+          <PostCard key={post.id} post={post} />
+        ))}
+
+        {hasMore && !q && visiblePosts.length > 0 && (
+          <button
+            type="button"
+            onClick={() => void loadMore()}
+            disabled={loadingMore}
+            className="dx-btn dx-btn-outline mx-auto flex"
+          >
+            {loadingMore ? "Loading..." : "Load more posts"}
+          </button>
+        )}
+      </main>
+
+      {/* Right rail: wide screens only, two quiet modules. */}
+      <aside className="hidden w-[300px] space-y-8 xl:block">
+        {suggestedPeople.length > 0 && (
+          <RailModule title="Suggested people" href="/members">
+            <ul>
+              {suggestedPeople.map((m) => (
+                <li key={m.id}>
+                  <Link
+                    href={`/u/${m.username}`}
+                    className="flex min-h-11 items-center gap-3 rounded-xl px-2 py-1.5 transition-colors hover:bg-vk-highlight dark:hover:bg-vk-dark-alt"
+                  >
+                    <Avatar
+                      username={m.username}
+                      displayName={m.display_name}
+                      avatarUrl={m.avatar_url}
+                      size="sm"
+                      ring={false}
+                    />
+                    <span className="min-w-0">
+                      <span className="block truncate text-sm font-semibold text-vk-text dark:text-vk-dark-text">
+                        {m.display_name ?? m.username}
                       </span>
-                    </Link>
-                  </li>
-                ))}
-              </ul>
-            </Widget>
-          )}
-        </aside>
-      </div>
+                      <span className="block truncate text-[13px] text-vk-text-alt2 dark:text-vk-dark-muted2">
+                        @{m.username}
+                      </span>
+                    </span>
+                  </Link>
+                </li>
+              ))}
+            </ul>
+          </RailModule>
+        )}
+
+        {popularGroups.length > 0 && (
+          <RailModule title="Popular groups" href="/groups">
+            <ul>
+              {popularGroups.map((g) => (
+                <li key={g.id}>
+                  <Link
+                    href={`/groups/${g.slug}`}
+                    className="flex min-h-11 items-center gap-3 rounded-xl px-2 py-1.5 transition-colors hover:bg-vk-highlight dark:hover:bg-vk-dark-alt"
+                  >
+                    <span
+                      aria-hidden="true"
+                      className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-vk-highlight text-[15px] font-bold text-vk-text-alt dark:bg-vk-dark-alt dark:text-vk-dark-muted"
+                    >
+                      {g.name.charAt(0)}
+                    </span>
+                    <span className="min-w-0 flex-1">
+                      <span className="block truncate text-sm font-semibold text-vk-text dark:text-vk-dark-text">
+                        {g.name}
+                      </span>
+                      <span className="block text-[13px] text-vk-text-alt2 dark:text-vk-dark-muted2">
+                        {groupMembersCount(g)} member
+                        {groupMembersCount(g) === 1 ? "" : "s"}
+                        {g.visibility === "private" ? ", private" : ""}
+                      </span>
+                    </span>
+                    <span className="shrink-0 text-vk-text-alt2 dark:text-vk-dark-muted2">
+                      {g.visibility === "private" ? (
+                        <IconLock className="h-[18px] w-[18px]" />
+                      ) : (
+                        <IconGlobe className="h-[18px] w-[18px]" />
+                      )}
+                    </span>
+                  </Link>
+                </li>
+              ))}
+            </ul>
+          </RailModule>
+        )}
+      </aside>
     </div>
   );
 }

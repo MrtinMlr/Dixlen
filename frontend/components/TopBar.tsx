@@ -48,8 +48,8 @@ export function TopBar() {
   };
 
   return (
-    <header className="fixed inset-x-0 top-0 z-50 h-14 border-b border-vk-divider bg-white/90 backdrop-blur dark:border-vk-dark-border dark:bg-vk-dark-card/90">
-      <div className="mx-auto flex h-full w-full max-w-[1440px] items-center gap-2 px-3 sm:gap-3 sm:px-4">
+    <header className="fixed inset-x-0 top-0 z-50 h-14 border-b border-vk-divider bg-white dark:border-vk-dark-border dark:bg-vk-dark-card">
+      <div className="mx-auto flex h-full w-full max-w-[1360px] items-center gap-2 px-3 sm:gap-3 sm:px-4">
         {/* Logo */}
         <Link
           href="/"
@@ -62,7 +62,7 @@ export function TopBar() {
             aria-hidden="true"
             className="h-9 w-9 object-contain"
           />
-          <span className="hidden text-lg font-extrabold uppercase tracking-wide text-vk-text dark:text-vk-dark-text md:block">
+          <span className="hidden text-[19px] font-bold tracking-tight text-vk-text dark:text-vk-dark-text md:block">
             Dixlen
           </span>
         </Link>
@@ -76,7 +76,7 @@ export function TopBar() {
         <Link
           href="/notifications"
           aria-label={`Notifications, ${notifications} unread`}
-          className="relative flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-vk-text-alt transition-colors hover:bg-vk-highlight hover:text-vk-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-vk-violet dark:text-vk-dark-muted dark:hover:bg-vk-dark-alt dark:hover:text-vk-dark-text"
+          className="relative flex h-11 w-11 shrink-0 items-center justify-center rounded-full text-vk-text-alt transition-colors hover:bg-vk-highlight hover:text-vk-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-vk-violet dark:text-vk-dark-muted dark:hover:bg-vk-dark-alt dark:hover:text-vk-dark-text"
         >
           <span className="relative">
             <IconBell className="h-5 w-5" />
@@ -94,7 +94,7 @@ export function TopBar() {
               onClick={() => setMenuOpen((v) => !v)}
               aria-label="Account and settings menu"
               aria-expanded={menuOpen}
-              className="flex h-9 w-9 items-center justify-center rounded-full transition-colors hover:ring-2 hover:ring-vk-violet focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-vk-violet"
+              className="flex h-11 w-11 items-center justify-center rounded-full transition-colors hover:ring-2 hover:ring-vk-violet focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-vk-violet"
             >
               {user.avatar_url ? (
                 <img
@@ -118,7 +118,7 @@ export function TopBar() {
                   onClick={() => setMenuOpen(false)}
                   className="fixed inset-0 z-40 cursor-default bg-transparent"
                 />
-                <div className="absolute right-0 top-full z-50 mt-2 w-56 overflow-hidden rounded-2xl border border-vk-divider bg-white py-1 shadow-vk-over dark:border-vk-dark-border dark:bg-vk-dark-card">
+                <div className="absolute right-0 top-full z-50 mt-2 dx-menu w-60">
                   <div className="border-b border-vk-divider px-4 py-3 dark:border-vk-dark-border">
                     <p className="truncate text-sm font-bold text-vk-text dark:text-vk-dark-text">
                       {user.display_name ?? user.username}
@@ -169,7 +169,7 @@ export function TopBar() {
         ) : (
           <Link
             href="/login"
-            className="flex h-10 shrink-0 items-center rounded-[10px] bg-vk-violet px-4 text-sm font-bold text-white shadow-vk-btn-violet transition-colors hover:bg-vk-violet-hover"
+            className="dx-btn dx-btn-primary shrink-0"
           >
             Log in
           </Link>
