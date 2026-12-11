@@ -453,11 +453,16 @@ export function FeedClient({
                 role="tab"
                 aria-selected={feedTab === t.key}
                 onClick={() => setFeedTab(t.key)}
+                aria-label={
+                  t.key === "favorites" && favoriteTotal > 0
+                    ? `Favorites, ${favoriteTotal}`
+                    : t.label
+                }
                 className="dx-tab"
               >
                 {t.label}
                 {t.key === "favorites" && favoriteTotal > 0 && (
-                  <span className="ml-1 text-xs font-semibold text-vk-text-alt2 dark:text-vk-dark-muted2">
+                  <span className="ml-1 hidden text-xs font-semibold text-vk-text-alt2 dark:text-vk-dark-muted2 sm:inline">
                     {favoriteTotal}
                   </span>
                 )}

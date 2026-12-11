@@ -13,7 +13,9 @@ import {
   IconBell,
   IconCalendar,
   IconCart,
+  IconCredits,
   IconDots,
+  IconFilm,
   IconForum,
   IconFriends,
   IconIgChat,
@@ -23,6 +25,7 @@ import {
   IconMedal,
   IconMembers,
   IconPlus,
+  IconRank,
   IconSettings,
   IconUser,
   IconUsers,
@@ -71,6 +74,8 @@ const MORE_GROUPS: {
     links: [
       { href: "/forums", label: "Forums", icon: <IconForum className="h-5 w-5" /> },
       { href: "/events", label: "Events", icon: <IconCalendar className="h-5 w-5" /> },
+      { href: "/streams", label: "Streams", icon: <IconFilm className="h-5 w-5" /> },
+      { href: "/blog", label: "Blog", icon: <IconForum className="h-5 w-5" /> },
       // Demo only: the marketplace is not open in the real app yet.
       ...(IS_DEMO
         ? [{ href: "/marketplace", label: "Marketplace", icon: <IconCart className="h-5 w-5" /> }]
@@ -83,6 +88,8 @@ const MORE_GROUPS: {
       { href: "/notifications", label: "Notifications", icon: <IconBell className="h-5 w-5" /> },
       { href: "/badges", label: "Badges", icon: <IconMedal className="h-5 w-5" /> },
       { href: "/quests", label: "Quests", icon: <IconList className="h-5 w-5" /> },
+      { href: "/credits", label: "Credits", icon: <IconCredits className="h-5 w-5" /> },
+      { href: "/ranks", label: "Ranks", icon: <IconRank className="h-5 w-5" /> },
       { href: "/settings", label: "Settings", icon: <IconSettings className="h-5 w-5" /> },
     ],
   },

@@ -62,7 +62,7 @@ export default function RanksPage() {
                       src={rankArt(r.name)}
                       alt=""
                       aria-hidden="true"
-                      className="h-10 w-10 shrink-0 object-contain"
+                      className="h-10 w-10 shrink-0 rounded-full bg-vk-highlight object-contain dark:bg-vk-dark-alt"
                     />
                     <div>
                       <h2

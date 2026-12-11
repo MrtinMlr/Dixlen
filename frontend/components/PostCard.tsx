@@ -976,10 +976,10 @@ export function PostCard({
             }`}
           >
             <IconThumbsUp className="h-5 w-5 shrink-0" />
-            <span className="truncate">
+            <span className="hidden truncate min-[420px]:inline">
               {myReaction ? myReaction.label : "Like"}
-              {total > 0 ? ` ${total}` : ""}
             </span>
+            {total > 0 && <span className="tabular-nums">{total}</span>}
             {myReaction && (
               <svg
                 viewBox="0 0 24 24"
@@ -1031,9 +1031,10 @@ export function PostCard({
           className={`${actionBtn} text-vk-text-alt dark:text-vk-dark-muted`}
         >
           <IconChat className="h-5 w-5 shrink-0" />
-          <span className="truncate">
-            Comment{post.comments_count > 0 ? ` ${post.comments_count}` : ""}
-          </span>
+          <span className="hidden truncate min-[420px]:inline">Comment</span>
+          {post.comments_count > 0 && (
+            <span className="tabular-nums">{post.comments_count}</span>
+          )}
         </button>
         <button
           type="button"
@@ -1042,9 +1043,12 @@ export function PostCard({
           className={`${actionBtn} text-vk-text-alt dark:text-vk-dark-muted`}
         >
           <IconShare className="h-[18px] w-[18px] shrink-0" />
-          <span className="truncate">
-            {linkCopied ? "Link copied" : `Share${shares > 0 ? ` ${shares}` : ""}`}
+          <span className="hidden truncate min-[420px]:inline">
+            {linkCopied ? "Link copied" : "Share"}
           </span>
+          {!linkCopied && shares > 0 && (
+            <span className="tabular-nums">{shares}</span>
+          )}
         </button>
         <button
           type="button"
@@ -1056,7 +1060,7 @@ export function PostCard({
           }`}
         >
           <IconIgBookmark filled={isSaved} className="h-5 w-5 shrink-0" />
-          <span className="truncate">{isSaved ? "Saved" : "Save"}</span>
+          <span className="hidden truncate min-[420px]:inline">{isSaved ? "Saved" : "Save"}</span>
         </button>
       </div>
 

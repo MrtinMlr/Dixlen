@@ -34,7 +34,6 @@ import {
   IconIgEye,
   IconIgPlay,
   IconIgSearch,
-  IconX,
 } from "../../components/icons";
 
 type Tab = "all" | "users" | "groups";
@@ -237,7 +236,7 @@ function SearchInner() {
   const router = useRouter();
   const searchParams = useSearchParams();
   const qParam = searchParams.get("q") ?? "";
-  const [input, setInput] = useState(qParam);
+  const [, setInput] = useState(qParam);
   const [tab, setTab] = useState<Tab>("all");
   const [users, setUsers] = useState<ProfileView[]>([]);
   const [posts, setPosts] = useState<PostView[]>([]);
@@ -387,44 +386,15 @@ function SearchInner() {
   return (
     <div className="mx-auto max-w-2xl">
       <h1 className="sr-only">Search</h1>
-      <div className="flex items-center gap-2">
-        <form
-          onSubmit={(e) => {
-            e.preventDefault();
-            goSearch(input);
-          }}
-          role="search"
-          className="flex h-11 min-w-0 flex-1 items-center gap-2 rounded-full bg-vk-highlight pl-4 pr-1.5 transition-colors focus-within:bg-white focus-within:ring-2 focus-within:ring-vk-violet dark:bg-vk-dark-alt dark:focus-within:bg-vk-dark-card"
-        >
-          <IconIgSearch className="h-5 w-5 shrink-0 text-vk-text-alt2 dark:text-vk-dark-muted" />
-          <input
-            ref={inputRef}
-            type="search"
-            value={input}
-            onChange={(e) => setInput(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key !== "Escape") return;
-              if (input || qParam) clearSearch();
-              else inputRef.current?.blur();
-            }}
-            placeholder="Search people, groups and posts"
-            aria-label="Search Dixlen"
-            autoComplete="off"
-            className="min-w-0 flex-1 bg-transparent text-[15px] text-vk-text outline-none placeholder:text-vk-text-alt2 dark:text-vk-dark-text dark:placeholder:text-vk-dark-muted2 [&::-webkit-search-cancel-button]:hidden"
-          />
-          {input && (
-            <button
-              type="button"
-              onClick={clearSearch}
-              aria-label="Clear search"
-              className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full text-vk-text-alt transition-colors hover:bg-vk-hover hover:text-vk-text dark:text-vk-dark-muted dark:hover:bg-vk-dark-border dark:hover:text-vk-dark-text"
-            >
-              <span className="flex h-5 w-5 items-center justify-center rounded-full bg-vk-border dark:bg-vk-dark-border">
-                <IconX className="h-3 w-3" />
-              </span>
-            </button>
-          )}
-        </form>
+      <div className="flex items-center justify-between gap-2">
+        <div>
+          <h2 className="text-[22px] font-bold leading-tight text-vk-text dark:text-vk-dark-text">
+            Search
+          </h2>
+          <p className="mt-0.5 text-sm text-vk-text-alt dark:text-vk-dark-muted">
+            Use the search field at the top.
+          </p>
+        </div>
         {tiles.length > 0 && (
           <button
             type="button"
