@@ -181,6 +181,16 @@ export function IconPinned(p: IconProps) {
   return base(p, <><path d="M6.5 3.5h11V20.5L12 16.3l-5.5 4.2V3.5z"/></>);
 }
 
+export function IconThumbtack(p: IconProps) {
+  return base(
+    p,
+    <>
+      <path d="M9 4h6l-.8 5.2 3.3 3.3H6.5l3.3-3.3L9 4z" />
+      <path d="M12 12.5V21" />
+    </>,
+  );
+}
+
 export function IconPoll(p: IconProps) {
   return base(p, <><path d="M5.5 20V11M12 20V4.5M18.5 20v-7"/><path d="M3.5 20.5h17"/></>);
 }

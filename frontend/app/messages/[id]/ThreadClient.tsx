@@ -843,11 +843,11 @@ export default function ThreadClient({ id }: { id: string }) {
             const groupedWithPrev =
               !!prev &&
               (prev.sender_id ?? prev.sender?.username ?? "") === senderKey &&
-              Date.parse(m.created_at) - Date.parse(prev.created_at) < 5 * 60_000;
+              Date.parse(m.created_at) - Date.parse(prev.created_at) < 120 * 60_000;
             const lastOfGroup =
               !next ||
               (next.sender_id ?? next.sender?.username ?? "") !== senderKey ||
-              Date.parse(next.created_at) - Date.parse(m.created_at) >= 5 * 60_000;
+              Date.parse(next.created_at) - Date.parse(m.created_at) >= 120 * 60_000;
             const newDay =
               !prev ||
               new Date(prev.created_at).toDateString() !==

@@ -49,7 +49,7 @@ import {
   type MessageDelivery,
   type MessageSettings,
 } from "../../lib/demo-gamification";
-import { IconCheck, IconDots, IconMute, IconPinned, IconSearch, IconX } from "../../components/icons";
+import { IconCheck, IconDots, IconMute, IconSearch, IconThumbtack, IconX } from "../../components/icons";
 
 type BuiltInFolder = "all" | "friends" | "groups" | "unread" | "archived";
 type FolderId = BuiltInFolder | string;
@@ -229,7 +229,7 @@ function Row({
             <span className={`flex min-w-0 items-center gap-1.5 truncate text-[15px] text-vk-text dark:text-vk-dark-text ${item.unread > 0 ? "font-bold" : "font-semibold"}`}>
               {pinned && (
                 <>
-                  <IconPinned className="h-4 w-4 shrink-0 text-vk-text-alt2" />
+                  <IconThumbtack className="h-4 w-4 shrink-0 text-vk-text-alt2" />
                   <span className="sr-only">Pinned</span>
                 </>
               )}
