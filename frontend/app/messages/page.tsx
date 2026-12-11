@@ -218,10 +218,10 @@ function Row({
     item.kind === "dm" && !item.groupDm ? dmStreakFor(item.id) : undefined;
   const showStreak = streak && streak.optedIn && streak.days > 0;
   return (
-    <li>
+    <li className="min-w-0 max-w-full">
       <Link
         href={item.href}
-        className="flex min-h-11 items-center gap-3 rounded-lg px-2 py-3 transition-colors hover:bg-vk-highlight dark:hover:bg-vk-dark-alt"
+        className="flex min-h-11 min-w-0 max-w-full items-center gap-3 overflow-hidden rounded-lg px-2 py-3 transition-colors hover:bg-vk-highlight dark:hover:bg-vk-dark-alt"
       >
         <ItemAvatar item={item} />
         <span className="min-w-0 flex-1">
@@ -233,7 +233,7 @@ function Row({
                   aria-label="Pinned"
                 />
               )}
-              <span className="truncate">{item.title}</span>
+              <span className="min-w-0 truncate">{item.title}</span>
               {item.groupDm && (
                 <span className="shrink-0 text-xs font-normal text-vk-text-alt2 dark:text-vk-dark-muted2">
                   Group DM
@@ -256,7 +256,7 @@ function Row({
             </span>
           </span>
           <span className="mt-0.5 flex items-start justify-between gap-2">
-            <span className={`block min-w-0 truncate text-sm ${item.unread > 0 ? "font-semibold text-vk-text dark:text-vk-dark-text" : "text-vk-text-alt dark:text-vk-dark-muted"}`}>
+            <span className={`block min-w-0 flex-1 truncate text-sm ${item.unread > 0 ? "font-semibold text-vk-text dark:text-vk-dark-text" : "text-vk-text-alt dark:text-vk-dark-muted"}`}>
               {item.prefix ? <span className="font-semibold">{item.prefix}: </span> : null}
               {item.preview}
               {item.unread > 0 && <span className="sr-only"> ({item.unread} unread)</span>}
@@ -570,7 +570,7 @@ export default function MessagesPage() {
   );
 
   return (
-    <div className="min-w-0 max-w-full overflow-x-clip">
+    <div className="w-full min-w-0 max-w-full overflow-x-clip">
       <div className="flex items-center justify-between gap-3 pb-2 pt-1">
         <h1 className="text-[22px] font-bold leading-tight text-vk-text dark:text-vk-dark-text">
           Messages
@@ -637,7 +637,7 @@ export default function MessagesPage() {
         </div>
       </div>
 
-      <div className="lg:grid lg:grid-cols-[380px_minmax(0,1fr)] lg:gap-8">
+      <div className="min-w-0 max-w-full lg:grid lg:grid-cols-[380px_minmax(0,1fr)] lg:gap-8">
         <div className="min-w-0">
       {searchOpen && (
         <div className="flex h-11 items-center gap-2 rounded-full bg-vk-highlight pl-4 pr-1.5 focus-within:bg-white focus-within:ring-2 focus-within:ring-vk-violet dark:bg-vk-dark-alt dark:focus-within:bg-vk-dark-card">
@@ -1052,7 +1052,7 @@ export default function MessagesPage() {
       )}
 
       {!pageLoading && !unavailable && items.length > 0 && (
-        <ul className="mt-2 divide-y divide-vk-divider dark:divide-vk-dark-border">
+        <ul className="mt-2 min-w-0 max-w-full divide-y divide-vk-divider dark:divide-vk-dark-border">
           {visible.map((item) => (
             <Row
               key={item.id}

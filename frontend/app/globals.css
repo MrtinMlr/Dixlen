@@ -96,8 +96,10 @@
    Tailwind's layered dark: utilities and break dark mode. */
 html,
 body {
-  max-width: 100%;
+  width: 100%;
+  max-width: 100dvw;
   overflow-x: clip;
+  overscroll-behavior-x: none;
 }
 
 body {
