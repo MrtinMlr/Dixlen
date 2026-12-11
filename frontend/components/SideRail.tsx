@@ -295,7 +295,7 @@ export function SideRail() {
           tab shows the filled icon, the profile tab shows the user's
           real photo in a circle with a violet ring when active. */}
       <nav
-        className="fixed inset-x-0 bottom-0 z-50 flex h-[calc(4rem+env(safe-area-inset-bottom))] w-full max-w-[100dvw] items-center justify-around border-t border-vk-divider bg-white px-2 pb-[env(safe-area-inset-bottom)] dark:border-vk-dark-border dark:bg-vk-dark-card lg:hidden"
+        className="fixed inset-x-0 bottom-0 z-[80] flex h-[calc(4rem+env(safe-area-inset-bottom))] w-full max-w-[100dvw] transform-gpu items-center justify-around border-t border-vk-divider bg-white px-2 pb-[env(safe-area-inset-bottom)] shadow-[0_-1px_12px_rgba(0,0,0,0.06)] dark:border-vk-dark-border dark:bg-vk-dark-card lg:hidden"
         aria-label="Sections"
       >
         <IgNavItem href="/" label="Home" active={homeActive}>
@@ -358,7 +358,7 @@ export function SideRail() {
           before (close + go home after posting). */}
       {createOpen && (
         <div
-          className="fixed inset-0 z-[60]"
+          className="fixed inset-0 z-[90]"
           role="dialog"
           aria-label="Create post"
         >

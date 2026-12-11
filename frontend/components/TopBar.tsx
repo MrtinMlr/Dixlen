@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useAuth } from "../lib/auth";
 import { assetUrl } from "../lib/asset";
 import { currentTheme, toggleTheme } from "../lib/theme";
@@ -31,10 +31,22 @@ export function TopBar() {
   const { notifications } = useUnread();
   const [theme, setThemeState] = useState<"dark" | "light">("light");
   const [menuOpen, setMenuOpen] = useState(false);
+  const accountButtonRef = useRef<HTMLButtonElement>(null);
 
   useEffect(() => {
     setThemeState(currentTheme());
   }, []);
+
+  useEffect(() => {
+    if (!menuOpen) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      setMenuOpen(false);
+      accountButtonRef.current?.focus();
+    };
+    document.addEventListener("keydown", onKeyDown);
+    return () => document.removeEventListener("keydown", onKeyDown);
+  }, [menuOpen]);
 
   const onToggleTheme = () => {
     setThemeState(toggleTheme());
@@ -90,6 +102,7 @@ export function TopBar() {
         ) : user ? (
           <div className="relative shrink-0">
             <button
+              ref={accountButtonRef}
               type="button"
               onClick={() => setMenuOpen((v) => !v)}
               aria-label="Account and settings menu"
