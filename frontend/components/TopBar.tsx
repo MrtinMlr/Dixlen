@@ -73,7 +73,7 @@ export function TopBar() {
   };
 
   return (
-    <header className="fixed inset-x-0 top-0 z-50 h-14 w-full max-w-[100dvw] border-b border-vk-divider bg-white dark:border-vk-dark-border dark:bg-vk-dark-card">
+    <header className="fixed inset-x-0 top-0 z-50 h-14 border-b border-vk-divider bg-white dark:border-vk-dark-border dark:bg-vk-dark-card">
       <div className="mx-auto flex h-full w-full min-w-0 max-w-[1360px] items-center gap-2 px-3 sm:gap-3 sm:px-4">
         {/* Logo */}
         <Link

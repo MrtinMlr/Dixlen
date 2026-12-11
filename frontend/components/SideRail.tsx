@@ -310,7 +310,7 @@ export function SideRail() {
           On Reels the bar is black with white icons like Instagram;
           elsewhere it follows the app theme. */}
       <nav
-        className={`fixed inset-x-0 bottom-0 z-[80] flex h-[calc(4rem+env(safe-area-inset-bottom))] w-full max-w-[100dvw] transform-gpu items-center justify-around px-2 pb-[env(safe-area-inset-bottom)] lg:hidden ${
+        className={`fixed inset-x-0 bottom-0 z-[80] flex h-[calc(4rem+env(safe-area-inset-bottom))] transform-gpu items-center justify-around px-2 pb-[env(safe-area-inset-bottom)] lg:hidden ${
           reelsActive
             ? "bg-black text-white"
             : "border-t border-vk-divider bg-white shadow-[0_-1px_12px_rgba(0,0,0,0.06)] dark:border-vk-dark-border dark:bg-vk-dark-card"
@@ -348,8 +348,8 @@ export function SideRail() {
             className={`flex h-11 w-16 items-center justify-center rounded-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-vk-violet ${
               isProfileActive
                 ? reelsActive
-                  ? "bg-white/20"
-                  : "bg-vk-highlight dark:bg-white/15"
+                  ? "dx-nav-pill bg-white/20"
+                  : "dx-nav-pill bg-vk-highlight dark:bg-white/15"
                 : ""
             }`}
           >
@@ -472,8 +472,8 @@ function IgNavItem({
       className={`relative flex h-11 w-16 items-center justify-center rounded-full transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-vk-violet ${
         active
           ? dark
-            ? "bg-white/20 text-white"
-            : "bg-vk-highlight text-vk-text dark:bg-white/15 dark:text-white"
+            ? "dx-nav-pill bg-white/20 text-white"
+            : "dx-nav-pill bg-vk-highlight text-vk-text dark:bg-white/15 dark:text-white"
           : dark
             ? "text-white"
             : "text-vk-text-alt2 dark:text-vk-dark-muted"

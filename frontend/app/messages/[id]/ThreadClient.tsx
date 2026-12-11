@@ -15,7 +15,7 @@ import { api, ApiError, fmtK, type AuthorView, type ConversationView, type Messa
 import { assetUrl } from "../../../lib/asset";
 import { useAuth } from "../../../lib/auth";
 import { IS_DEMO } from "../../../lib/demo";
-import { DEMO_CHAT_THREADS, demoAuthor, demoChatMeta } from "../../../lib/demo-data";
+import { DEMO_CHAT_THREADS, DEMO_PINNED_MESSAGES, demoAuthor, demoChatMeta } from "../../../lib/demo-data";
 import {
   DEMO_GROUP_DMS,
   DEMO_TYPING_CHATS,
@@ -27,7 +27,27 @@ import {
   updateChatPrefs,
   type ChatPrefs,
 } from "../../../lib/demo-gamification";
-import { IconCheck, IconChevronDown, IconDots, IconIgEye, IconSend, IconX } from "../../../components/icons";
+import {
+  IconAttach,
+  IconCamera,
+  IconCheck,
+  IconChevronDown,
+  IconDots,
+  IconGift,
+  IconIgEye,
+  IconImage,
+  IconMic,
+  IconPhone,
+  IconPlus,
+  IconReply,
+  IconSearch,
+  IconSend,
+  IconSmile,
+  IconSticker,
+  IconThumbtack,
+  IconVideo,
+  IconX,
+} from "../../../components/icons";
 
 // Thread header for a group / channel / AI chat (demo threads from
 // DEMO_CHAT_THREADS): a circle tile — letter for groups, the Dixlen logo
@@ -250,6 +270,17 @@ export default function ThreadClient({ id }: { id: string }) {
   const [typing, setTyping] = useState(false);
   const [prefs, setPrefs] = useState<ChatPrefs>(() => loadChatPrefs());
   const [listOther, setListOther] = useState<AuthorView | null>(null);
+  const [attachOpen, setAttachOpen] = useState(false);
+  const [emojiOpen, setEmojiOpen] = useState(false);
+  const [reactions, setReactions] = useState<Record<string, string>>({});
+  const [reactionFor, setReactionFor] = useState<string | null>(null);
+  const [replyTo, setReplyTo] = useState<{ id: string; body: string; name: string } | null>(null);
+  const [replyQuotes, setReplyQuotes] = useState<Record<string, { body: string; name: string }>>({});
+  const [threadSearchOpen, setThreadSearchOpen] = useState(false);
+  const [threadQuery, setThreadQuery] = useState("");
+  const [flashId, setFlashId] = useState<string | null>(null);
+  const seenIdsRef = useRef<Set<string> | null>(null);
+  const longPressRef = useRef<number>(0);
   const scrollRef = useRef<HTMLDivElement>(null);
   const composerRef = useRef<HTMLTextAreaElement>(null);
   const nearBottomRef = useRef(true);
@@ -285,6 +316,11 @@ export default function ThreadClient({ id }: { id: string }) {
     }
     setMenuOpen(false);
     setSafetyNotice("");
+    setReplyTo(null);
+    setReactionFor(null);
+    setThreadQuery("");
+    setThreadSearchOpen(false);
+    seenIdsRef.current = null;
   }, [id]);
 
   const updateBody = (value: string) => {
@@ -442,10 +478,12 @@ export default function ThreadClient({ id }: { id: string }) {
           avatar_url: null,
         };
       }
+      const localId = `msg-local-${Date.now()}`;
+      if (replyTo) setReplyQuotes((prev) => ({ ...prev, [localId]: { body: replyTo.body, name: replyTo.name } }));
       setLocalMessages((prev) => [
         ...prev,
         {
-          id: `msg-local-${Date.now()}`,
+          id: localId,
           conversation_id: id,
           sender_id: user.id,
           sender,
@@ -454,14 +492,17 @@ export default function ThreadClient({ id }: { id: string }) {
         },
       ]);
       updateBody("");
+      setReplyTo(null);
       return;
     }
     if (!token) return;
     setSending(true);
     try {
       const created = await api.sendMessage(token, id, text);
+      if (replyTo) setReplyQuotes((prev) => ({ ...prev, [created.id]: { body: replyTo.body, name: replyTo.name } }));
       setMessages((prev) => [...prev, created]);
       updateBody("");
+      setReplyTo(null);
       await load();
     } catch (err) {
       setError(err instanceof ApiError ? err.message : "Could not send the message.");
@@ -529,16 +570,39 @@ export default function ThreadClient({ id }: { id: string }) {
   );
 
   const personName = other?.display_name ?? other?.username ?? "this person";
+  const pinnedMessage = IS_DEMO ? DEMO_PINNED_MESSAGES[id] : undefined;
+  const visibleMessages = threadQuery.trim()
+    ? shownMessages.filter((m) => m.body.toLowerCase().includes(threadQuery.trim().toLowerCase()))
+    : shownMessages;
+  if (seenIdsRef.current === null && shownMessages.length > 0) {
+    seenIdsRef.current = new Set(shownMessages.map((m) => m.id));
+  }
+  const notConnected = (what: string) =>
+    setSafetyNotice(
+      IS_DEMO
+        ? `${what} is not connected in this demo yet. Nothing was sent.`
+        : `${what} is not available yet. Nothing was sent.`,
+    );
+  const jumpToMessage = (messageId: string) => {
+    setThreadQuery("");
+    setFlashId(messageId);
+    window.setTimeout(() => {
+      document
+        .getElementById(`msg-${messageId}`)
+        ?.scrollIntoView({ behavior: "smooth", block: "center" });
+    }, 30);
+    window.setTimeout(() => setFlashId(null), 1400);
+  };
 
   return (
-    <div className="-mb-[calc(5.5rem+env(safe-area-inset-bottom))] flex h-[calc(100dvh-8.5rem-env(safe-area-inset-bottom))] flex-col lg:-mb-12 lg:grid lg:h-[calc(100dvh-5rem)] lg:grid-cols-[320px_minmax(0,1fr)] lg:gap-8">
+    <div className="-mb-[calc(5.5rem+env(safe-area-inset-bottom))] grid h-[calc(100dvh-8.5rem-env(safe-area-inset-bottom))] min-w-0 max-w-full grid-cols-[minmax(0,1fr)] lg:-mb-12 lg:h-[calc(100dvh-5rem)] lg:grid-cols-[320px_minmax(0,1fr)] lg:gap-8">
       <ConversationList currentId={id} token={token} />
       <div className="flex min-h-0 min-w-0 flex-1 flex-col">
-      <div className="flex shrink-0 items-center gap-2 border-b border-vk-divider pb-3 dark:border-vk-dark-border">
+      <div className="flex shrink-0 items-center gap-2 pb-3">
         <Link
           href="/messages"
           aria-label="Back to messages"
-          className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full text-vk-text transition-colors hover:bg-vk-highlight dark:text-vk-dark-text dark:hover:bg-vk-dark-alt lg:hidden"
+          className="dx-press flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-vk-highlight text-vk-text transition-colors hover:bg-vk-hover dark:bg-vk-dark-alt dark:text-vk-dark-text lg:hidden"
         >
           <IconChevronDown className="h-6 w-6 rotate-90" />
         </Link>
@@ -629,6 +693,35 @@ export default function ThreadClient({ id }: { id: string }) {
             </>
           )
         )}
+        {meta?.kind !== "channel" && (
+          <>
+            <button
+              type="button"
+              onClick={() => notConnected("Voice calls")}
+              aria-label="Voice call"
+              className="dx-press hidden h-11 w-11 shrink-0 items-center justify-center rounded-full bg-vk-highlight text-vk-text hover:bg-vk-hover dark:bg-vk-dark-alt dark:text-vk-dark-text min-[420px]:flex"
+            >
+              <IconPhone className="h-5 w-5" />
+            </button>
+            <button
+              type="button"
+              onClick={() => notConnected("Video calls")}
+              aria-label="Video call"
+              className="dx-press hidden h-11 w-11 shrink-0 items-center justify-center rounded-full bg-vk-highlight text-vk-text hover:bg-vk-hover dark:bg-vk-dark-alt dark:text-vk-dark-text min-[420px]:flex"
+            >
+              <IconVideo className="h-5 w-5" />
+            </button>
+          </>
+        )}
+        <button
+          type="button"
+          onClick={() => { setThreadSearchOpen((v) => !v); setThreadQuery(""); }}
+          aria-label="Search in conversation"
+          aria-expanded={threadSearchOpen}
+          className="dx-press flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-vk-highlight text-vk-text hover:bg-vk-hover dark:bg-vk-dark-alt dark:text-vk-dark-text"
+        >
+          <IconSearch className="h-5 w-5" />
+        </button>
         <div className="relative shrink-0">
           <button
             type="button"
@@ -636,7 +729,7 @@ export default function ThreadClient({ id }: { id: string }) {
             aria-label="Conversation options"
             aria-haspopup="menu"
             aria-expanded={menuOpen}
-            className="dx-icon-btn"
+            className="dx-press flex h-11 w-11 items-center justify-center rounded-full bg-vk-highlight text-vk-text hover:bg-vk-hover dark:bg-vk-dark-alt dark:text-vk-dark-text"
           >
             <IconDots className="h-5 w-5" />
           </button>
@@ -688,6 +781,53 @@ export default function ThreadClient({ id }: { id: string }) {
           )}
         </div>
       </div>
+
+      {pinnedMessage && (
+        <button
+          type="button"
+          onClick={() => jumpToMessage(pinnedMessage.messageId)}
+          className="dx-pop mb-2 flex shrink-0 items-center gap-3 rounded-2xl bg-vk-highlight px-4 py-2.5 text-left transition-colors hover:bg-vk-hover dark:bg-vk-dark-alt dark:hover:bg-vk-dark-border"
+        >
+          <span className="h-9 w-1 shrink-0 rounded-full bg-vk-violet" aria-hidden="true" />
+          <span className="min-w-0 flex-1">
+            <span className="flex items-center gap-1.5 text-[13px] font-bold text-vk-violet dark:text-vk-cyan-light">
+              <IconThumbtack className="h-3.5 w-3.5" /> Pinned message
+            </span>
+            <span className="block truncate text-sm text-vk-text-alt dark:text-vk-dark-muted">
+              {pinnedMessage.body}
+            </span>
+          </span>
+        </button>
+      )}
+
+      {threadSearchOpen && (
+        <div className="dx-pop mb-2 flex shrink-0 items-center gap-2 rounded-full bg-vk-highlight py-1 pl-4 pr-1.5 focus-within:bg-white focus-within:ring-2 focus-within:ring-vk-violet dark:bg-vk-dark-alt dark:focus-within:bg-vk-dark-card">
+          <IconSearch className="h-5 w-5 shrink-0 text-vk-text-alt2 dark:text-vk-dark-muted" />
+          <input
+            type="search"
+            value={threadQuery}
+            onChange={(e) => setThreadQuery(e.target.value)}
+            onKeyDown={(e) => { if (e.key === "Escape") { setThreadQuery(""); setThreadSearchOpen(false); } }}
+            placeholder="Search in conversation"
+            aria-label="Search in conversation"
+            autoFocus
+            className="min-w-0 flex-1 bg-transparent text-base text-vk-text outline-none placeholder:text-vk-text-alt2 dark:text-vk-dark-text dark:placeholder:text-vk-dark-muted2 [&::-webkit-search-cancel-button]:hidden"
+          />
+          {threadQuery && (
+            <span className="shrink-0 text-xs font-semibold text-vk-text-alt2 dark:text-vk-dark-muted2">
+              {visibleMessages.length} found
+            </span>
+          )}
+          <button
+            type="button"
+            onClick={() => { setThreadQuery(""); setThreadSearchOpen(false); }}
+            aria-label="Close conversation search"
+            className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full text-vk-text-alt hover:bg-vk-hover dark:text-vk-dark-muted dark:hover:bg-vk-dark-border"
+          >
+            <IconX className="h-4 w-4" />
+          </button>
+        </div>
+      )}
 
       {safetyNotice && (
         <div
@@ -820,25 +960,106 @@ export default function ThreadClient({ id }: { id: string }) {
           nearBottomRef.current =
             el.scrollHeight - el.scrollTop - el.clientHeight < 120;
         }}
-        className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-1 py-4"
+        className="dx-chat-wallpaper min-h-0 flex-1 overflow-y-auto overscroll-contain rounded-[24px] border border-vk-divider px-3 py-4 dark:border-vk-dark-border sm:px-4"
         aria-label="Messages"
       >
       {pageLoading ? (
         <p className="py-10 text-center text-sm font-medium text-vk-text-alt">
           Loading messages…
         </p>
-      ) : shownMessages.length === 0 ? (
+      ) : visibleMessages.length === 0 ? (
         <div className="flex h-full items-center justify-center px-6 text-center">
           <p className="text-sm font-medium text-vk-text-alt">
-            No messages yet. Say hello below.
+            {threadQuery.trim()
+              ? `No messages match "${threadQuery.trim()}".`
+              : "No messages yet. Say hello below."}
           </p>
         </div>
       ) : (
         <div>
-          {shownMessages.map((m, i) => {
+          {!threadQuery.trim() && (
+            <div className="dx-row-in mx-auto mb-2 flex max-w-sm flex-col items-center px-4 pb-2 pt-4 text-center">
+              {meta ? (
+                <ThreadTile kind={meta.kind} initial={meta.initial} id={meta.id} />
+              ) : groupDm ? (
+                <span className="flex h-16 w-16 items-center justify-center rounded-full bg-vk-violet text-xl font-bold text-white">
+                  {groupDm.title.charAt(0)}
+                </span>
+              ) : other ? (
+                <Avatar username={other.username} displayName={other.display_name} avatarUrl={other.avatar_url} size="lg" />
+              ) : null}
+              <p className="mt-3 text-lg font-bold text-vk-text dark:text-vk-dark-text">
+                {meta?.title ?? groupDm?.title ?? personName}
+              </p>
+              <p className="mt-0.5 text-sm font-medium text-vk-text-alt dark:text-vk-dark-muted">
+                {meta
+                  ? meta.subtitle
+                  : groupDm
+                    ? `Group DM · ${groupDm.members.length + 1} people`
+                    : other
+                      ? `@${other.username}${otherPresence ? ` · ${presenceLabel(otherPresence)}` : ""}`
+                      : ""}
+              </p>
+              <p className="mt-2 text-sm leading-6 text-vk-text-alt dark:text-vk-dark-muted">
+                This is the very beginning of your conversation
+                {meta?.kind === "channel" ? " in this channel" : ""}.
+                Messages here are not end-to-end encrypted.
+              </p>
+              <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
+                {isDm && other && (
+                  <Link href={`/u/${other.username}`} className="dx-btn dx-btn-secondary px-5">
+                    View profile
+                  </Link>
+                )}
+                {meta?.kind === "group" && (
+                  <Link href="/groups" className="dx-btn dx-btn-secondary px-5">
+                    Open group
+                  </Link>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setInfoOpen(true)}
+                  className="dx-btn dx-btn-secondary px-5"
+                >
+                  Chat info
+                </button>
+              </div>
+              {isDm && (
+                <div className="mt-3 flex items-center gap-2 border-t border-vk-divider pt-3 dark:border-vk-dark-border">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setSafetyNotice(
+                        IS_DEMO
+                          ? "Blocking is not available in this demo yet. You can mute or archive this chat now, and message requests keep strangers out of your inbox."
+                          : "Blocking is not available yet. You can mute or archive this chat now.",
+                      )
+                    }
+                    className="dx-btn dx-btn-danger px-4"
+                  >
+                    Block
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setSafetyNotice(
+                        IS_DEMO
+                          ? "Reporting is not available in this demo yet. Nothing was sent. You can mute or archive this chat now."
+                          : "Reporting is not available yet. Nothing was sent. You can mute or archive this chat now.",
+                      )
+                    }
+                    className="dx-btn dx-btn-danger px-4"
+                  >
+                    Report
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
+          {visibleMessages.map((m, i) => {
             const mine = m.sender_id === user.id;
-            const prev = shownMessages[i - 1];
-            const next = shownMessages[i + 1];
+            const prev = visibleMessages[i - 1];
+            const next = visibleMessages[i + 1];
             const senderKey = m.sender_id ?? m.sender?.username ?? "";
             const groupedWithPrev =
               !!prev &&
@@ -855,14 +1076,17 @@ export default function ThreadClient({ id }: { id: string }) {
             return (
               <div key={m.id}>
                 {newDay && (
-                  <p className="py-3 text-center">
-                    <span className="rounded-full bg-vk-highlight px-3 py-1 text-xs font-semibold text-vk-text-alt dark:bg-vk-dark-alt dark:text-vk-dark-muted">
+                  <div className="flex items-center gap-3 py-3" aria-label={dayLabel(m.created_at)}>
+                    <span className="h-px flex-1 bg-vk-border/70 dark:bg-vk-dark-border" aria-hidden="true" />
+                    <span className="rounded-full bg-white/80 px-3 py-1 text-xs font-semibold text-vk-text-alt shadow-sm dark:bg-vk-dark-alt dark:text-vk-dark-muted">
                       {dayLabel(m.created_at)}
                     </span>
-                  </p>
+                    <span className="h-px flex-1 bg-vk-border/70 dark:bg-vk-dark-border" aria-hidden="true" />
+                  </div>
                 )}
                 <div
-                  className={`flex items-end gap-2 ${mine ? "justify-end" : "justify-start"} ${groupedWithPrev && !newDay ? "mt-1" : "mt-3"}`}
+                  id={`msg-${m.id}`}
+                  className={`group relative flex items-end gap-2 ${mine ? "justify-end" : "justify-start"} ${groupedWithPrev && !newDay ? "mt-1" : "mt-3"} ${seenIdsRef.current && !seenIdsRef.current.has(m.id) ? `dx-msg-in ${mine ? "" : "dx-msg-in-left"}` : ""}`}
                 >
                   {!mine &&
                     (lastOfGroup ? (
@@ -871,12 +1095,26 @@ export default function ThreadClient({ id }: { id: string }) {
                       <span className="w-11 shrink-0" aria-hidden="true" />
                     ))}
                   <div
-                    className={`max-w-[80%] px-4 py-2.5 sm:max-w-[70%] ${
+                    onPointerDown={() => {
+                      longPressRef.current = window.setTimeout(
+                        () => setReactionFor(m.id),
+                        450,
+                      );
+                    }}
+                    onPointerUp={() => window.clearTimeout(longPressRef.current)}
+                    onPointerLeave={() => window.clearTimeout(longPressRef.current)}
+                    className={`relative max-w-[80%] px-4 py-2.5 shadow-sm sm:max-w-[70%] ${
                       mine
-                        ? `rounded-2xl bg-vk-violet text-white ${lastOfGroup ? "rounded-br-md" : ""}`
-                        : `rounded-2xl bg-vk-highlight text-vk-text dark:bg-vk-dark-alt dark:text-vk-dark-text ${lastOfGroup ? "rounded-bl-md" : ""}`
-                    }`}
+                        ? `rounded-[20px] bg-vk-violet text-white ${lastOfGroup ? "rounded-br-md" : ""}`
+                        : `rounded-[20px] bg-white text-vk-text dark:bg-vk-dark-alt dark:text-vk-dark-text ${lastOfGroup ? "rounded-bl-md" : ""}`
+                    } ${flashId === m.id ? "dx-flash" : ""} ${reactions[m.id] ? "mb-3" : ""}`}
                   >
+                    {replyQuotes[m.id] && (
+                      <p className={`mb-1.5 rounded-xl border-l-[3px] px-2.5 py-1.5 text-[13px] leading-5 ${mine ? "border-white/70 bg-white/15 text-white/90" : "border-vk-violet bg-vk-violet-soft text-vk-text-alt dark:bg-vk-dark-card dark:text-vk-dark-muted"}`}>
+                        <span className="block font-bold">{replyQuotes[m.id].name}</span>
+                        <span className="line-clamp-2">{replyQuotes[m.id].body}</span>
+                      </p>
+                    )}
                     {!mine && !groupedWithPrev && (groupDm || meta?.kind === "group") && (
                       <p className="text-xs font-semibold text-vk-text-alt dark:text-vk-dark-muted">
                         {m.sender?.display_name ?? m.sender?.username ?? "Someone"}
@@ -898,6 +1136,14 @@ export default function ThreadClient({ id }: { id: string }) {
                         </>
                       )}
                     </p>
+                    {reactions[m.id] && (
+                      <span
+                        className={`dx-reaction-pop absolute -bottom-3 ${mine ? "left-2" : "right-2"} flex h-6 min-w-6 items-center justify-center rounded-full bg-white px-1 text-sm shadow-md ring-1 ring-black/5 dark:bg-vk-dark-card`}
+                        aria-label={`Your reaction: ${reactions[m.id]} (on this device only)`}
+                      >
+                        {reactions[m.id]}
+                      </span>
+                    )}
                     {m.views !== undefined && (
                       <p
                         className={`mt-0.5 flex items-center justify-end gap-1 text-[11px] font-medium ${
@@ -909,6 +1155,56 @@ export default function ThreadClient({ id }: { id: string }) {
                       </p>
                     )}
                   </div>
+                  <span className={`relative shrink-0 ${mine ? "order-first" : ""}`}>
+                    <button
+                      type="button"
+                      onClick={() => setReactionFor(reactionFor === m.id ? null : m.id)}
+                      aria-label="React or reply"
+                      aria-expanded={reactionFor === m.id}
+                      className="dx-press flex h-9 w-9 items-center justify-center rounded-full bg-white/80 text-vk-text-alt opacity-0 shadow-sm transition-opacity hover:opacity-100 focus-visible:opacity-100 group-hover:opacity-100 dark:bg-vk-dark-alt dark:text-vk-dark-muted max-lg:opacity-60"
+                    >
+                      <IconSmile className="h-5 w-5" />
+                    </button>
+                    {reactionFor === m.id && (
+                      <span className={`dx-pop absolute bottom-full z-20 mb-1 flex items-center gap-0.5 rounded-full bg-white p-1 shadow-vk-over ring-1 ring-black/5 dark:bg-vk-dark-card ${mine ? "right-0" : "left-0"}`}>
+                        {["❤️", "😂", "🔥", "👍", "😮", "😢"].map((emoji) => (
+                          <button
+                            key={emoji}
+                            type="button"
+                            aria-label={`React ${emoji} (saved on this device only)`}
+                            onClick={() => {
+                              setReactions((prev) => {
+                                const next = { ...prev };
+                                if (next[m.id] === emoji) delete next[m.id];
+                                else next[m.id] = emoji;
+                                return next;
+                              });
+                              setReactionFor(null);
+                            }}
+                            className="dx-press flex h-10 w-10 items-center justify-center rounded-full text-xl hover:bg-vk-highlight dark:hover:bg-vk-dark-alt"
+                          >
+                            {emoji}
+                          </button>
+                        ))}
+                        <button
+                          type="button"
+                          aria-label="Reply to this message"
+                          onClick={() => {
+                            setReplyTo({
+                              id: m.id,
+                              body: m.body,
+                              name: mine ? "You" : (m.sender?.display_name ?? m.sender?.username ?? personName),
+                            });
+                            setReactionFor(null);
+                            composerRef.current?.focus();
+                          }}
+                          className="dx-press flex h-10 w-10 items-center justify-center rounded-full text-vk-text-alt hover:bg-vk-highlight dark:text-vk-dark-muted dark:hover:bg-vk-dark-alt"
+                        >
+                          <IconReply className="h-5 w-5" />
+                        </button>
+                      </span>
+                    )}
+                  </span>
                 </div>
               </div>
             );
@@ -917,9 +1213,9 @@ export default function ThreadClient({ id }: { id: string }) {
             <div className="mt-3 flex items-end gap-2" role="status" aria-label="Typing">
               {other && <MessageAvatar sender={other} />}
               <span className="flex items-center gap-1 rounded-2xl rounded-bl-md bg-vk-highlight px-4 py-3.5 dark:bg-vk-dark-alt" aria-hidden="true">
-                <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-vk-text-alt2" />
-                <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-vk-text-alt2 [animation-delay:150ms]" />
-                <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-vk-text-alt2 [animation-delay:300ms]" />
+                <span className="h-1.5 w-1.5 dx-typing-dot rounded-full bg-vk-text-alt2" />
+                <span className="h-1.5 w-1.5 dx-typing-dot rounded-full bg-vk-text-alt2 [animation-delay:150ms]" />
+                <span className="h-1.5 w-1.5 dx-typing-dot rounded-full bg-vk-text-alt2 [animation-delay:300ms]" />
               </span>
             </div>
           )}
@@ -937,45 +1233,162 @@ export default function ThreadClient({ id }: { id: string }) {
             e.preventDefault();
             void send();
           }}
-          className="shrink-0 border-t border-vk-divider bg-vk-bg pb-3 pt-3 dark:border-vk-dark-border dark:bg-vk-dark-bg lg:pb-4"
+          className="relative shrink-0 pb-3 pt-2 lg:pb-4"
         >
+          {replyTo && (
+            <div className="dx-pop mb-2 flex items-center gap-3 rounded-2xl bg-vk-highlight px-4 py-2.5 dark:bg-vk-dark-alt">
+              <span className="h-9 w-1 shrink-0 rounded-full bg-vk-violet" aria-hidden="true" />
+              <span className="min-w-0 flex-1">
+                <span className="block text-[13px] font-bold text-vk-violet dark:text-vk-cyan-light">
+                  Reply to {replyTo.name}
+                </span>
+                <span className="block truncate text-sm text-vk-text-alt dark:text-vk-dark-muted">
+                  {replyTo.body}
+                </span>
+              </span>
+              <button
+                type="button"
+                onClick={() => setReplyTo(null)}
+                aria-label="Cancel reply"
+                className="dx-icon-btn shrink-0"
+              >
+                <IconX className="h-5 w-5" />
+              </button>
+            </div>
+          )}
+          {emojiOpen && (
+            <div className="dx-pop mb-2 flex flex-wrap gap-1 rounded-[24px] bg-white p-2 shadow-vk-over ring-1 ring-black/5 dark:bg-vk-dark-card" aria-label="Emoji picker">
+              {["😀","😂","🥰","😍","😎","🤔","😢","😡","👍","👏","🙏","🔥","❤️","🎉","👀","💯"].map((emoji) => (
+                <button
+                  key={emoji}
+                  type="button"
+                  aria-label={`Insert ${emoji}`}
+                  onClick={() => {
+                    updateBody(body + emoji);
+                    composerRef.current?.focus();
+                  }}
+                  className="dx-press flex h-11 w-11 items-center justify-center rounded-full text-[22px] hover:bg-vk-highlight dark:hover:bg-vk-dark-alt"
+                >
+                  {emoji}
+                </button>
+              ))}
+            </div>
+          )}
+          {attachOpen && (
+            <>
+              <button
+                type="button"
+                aria-label="Close attach menu"
+                className="fixed inset-0 z-20 cursor-default"
+                onClick={() => setAttachOpen(false)}
+              />
+              <div className="dx-pop absolute bottom-full left-0 z-30 mb-2 w-64 rounded-[24px] bg-white p-2 shadow-vk-over ring-1 ring-black/5 dark:bg-vk-dark-card" role="menu" aria-label="Attach">
+                {[
+                  { label: "Camera", icon: <IconCamera className="h-5 w-5" /> },
+                  { label: "Photo or video", icon: <IconImage className="h-5 w-5" /> },
+                  { label: "Sticker", icon: <IconSticker className="h-5 w-5" /> },
+                  { label: "Gift", icon: <IconGift className="h-5 w-5" /> },
+                  { label: "File", icon: <IconAttach className="h-5 w-5" /> },
+                ].map((item) => (
+                  <button
+                    key={item.label}
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setAttachOpen(false);
+                      notConnected(item.label);
+                    }}
+                    className="dx-menu-item"
+                  >
+                    <span className="flex h-9 w-9 items-center justify-center rounded-full bg-vk-violet-soft text-vk-violet dark:bg-vk-dark-alt dark:text-vk-cyan-light">
+                      {item.icon}
+                    </span>
+                    {item.label}
+                  </button>
+                ))}
+              </div>
+            </>
+          )}
           <div className="flex items-end gap-2">
-            <textarea
-              ref={composerRef}
-              value={body}
-              onChange={(e) => updateBody(e.target.value)}
-              onKeyDown={(e) => {
-                if (
-                  e.key === "Enter" &&
-                  !e.shiftKey &&
-                  window.matchMedia("(pointer: fine)").matches
-                ) {
-                  e.preventDefault();
-                  void send();
-                }
-              }}
-              rows={1}
-              maxLength={5000}
-              placeholder={
-                meta?.kind === "ai"
-                  ? `Message ${meta.title}…`
-                  : meta?.kind === "group"
-                    ? `Message ${meta.title}…`
-                    : groupDm
-                      ? `Message ${groupDm.title}…`
-                      : "Write a message…"
-              }
-              aria-label="Write a message"
-              className="max-h-32 min-h-11 min-w-0 flex-1 resize-none overflow-y-auto rounded-3xl border border-vk-border bg-white px-4 py-2.5 text-base leading-6 text-vk-text outline-none placeholder:text-vk-text-alt2 focus:border-vk-violet dark:border-vk-dark-border dark:bg-vk-dark-card dark:text-vk-dark-text dark:placeholder:text-vk-dark-muted2"
-            />
             <button
-              type="submit"
-              disabled={!body.trim() || sending}
-              aria-label="Send message"
-              className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-vk-violet text-white transition-colors hover:bg-vk-violet-hover disabled:opacity-40"
+              type="button"
+              onClick={() => { setAttachOpen((v) => !v); setEmojiOpen(false); }}
+              aria-label="Attach"
+              aria-expanded={attachOpen}
+              className={`dx-press flex h-11 w-11 shrink-0 items-center justify-center rounded-full text-white transition-transform duration-300 ${attachOpen ? "rotate-45 bg-neutral-500" : "bg-vk-violet"}`}
             >
-              <IconSend className="h-5 w-5" />
+              <IconPlus className="h-6 w-6" />
             </button>
+            <div className="flex min-w-0 flex-1 items-end gap-1 rounded-[26px] border border-vk-border bg-white pl-2 pr-1.5 py-1.5 transition-shadow focus-within:ring-2 focus-within:ring-vk-violet dark:border-vk-dark-border dark:bg-vk-dark-card">
+              <button
+                type="button"
+                onClick={() => { setEmojiOpen((v) => !v); setAttachOpen(false); }}
+                aria-label="Emoji"
+                aria-expanded={emojiOpen}
+                className="dx-press flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-vk-text-alt hover:bg-vk-highlight dark:text-vk-dark-muted dark:hover:bg-vk-dark-alt"
+              >
+                <IconSmile className="h-6 w-6" />
+              </button>
+              <textarea
+                ref={composerRef}
+                value={body}
+                onChange={(e) => updateBody(e.target.value)}
+                onKeyDown={(e) => {
+                  if (
+                    e.key === "Enter" &&
+                    !e.shiftKey &&
+                    window.matchMedia("(pointer: fine)").matches
+                  ) {
+                    e.preventDefault();
+                    void send();
+                  }
+                }}
+                rows={1}
+                maxLength={5000}
+                placeholder={
+                  meta?.kind === "ai"
+                    ? `Message ${meta.title}…`
+                    : meta?.kind === "group"
+                      ? `Message ${meta.title}…`
+                      : groupDm
+                        ? `Message ${groupDm.title}…`
+                        : "Message…"
+                }
+                aria-label="Write a message"
+                className="max-h-32 min-h-10 min-w-0 flex-1 resize-none overflow-y-auto bg-transparent py-2 text-base leading-6 text-vk-text outline-none placeholder:text-vk-text-alt2 dark:text-vk-dark-text dark:placeholder:text-vk-dark-muted2"
+              />
+              <button
+                type="button"
+                onClick={() => notConnected("Camera")}
+                aria-label="Camera"
+                className="dx-press hidden h-10 w-10 shrink-0 items-center justify-center rounded-full text-vk-text-alt hover:bg-vk-highlight dark:text-vk-dark-muted dark:hover:bg-vk-dark-alt min-[420px]:flex"
+              >
+                <IconCamera className="h-6 w-6" />
+              </button>
+            </div>
+            {/* Mic morphs to Send when there is text (Telegram). */}
+            <span className="relative h-12 w-12 shrink-0">
+              <button
+                type="button"
+                onClick={() => notConnected("Voice messages")}
+                aria-label="Voice message"
+                aria-hidden={!!body.trim()}
+                tabIndex={body.trim() ? -1 : 0}
+                className={`dx-press absolute inset-0 flex items-center justify-center rounded-full bg-vk-violet text-white transition-all duration-300 ${body.trim() ? "pointer-events-none rotate-90 scale-50 opacity-0" : "rotate-0 scale-100 opacity-100"}`}
+              >
+                <IconMic className="h-6 w-6" />
+              </button>
+              <button
+                type="submit"
+                disabled={!body.trim() || sending}
+                aria-label="Send message"
+                aria-hidden={!body.trim()}
+                tabIndex={body.trim() ? 0 : -1}
+                className={`dx-press absolute inset-0 flex items-center justify-center rounded-full bg-vk-violet text-white transition-all duration-300 disabled:opacity-60 ${body.trim() ? "rotate-0 scale-100 opacity-100" : "pointer-events-none -rotate-90 scale-50 opacity-0"}`}
+              >
+                <IconSend className="h-5 w-5" />
+              </button>
+            </span>
           </div>
           <p className="mt-1.5 hidden px-2 text-xs text-vk-text-alt2 dark:text-vk-dark-muted2 sm:block">
             Enter to send. Shift+Enter for a new line.

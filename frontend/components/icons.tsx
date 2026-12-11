@@ -534,3 +534,35 @@ export function IconLinkCopy(p: IconProps) {
   return igBase(p, <><path d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 1 0-5.7-5.7l-1.5 1.5"/><path d="M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 1 0 5.7 5.7l1.5-1.5"/></>);
 }
 
+
+// --- Chat family additions (same 24px / stroke 1.8 contract) ----------
+export function IconPhone(p: IconProps) {
+  return base(p, <path d="M5.5 4h3.4l1.5 4.2-2.1 1.6a12.6 12.6 0 0 0 5.9 5.9l1.6-2.1L20 15.1v3.4a1.8 1.8 0 0 1-1.9 1.8C10.6 19.7 4.3 13.4 3.7 5.9A1.8 1.8 0 0 1 5.5 4z" />);
+}
+export function IconVideo(p: IconProps) {
+  return base(p, <><rect x="3.5" y="7" width="12" height="10" rx="2.5"/><path d="m15.5 10.8 4.6-2.7a.8.8 0 0 1 1.2.7v6.4a.8.8 0 0 1-1.2.7l-4.6-2.7"/></>);
+}
+export function IconMic(p: IconProps) {
+  return base(p, <><rect x="9" y="3.5" width="6" height="11" rx="3"/><path d="M5.5 11.5a6.5 6.5 0 0 0 13 0M12 18v2.5"/></>);
+}
+export function IconCompose(p: IconProps) {
+  return base(p, <><path d="M13.5 5.5H6a2.5 2.5 0 0 0-2.5 2.5v10A2.5 2.5 0 0 0 6 20.5h10a2.5 2.5 0 0 0 2.5-2.5v-7.5"/><path d="m14.8 4.2 3.5-1 1 3.5-7.6 7.6-3.9 1 1-3.9 6-7.2z"/></>);
+}
+export function IconSticker(p: IconProps) {
+  return base(p, <><path d="M5 4.5h14a1.5 1.5 0 0 1 1.5 1.5v7.5L13 21H6a2.5 2.5 0 0 1-2.5-2.5V6A1.5 1.5 0 0 1 5 4.5z"/><path d="M13 21v-6a1.5 1.5 0 0 1 1.5-1.5h6"/><Dot cx={9} cy={10} r={1}/><Dot cx={15} cy={10} r={1}/><path d="M9.2 13.2a4 4 0 0 0 5.6 0"/></>);
+}
+export function IconGift(p: IconProps) {
+  return base(p, <><rect x="4" y="10" width="16" height="4"/><path d="M5.5 14v6h13v-6M12 10v10M12 10a2.7 2.7 0 1 1 2.7-2.7c0 1.8-2.7 2.7-2.7 2.7zm0 0a2.7 2.7 0 1 0-2.7-2.7c0 1.8 2.7 2.7 2.7 2.7z"/></>);
+}
+export function IconArchive(p: IconProps) {
+  return base(p, <><rect x="3.5" y="4.5" width="17" height="4.5" rx="1"/><path d="M5.5 9v9a1.5 1.5 0 0 0 1.5 1.5h10A1.5 1.5 0 0 0 18.5 18V9M9.5 13h5"/></>);
+}
+export function IconReply(p: IconProps) {
+  return base(p, <><path d="M9.5 6 4.5 11l5 5"/><path d="M4.5 11H14a5.5 5.5 0 0 1 5.5 5.5V20"/></>);
+}
+export function IconSmile(p: IconProps) {
+  return base(p, <><circle cx="12" cy="12" r="8.3"/><Dot cx={9} cy={10} r={1}/><Dot cx={15} cy={10} r={1}/><path d="M8.4 14a5 5 0 0 0 7.2 0"/></>);
+}
+export function IconAttach(p: IconProps) {
+  return base(p, <path d="m19.5 11.2-7.8 7.8a4.6 4.6 0 0 1-6.5-6.5l7.9-7.9a3.1 3.1 0 0 1 4.4 4.4l-7.8 7.8a1.6 1.6 0 0 1-2.3-2.3l7-7"/>);
+}

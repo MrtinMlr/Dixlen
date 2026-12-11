@@ -1168,6 +1168,20 @@ export function demoChatPreview(id: string): {
   };
 }
 
+/** Pinned message per thread (Telegram's pinned bar). Demo only;
+    the real backend has no pin column yet. */
+export const DEMO_PINNED_MESSAGES: Record<string, { messageId: string; body: string }> = {
+  "conv-neko": { messageId: "m-n5", body: "Can you stream the new game?" },
+  "group-cosplayers-of-the-world": {
+    messageId: "m-gc1",
+    body: "Sewing night is on for Friday — bring whatever you're working on.",
+  },
+  "channel-dixlen": {
+    messageId: "m-ch3",
+    body: "This weekend: the Retro Speedrun Marathon starts Saturday at 12:00 PM.",
+  },
+};
+
 /** Every thread id the static export must prerender under /messages/:id. */
 export const DEMO_THREAD_IDS: string[] = [
   ...DEMO_CONVERSATIONS.map((c) => c.id),

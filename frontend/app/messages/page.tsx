@@ -10,7 +10,7 @@
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Avatar } from "../../components/Avatar";
 import {
   api,
@@ -49,7 +49,16 @@ import {
   type MessageDelivery,
   type MessageSettings,
 } from "../../lib/demo-gamification";
-import { IconCheck, IconDots, IconMute, IconSearch, IconThumbtack, IconX } from "../../components/icons";
+import {
+  IconArchive,
+  IconCheck,
+  IconCompose,
+  IconDots,
+  IconMute,
+  IconSearch,
+  IconThumbtack,
+  IconX,
+} from "../../components/icons";
 
 type BuiltInFolder = "all" | "friends" | "groups" | "unread" | "archived";
 type FolderId = BuiltInFolder | string;
@@ -81,6 +90,9 @@ interface ChatItem {
   at: string | null;
   unread: number;
   muted: boolean;
+  /** Last message is mine: show the sent tick (single check only —
+      there is no read-receipt data, so never a fake double tick). */
+  ownLast: boolean;
   other?: AuthorView;
   meta?: DemoChatMeta;
   /** Group DM: the member usernames (the row shows stacked avatars). */
@@ -207,21 +219,93 @@ function ItemAvatar({ item }: { item: ChatItem }) {
   );
 }
 
+function chatTime(iso: string | null): string {
+  if (!iso) return "";
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return "";
+  const now = new Date();
+  if (d.toDateString() === now.toDateString())
+    return d.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+  const yesterday = new Date(now);
+  yesterday.setDate(now.getDate() - 1);
+  if (d.toDateString() === yesterday.toDateString()) return "Yesterday";
+  if (now.getTime() - d.getTime() < 7 * 86400_000)
+    return d.toLocaleDateString([], { weekday: "short" });
+  return d.toLocaleDateString([], { day: "numeric", month: "short" });
+}
+
 function Row({
   item,
   pinned,
+  index,
+  onPin,
+  onMute,
+  onArchive,
 }: {
   item: ChatItem;
   pinned: boolean;
+  index: number;
+  onPin: () => void;
+  onMute: () => void;
+  onArchive: () => void;
 }) {
   const streak =
     item.kind === "dm" && !item.groupDm ? dmStreakFor(item.id) : undefined;
   const showStreak = streak && streak.optedIn && streak.days > 0;
+  // Swipe left (Telegram) reveals Pin / Mute / Archive. Pointer
+  // events cover touch and mouse; a drag suppresses the row click.
+  const [offset, setOffset] = useState(0);
+  const drag = useRef<{ startX: number; base: number; moved: boolean } | null>(null);
+  const ACTIONS_W = 192;
+  const actionBtn =
+    "flex w-16 flex-col items-center justify-center gap-1 text-[11px] font-semibold text-white dx-press";
   return (
-    <li className="min-w-0 max-w-full">
+    <li
+      className="dx-row-in relative min-w-0 max-w-full overflow-hidden rounded-2xl"
+      style={{ animationDelay: `${Math.min(index * 35, 350)}ms` }}
+    >
+      <div className="absolute inset-y-0 right-0 flex" aria-hidden={offset === 0}>
+        <button type="button" tabIndex={offset === 0 ? -1 : 0} onClick={() => { onPin(); setOffset(0); }} className={`${actionBtn} bg-vk-violet`}>
+          <IconThumbtack className="h-5 w-5" />{pinned ? "Unpin" : "Pin"}
+        </button>
+        <button type="button" tabIndex={offset === 0 ? -1 : 0} onClick={() => { onMute(); setOffset(0); }} className={`${actionBtn} bg-neutral-500`}>
+          <IconMute className="h-5 w-5" />{item.muted ? "Unmute" : "Mute"}
+        </button>
+        <button type="button" tabIndex={offset === 0 ? -1 : 0} onClick={() => { onArchive(); setOffset(0); }} className={`${actionBtn} bg-neutral-700`}>
+          <IconArchive className="h-5 w-5" />Archive
+        </button>
+      </div>
       <Link
         href={item.href}
-        className="flex min-h-11 min-w-0 max-w-full items-center gap-3 overflow-hidden rounded-lg px-2 py-3 transition-colors hover:bg-vk-highlight dark:hover:bg-vk-dark-alt"
+        draggable={false}
+        onPointerDown={(e) => {
+          drag.current = { startX: e.clientX, base: offset, moved: false };
+        }}
+        onPointerMove={(e) => {
+          if (!drag.current) return;
+          const dx = e.clientX - drag.current.startX;
+          if (Math.abs(dx) > 8) drag.current.moved = true;
+          if (drag.current.moved)
+            setOffset(Math.max(-ACTIONS_W, Math.min(0, drag.current.base + dx)));
+        }}
+        onPointerUp={() => {
+          if (!drag.current) return;
+          setOffset((o) => (o < -ACTIONS_W / 2 ? -ACTIONS_W : 0));
+          window.setTimeout(() => { drag.current = null; }, 0);
+        }}
+        onPointerCancel={() => { drag.current = null; setOffset(0); }}
+        onClickCapture={(e) => {
+          if (drag.current?.moved || offset !== 0) {
+            e.preventDefault();
+            if (offset !== 0 && !drag.current?.moved) setOffset(0);
+          }
+        }}
+        style={{
+          transform: `translateX(${offset}px)`,
+          transition: drag.current?.moved ? "none" : "transform .28s cubic-bezier(.32,.72,0,1)",
+          touchAction: "pan-y",
+        }}
+        className="relative flex min-h-11 min-w-0 max-w-full items-center gap-3 overflow-hidden rounded-2xl bg-vk-bg px-2 py-3 transition-colors hover:bg-vk-highlight dark:bg-vk-dark-bg dark:hover:bg-vk-dark-alt"
       >
         <ItemAvatar item={item} />
         <span className="min-w-0 flex-1">
@@ -251,8 +335,13 @@ function Row({
                 </>
               )}
             </span>
-            <span className={`shrink-0 text-xs ${item.unread > 0 ? "font-semibold text-vk-violet dark:text-vk-cyan-light" : "text-vk-text-alt2 dark:text-vk-dark-muted2"}`}>
-              {item.at ? timeAgo(item.at) : ""}
+            <span className="flex shrink-0 items-center gap-1">
+              {item.ownLast && (
+                <IconCheck className="h-4 w-4 text-vk-violet dark:text-vk-cyan-light" />
+              )}
+              <span className={`text-xs ${pinned ? "rounded-full bg-vk-highlight px-2 py-0.5 font-semibold text-vk-text-alt dark:bg-vk-dark-alt dark:text-vk-dark-muted" : ""} ${item.unread > 0 ? "font-semibold text-vk-violet dark:text-vk-cyan-light" : "text-vk-text-alt2 dark:text-vk-dark-muted2"}`}>
+                {chatTime(item.at)}
+              </span>
             </span>
           </span>
           <span className="mt-0.5 flex items-start justify-between gap-2">
@@ -260,6 +349,7 @@ function Row({
               {item.prefix ? <span className="font-semibold">{item.prefix}: </span> : null}
               {item.preview}
               {item.unread > 0 && <span className="sr-only"> ({item.unread} unread)</span>}
+              {item.ownLast && <span className="sr-only">Sent by you</span>}
             </span>
             <span className="flex shrink-0 items-center gap-1.5">
               {showStreak && (
@@ -295,7 +385,7 @@ export default function MessagesPage() {
   const [error, setError] = useState("");
   const [unavailable, setUnavailable] = useState(false);
   const [folder, setFolder] = useState<FolderId>("all");
-  const [searchOpen, setSearchOpen] = useState(false);
+  const [composeOpen, setComposeOpen] = useState(false);
   const [query, setQuery] = useState("");
   const [prefs, setPrefs] = useState<ChatPrefs>(() => loadChatPrefs());
   const [folderFormOpen, setFolderFormOpen] = useState(false);
@@ -306,7 +396,7 @@ export default function MessagesPage() {
   const [requests, setRequests] = useState(DEMO_MESSAGE_REQUESTS);
   const [requestNotice, setRequestNotice] = useState("");
   const [menuOpen, setMenuOpen] = useState(false);
-  const [notesOpen, setNotesOpen] = useState(false);
+  const [notesOpen, setNotesOpen] = useState(true);
   const [noteEditing, setNoteEditing] = useState(false);
   const [noteDraft, setNoteDraft] = useState("");
 
@@ -390,6 +480,7 @@ export default function MessagesPage() {
         at: conversationLastAt(c),
         unread: c.unread_count,
         muted: prefs.muted.includes(c.id),
+        ownLast: prefix === "You",
         other,
       });
     }
@@ -412,6 +503,7 @@ export default function MessagesPage() {
           at: t.lastAt,
           unread: t.unread,
           muted: prefs.muted.includes(t.id) || t.muted,
+          ownLast: !!last && last.sender_id === user?.id,
           groupDm: { members: t.members },
         });
       }
@@ -441,6 +533,7 @@ export default function MessagesPage() {
           at: preview?.at ?? null,
           unread: t.unread,
           muted: prefs.muted.includes(t.id) || (t.muted ?? false),
+          ownLast: last?.sender_id === user?.id,
           meta: t,
         });
       }
@@ -579,23 +672,18 @@ export default function MessagesPage() {
 
   return (
     <div className="w-full min-w-0 max-w-full overflow-x-clip">
-      <div className="flex items-center justify-between gap-3 pb-2 pt-1">
-        <h1 className="text-[22px] font-bold leading-tight text-vk-text dark:text-vk-dark-text">
+      <div className="flex items-center justify-between gap-3 pb-3 pt-1">
+        <h1 className="text-[28px] font-extrabold leading-tight tracking-tight text-vk-text dark:text-vk-dark-text">
           Messages
         </h1>
-        <div className="relative flex items-center gap-1">
+        <div className="relative flex items-center gap-2">
           <button
             type="button"
-            onClick={() => {
-              setSearchOpen((v) => !v);
-              setQuery("");
-              setMenuOpen(false);
-            }}
-            aria-label={searchOpen ? "Close search" : "Search chats"}
-            aria-expanded={searchOpen}
-            className="dx-icon-btn"
+            onClick={() => { setComposeOpen(true); setMenuOpen(false); }}
+            aria-label="New message"
+            className="dx-press flex h-11 w-11 items-center justify-center rounded-full bg-vk-highlight text-vk-text hover:bg-vk-hover dark:bg-vk-dark-alt dark:text-vk-dark-text"
           >
-            <IconSearch className="h-5 w-5" />
+            <IconCompose className="h-5 w-5" />
           </button>
           <button
             type="button"
@@ -603,7 +691,7 @@ export default function MessagesPage() {
             aria-label="More message options"
             aria-haspopup="menu"
             aria-expanded={menuOpen}
-            className="dx-icon-btn"
+            className="dx-press flex h-11 w-11 items-center justify-center rounded-full bg-vk-highlight text-vk-text hover:bg-vk-hover dark:bg-vk-dark-alt dark:text-vk-dark-text"
           >
             <IconDots className="h-5 w-5" />
           </button>
@@ -623,17 +711,6 @@ export default function MessagesPage() {
                   setNotesOpen((v) => !v),
                 )}
                 <div className="my-1 border-t border-vk-divider dark:border-vk-dark-border" />
-                {menuItem("Friends", () => setFolder("friends"), {
-                  checked: folder === "friends",
-                })}
-                {menuItem("Archived", () => setFolder("archived"), {
-                  checked: folder === "archived",
-                })}
-                {prefs.folders.map((f) =>
-                  menuItem(f.name, () => setFolder(f.id), {
-                    checked: folder === f.id,
-                  }),
-                )}
                 {menuItem("New folder", () => setFolderFormOpen(true))}
                 {activeCustomFolder &&
                   menuItem(`Delete "${activeCustomFolder.name}" folder`, deleteFolder, {
@@ -645,23 +722,19 @@ export default function MessagesPage() {
         </div>
       </div>
 
-      <div className="min-w-0 max-w-full lg:grid lg:grid-cols-[380px_minmax(0,1fr)] lg:gap-8">
+      <div className="grid min-w-0 max-w-full grid-cols-[minmax(0,1fr)] lg:grid-cols-[380px_minmax(0,1fr)] lg:gap-8">
         <div className="min-w-0">
-      {searchOpen && (
-        <div className="flex h-11 items-center gap-2 rounded-full bg-vk-highlight pl-4 pr-1.5 focus-within:bg-white focus-within:ring-2 focus-within:ring-vk-violet dark:bg-vk-dark-alt dark:focus-within:bg-vk-dark-card">
+      <div className="flex h-12 items-center gap-2 rounded-full bg-vk-highlight pl-4 pr-1.5 transition-shadow focus-within:bg-white focus-within:ring-2 focus-within:ring-vk-violet dark:bg-vk-dark-alt dark:focus-within:bg-vk-dark-card">
           <IconSearch className="h-5 w-5 shrink-0 text-vk-text-alt2 dark:text-vk-dark-muted" />
           <input
             type="search"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             onKeyDown={(e) => {
-              if (e.key !== "Escape") return;
-              if (query) setQuery("");
-              else setSearchOpen(false);
+              if (e.key === "Escape") setQuery("");
             }}
             placeholder="Search chats"
             aria-label="Search chats"
-            autoFocus
             className="min-w-0 flex-1 bg-transparent text-base text-vk-text outline-none placeholder:text-vk-text-alt2 dark:text-vk-dark-text dark:placeholder:text-vk-dark-muted2 [&::-webkit-search-cancel-button]:hidden"
           />
           {query && (
@@ -674,8 +747,7 @@ export default function MessagesPage() {
               <IconX className="h-4 w-4" />
             </button>
           )}
-        </div>
-      )}
+      </div>
 
       {/* Who can message you (Pinterest's permission model): per
           sender group — Friends / Group members / Everyone — choose
@@ -753,9 +825,12 @@ export default function MessagesPage() {
             setNoteDraft(myNote);
             setNoteEditing((v) => !v);
           }}
-          className="flex w-[76px] shrink-0 flex-col items-center gap-1"
+          className="dx-press flex w-[76px] shrink-0 flex-col items-center"
         >
-          <span className="relative">
+          <span className="relative z-10 line-clamp-2 min-h-9 max-w-[76px] rounded-2xl bg-vk-highlight px-2 py-1 text-center text-[11px] font-medium leading-4 text-vk-text-alt dark:bg-vk-dark-alt dark:text-vk-dark-muted">
+            {myNote}
+          </span>
+          <span className="relative -mt-1.5">
             <Avatar
               username={user.username}
               displayName={user.display_name ?? user.username}
@@ -767,11 +842,8 @@ export default function MessagesPage() {
               +
             </span>
           </span>
-          <span className="text-[11px] font-bold text-vk-text dark:text-vk-dark-text">
+          <span className="mt-1 text-[11px] font-bold text-vk-text dark:text-vk-dark-text">
             Your note
-          </span>
-          <span className="line-clamp-2 text-center text-[11px] font-medium leading-4 text-vk-text-alt">
-            {myNote}
           </span>
         </button>
         {DEMO_NOTES.map((note) => {
@@ -785,9 +857,15 @@ export default function MessagesPage() {
           return (
             <div
               key={note.username}
-              className="flex w-[76px] shrink-0 flex-col items-center gap-1"
+              className="flex w-[76px] shrink-0 flex-col items-center"
             >
-              <span className="relative">
+              <span
+                className="relative z-10 line-clamp-2 min-h-9 max-w-[76px] rounded-2xl bg-vk-highlight px-2 py-1 text-center text-[11px] font-medium leading-4 text-vk-text-alt dark:bg-vk-dark-alt dark:text-vk-dark-muted"
+                title={`${note.text}. Expires in ${note.expiresInHours}h.`}
+              >
+                {note.text}
+              </span>
+              <span className="relative -mt-1.5">
                 <Avatar
                   username={author.username}
                   displayName={author.display_name}
@@ -797,14 +875,8 @@ export default function MessagesPage() {
                 />
                 <PresenceDot username={author.username} />
               </span>
-              <span className="truncate text-[11px] font-bold text-vk-text dark:text-vk-dark-text">
+              <span className="mt-1 max-w-full truncate text-[11px] font-bold text-vk-text dark:text-vk-dark-text">
                 {author.display_name ?? author.username}
-              </span>
-              <span
-                className="line-clamp-2 text-center text-[11px] font-medium leading-4 text-vk-text-alt"
-                title={`${note.text}. Expires in ${note.expiresInHours}h.`}
-              >
-                {note.text}
               </span>
             </div>
           );
@@ -839,44 +911,32 @@ export default function MessagesPage() {
 
       {/* Three visible filters. Friends, Archived and custom folders
           live in the overflow menu. Pinned chats stay on top. */}
-      <div className="mt-4 flex flex-wrap items-center gap-2" role="tablist" aria-label="Chat filters">
-        {BUILT_IN_FOLDERS.filter((f) =>
-          ["all", "unread", "groups"].includes(f.key),
-        ).map((f) => (
-          <button
-            key={f.key}
-            type="button"
-            role="tab"
-            aria-selected={folder === f.key}
-            onClick={() => setFolder(f.key)}
-            className="dx-chip min-h-11 px-4"
-            data-active={folder === f.key}
-          >
-            {f.label}
-            {f.key === "unread" && folderCount("unread") > 0 && (
-              <span aria-label={`${folderCount("unread")} unread chats`}>
-                {folderCount("unread")}
-              </span>
-            )}
-          </button>
-        ))}
-        {(folder === "friends" || folder === "archived" || activeCustomFolder) && (
-          <span className="flex min-h-11 items-center gap-2 px-1 text-sm text-vk-text-alt dark:text-vk-dark-muted">
-            Showing{" "}
-            {activeCustomFolder
-              ? activeCustomFolder.name
-              : folder === "friends"
-                ? "Friends"
-                : "Archived"}
+      <div className="dx-no-scrollbar -mx-1 mt-4 flex items-center gap-2 overflow-x-auto px-1 pb-1" role="tablist" aria-label="Chat folders">
+        {[...BUILT_IN_FOLDERS, ...prefs.folders.map((f) => ({ key: f.id, label: f.name }))].map((f) => {
+          const count = folderCount(f.key);
+          const active = folder === f.key;
+          return (
             <button
+              key={f.key}
               type="button"
-              onClick={() => setFolder("all")}
-              className="flex min-h-11 items-center font-semibold text-vk-violet hover:underline dark:text-vk-cyan-light"
+              role="tab"
+              aria-selected={active}
+              onClick={() => setFolder(f.key)}
+              className="dx-chip min-h-11 shrink-0 px-4"
+              data-active={active}
             >
-              Show all
+              {f.label}
+              {count > 0 && (
+                <span
+                  aria-label={`${count} chats`}
+                  className={`flex h-5 min-w-5 items-center justify-center rounded-full px-1 text-[11px] font-bold ${active ? "bg-vk-violet text-white" : "bg-vk-highlight text-vk-text-alt dark:bg-vk-dark-alt dark:text-vk-dark-muted"}`}
+                >
+                  {count}
+                </span>
+              )}
             </button>
-          </span>
-        )}
+          );
+        })}
       </div>
 
       {folderFormOpen && (
@@ -944,12 +1004,14 @@ export default function MessagesPage() {
             aria-expanded={requestsOpen}
             className="flex min-h-11 w-full items-center justify-between gap-3 rounded-lg text-left"
           >
-            <span className="text-sm font-bold text-vk-text dark:text-vk-dark-text">
-              {requests.length} message{" "}
-              {requests.length === 1 ? "request" : "requests"}
+            <span className="text-[15px] font-bold text-vk-text dark:text-vk-dark-text">
+              Message requests
+              <span className="ml-2 rounded-full bg-vk-violet px-2 py-0.5 text-[11px] font-bold text-white">
+                {requests.length}
+              </span>
             </span>
             <span className="text-sm font-semibold text-vk-violet dark:text-vk-cyan-light">
-              {requestsOpen ? "Hide" : "Review"}
+              {requestsOpen ? "Hide" : "Requests"}
             </span>
           </button>
           {requestsOpen && (
@@ -1026,10 +1088,10 @@ export default function MessagesPage() {
         <div className="mt-4 space-y-4" aria-busy="true" aria-label="Loading conversations">
           {[0, 1, 2, 3].map((i) => (
             <div key={i} className="flex items-center gap-3 px-2">
-              <span className="h-14 w-14 shrink-0 rounded-full bg-vk-highlight dark:bg-vk-dark-alt" />
+              <span className="h-14 w-14 shrink-0 dx-skeleton rounded-full" />
               <span className="min-w-0 flex-1 space-y-2">
-                <span className="block h-3.5 w-2/5 rounded bg-vk-highlight dark:bg-vk-dark-alt" />
-                <span className="block h-3 w-3/5 rounded bg-vk-highlight dark:bg-vk-dark-alt" />
+                <span className="dx-skeleton block h-3.5 w-2/5 rounded" />
+                <span className="dx-skeleton block h-3 w-3/5 rounded" />
               </span>
             </div>
           ))}
@@ -1060,12 +1122,37 @@ export default function MessagesPage() {
       )}
 
       {!pageLoading && !unavailable && items.length > 0 && (
-        <ul className="mt-2 min-w-0 max-w-full divide-y divide-vk-divider dark:divide-vk-dark-border">
-          {visible.map((item) => (
+        <ul className="mt-2 min-w-0 max-w-full">
+          {visible.map((item, index) => (
             <Row
               key={item.id}
               item={item}
+              index={index}
               pinned={prefs.pinned.includes(item.id)}
+              onPin={() =>
+                applyPrefs((p) => ({
+                  ...p,
+                  pinned: p.pinned.includes(item.id)
+                    ? p.pinned.filter((x) => x !== item.id)
+                    : [item.id, ...p.pinned],
+                }))
+              }
+              onMute={() =>
+                applyPrefs((p) => ({
+                  ...p,
+                  muted: p.muted.includes(item.id)
+                    ? p.muted.filter((x) => x !== item.id)
+                    : [...p.muted, item.id],
+                }))
+              }
+              onArchive={() =>
+                applyPrefs((p) => ({
+                  ...p,
+                  archived: p.archived.includes(item.id)
+                    ? p.archived.filter((x) => x !== item.id)
+                    : [...p.archived, item.id],
+                }))
+              }
             />
           ))}
           {visible.length === 0 && (
@@ -1104,6 +1191,59 @@ export default function MessagesPage() {
           </div>
         </aside>
       </div>
+
+      {/* Floating new-message button (Telegram), mobile only: the
+          header compose covers desktop. */}
+      <button
+        type="button"
+        onClick={() => setComposeOpen(true)}
+        aria-label="New message"
+        className="dx-fab-in dx-press fixed bottom-[calc(5rem+env(safe-area-inset-bottom))] right-4 z-[70] flex h-14 w-14 items-center justify-center rounded-full bg-vk-violet text-white shadow-vk-over lg:hidden"
+      >
+        <IconCompose className="h-6 w-6" />
+      </button>
+
+      {composeOpen && (
+        <div className="fixed inset-0 z-[90]" role="dialog" aria-modal="true" aria-label="New message">
+          <button
+            type="button"
+            aria-label="Close new message"
+            onClick={() => setComposeOpen(false)}
+            className="dx-fade-in absolute inset-0 cursor-default bg-black/55"
+          />
+          <div className="dx-sheet-up absolute inset-x-0 bottom-0 max-h-[82dvh] overflow-y-auto rounded-t-[28px] bg-white px-5 pb-[calc(1.25rem+env(safe-area-inset-bottom))] pt-3 dark:bg-vk-dark-card sm:inset-x-auto sm:bottom-auto sm:left-1/2 sm:top-1/2 sm:w-full sm:max-w-[480px] sm:-translate-x-1/2 sm:-translate-y-1/2 sm:rounded-[28px]">
+            <div className="mx-auto mb-3 h-1.5 w-12 rounded-full bg-vk-border dark:bg-vk-dark-border sm:hidden" aria-hidden="true" />
+            <div className="flex items-center justify-between">
+              <h2 className="text-lg font-bold text-vk-text dark:text-vk-dark-text">New message</h2>
+              <button type="button" onClick={() => setComposeOpen(false)} aria-label="Close" className="dx-icon-btn -mr-2">
+                <IconX className="h-5 w-5" />
+              </button>
+            </div>
+            <ul className="mt-2 divide-y divide-vk-divider dark:divide-vk-dark-border">
+              {items
+                .filter((it) => it.kind === "dm" && it.other)
+                .map((it) => (
+                  <li key={it.id}>
+                    <Link
+                      href={it.href}
+                      onClick={() => setComposeOpen(false)}
+                      className="flex min-h-11 items-center gap-3 rounded-xl px-2 py-2.5 transition-colors hover:bg-vk-highlight dark:hover:bg-vk-dark-alt"
+                    >
+                      <ItemAvatar item={it} />
+                      <span className="min-w-0">
+                        <span className="block truncate text-[15px] font-semibold text-vk-text dark:text-vk-dark-text">{it.title}</span>
+                        <span className="block truncate text-sm text-vk-text-alt dark:text-vk-dark-muted">@{it.other?.username}</span>
+                      </span>
+                    </Link>
+                  </li>
+                ))}
+            </ul>
+            <Link href="/discover" onClick={() => setComposeOpen(false)} className="dx-btn dx-btn-secondary mt-4 w-full">
+              Find people
+            </Link>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

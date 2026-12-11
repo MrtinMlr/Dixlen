@@ -96,8 +96,12 @@
    Tailwind's layered dark: utilities and break dark mode. */
 html,
 body {
-  width: 100%;
-  max-width: 100dvw;
+  /* No width/max-width in dvw here: sizing the root against the
+     dynamic viewport unit can disagree with the layout viewport on
+     Android Chrome (interactive-widget + viewport-fit), and any
+     horizontal overflow then makes the browser zoom out to fit,
+     leaving the app at half width with black on the right
+     (Martin's 2026-12-11 phone screenshot). Clip instead. */
   overflow-x: clip;
   overscroll-behavior-x: none;
 }
@@ -481,3 +485,76 @@ select:focus-visible,
 .dx-fade-in { animation: dx-fade-in .22s ease-out; }
 .dx-no-scrollbar { scrollbar-width: none; }
 .dx-no-scrollbar::-webkit-scrollbar { display: none; }
+
+/* ------------------------------------------------------------------
+   Motion layer (2026-12-11 chat pass). Clean, professional, 60fps:
+   transform/opacity only, short durations, one easing family.
+   prefers-reduced-motion above neutralises every animation here.
+   ------------------------------------------------------------------ */
+:root { --dx-ease: cubic-bezier(.32,.72,0,1); }
+html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
+
+@keyframes dx-page-in { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
+.dx-page-in { animation: dx-page-in .28s var(--dx-ease) both; }
+
+@keyframes dx-msg-in { from { opacity: 0; transform: translateY(10px) scale(.96); } to { opacity: 1; transform: none; } }
+.dx-msg-in { animation: dx-msg-in .26s var(--dx-ease) both; transform-origin: bottom right; }
+.dx-msg-in-left { transform-origin: bottom left; }
+
+@keyframes dx-row-in { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: none; } }
+.dx-row-in { animation: dx-row-in .34s var(--dx-ease) both; }
+
+@keyframes dx-pop { from { opacity: 0; transform: translateY(6px) scale(.96); } to { opacity: 1; transform: none; } }
+.dx-pop { animation: dx-pop .2s var(--dx-ease) both; transform-origin: top right; }
+.dx-menu { animation: dx-pop .18s var(--dx-ease) both; transform-origin: top right; }
+
+@keyframes dx-reaction-pop { 0% { transform: scale(.4); } 60% { transform: scale(1.25); } 100% { transform: scale(1); } }
+.dx-reaction-pop { animation: dx-reaction-pop .28s var(--dx-ease) both; }
+
+@keyframes dx-typing { 0%, 60%, 100% { transform: translateY(0); opacity: .45; } 30% { transform: translateY(-3px); opacity: 1; } }
+.dx-typing-dot { animation: dx-typing 1.1s ease-in-out infinite; }
+
+@keyframes dx-shimmer { from { background-position: -200% 0; } to { background-position: 200% 0; } }
+.dx-skeleton {
+  background: linear-gradient(90deg, #ececf0 25%, #f6f6f8 50%, #ececf0 75%);
+  background-size: 200% 100%;
+  animation: dx-shimmer 1.4s linear infinite;
+}
+.dark .dx-skeleton {
+  background: linear-gradient(90deg, #1f1f26 25%, #2a2a33 50%, #1f1f26 75%);
+  background-size: 200% 100%;
+}
+
+@keyframes dx-nav-pill { from { transform: scaleX(.55); opacity: .4; } to { transform: scaleX(1); opacity: 1; } }
+.dx-nav-pill { animation: dx-nav-pill .26s var(--dx-ease) both; }
+
+@keyframes dx-fab-in { from { opacity: 0; transform: translateY(14px) scale(.8); } to { opacity: 1; transform: none; } }
+.dx-fab-in { animation: dx-fab-in .32s var(--dx-ease) both; }
+
+@keyframes dx-flash { 0% { box-shadow: 0 0 0 3px rgba(97,93,250,.55); } 100% { box-shadow: 0 0 0 3px rgba(97,93,250,0); } }
+.dx-flash { animation: dx-flash 1.2s ease-out both; }
+
+.dx-press { transition: transform .14s var(--dx-ease), background-color .15s ease, color .15s ease, opacity .15s ease; }
+.dx-press:active { transform: scale(.94); }
+.dx-icon-btn { transition: background-color .15s ease, color .15s ease, transform .14s var(--dx-ease); }
+.dx-icon-btn:active { transform: scale(.92); }
+.dx-chip { transition: background-color .18s ease, color .18s ease, border-color .18s ease, transform .14s var(--dx-ease); }
+.dx-chip:active { transform: scale(.96); }
+.dx-tab[aria-selected="true"]::after, .dx-tab[data-active="true"]::after { animation: dx-nav-pill .26s var(--dx-ease) both; }
+
+/* Chat wallpaper: a quiet violet-tinted field with soft radial
+   pools (Telegram's idea, Dixlen's restraint). No image, no noise. */
+.dx-chat-wallpaper {
+  background:
+    radial-gradient(420px 300px at 12% 0%, rgba(97,93,250,.10), transparent 65%),
+    radial-gradient(380px 280px at 95% 18%, rgba(97,93,250,.07), transparent 65%),
+    radial-gradient(460px 340px at 55% 105%, rgba(97,93,250,.08), transparent 65%),
+    #f4f4f8;
+}
+.dark .dx-chat-wallpaper {
+  background:
+    radial-gradient(420px 300px at 12% 0%, rgba(97,93,250,.16), transparent 65%),
+    radial-gradient(380px 280px at 95% 18%, rgba(97,93,250,.10), transparent 65%),
+    radial-gradient(460px 340px at 55% 105%, rgba(97,93,250,.12), transparent 65%),
+    #0e0e13;
+}
