@@ -314,6 +314,7 @@ export default function ThreadClient({ id }: { id: string }) {
     } catch {
       setBody("");
     }
+    try { window.localStorage.setItem(`dixlen-read-${id}`, String(Date.now())); } catch { /* read marker is device-local only */ }
     setMenuOpen(false);
     setSafetyNotice("");
     setReplyTo(null);
@@ -1166,7 +1167,7 @@ export default function ThreadClient({ id }: { id: string }) {
                       <IconSmile className="h-5 w-5" />
                     </button>
                     {reactionFor === m.id && (
-                      <span className={`dx-pop absolute bottom-full z-20 mb-1 flex items-center gap-0.5 rounded-full bg-white p-1 shadow-vk-over ring-1 ring-black/5 dark:bg-vk-dark-card ${mine ? "right-0" : "left-0"}`}>
+                      <span className={`dx-pop absolute bottom-full z-20 mb-1 flex items-center gap-0.5 rounded-full bg-white p-1 shadow-vk-over ring-1 ring-black/5 dark:bg-vk-dark-card ${mine ? "left-0" : "right-0"}`}>
                         {["❤️", "😂", "🔥", "👍", "😮", "😢"].map((emoji) => (
                           <button
                             key={emoji}

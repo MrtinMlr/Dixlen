@@ -478,7 +478,7 @@ export default function MessagesPage() {
         prefix,
         preview: conversationLastBody(c) ?? "No messages yet",
         at: conversationLastAt(c),
-        unread: c.unread_count,
+        unread: (() => { try { const r = Number(window.localStorage.getItem(`dixlen-read-${c.id}`) ?? 0); const at = conversationLastAt(c); return r && at && r >= Date.parse(at) ? 0 : c.unread_count; } catch { return c.unread_count; } })(),
         muted: prefs.muted.includes(c.id),
         ownLast: prefix === "You",
         other,
@@ -1198,7 +1198,7 @@ export default function MessagesPage() {
         type="button"
         onClick={() => setComposeOpen(true)}
         aria-label="New message"
-        className="dx-fab-in dx-press fixed bottom-[calc(5rem+env(safe-area-inset-bottom))] right-4 z-[70] flex h-14 w-14 items-center justify-center rounded-full bg-vk-violet text-white shadow-vk-over lg:hidden"
+        className="dx-fab-in dx-press fixed bottom-[calc(6rem+env(safe-area-inset-bottom))] right-4 z-[85] flex h-14 w-14 items-center justify-center rounded-full bg-vk-violet text-white shadow-vk-over lg:hidden"
       >
         <IconCompose className="h-6 w-6" />
       </button>

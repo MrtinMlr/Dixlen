@@ -495,7 +495,7 @@ select:focus-visible,
 html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
 
 @keyframes dx-page-in { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
-.dx-page-in { animation: dx-page-in .28s var(--dx-ease) both; }
+.dx-page-in { animation: dx-page-in .28s var(--dx-ease) backwards; }
 
 @keyframes dx-msg-in { from { opacity: 0; transform: translateY(10px) scale(.96); } to { opacity: 1; transform: none; } }
 .dx-msg-in { animation: dx-msg-in .26s var(--dx-ease) both; transform-origin: bottom right; }
@@ -529,7 +529,7 @@ html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
 .dx-nav-pill { animation: dx-nav-pill .26s var(--dx-ease) both; }
 
 @keyframes dx-fab-in { from { opacity: 0; transform: translateY(14px) scale(.8); } to { opacity: 1; transform: none; } }
-.dx-fab-in { animation: dx-fab-in .32s var(--dx-ease) both; }
+.dx-fab-in { animation: dx-fab-in .32s var(--dx-ease) backwards; }
 
 @keyframes dx-flash { 0% { box-shadow: 0 0 0 3px rgba(97,93,250,.55); } 100% { box-shadow: 0 0 0 3px rgba(97,93,250,0); } }
 .dx-flash { animation: dx-flash 1.2s ease-out both; }
