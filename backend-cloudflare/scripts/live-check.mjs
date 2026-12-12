@@ -1,10 +1,28 @@
 // End-to-end check against a running Dixlen API (local wrangler dev
 // or production). Usage: node scripts/live-check.mjs [baseUrl]
 // Registers fresh throwaway users and exercises the v2 surface.
+//
+// QUOTA WARNING (2026-12-13): a full run is ~450 checks / several
+// hundred API calls, each historically costing many D1 row reads;
+// repeated production runs helped exhaust the D1 free daily
+// row-read limit (error 7500, login 500s until midnight UTC).
+// Default target is therefore LOCAL wrangler dev. Production
+// requires the explicit opt-in: pass the production URL AND set
+// DIXLEN_LIVE_CHECK_PROD=1. Prefer local; run prod at most once
+// per deploy, never in a retry loop.
 // Every post created here is tracked and deleted in a finally-style
 // cleanup at the end (even when a check fails), so live checks stop
 // leaving junk posts in the production feed.
-const BASE = (process.argv[2] ?? "https://dixlen-api.dixlen.workers.dev").replace(/\/$/, "");
+const BASE = (process.argv[2] ?? "http://127.0.0.1:8787").replace(/\/$/, "");
+if (/dixlen-api\.dixlen\.workers\.dev|api\.dixlen\.com/.test(BASE) &&
+    process.env.DIXLEN_LIVE_CHECK_PROD !== "1") {
+  console.error(
+    "Refusing to run the full live-check against production without " +
+    "DIXLEN_LIVE_CHECK_PROD=1 (D1 daily row-read quota; see header). " +
+    "Run it against local wrangler dev instead: " +
+    "node scripts/live-check.mjs http://127.0.0.1:8787");
+  process.exit(2);
+}
 const suffix = Math.random().toString(36).slice(2, 8);
 let passed = 0;
 function check(name, cond, extra = "") {
@@ -126,7 +144,7 @@ const imageKey = r.data.key;
 r = await api("POST", "/media", { token: a.token, raw: Buffer.from("fake-mp4-bytes"), headers: { "Content-Type": "video/mp4", "X-Filename": "clip.mp4" } });
 check("video media upload", r.status === 201 && r.data.key, JSON.stringify(r.data));
 const videoKey = r.data.key;
-mediaRes = await fetch(r.data.url);
+mediaRes = await fetch(`${BASE}/media/${mediaKey}`);
 check("media GET bytes", mediaRes.status === 200 && (await mediaRes.text()) === "hello media bytes");
 
 // DM + messages: text, reply, sticker, image, edit, delete, reaction, pin
@@ -1241,6 +1259,18 @@ check("ws legacy ?token= still works",
   await api("POST", `/users/${a.username}/follow`, { token: c.token, json: {} });
   data = await notifsOf(a);
   check("re-follow notification", unreadOf(data, "follow", c.username).length === 1);
+  // Followers/following lists (FollowList sheet): c follows a here.
+  r = await api("GET", `/users/${a.username}/followers`, { token: b.token });
+  check("followers list", r.status === 200 &&
+    r.data.users?.some((u) => u.username === c.username && u.avatar_url === null || u.username === c.username) &&
+    r.data.followers?.length === r.data.users?.length && r.data.has_more === false,
+    JSON.stringify(r.data));
+  r = await api("GET", `/users/${c.username}/following?limit=1&offset=0`, { token: b.token });
+  check("following list paginated", r.status === 200 &&
+    r.data.users?.length === 1 && r.data.users[0].username === a.username,
+    JSON.stringify(r.data));
+  r = await api("GET", `/users/nope_${suffix}/followers`, { token: b.token });
+  check("followers unknown user 404", r.status === 404, JSON.stringify(r.data));
 
   // Repost: b currently reposts post2; off then on -> notification.
   await api("POST", `/posts/${post2}/repost`, { token: b.token, json: {} });

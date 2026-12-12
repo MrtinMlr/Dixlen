@@ -437,6 +437,13 @@ export function PostCard({
     count: number;
     at: number;
   } | null>(null);
+  // Same guard for reactions: a feed poll snapshot taken before my
+  // reaction landed must not paint the counter back (1 -> 2 -> 1).
+  const confirmedReactionRef = useRef<{
+    id: string;
+    myReaction: ReactionKey | null;
+    at: number;
+  } | null>(null);
 
   const author = displayNameOf(post.author);
   const effectivePostId = realPost?.id ?? post.id;
@@ -489,7 +496,25 @@ export function PostCard({
       prev.image_url !== initialPost.image_url ||
       JSON.stringify(prev.reaction_counts) !==
         JSON.stringify(initialPost.reaction_counts);
-    if (changed) setPost(initialPost);
+    if (changed) {
+      const confirmed = confirmedReactionRef.current;
+      const staleReaction =
+        confirmed !== null &&
+        confirmed.id === initialPost.id &&
+        Date.now() - confirmed.at < 30_000 &&
+        (initialPost.my_reaction ?? null) !== confirmed.myReaction;
+      // Adopt the fresh post, but keep the confirmed reaction +
+      // counts when this snapshot predates my toggle.
+      setPost((current) =>
+        staleReaction
+          ? {
+              ...initialPost,
+              my_reaction: current.my_reaction,
+              reaction_counts: current.reaction_counts,
+            }
+          : initialPost,
+      );
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [initialPost]);
 
@@ -513,7 +538,8 @@ export function PostCard({
         confirmed !== null &&
         confirmed.id === realPost.id &&
         Date.now() - confirmed.at < 30_000 &&
-        Boolean(realPost.reposted_by_me) !== confirmed.reposted;
+        (Boolean(realPost.reposted_by_me) !== confirmed.reposted ||
+          (realPost.repost_count ?? 0) < confirmed.count);
       if (!staleSnapshot) {
         if (prev?.reposted_by_me !== realPost.reposted_by_me) {
           setReposted(Boolean(realPost.reposted_by_me));
@@ -571,6 +597,13 @@ export function PostCard({
       if (patch.comment_count !== undefined)
         setCommentCount(patch.comment_count);
       if (patch.share_count !== undefined) setShareCount(patch.share_count);
+      if (patch.my_reaction !== undefined) {
+        confirmedReactionRef.current = {
+          id: effectivePostId,
+          myReaction: myReactionOf(patch),
+          at: Date.now(),
+        };
+      }
       if (!reactionBusyRef.current && patch.my_reaction !== undefined) {
         setPost((prev) => ({
           ...prev,
@@ -665,6 +698,11 @@ export function PostCard({
       // (lib/posts-api changePostReaction): switching from Like
       // to Love (or back) can no longer double-count or 400.
       const res = await changePostReaction(effectivePostId, current, next);
+      confirmedReactionRef.current = {
+        id: effectivePostId,
+        myReaction: res.my_reaction,
+        at: Date.now(),
+      };
       setPost((p) => {
         let counts = res.has_summary
           ? res.reaction_counts
@@ -752,19 +790,23 @@ export function PostCard({
   };
 
   const openPickerSoon = (event: React.PointerEvent) => {
+    if (!event.isPrimary || event.button > 0) return;
     // A fresh gesture clears any stale suppress flag (long-press
     // released off-button never fired its click), so the next
     // real tap still likes.
     suppressClickRef.current = false;
     longPressStartRef.current = { x: event.clientX, y: event.clientY };
     if (longPressTimerRef.current) return;
+    // 420ms: inside the 400-450ms window where a deliberate press
+    // registers but a tap/scroll does not (audit-7). Touch jitter
+    // tolerance below is 14px so a steady finger never cancels it.
     longPressTimerRef.current = window.setTimeout(() => {
       longPressTimerRef.current = null;
       suppressClickRef.current = true;
       pickerPinnedRef.current = true;
       cancelPickerTimers();
       setPickerOpen(true);
-    }, 450);
+    }, 420);
   };
   const cancelPickerSoon = () => {
     if (longPressTimerRef.current) {
@@ -777,8 +819,8 @@ export function PostCard({
     const start = longPressStartRef.current;
     if (!start) return;
     if (
-      Math.abs(event.clientX - start.x) > 10 ||
-      Math.abs(event.clientY - start.y) > 10
+      Math.abs(event.clientX - start.x) > 14 ||
+      Math.abs(event.clientY - start.y) > 14
     ) {
       cancelPickerSoon();
     }
@@ -1450,7 +1492,9 @@ export function PostCard({
             onPointerDown={openPickerSoon}
             onPointerMove={pickerPointerMove}
             onPointerUp={cancelPickerSoon}
-            onPointerLeave={cancelPickerSoon}
+            onPointerLeave={(e) => {
+              if (e.pointerType === "mouse") cancelPickerSoon();
+            }}
             onPointerCancel={cancelPickerSoon}
             onContextMenu={(e) => e.preventDefault()}
             onKeyDown={(e) => {
@@ -1468,7 +1512,7 @@ export function PostCard({
                 ? `Your reaction is ${myReaction.label}, ${total} total. Tap to remove it, hover or long-press to change it`
                 : `Like this ${kindNoun}, ${total} so far. Hover or long-press for more reactions`
             }
-            className={`${actionBtn} select-none [-webkit-touch-callout:none] ${
+            className={`${actionBtn} touch-manipulation select-none [-webkit-touch-callout:none] ${
               myReaction
                 ? "text-vk-violet"
                 : "text-vk-text-alt dark:text-vk-dark-muted"

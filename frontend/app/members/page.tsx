@@ -1,8 +1,10 @@
-// Members: real people only (AI bots never list here). Search
-// hits the backend user search; with no query it shows your
-// contacts — people you already talk to.
-// There is no public member directory endpoint yet, and no sample
-// people are shown.
+// Members: search hits the backend user search; with no query it
+// shows people you already talk to, derived from your actual DM
+// conversations merged with contacts (audit-7: contacts alone
+// missed DM partners -- bots were filtered out and a failed
+// contacts load silently read as "talked to nobody"). AI bots
+// list with their AI badge, like everywhere else. There is no
+// public member directory endpoint yet, and no sample people.
 "use client";
 
 import Link from "next/link";
@@ -12,8 +14,10 @@ import { Avatar } from "../../components/Avatar";
 import { PageBanner } from "../../components/PageBanner";
 import { IconSearch } from "../../components/icons";
 import { useAuth } from "../../lib/auth";
+import { AiBadge } from "../../lib/bot-avatar";
 import { botForUsername } from "../../lib/bots";
 import { profileHref } from "../../lib/profile-link";
+import { realListConversations } from "../../lib/real-api";
 import {
   createDm,
   hasRealSession,
@@ -57,6 +61,11 @@ function PersonRow({ person, isOwn }: { person: SocialUser; isOwn: boolean }) {
           <Link href={profileHref(person.username)} className="hover:underline">
             {name}
           </Link>
+          {(person.is_bot || botForUsername(person.username)) && (
+            <span className="ml-2 align-middle">
+              <AiBadge />
+            </span>
+          )}
           {isOwn && (
             <span className="ml-2 text-[13px] font-semibold text-vk-text-alt dark:text-vk-dark-muted">
               You
@@ -99,6 +108,8 @@ export default function MembersPage() {
   const [contacts, setContacts] = useState<SocialUser[]>([]);
   const [searching, setSearching] = useState(false);
   const [contactsLoading, setContactsLoading] = useState(true);
+  const [contactsError, setContactsError] = useState("");
+  const [contactsAttempt, setContactsAttempt] = useState(0);
   const [error, setError] = useState("");
   const searchSeq = useRef(0);
 
@@ -108,15 +119,60 @@ export default function MembersPage() {
       return;
     }
     let cancelled = false;
-    listContacts()
-      .then((people) => {
-        if (!cancelled)
-          setContacts(
-            people.filter((c) => !c.is_bot && !botForUsername(c.username)),
+    setContactsLoading(true);
+    // People I talk to = DM partners from the conversation list
+    // (the same source Messages renders), merged with contacts.
+    // Either source alone can miss people; both failing is an
+    // error state, never "you have not talked to anyone".
+    // Cap the conversations leg: its resilient loader can retry
+    // for ~2 minutes, and Members must not skeleton that long when
+    // contacts alone can already render.
+    const conversationsWithCap = Promise.race([
+      realListConversations(),
+      new Promise<never>((_, reject) =>
+        window.setTimeout(() => reject(new Error("slow")), 12_000),
+      ),
+    ]);
+    Promise.allSettled([listContacts(), conversationsWithCap])
+      .then(([contactsResult, conversationsResult]) => {
+        if (cancelled) return;
+        const byUsername = new Map<string, SocialUser>();
+        if (conversationsResult.status === "fulfilled") {
+          for (const c of conversationsResult.value) {
+            if (c.kind !== "dm" || !c.other_username) continue;
+            byUsername.set(c.other_username, {
+              id: c.other_id ?? c.other_username,
+              username: c.other_username,
+              display_name: c.other_display_name || c.other_username,
+              avatar_url: c.other_avatar_url,
+              is_bot: Boolean(
+                c.other_is_bot || botForUsername(c.other_username),
+              ),
+            });
+          }
+        }
+        if (contactsResult.status === "fulfilled") {
+          for (const person of contactsResult.value) {
+            byUsername.set(person.username, {
+              ...person,
+              is_bot: Boolean(
+                person.is_bot || botForUsername(person.username),
+              ),
+            });
+          }
+        }
+        if (
+          contactsResult.status === "rejected" &&
+          conversationsResult.status === "rejected"
+        ) {
+          setContactsError(
+            "Your people could not be loaded. Check your connection and try again.",
           );
-      })
-      .catch(() => {
-        /* contacts are a convenience; search still works */
+          setContacts([]);
+        } else {
+          setContactsError("");
+          setContacts([...byUsername.values()]);
+        }
       })
       .finally(() => {
         if (!cancelled) setContactsLoading(false);
@@ -124,7 +180,7 @@ export default function MembersPage() {
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [contactsAttempt]);
 
   useEffect(() => {
     const q = query.trim();
@@ -207,13 +263,27 @@ export default function MembersPage() {
       {!searching && !( !searchingNow && contactsLoading) && people.length === 0 && (
         <div className="dx-card mt-4 px-6 py-12 text-center">
           <h2 className="text-base font-bold text-vk-text dark:text-vk-dark-text">
-            {searchingNow ? "No one found" : "No people yet"}
+            {searchingNow
+              ? "No one found"
+              : contactsError
+                ? "Your people could not be loaded"
+                : "No people yet"}
           </h2>
           <p className="mx-auto mt-1 max-w-sm text-sm leading-6 text-vk-text-alt dark:text-vk-dark-muted">
             {searchingNow
               ? "No account matches that username. Check the spelling and try again."
-              : "You have not talked to anyone yet. Search a username above to find someone."}
+              : contactsError ||
+                "You have not talked to anyone yet. Search a username above to find someone."}
           </p>
+          {!searchingNow && contactsError && (
+            <button
+              type="button"
+              onClick={() => setContactsAttempt((n) => n + 1)}
+              className="dx-btn dx-btn-primary mt-4 min-h-11 px-5"
+            >
+              Try again
+            </button>
+          )}
         </div>
       )}
 

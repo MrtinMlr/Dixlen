@@ -48,8 +48,10 @@ import {
 import { profileHref } from "../../lib/profile-link";
 import { peekStaleCache, resilientLoad } from "../../lib/real-api";
 import {
+  followSeedOverride,
   searchAll,
   toggleFollowUser,
+  type FollowChangedDetail,
   type SocialUser,
 } from "../../lib/social-api";
 import {
@@ -196,6 +198,7 @@ function SearchInner() {
 
   useEffect(() => {
     let cancelled = false;
+    const seedStartedAt = Date.now();
     loadSuggestedPeople(realUser?.username ?? user?.username ?? null, 8, {
       withFollowState: true,
     })
@@ -204,10 +207,20 @@ function SearchInner() {
         setSuggested(people);
         // Seed Following from the server: someone already followed
         // must read "Following" (tap asks to confirm unfollow),
-        // never "Follow" (which would unfollow on tap).
-        setFollowed(
-          new Set(people.filter((p) => p.isFollowing).map((p) => p.username)),
-        );
+        // never "Follow" (which would unfollow on tap). Merge, and
+        // never overwrite a toggle confirmed after the seed started
+        // -- that flipped buttons back on their own (audit-7).
+        setFollowed((prev) => {
+          const next = new Set(prev);
+          for (const person of people) {
+            const following =
+              followSeedOverride(person.username, seedStartedAt) ??
+              person.isFollowing;
+            if (following) next.add(person.username);
+            else if (following === false) next.delete(person.username);
+          }
+          return next;
+        });
       })
       .catch(() => {
         /* suggestions are optional; the grid still works */
@@ -216,6 +229,22 @@ function SearchInner() {
       cancelled = true;
     };
   }, [realUser?.username, user?.username]);
+
+  useEffect(() => {
+    const onFollowChanged = (event: Event) => {
+      const detail = (event as CustomEvent<FollowChangedDetail>).detail;
+      if (!detail) return;
+      setFollowed((prev) => {
+        const updated = new Set(prev);
+        if (detail.following) updated.add(detail.username);
+        else updated.delete(detail.username);
+        return updated;
+      });
+    };
+    window.addEventListener("dixlen:follow-changed", onFollowChanged);
+    return () =>
+      window.removeEventListener("dixlen:follow-changed", onFollowChanged);
+  }, []);
 
   const followSuggested = async (username: string, next: boolean) => {
     if (followBusy) return;
@@ -302,12 +331,17 @@ function SearchInner() {
         const result = await resilientLoad(
           `search:${q.toLowerCase()}`,
           () => searchAll(q),
-          { storage: "session", attempts: 4 },
+          { storage: "session", attempts: 2 },
         );
         real = result.data;
         stale = result.stale;
       } catch {
         if (seq !== runSeqRef.current) return;
+        // Distinct error state: previous query's results must not
+        // sit under the error pretending to answer this query.
+        setRealUsers([]);
+        setRealPostResults([]);
+        setSearchStale(false);
         setSearchError(true);
         setSearchedQuery(q);
         setLoading(false);
@@ -664,13 +698,14 @@ function SearchInner() {
                       type="button"
                       disabled={followBusy === person.username}
                       aria-busy={followBusy === person.username}
+                      aria-label={`Unfollow @${person.username}`}
                       onClick={() => {
                         setConfirmUnfollow(null);
                         void followSuggested(person.username, false);
                       }}
-                      className="dx-chip min-h-11 w-full justify-center text-vk-error"
+                      className="dx-chip min-h-11 w-full justify-center whitespace-nowrap text-vk-error"
                     >
-                      Unfollow @{person.username}?
+                      Unfollow?
                     </button>
                     <button
                       type="button"
@@ -903,7 +938,14 @@ function SearchInner() {
               role="status"
               className="mb-3 rounded-[10px] bg-vk-highlight px-4 py-3 text-sm font-medium text-vk-text dark:bg-vk-dark-alt dark:text-vk-dark-text"
             >
-              Connection hiccup — showing saved results while we retry.
+              Connection hiccup — showing saved results.{" "}
+              <button
+                type="button"
+                onClick={() => void runSearch(trimmed)}
+                className="font-semibold text-vk-violet hover:underline"
+              >
+                Try again
+              </button>
             </p>
           )}
 
@@ -936,7 +978,7 @@ function SearchInner() {
             </div>
           )}
 
-          {hasRealResults && (
+          {hasRealResults && !searchError && (
             <section
               aria-label="Results"
               className={searchPending ? "opacity-60 transition-opacity" : "transition-opacity"}

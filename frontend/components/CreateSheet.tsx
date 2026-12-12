@@ -21,6 +21,7 @@ import {
   MAX_CAPTION_CHARS,
   MAX_MEDIA_BYTES,
   createRealPost,
+  mimeFromFilename,
   publishOutcomeUnknown,
   uploadMedia,
   type RealPost,
@@ -443,8 +444,9 @@ function RealComposer({
   }, [previewUrl]);
 
   const needsMedia = kind !== "post";
-  const isVideo = Boolean(file?.type.startsWith("video/"));
-  const photoAsReel = kind === "reel" && Boolean(file?.type.startsWith("image/"));
+  const fileMime = file ? file.type || mimeFromFilename(file.name) || "" : "";
+  const isVideo = fileMime.startsWith("video/");
+  const photoAsReel = kind === "reel" && fileMime.startsWith("image/");
   const canPublish =
     !publishing &&
     !photoAsReel &&
@@ -456,11 +458,22 @@ function RealComposer({
     setNotice("");
     setPosterUrl(null);
     if (!chosen) return;
-    if (!chosen.type.startsWith("image/") && !chosen.type.startsWith("video/")) {
-      setError("Choose an image or a video file.");
+    // Validate before anything uploads (audit-7 story failures):
+    // empty files, missing MIME types (some Android pickers) and
+    // unsupported formats get plain copy here, not a server error
+    // after a long upload.
+    if (chosen.size === 0) {
+      setError("That file is empty. Choose a different photo or video.");
       return;
     }
-    if (chosen.type.startsWith("video/") && chosen.size > MAX_MEDIA_BYTES) {
+    const mime = chosen.type || mimeFromFilename(chosen.name) || "";
+    if (!mime.startsWith("image/") && !mime.startsWith("video/")) {
+      setError(
+        `That file type is not supported for a ${KIND_LABEL[kind].toLowerCase()}. Choose a JPG, PNG, GIF or WebP photo, or an MP4/WebM video.`,
+      );
+      return;
+    }
+    if (mime.startsWith("video/") && chosen.size > MAX_MEDIA_BYTES) {
       setError(
         `That video is ${(chosen.size / 1024 / 1024).toFixed(1)} MB. The limit is 25 MB — trim it or choose a shorter clip.`,
       );
@@ -471,7 +484,7 @@ function RealComposer({
     // Except as a reel: a reel must be video. Keep the photo and
     // offer the one-tap convert to a post below instead of
     // publishing a photo "reel" with no playable media.
-    if (kind === "reel" && chosen.type.startsWith("image/")) {
+    if (kind === "reel" && mime.startsWith("image/")) {
       setError("That is a photo, and reels need a video. Publish it as a post instead, or choose a video.");
     }
     setFile(chosen);
@@ -489,7 +502,7 @@ function RealComposer({
 
   const publish = async () => {
     if (!canPublish || publishingRef.current) return;
-    if (kind === "reel" && !file?.type.startsWith("video/")) {
+    if (kind === "reel" && !fileMime.startsWith("video/")) {
       setError("Reels need a video. Choose a video, or publish this photo as a post.");
       return;
     }
@@ -603,7 +616,11 @@ function RealComposer({
       setPreparing(false);
       setProgress(null);
       const detail =
-        err instanceof RealApiError ? err.message : "Publishing failed.";
+        err instanceof RealApiError
+          ? err.message
+          : err instanceof Error && /^[A-Z]/.test(err.message)
+            ? err.message
+            : "Publishing failed.";
       if (stage === "upload") {
         setError(
           `Not posted: your media did not upload. ${detail} Your caption and media are still here.`,
@@ -838,6 +855,21 @@ function RealComposer({
       {error && (
         <div role="alert" className="mt-3 rounded-[10px] border border-vk-error/30 bg-red-50 px-4 py-3 text-sm font-medium text-vk-error dark:bg-red-950/40">
           <p>{error}</p>
+          {file && !photoAsReel && (
+            <button
+              type="button"
+              disabled={publishing}
+              aria-busy={publishing}
+              onClick={() => void publish()}
+              className="dx-btn dx-btn-primary mt-3 min-h-11 w-full disabled:opacity-50"
+            >
+              {publishing
+                ? "Retrying…"
+                : kind === "story"
+                  ? "Retry story upload"
+                  : `Retry ${KIND_LABEL[kind].toLowerCase()} upload`}
+            </button>
+          )}
           {photoAsReel && (
             <button
               type="button"

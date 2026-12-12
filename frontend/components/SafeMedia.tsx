@@ -113,7 +113,15 @@ export function SafeImage({
   const [failed, setFailed] = useState(false);
   const [loaded, setLoaded] = useState(false);
   const [attempt, setAttempt] = useState(0);
+  // Reset per src WITHOUT clobbering a load that already fired:
+  // a cached image can complete before this effect runs, and the
+  // old blind reset left it stuck at opacity-60 forever (the
+  // faded/translucent feed photos, audit-7). The ref callback
+  // below also catches already-complete images on mount.
+  const srcRef = useRef(src);
   useEffect(() => {
+    if (srcRef.current === src) return;
+    srcRef.current = src;
     setFailed(false);
     setLoaded(false);
     setAttempt(0);
@@ -142,6 +150,9 @@ export function SafeImage({
     // eslint-disable-next-line @next/next/no-img-element
     <img
       key={attempt}
+      ref={(el) => {
+        if (el?.complete && el.naturalWidth > 0) setLoaded(true);
+      }}
       src={mediaRetryUrl(src, attempt)}
       alt={alt}
       aria-hidden={alt ? undefined : true}
@@ -189,7 +200,10 @@ export function SafeVideo({
   const [loaded, setLoaded] = useState(false);
   const [attempt, setAttempt] = useState(0);
   const ownRef = useRef<HTMLVideoElement>(null);
+  const srcRef = useRef(src);
   useEffect(() => {
+    if (srcRef.current === src) return;
+    srcRef.current = src;
     setFailed(false);
     setLoaded(false);
     setAttempt(0);
@@ -221,7 +235,11 @@ export function SafeVideo({
   return (
     <video
       key={attempt}
-      ref={videoRef ?? ownRef}
+      ref={(el) => {
+        if (videoRef) videoRef.current = el;
+        else ownRef.current = el;
+        if (el && el.readyState >= 2) setLoaded(true);
+      }}
       src={withFirstFrame}
       poster={poster}
       muted={muted}

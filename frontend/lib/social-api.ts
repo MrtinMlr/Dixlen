@@ -228,6 +228,57 @@ export async function searchAll(query: string): Promise<SearchResults> {
   }
 }
 
+// --- Confirmed follow state (audit-7) --------------------------------
+// One session-wide record of the last server-confirmed follow state
+// per username, with the moment it was confirmed. Surfaces seed
+// their Follow/Following button from slow lookups (suggested people,
+// profile bundles); a seed that STARTED before a toggle the user
+// already made must never land afterwards and flip the button back
+// on its own. Seeds therefore only apply when no newer confirmed
+// state exists, and every toggle broadcasts so all mounted buttons
+// for that person agree at once.
+const confirmedFollow = new Map<string, { following: boolean; at: number }>();
+
+export interface FollowChangedDetail {
+  username: string;
+  following: boolean;
+  followers_count?: number;
+}
+
+export function recordConfirmedFollow(
+  username: string,
+  following: boolean,
+  followersCount?: number,
+): void {
+  const key = username.trim().toLowerCase();
+  confirmedFollow.set(key, { following, at: Date.now() });
+  try {
+    window.dispatchEvent(
+      new CustomEvent<FollowChangedDetail>("dixlen:follow-changed", {
+        detail: { username: key, following, followers_count: followersCount },
+      }),
+    );
+  } catch {
+    /* non-browser context */
+  }
+}
+
+/**
+ * The confirmed state for a seed lookup that began at `seedStartedAt`:
+ * returns the confirmed value when a toggle landed after the lookup
+ * started (the seed snapshot predates it and must be ignored), else
+ * null meaning "the seed may apply".
+ */
+export function followSeedOverride(
+  username: string,
+  seedStartedAt: number,
+): boolean | null {
+  const confirmed = confirmedFollow.get(username.trim().toLowerCase());
+  return confirmed && confirmed.at > seedStartedAt
+    ? confirmed.following
+    : null;
+}
+
 /** Toggle following a real user. Defensive: surfaces the server error. */
 export async function toggleFollowUser(
   username: string,
@@ -236,9 +287,54 @@ export async function toggleFollowUser(
     `/users/${encodeURIComponent(username.trim().toLowerCase())}/follow`,
     { method: "POST", body: {} },
   );
-  return {
+  const result = {
     following: Boolean(res.following),
     followers_count:
       typeof res.followers_count === "number" ? res.followers_count : 0,
   };
+  recordConfirmedFollow(username, result.following, result.followers_count);
+  return result;
+}
+
+/**
+ * Followers / following list for a profile header count tap.
+ * GET /users/:username/followers|following; the payload spelling is
+ * read defensively ({users}, {followers} or {following}). A backend
+ * without the route yet answers 404, surfaced as code
+ * "list_unavailable" so the sheet can say so honestly instead of
+ * claiming the list is empty.
+ */
+export async function listFollowPeople(
+  username: string,
+  kind: "followers" | "following",
+): Promise<SocialUser[]> {
+  let res: {
+    users?: SocialUser[];
+    followers?: SocialUser[];
+    following?: SocialUser[];
+  };
+  try {
+    res = await request(
+      `/users/${encodeURIComponent(username.trim().toLowerCase())}/${kind}`,
+    );
+  } catch (err) {
+    if (err instanceof SocialApiError && err.status === 404) {
+      throw new SocialApiError(
+        "This list is not available on Dixlen yet.",
+        404,
+        "list_unavailable",
+      );
+    }
+    throw err;
+  }
+  const rows = res.users ?? res[kind] ?? [];
+  const seen = new Set<string>();
+  return (Array.isArray(rows) ? rows : [])
+    .filter((u) => {
+      if (!u?.username || isTestUsername(u.username) || seen.has(u.username))
+        return false;
+      seen.add(u.username);
+      return true;
+    })
+    .map((u) => ({ ...u, avatar_url: realAvatarUrl(u.avatar_url) }));
 }

@@ -29,7 +29,17 @@ function formatWhen(ts: number): string {
 }
 
 function errorText(err: unknown, fallback: string): string {
-  return err instanceof RealApiError ? err.message : fallback;
+  if (!(err instanceof RealApiError)) return fallback;
+  // Raw server strings ("Server error. Please retry.", storage /
+  // quota internals) never reach the user; 5xx and timeouts get
+  // plain copy with the retry the panel now offers.
+  if (err.status === 0 || err.status >= 500) {
+    return "The Dixlen server could not answer just now. Nothing is lost — try again in a moment.";
+  }
+  const msg = err.message.trim();
+  return /^[A-Z][^_]*[.!]$/.test(msg) && !/request failed/i.test(msg)
+    ? msg
+    : fallback;
 }
 
 const mutedCls =
@@ -175,30 +185,43 @@ export function ScheduledPanel() {
 export function InsightsPanel() {
   const [data, setData] = useState<PostInsights | null>(null);
   const [error, setError] = useState("");
+  const [loading, setLoading] = useState(true);
 
-  useEffect(() => {
-    let cancelled = false;
-    getMyInsights(50)
-      .then((res) => {
-        if (!cancelled) setData(res);
-      })
-      .catch((err) => {
-        if (!cancelled)
-          setError(errorText(err, "Your insights could not be loaded."));
-      });
-    return () => {
-      cancelled = true;
-    };
+  const load = useCallback(async () => {
+    setLoading(true);
+    try {
+      setData(await getMyInsights(50));
+      setError("");
+    } catch (err) {
+      // Keep any numbers already on screen; only a cold failure
+      // replaces the panel with the error + retry state.
+      setError(errorText(err, "Your insights could not be loaded."));
+    } finally {
+      setLoading(false);
+    }
   }, []);
 
-  if (!data && !error) {
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  if (!data && loading && !error) {
     return <p className={mutedCls}>Counting views, likes and shares…</p>;
   }
   if (!data) {
     return (
-      <p role="alert" className={errorCls}>
-        {error}
-      </p>
+      <div role="alert" className={errorCls}>
+        <p>{error || "Your insights could not be loaded."}</p>
+        <button
+          type="button"
+          disabled={loading}
+          aria-busy={loading}
+          onClick={() => void load()}
+          className="dx-btn dx-btn-primary mt-3 min-h-11 px-5 disabled:opacity-50"
+        >
+          {loading ? "Trying again…" : "Try again"}
+        </button>
+      </div>
     );
   }
   const t = data.totals;
@@ -212,6 +235,20 @@ export function InsightsPanel() {
   ];
   return (
     <div className="space-y-4">
+      {error && (
+        <div role="alert" className={errorCls}>
+          <p>{error} Showing the last numbers that loaded.</p>
+          <button
+            type="button"
+            disabled={loading}
+            aria-busy={loading}
+            onClick={() => void load()}
+            className="dx-btn dx-btn-primary mt-3 min-h-11 px-5 disabled:opacity-50"
+          >
+            {loading ? "Trying again…" : "Try again"}
+          </button>
+        </div>
+      )}
       <p className={mutedCls}>
         Real counts for your published posts and reels. Shares count
         share-to-chat plus copy-link shares; your own views and shares

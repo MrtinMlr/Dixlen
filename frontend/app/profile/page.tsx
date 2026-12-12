@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { Avatar } from "../../components/Avatar";
 import { EditProfile } from "../../components/EditProfile";
+import { FollowListSheet } from "../../components/FollowList";
 import { Highlights } from "../../components/Highlights";
 import { ProfileStoryAvatar } from "../../components/Stories";
 import { ProfileNoteWrap } from "../../components/Notes";
@@ -54,6 +55,9 @@ function RealProfile() {
   const [highlights, setHighlights] = useState<import("../../lib/highlights-api").Highlight[]>([]);
   const [followers, setFollowers] = useState(0);
   const [following, setFollowing] = useState(0);
+  const [followList, setFollowList] = useState<
+    "followers" | "following" | null
+  >(null);
 
   const username = realUser?.username ?? "";
 
@@ -164,18 +168,36 @@ function RealProfile() {
         </ProfileStoryAvatar>
         </ProfileNoteWrap>
         <dl className="grid min-w-0 flex-1 grid-cols-3 text-center">
-          {[
-            [totalPosts === null ? "–" : String(totalPosts), "posts + reels"],
-            [String(followers), "followers"],
-            [String(following), "following"],
-          ].map(([value, label]) => (
+          <div className="min-w-0">
+            <dd className="text-[17px] font-bold text-vk-text dark:text-vk-dark-text">
+              {totalPosts === null ? "–" : totalPosts}
+            </dd>
+            <dt className="block truncate text-sm text-vk-text-alt dark:text-vk-dark-muted">
+              posts + reels
+            </dt>
+          </div>
+          {(
+            [
+              [String(followers), "followers"],
+              [String(following), "following"],
+            ] as const
+          ).map(([value, label]) => (
             <div key={label} className="min-w-0">
-              <dd className="text-[17px] font-bold text-vk-text dark:text-vk-dark-text">
-                {value}
+              <dd>
+                <button
+                  type="button"
+                  onClick={() => setFollowList(label)}
+                  aria-label={`See your ${label}, ${value}`}
+                  className="min-h-11 min-w-11 rounded-xl px-1 transition-colors hover:bg-vk-highlight dark:hover:bg-vk-dark-alt"
+                >
+                  <span className="block text-[17px] font-bold leading-tight text-vk-text dark:text-vk-dark-text">
+                    {value}
+                  </span>
+                  <span className="block truncate text-sm leading-tight text-vk-text-alt dark:text-vk-dark-muted">
+                    {label}
+                  </span>
+                </button>
               </dd>
-              <dt className="block truncate text-sm text-vk-text-alt dark:text-vk-dark-muted">
-                {label}
-              </dt>
             </div>
           ))}
         </dl>
@@ -269,6 +291,14 @@ function RealProfile() {
         <RepostsPanel username={realUser.username} real posts={reposts} />
       )}
       {tab === "shop" && <ShopPanel username={realUser.username} real isOwn />}
+
+      {followList && (
+        <FollowListSheet
+          username={realUser.username}
+          kind={followList}
+          onClose={() => setFollowList(null)}
+        />
+      )}
 
       <EditProfile
         open={editOpen}

@@ -31,7 +31,12 @@ import {
 } from "../lib/posts-api";
 import { profileHref } from "../lib/profile-link";
 import { RealApiError, peekStaleCache, resilientLoad } from "../lib/real-api";
-import { listContacts, toggleFollowUser } from "../lib/social-api";
+import {
+  followSeedOverride,
+  listContacts,
+  toggleFollowUser,
+  type FollowChangedDetail,
+} from "../lib/social-api";
 import {
   loadSuggestedPeople,
   type SuggestedPerson,
@@ -151,11 +156,11 @@ function SuggestedRow({
           size="sm"
           ring={false}
         />
-        <span className="min-w-0">
+        <span className="min-w-0 flex-1">
           <span className="flex items-center gap-1.5">
             <span
               title={person.displayName}
-              className="break-words text-sm font-semibold text-vk-text dark:text-vk-dark-text"
+              className="truncate text-sm font-semibold text-vk-text dark:text-vk-dark-text"
             >
               {person.displayName}
             </span>
@@ -163,7 +168,7 @@ function SuggestedRow({
           </span>
           <span
             title={`@${person.username} · ${person.reason}`}
-            className="block break-words text-[13px] text-vk-text-alt2 dark:text-vk-dark-muted2"
+            className="block truncate text-[13px] text-vk-text-alt2 dark:text-vk-dark-muted2"
           >
             @{person.username} · {person.reason}
           </span>
@@ -175,13 +180,14 @@ function SuggestedRow({
             type="button"
             disabled={busy}
             aria-busy={busy}
+            aria-label={`Unfollow @${person.username}`}
             onClick={() => {
               setConfirmingUnfollow(false);
               onFollow();
             }}
-            className="dx-chip min-h-11 shrink-0 text-vk-error"
+            className="dx-chip min-h-11 shrink-0 whitespace-nowrap text-vk-error"
           >
-            Unfollow @{person.username}?
+            Unfollow?
           </button>
           <button
             type="button"
@@ -212,6 +218,38 @@ function SuggestedRow({
   );
 }
 
+/**
+ * Fresh list, but posts I engaged with after the fetch started keep
+ * their local (server-confirmed) engagement fields: the snapshot
+ * predates my toggle, and adopting it wholesale flipped counters
+ * 1 -> 2 -> 1 and buttons back on their own (audit-7).
+ */
+function mergeFreshPosts(
+  prev: RealPost[],
+  fresh: RealPost[],
+  startedAt: number,
+  engagementAt: Map<string, number>,
+): RealPost[] {
+  const prevById = new Map(prev.map((p) => [p.id, p]));
+  return fresh.map((post) => {
+    const local = prevById.get(post.id);
+    if (!local || (engagementAt.get(post.id) ?? 0) <= startedAt) return post;
+    return {
+      ...post,
+      like_count: local.like_count,
+      liked_by_me: local.liked_by_me,
+      my_reaction: local.my_reaction,
+      reactions: local.reactions,
+      reaction_counts: local.reaction_counts,
+      repost_count: local.repost_count,
+      reposted_by_me: local.reposted_by_me,
+      comment_count: local.comment_count,
+      comments_count: local.comments_count,
+      share_count: local.share_count,
+    };
+  });
+}
+
 export function FeedClient({ q }: FeedClientProps) {
   const { user, realUser } = useAuth();
   const router = useRouter();
@@ -236,6 +274,11 @@ export function FeedClient({ q }: FeedClientProps) {
   const [contactUsernames, setContactUsernames] = useState<string[]>([]);
   const [followed, setFollowed] = useState<Set<string>>(new Set());
   const [followBusy, setFollowBusy] = useState<string | null>(null);
+  const followBusyRef = useRef<string | null>(null);
+  // Last local engagement per post: a poll/load snapshot that
+  // started before my like/repost must not merge its older counts
+  // over the confirmed ones (the 1 -> 2 -> 1 counter jump).
+  const engagementAtRef = useRef<Map<string, number>>(new Map());
   const [followError, setFollowError] = useState("");
   const filterRef = useRef<HTMLDivElement>(null);
 
@@ -253,6 +296,7 @@ export function FeedClient({ q }: FeedClientProps) {
   }, []);
 
   const load = useCallback(async (showLoading = true) => {
+    const startedAt = Date.now();
     if (showLoading) setLoading(true);
     try {
       const cached = peekStaleCache<RealPost[]>("feed-posts");
@@ -263,7 +307,14 @@ export function FeedClient({ q }: FeedClientProps) {
       const { data: next, stale } = await resilientLoad("feed-posts", () =>
         listRealPosts({ kind: "post", limit: 60 }),
       );
-      setPosts(nonStoryPosts(filterVisiblePosts(next, meUsernameRef.current)));
+      setPosts((prev) =>
+        mergeFreshPosts(
+          prev,
+          nonStoryPosts(filterVisiblePosts(next, meUsernameRef.current)),
+          startedAt,
+          engagementAtRef.current,
+        ),
+      );
       setFeedStale(stale);
       setPendingPosts(null);
       setError("");
@@ -285,6 +336,7 @@ export function FeedClient({ q }: FeedClientProps) {
   useEffect(() => {
     const timer = window.setInterval(() => {
       if (document.visibilityState !== "visible") return;
+      const startedAt = Date.now();
       listRealPosts({ kind: "post", limit: 60 })
         .then((next) => {
           const fresh = nonStoryPosts(
@@ -297,7 +349,12 @@ export function FeedClient({ q }: FeedClientProps) {
           // the feed never reshuffles under the reader.
           const freshById = new Map(fresh.map((p) => [p.id, p]));
           setPosts((prev) =>
-            prev.map((p) => freshById.get(p.id) ?? p),
+            mergeFreshPosts(
+              prev,
+              prev.map((p) => freshById.get(p.id) ?? p),
+              startedAt,
+              engagementAtRef.current,
+            ),
           );
           if (fresh.some((p) => !known.has(p.id))) setPendingPosts(fresh);
         })
@@ -329,6 +386,7 @@ export function FeedClient({ q }: FeedClientProps) {
     const onEngagement = (event: Event) => {
       const detail = (event as CustomEvent<PostEngagementDetail>).detail;
       if (!detail) return;
+      engagementAtRef.current.set(detail.id, Date.now());
       setPosts((prev) => applyEngagementToList(prev, detail));
       setPendingPosts((prev) =>
         prev ? applyEngagementToList(prev, detail) : prev,
@@ -348,6 +406,7 @@ export function FeedClient({ q }: FeedClientProps) {
 
   useEffect(() => {
     let cancelled = false;
+    const seedStartedAt = Date.now();
     loadSuggestedPeople(meUsername, 6, { withFollowState: true })
       .then((people) => {
         if (cancelled) return;
@@ -360,9 +419,15 @@ export function FeedClient({ q }: FeedClientProps) {
         setFollowed((prev) => {
           const next = new Set(prev);
           for (const person of people) {
-            if (person.isFollowing) next.add(person.username);
-            else if (person.isFollowing === false)
-              next.delete(person.username);
+            // A toggle confirmed after this seed started wins; the
+            // seed snapshot must not flip the button back (audit-7).
+            const override = followSeedOverride(
+              person.username,
+              seedStartedAt,
+            );
+            const following = override ?? person.isFollowing;
+            if (following) next.add(person.username);
+            else if (following === false) next.delete(person.username);
           }
           return next;
         });
@@ -401,8 +466,26 @@ export function FeedClient({ q }: FeedClientProps) {
     };
   }, [filterOpen]);
 
+  // Another surface toggled this person: agree at once.
+  useEffect(() => {
+    const onFollowChanged = (event: Event) => {
+      const detail = (event as CustomEvent<FollowChangedDetail>).detail;
+      if (!detail) return;
+      setFollowed((prev) => {
+        const next = new Set(prev);
+        if (detail.following) next.add(detail.username);
+        else next.delete(detail.username);
+        return next;
+      });
+    };
+    window.addEventListener("dixlen:follow-changed", onFollowChanged);
+    return () =>
+      window.removeEventListener("dixlen:follow-changed", onFollowChanged);
+  }, []);
+
   const follow = async (username: string) => {
-    if (followBusy) return;
+    if (followBusyRef.current) return;
+    followBusyRef.current = username;
     const wasFollowing = followed.has(username);
     setFollowBusy(username);
     setFollowError("");
@@ -435,6 +518,7 @@ export function FeedClient({ q }: FeedClientProps) {
           : "Could not follow. Try again.",
       );
     } finally {
+      followBusyRef.current = null;
       setFollowBusy(null);
     }
   };

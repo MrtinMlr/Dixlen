@@ -177,11 +177,47 @@ export interface UploadedMedia {
 
 export const STORY_TTL_MS = 24 * 60 * 60 * 1000;
 
-/** One copy of each post, first occurrence wins (feed/explore/search). */
+// Deleted-post registry (audit-7): a post deleted on one surface
+// must not resurrect as a repost/saved/grid orphan on another phone
+// surface that was unmounted at delete time (profile Reposts tab,
+// Saved, search) or that later repaints from a stale bundle/cache.
+// Session-scoped: memory + sessionStorage, so it survives in-app
+// navigation but never outlives the tab.
+const DELETED_POSTS_KEY = "dixlen:deleted-posts";
+const deletedPostIds = new Set<string>();
+try {
+  const raw = window.sessionStorage.getItem(DELETED_POSTS_KEY);
+  const parsed: unknown = raw ? JSON.parse(raw) : [];
+  if (Array.isArray(parsed))
+    for (const id of parsed) if (typeof id === "string") deletedPostIds.add(id);
+} catch {
+  /* non-browser / storage unavailable: memory copy still applies */
+}
+
+export function isDeletedPostId(id: string): boolean {
+  return deletedPostIds.has(id);
+}
+
+export function markPostDeleted(id: string): void {
+  if (!id || deletedPostIds.has(id)) return;
+  deletedPostIds.add(id);
+  try {
+    window.sessionStorage.setItem(
+      DELETED_POSTS_KEY,
+      JSON.stringify([...deletedPostIds].slice(-500)),
+    );
+  } catch {
+    /* memory copy still applies */
+  }
+}
+
+/** One copy of each post, first occurrence wins (feed/explore/search).
+ *  Session-deleted posts never pass, whatever list they ride in on. */
 export function dedupePosts(posts: RealPost[]): RealPost[] {
   const seen = new Set<string>();
   return posts.filter((post) => {
-    if (!post?.id || seen.has(post.id)) return false;
+    if (!post?.id || seen.has(post.id) || deletedPostIds.has(post.id))
+      return false;
     seen.add(post.id);
     return true;
   });
@@ -221,6 +257,12 @@ export function visiblePosts(
 
 const POST_CACHE_KEYS = ["feed-posts", "explore-posts", "stories"];
 
+// While a multi-step reaction move runs (clear old store, then set
+// the new one), the intermediate step must not broadcast its
+// half-moved counts: cards listening would paint 1 -> 2 -> 1.
+// Caches still patch; only the event waits for the final state.
+let engagementEventDepth = 0;
+
 /** Keep cached post lists' counts in step with a mutation, so a
  *  cache-first paint never shows pre-like zeroes. */
 function patchPostCaches(
@@ -242,6 +284,8 @@ function patchPostCaches(
   // profile grids, search, saved) merges the server-confirmed patch
   // into its own copy, so repost/like/comment state can never go
   // stale when switching tabs or surfaces. patch === null = deleted.
+  if (patch === null) markPostDeleted(postId);
+  if (engagementEventDepth > 0) return;
   try {
     window.dispatchEvent(
       new CustomEvent("dixlen:post-engagement", {
@@ -407,18 +451,28 @@ async function request<T>(
   options: { method?: string; body?: unknown } = {},
 ): Promise<T> {
   let res: Response;
+  // A stalled route must fail visibly (Insights/search/profile used
+  // to spin forever on this client, which had no timeout at all).
+  const controller = new AbortController();
+  const timer = window.setTimeout(() => controller.abort(), 15_000);
   try {
     res = await fetch(`${REAL_API_URL}${path}`, {
       method: options.method ?? "GET",
       headers: authHeaders({ "Content-Type": "application/json" }),
       body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
+      signal: controller.signal,
     });
-  } catch {
+  } catch (err) {
+    const timedOut = err instanceof DOMException && err.name === "AbortError";
     throw new RealApiError(
-      "Could not reach the Dixlen server. Check your connection and try again.",
+      timedOut
+        ? "The Dixlen server took too long to answer. Try again."
+        : "Could not reach the Dixlen server. Check your connection and try again.",
       0,
-      "network",
+      timedOut ? "timeout" : "network",
     );
+  } finally {
+    window.clearTimeout(timer);
   }
   if (!res.ok) throw await parseError(res);
   return (await res.json()) as T;
@@ -439,9 +493,10 @@ function uploadRaw<T>(
     xhr.open("POST", `${REAL_API_URL}${path}`);
     const token = getRealToken();
     if (token) xhr.setRequestHeader("Authorization", `Bearer ${token}`);
+    xhr.timeout = 120_000;
     xhr.setRequestHeader(
       "Content-Type",
-      file.type || "application/octet-stream",
+      file.type || mimeFromFilename(file.name) || "application/octet-stream",
     );
     try {
       xhr.setRequestHeader("X-Filename", encodeURIComponent(file.name));
@@ -491,6 +546,14 @@ function uploadRaw<T>(
           "network",
         ),
       );
+    xhr.ontimeout = () =>
+      reject(
+        new RealApiError(
+          "The upload took too long and was stopped. Check your connection and try again.",
+          0,
+          "timeout",
+        ),
+      );
     xhr.send(file);
   });
 }
@@ -502,12 +565,34 @@ function uploadRaw<T>(
  * one automatic retry happens on a network failure. Server errors
  * surface with the server's own message.
  */
+/** Some Android pickers hand over files with an empty MIME type;
+ *  the extension is the honest fallback (a story photo must not be
+ *  rejected, or stored as octet-stream, for a missing type). */
+export function mimeFromFilename(name: string): string | null {
+  const ext = name.split(".").pop()?.toLowerCase() ?? "";
+  const byExt: Record<string, string> = {
+    jpg: "image/jpeg", jpeg: "image/jpeg", png: "image/png",
+    gif: "image/gif", webp: "image/webp", avif: "image/avif",
+    heic: "image/heic", heif: "image/heif",
+    mp4: "video/mp4", m4v: "video/mp4", mov: "video/quicktime",
+    webm: "video/webm",
+  };
+  return byExt[ext] ?? null;
+}
+
 async function uploadPrepared<T>(
   path: string,
   file: File,
   onProgress?: (fraction: number) => void,
   maxDimension?: number,
 ): Promise<T> {
+  if (file.size === 0) {
+    throw new RealApiError(
+      "That file is empty. Choose a different photo or video.",
+      400,
+      "empty_file",
+    );
+  }
   const prepared = await prepareUploadFile(file, { maxDimension });
   if (prepared.type.startsWith("video/") && prepared.size > MAX_MEDIA_BYTES) {
     throw new RealApiError(
@@ -526,7 +611,16 @@ async function uploadPrepared<T>(
   try {
     return await uploadRaw<T>(path, prepared, onProgress);
   } catch (err) {
-    if (err instanceof RealApiError && err.code === "network") {
+    // One automatic retry for transient failures only (network,
+    // timeout, storage 502/503/504, rate limit): a story upload
+    // that dies on a storage hiccup should land on the retry, not
+    // make the user re-pick the photo. Definite rejections (4xx
+    // validation) surface at once with the server's message.
+    const transient =
+      err instanceof RealApiError &&
+      (err.status === 0 || err.status === 429 || err.status >= 502);
+    if (transient) {
+      await new Promise((resolve) => window.setTimeout(resolve, 900));
       onProgress?.(0);
       return uploadRaw<T>(path, prepared, onProgress);
     }
@@ -666,9 +760,49 @@ export interface PostInsights {
   }[];
 }
 
-/** Real counts for my published posts/reels (author-only). */
+/** Real counts for my published posts/reels (author-only).
+ *  Normalized defensively: a partial/error-shaped 200 (missing
+ *  totals, string counts) must become a clean error the panel can
+ *  show with a retry, never a crash or NaN tiles. */
 export async function getMyInsights(limit = 50): Promise<PostInsights> {
-  return request<PostInsights>(`/me/insights?limit=${limit}`);
+  const res = await request<Partial<PostInsights>>(
+    `/me/insights?limit=${limit}`,
+  );
+  const num = (value: unknown): number =>
+    typeof value === "number" && Number.isFinite(value)
+      ? Math.max(0, Math.floor(value))
+      : 0;
+  if (!res || typeof res !== "object" || !res.totals) {
+    throw new RealApiError(
+      "Insights are unavailable right now. Try again in a moment.",
+      502,
+      "bad_insights_response",
+    );
+  }
+  const t = res.totals;
+  return {
+    totals: {
+      post_count: num(t.post_count),
+      view_count: num(t.view_count),
+      like_count: num(t.like_count),
+      repost_count: num(t.repost_count),
+      share_count: num(t.share_count),
+      message_share_count: num(t.message_share_count),
+      external_share_count: num(t.external_share_count),
+      scheduled_count: num(t.scheduled_count),
+      follower_count: num(t.follower_count),
+    },
+    posts: (Array.isArray(res.posts) ? res.posts : [])
+      .filter((post) => post && typeof post.id === "string")
+      .map((post) => ({
+        ...post,
+        caption: typeof post.caption === "string" ? post.caption : "",
+        view_count: num(post.view_count),
+        like_count: num(post.like_count),
+        repost_count: num(post.repost_count),
+        share_count: num(post.share_count),
+      })),
+  };
 }
 
 /**
@@ -1070,13 +1204,20 @@ export async function changePostReaction(
       : setPostReaction(postId, next as Exclude<ReactionKey, "like">);
 
   let cleared: ReactionResult | LikeResult | null = null;
+  // Suppress the intermediate clear's engagement broadcast; only
+  // the settled state below is announced (no 1 -> 2 -> 1 paint).
+  engagementEventDepth += 1;
+  let result: ReactionResult;
+  try {
   if (current !== null && next !== null && (current === "like") !== (next === "like")) {
     cleared = await clearCurrent();
   }
   try {
     const res =
       next === null ? await clearCurrent() : await setNext();
-    if ("my_reaction" in res) return res;
+    if ("my_reaction" in res) {
+      result = res;
+    } else {
     // Like endpoint answered: fold it into the reaction shape.
     // A leftover non-like summary cannot exist here (cleared
     // above when switching), so counts are the like count alone
@@ -1086,12 +1227,13 @@ export async function changePostReaction(
     const counts = { ...base };
     if (res.like_count > 0) counts.like = res.like_count;
     else delete counts.like;
-    return {
+    result = {
       my_reaction: res.liked ? "like" : null,
       reaction_counts: counts,
       has_summary: Boolean(cleared && "has_summary" in cleared && cleared.has_summary),
       like_count: res.like_count,
     };
+    }
   } catch (err) {
     // Roll the clear back so server state matches the UI rollback.
     if (cleared) {
@@ -1109,6 +1251,23 @@ export async function changePostReaction(
     }
     throw err;
   }
+  } finally {
+    engagementEventDepth = Math.max(0, engagementEventDepth - 1);
+  }
+  // Announce only the settled state, once, with authoritative counts.
+  if (result.has_summary || result.like_count !== null) {
+    patchPostCaches(postId, {
+      my_reaction: result.my_reaction,
+      ...(result.has_summary
+        ? { reaction_counts: result.reaction_counts }
+        : {}),
+      ...(result.like_count !== null
+        ? { like_count: result.like_count }
+        : {}),
+      liked_by_me: result.my_reaction === "like",
+    });
+  }
+  return result;
 }
 
 // --- Public profile bundle ---------------------------------------------

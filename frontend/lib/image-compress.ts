@@ -65,12 +65,27 @@ export async function prepareUploadFile(
   if (!type.startsWith("image/")) return file;
   if (type === "image/gif" || type === "image/svg+xml") return file;
   if (typeof document === "undefined") return file;
+  // Formats browsers cannot reliably display (HEIC/HEIF from iPhone
+  // cameras, TIFF, BMP): always re-encode to JPEG below, even when
+  // small -- uploading the original produced stories that "failed"
+  // or rendered as broken tiles for everyone else.
+  const needsReencode =
+    type === "image/heic" ||
+    type === "image/heif" ||
+    type === "image/tiff" ||
+    type === "image/bmp" ||
+    type === "image/x-ms-bmp";
 
   const maxDimension = options.maxDimension ?? MAX_IMAGE_DIMENSION;
   let decoded: Awaited<ReturnType<typeof decodeImage>>;
   try {
     decoded = await decodeImage(file);
   } catch {
+    if (needsReencode) {
+      throw new Error(
+        "That photo format (HEIC/TIFF) could not be converted on this device. Export it as JPG or PNG and try again.",
+      );
+    }
     return file;
   }
 
@@ -82,12 +97,18 @@ export async function prepareUploadFile(
 
     // Keep small PNGs exactly as they are: transparency survives and
     // the file is already a reliable upload size.
-    if (type === "image/png" && withinCap && file.size <= SMALL_PNG_BYTES) {
+    if (
+      !needsReencode &&
+      type === "image/png" &&
+      withinCap &&
+      file.size <= SMALL_PNG_BYTES
+    ) {
       return file;
     }
     // Already a modest JPEG/WebP within the cap: re-encoding would
     // only lose quality.
-    if (withinCap && file.size <= SMALL_PNG_BYTES) return file;
+    if (!needsReencode && withinCap && file.size <= SMALL_PNG_BYTES)
+      return file;
 
     const scale = withinCap ? 1 : maxDimension / longest;
     const targetWidth = Math.max(1, Math.round(width * scale));
@@ -106,8 +127,9 @@ export async function prepareUploadFile(
       canvas.toBlob(resolve, "image/jpeg", JPEG_QUALITY),
     );
     if (!blob) return file;
-    // Never make the upload bigger than the original.
-    if (blob.size >= file.size && withinCap) return file;
+    // Never make the upload bigger than the original (unless the
+    // original format itself is the problem).
+    if (!needsReencode && blob.size >= file.size && withinCap) return file;
 
     const baseName = file.name.replace(/\.[^.]+$/, "") || "photo";
     return new File([blob], `${baseName}.jpg`, {

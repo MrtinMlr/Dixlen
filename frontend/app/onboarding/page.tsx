@@ -19,7 +19,11 @@ import { useAuth } from "../../lib/auth";
 import { MAX_BIO_CHARS, patchMe } from "../../lib/posts-api";
 import { profileHref } from "../../lib/profile-link";
 import { realListConversations, type RealConversation } from "../../lib/real-api";
-import { hasRealSession, toggleFollowUser } from "../../lib/social-api";
+import {
+  followSeedOverride,
+  hasRealSession,
+  toggleFollowUser,
+} from "../../lib/social-api";
 import { loadSuggestedPeople, type SuggestedPerson } from "../../lib/suggestions";
 
 const INTERESTS = [
@@ -89,6 +93,7 @@ function Onboarding() {
   useEffect(() => {
     if (loading || !user) return;
     let cancelled = false;
+    const seedStartedAt = Date.now();
     (async () => {
       const [suggested, conversations] = await Promise.all([
         hasRealSession()
@@ -108,11 +113,16 @@ function Onboarding() {
       // Seed Following from the server (audit-6): someone already
       // followed must read "Following" (tap asks to confirm the
       // unfollow), never "Follow" (which silently unfollowed).
-      setFollowing(
-        Object.fromEntries(
-          realPeople.map((p) => [p.username, Boolean(p.isFollowing)]),
-        ),
-      );
+      setFollowing((prev) => {
+        const next = { ...prev };
+        for (const p of realPeople) {
+          const following =
+            followSeedOverride(p.username, seedStartedAt) ??
+            Boolean(p.isFollowing);
+          next[p.username] = following;
+        }
+        return next;
+      });
       setGroups(
         conversations.filter((c) => c.kind === "group" || c.kind === "channel"),
       );

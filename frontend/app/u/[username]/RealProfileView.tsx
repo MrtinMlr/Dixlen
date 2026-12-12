@@ -8,9 +8,10 @@
 // profile is reachable here too (/@ownname) with Edit profile.
 
 import { useRouter } from "next/navigation";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Avatar } from "../../../components/Avatar";
 import { EditProfile } from "../../../components/EditProfile";
+import { FollowListSheet } from "../../../components/FollowList";
 import { Highlights } from "../../../components/Highlights";
 import { ProfileStoryAvatar } from "../../../components/Stories";
 import { ProfileNoteWrap } from "../../../components/Notes";
@@ -39,6 +40,7 @@ import {
   SocialApiError,
   createDm,
   toggleFollowUser,
+  type FollowChangedDetail,
 } from "../../../lib/social-api";
 
 export default function RealProfileView({
@@ -57,6 +59,10 @@ export default function RealProfileView({
   const [profile, setProfile] = useState<RealProfile>(bundle.user);
   const [following, setFollowing] = useState(Boolean(bundle.user.is_following));
   const [confirmingUnfollow, setConfirmingUnfollow] = useState(false);
+  const [followList, setFollowList] = useState<
+    "followers" | "following" | null
+  >(null);
+  const followBusyRef = useRef(false);
   const [postsGridCount, setPostsGridCount] = useState<number | null>(null);
   const [reelsGridCount, setReelsGridCount] = useState<number | null>(null);
   // Avatar/name refresh when this is my own profile and I edit it.
@@ -147,12 +153,30 @@ export default function RealProfileView({
     }
   };
 
+  // Another surface toggled this person: agree at once, never flip
+  // back when a stale bundle/seed lands later (audit-7).
+  useEffect(() => {
+    const onFollowChanged = (event: Event) => {
+      const detail = (event as CustomEvent<FollowChangedDetail>).detail;
+      if (!detail || detail.username !== username.toLowerCase()) return;
+      if (followBusyRef.current) return;
+      setFollowing(detail.following);
+      if (typeof detail.followers_count === "number")
+        setFollowers(detail.followers_count);
+    };
+    window.addEventListener("dixlen:follow-changed", onFollowChanged);
+    return () =>
+      window.removeEventListener("dixlen:follow-changed", onFollowChanged);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [username]);
+
   const follow = async () => {
-    if (busy) return;
+    if (busy || followBusyRef.current) return;
     if (!realUser) {
       router.push(`/login?next=${encodeURIComponent(`/@${username}`)}`);
       return;
     }
+    followBusyRef.current = true;
     const prevFollowing = following;
     const prevFollowers = followers;
     setFollowing(!prevFollowing);
@@ -164,7 +188,9 @@ export default function RealProfileView({
     try {
       const res = await toggleFollowUser(username);
       setFollowing(res.following);
-      if (res.followers_count) setFollowers(res.followers_count);
+      // Authoritative total, assigned as-is -- including 0, which
+      // the old truthiness check dropped, leaving a stale count.
+      setFollowers(res.followers_count);
     } catch (err) {
       setFollowing(prevFollowing);
       setFollowers(prevFollowers);
@@ -174,6 +200,7 @@ export default function RealProfileView({
           : "Could not update follow. Try again.",
       );
     } finally {
+      followBusyRef.current = false;
       setBusy(false);
     }
   };
@@ -208,18 +235,36 @@ export default function RealProfileView({
         </ProfileStoryAvatar>
         </ProfileNoteWrap>
         <dl className="grid min-w-0 flex-1 grid-cols-3 text-center">
-          {[
-            [String(postsTotal), "posts + reels"],
-            [followers === null ? "0" : String(followers), "followers"],
-            [String(followingCount), "following"],
-          ].map(([value, label]) => (
+          <div className="min-w-0">
+            <dd className="text-[17px] font-bold text-vk-text dark:text-vk-dark-text">
+              {postsTotal}
+            </dd>
+            <dt className="block truncate text-sm text-vk-text-alt dark:text-vk-dark-muted">
+              posts + reels
+            </dt>
+          </div>
+          {(
+            [
+              [followers === null ? "0" : String(followers), "followers"],
+              [String(followingCount), "following"],
+            ] as const
+          ).map(([value, label]) => (
             <div key={label} className="min-w-0">
-              <dd className="text-[17px] font-bold text-vk-text dark:text-vk-dark-text">
-                {value}
+              <dd>
+                <button
+                  type="button"
+                  onClick={() => setFollowList(label)}
+                  aria-label={`See ${label} of @${username}, ${value}`}
+                  className="min-h-11 min-w-11 rounded-xl px-1 transition-colors hover:bg-vk-highlight dark:hover:bg-vk-dark-alt"
+                >
+                  <span className="block text-[17px] font-bold leading-tight text-vk-text dark:text-vk-dark-text">
+                    {value}
+                  </span>
+                  <span className="block truncate text-sm leading-tight text-vk-text-alt dark:text-vk-dark-muted">
+                    {label}
+                  </span>
+                </button>
               </dd>
-              <dt className="block truncate text-sm text-vk-text-alt dark:text-vk-dark-muted">
-                {label}
-              </dt>
             </div>
           ))}
         </dl>
@@ -257,7 +302,7 @@ export default function RealProfileView({
         )}
       </div>
 
-      <div className="flex gap-2 px-1 pt-4">
+      <div className="flex flex-wrap gap-2 px-1 pt-4">
         {isOwn ? (
           <>
             <button
@@ -288,14 +333,15 @@ export default function RealProfileView({
                     }}
                     disabled={busy}
                     aria-busy={busy}
-                    className="dx-btn min-h-11 flex-1 bg-vk-error text-white hover:bg-vk-red-hover"
+                    aria-label={`Unfollow @${username}`}
+                    className="dx-btn min-h-11 min-w-[7.5rem] flex-1 whitespace-nowrap bg-vk-error text-white hover:bg-vk-red-hover"
                   >
-                    Unfollow @{username}?
+                    Unfollow?
                   </button>
                   <button
                     type="button"
                     onClick={() => setConfirmingUnfollow(false)}
-                    className="dx-btn dx-btn-secondary min-h-11 flex-1"
+                    className="dx-btn dx-btn-secondary min-h-11 min-w-[7.5rem] flex-1 whitespace-nowrap"
                   >
                     Keep following
                   </button>
@@ -421,6 +467,14 @@ export default function RealProfileView({
           real
           isOwn={isOwn}
           onMessage={isOwn || isBot ? undefined : () => void message()}
+        />
+      )}
+
+      {followList && (
+        <FollowListSheet
+          username={username}
+          kind={followList}
+          onClose={() => setFollowList(null)}
         />
       )}
 

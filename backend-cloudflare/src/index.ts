@@ -302,6 +302,44 @@ function error(request: Request, env: Env, status: number, code: string, message
   return json(request, env, { error: { code, message } }, status);
 }
 
+// D1 free-plan quota exhaustion (daily row-read/write limit, API
+// error 7500) is an honest 503, not a 500 "internal": the request
+// was fine, the database is refusing reads until the daily reset
+// (midnight UTC). Detect it from the D1 error message wherever it
+// surfaces -- top-level handler, plus the inner catches that would
+// otherwise mask it as 409/502 -- so clients can back off and say
+// "try again later" instead of "server error".
+function isD1QuotaError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err ?? "");
+  return /\b7500\b|daily limit|rows? (?:read|written) limit|quota.*(?:exceed|exhaust)|exceeded.*(?:daily|quota)/i.test(msg);
+}
+function quotaError(request: Request, env: Env): Response {
+  return json(request, env, {
+    error: {
+      code: "d1_quota_exceeded",
+      message: "Database daily quota exceeded. Please retry after midnight UTC.",
+    },
+  }, 503, { "Retry-After": "3600" });
+}
+
+// In-isolate short caches for hot, safe-to-be-briefly-stale reads
+// (D1 row-read quota, 2026-12-13). Isolates are per-datacenter and
+// ephemeral, so these only cut repeat reads inside one isolate;
+// every entry is TTL-bounded and keyed by user id. Deliberately
+// NOT cached: feed/profile/search payloads (like/follow state must
+// read back immediately after the user acts) and unread counts.
+const isolateCache = new Map<string, { value: unknown; expiresAt: number }>();
+function cacheGet<T>(key: string): T | undefined {
+  const hit = isolateCache.get(key);
+  if (!hit) return undefined;
+  if (hit.expiresAt <= Date.now()) { isolateCache.delete(key); return undefined; }
+  return hit.value as T;
+}
+function cacheSet(key: string, value: unknown, ttlMs: number): void {
+  if (isolateCache.size > 5000) isolateCache.clear();
+  isolateCache.set(key, { value, expiresAt: Date.now() + ttlMs });
+}
+
 async function readJson(request: Request): Promise<Record<string, unknown> | null> {
   try {
     const data = await request.json();
@@ -414,10 +452,33 @@ function serializeJoinedPost(post: PostJoined, origin: string) {
   }, origin);
 }
 
-// First four binds are always the requester id ("" when
-// anonymous) for reposted_by_me / liked_by_me / saved_by_me /
-// my_reaction; then
-// the WHERE binds; then the private-account gate binds; then limit.
+// Two-phase page fetch (D1 quota, 2026-12-13): phase 1 pages post
+// ids (plus any extraSelect fields) with only the author join and
+// the WHERE/ORDER/LIMIT, so the expression indexes in migration
+// 0020 can walk in published order and stop at the limit. Phase 2
+// runs postSelect's nine correlated count/exists subqueries ONLY
+// for the page's ids. The old single query let SQLite evaluate
+// those subqueries for every candidate row feeding the sorter --
+// on the feed that was every post in the table, each paying a
+// full messages scan for share_count (pre-0020) -- before LIMIT
+// discarded all but a page.
+async function fetchPostRowsByIds(
+  env: Env, me: string, ids: string[],
+): Promise<Map<string, PostJoined>> {
+  const byId = new Map<string, PostJoined>();
+  const unique = [...new Set(ids)];
+  // D1 caps bound parameters at 100; postSelect binds me x4.
+  for (let i = 0; i < unique.length; i += 90) {
+    const chunk = unique.slice(i, i + 90);
+    const placeholders = chunk.map(() => "?").join(",");
+    const { results } = await env.DB.prepare(
+      `${postSelect()} WHERE p.id IN (${placeholders})`,
+    ).bind(me, me, me, me, ...chunk).all<PostJoined>();
+    for (const row of results) byId.set(row.id, row);
+  }
+  return byId;
+}
+
 async function fetchPosts(
   env: Env, origin: string, me: string, where: string, binds: unknown[],
   limit: number,
@@ -430,19 +491,41 @@ async function fetchPosts(
   // Private accounts (0016): a private author's posts are visible
   // only to the author and their followers, on every surface that
   // goes through here (profile, feed/explore, search, single post,
-  // reposts). Anonymous me="" never matches either arm.
+  // reposts). Anonymous me="" never matches either arm, so the
+  // anonymous gate is a plain is_private check with no EXISTS seek
+  // per candidate row.
   const clauses = [
     ...(where ? [`(${where})`] : []),
     ...(includeScheduled ? [] : [publishedSql("p")]),
-    `(u.is_private = 0 OR p.author_id = ? OR EXISTS (
-       SELECT 1 FROM follows pf
-       WHERE pf.follower_id = ? AND pf.followee_id = p.author_id))`,
+    ...(me
+      ? [`(u.is_private = 0 OR p.author_id = ? OR EXISTS (
+           SELECT 1 FROM follows pf
+           WHERE pf.follower_id = ? AND pf.followee_id = p.author_id))`]
+      : ["u.is_private = 0"]),
   ];
-  const { results } = await env.DB.prepare(
-    `${postSelect(extraSelect)} ${extraFrom} ${clauses.length ? `WHERE ${clauses.join(" AND ")}` : ""}
+  const { results: page } = await env.DB.prepare(
+    `SELECT p.id AS id ${extraSelect}
+     FROM posts p JOIN users u ON u.id = p.author_id ${extraFrom}
+     ${clauses.length ? `WHERE ${clauses.join(" AND ")}` : ""}
      ORDER BY ${order} LIMIT ?`,
-  ).bind(me, me, me, me, ...binds, me, me, limit).all<PostJoined>();
-  return results.map((post) => serializeJoinedPost(post, origin));
+  ).bind(...binds, ...(me ? [me, me] : []), limit)
+    .all<PostJoined & { id: string }>();
+  if (page.length === 0) return [];
+  const rowsById = await fetchPostRowsByIds(env, me, page.map((r) => r.id));
+  const posts: ReturnType<typeof serializeJoinedPost>[] = [];
+  for (const entry of page) {
+    const row = rowsById.get(entry.id);
+    if (!row) continue;
+    // extraSelect fields (reposted_at, highlight_id/added_at) come
+    // from phase 1; a post can appear once per highlight, so copy.
+    posts.push(serializeJoinedPost(
+      { ...row, reposted_at: entry.reposted_at,
+        highlight_id: entry.highlight_id,
+        highlight_added_at: entry.highlight_added_at },
+      origin,
+    ));
+  }
+  return posts;
 }
 
 async function userCounts(env: Env, userId: string) {
@@ -499,13 +582,26 @@ async function fetchHighlights(
      ORDER BY created_at ASC, id ASC LIMIT 100`,
   ).bind(ownerId).all<HighlightRow>();
   if (rows.length === 0) return [];
-  const { results: itemRows } = await env.DB.prepare(
-    `${postSelect(", hi.highlight_id AS highlight_id, hi.created_at AS highlight_added_at")}
-     JOIN highlight_items hi ON hi.post_id = p.id
+  // Item ids first (bounded: 100 highlights x 100 shown items),
+  // then postSelect counts only for those posts -- same two-phase
+  // shape as fetchPosts, so a profile with many saved stories does
+  // not pay nine subqueries per item beyond what is displayed.
+  const { results: itemPage } = await env.DB.prepare(
+    `SELECT hi.post_id AS id, hi.highlight_id AS highlight_id,
+            hi.created_at AS highlight_added_at
+     FROM highlight_items hi
      JOIN highlights h ON h.id = hi.highlight_id
+     JOIN posts p ON p.id = hi.post_id
      WHERE h.user_id = ?
-     ORDER BY hi.created_at ASC, p.created_at ASC, p.id ASC`,
-  ).bind(me, me, me, me, ownerId).all<PostJoined>();
+     ORDER BY hi.created_at ASC, p.created_at ASC, p.id ASC
+     LIMIT 10000`,
+  ).bind(ownerId).all<{ id: string; highlight_id: string; highlight_added_at: number }>();
+  const itemRowsById = await fetchPostRowsByIds(env, me, itemPage.map((r) => r.id));
+  const itemRows = itemPage.flatMap((entry) => {
+    const row = itemRowsById.get(entry.id);
+    return row ? [{ ...row, highlight_id: entry.highlight_id,
+      highlight_added_at: entry.highlight_added_at }] : [];
+  });
   const itemsByHighlight = new Map<string, ReturnType<typeof serializeJoinedPost>[]>();
   for (const item of itemRows) {
     const list = itemsByHighlight.get(item.highlight_id!) ?? [];
@@ -717,8 +813,28 @@ async function nicknamesFor(
 
 // Hard-delete expired disappearing messages (reactions, pin and
 // reply references first so FKs cannot block the delete).
+let lastGlobalPurgeAt = 0;
 async function purgeExpired(env: Env, conversationId?: string): Promise<void> {
   const now = Date.now();
+  // Quota: this used to run a 4-DELETE batch on every conversation
+  // list / contacts / conversation-route read, each DELETE
+  // re-evaluating the expired subquery even when nothing had
+  // expired. Now: the global sweep is throttled to once a minute
+  // per isolate, and every sweep first probes the expires index
+  // (one seek) and skips the batch when nothing is expired. The
+  // conversation-scoped sweep is not throttled (disappearing
+  // messages must vanish on read), but the probe still gates it.
+  if (!conversationId) {
+    if (now - lastGlobalPurgeAt < 60_000) return;
+    lastGlobalPurgeAt = now;
+  }
+  const probe = await env.DB.prepare(
+    `SELECT 1 AS ok FROM messages
+     WHERE expires_at IS NOT NULL AND expires_at <= ?${
+       conversationId ? " AND conversation_id = ?" : ""} LIMIT 1`,
+  ).bind(...(conversationId ? [now, conversationId] : [now]))
+    .first().catch(() => ({ ok: 1 }));
+  if (!probe) return;
   const scope = conversationId ? " AND conversation_id = ?" : "";
   const binds: unknown[] = conversationId ? [now, conversationId] : [now];
   const expired = `SELECT id FROM messages WHERE expires_at IS NOT NULL AND expires_at <= ?${scope}`;
@@ -744,8 +860,24 @@ async function purgeExpired(env: Env, conversationId?: string): Promise<void> {
 // again; those handlers call this right after, so an orphaned
 // expired story does not linger. A story never saved in time is
 // hard-deleted here and cannot be rescued afterwards.
-async function purgeExpiredStories(env: Env): Promise<void> {
+let lastStoryPurgeAt = 0;
+async function purgeExpiredStories(env: Env, force = false): Promise<void> {
+  // Quota: an 8-DELETE batch used to run on every feed / search /
+  // profile / conversation read. Expired stories are already
+  // filtered out of every read by the 24h cutoff, so the hard
+  // delete is hygiene: throttle to once per 5 minutes per isolate
+  // (highlight delete handlers pass force, preserving their
+  // immediate-orphan-purge semantics) and probe first -- one index
+  // seek instead of eight DELETEs when nothing has expired.
+  const nowMs = Date.now();
+  if (!force && nowMs - lastStoryPurgeAt < 300_000) return;
+  lastStoryPurgeAt = nowMs;
   const cutoff = storyCutoff();
+  const probe = await env.DB.prepare(
+    `SELECT 1 AS ok FROM posts WHERE kind = 'story' AND created_at <= ?
+       AND id NOT IN (SELECT post_id FROM highlight_items) LIMIT 1`,
+  ).bind(cutoff).first().catch(() => ({ ok: 1 }));
+  if (!probe) return;
   const expired = `SELECT id FROM posts WHERE kind = 'story' AND created_at <= ?
     AND id NOT IN (SELECT post_id FROM highlight_items)`;
   await env.DB.batch([
@@ -805,18 +937,24 @@ const DEFAULT_NOTIFICATION_PREFS: NotificationPrefs = {
 async function notificationPrefsFor(
   env: Env, userId: string,
 ): Promise<NotificationPrefs> {
+  // Read on every notify() and GET /me; prefs change rarely.
+  // 60s in-isolate cache, refreshed immediately by the PATCH
+  // handler in the same isolate.
+  const cached = cacheGet<NotificationPrefs>(`prefs:${userId}`);
+  if (cached) return { ...cached };
   const row = await env.DB.prepare(
     "SELECT likes, comments, follows, messages FROM notification_prefs WHERE user_id = ?",
   ).bind(userId).first<{
     likes: number; comments: number; follows: number; messages: number;
   }>();
-  if (!row) return { ...DEFAULT_NOTIFICATION_PREFS };
-  return {
+  const prefs = !row ? { ...DEFAULT_NOTIFICATION_PREFS } : {
     likes: row.likes === 1,
     comments: row.comments === 1,
     follows: row.follows === 1,
     messages: row.messages === 1,
   };
+  cacheSet(`prefs:${userId}`, prefs, 60_000);
+  return { ...prefs };
 }
 
 function prefAllows(prefs: NotificationPrefs, type: NotificationType): boolean {
@@ -1247,6 +1385,11 @@ async function ensureSavedConversation(
   env: Env, userId: string, createdAt = Date.now(),
 ): Promise<string> {
   const conversationId = savedConversationId(userId);
+  // Quota: login and every GET /conversations poll ran this
+  // 3-write batch even though the row exists after first ensure.
+  // Cache per isolate for 10 minutes; a fresh isolate (or expiry)
+  // re-runs the idempotent batch, so self-healing is preserved.
+  if (cacheGet<boolean>(`saved:${userId}`)) return conversationId;
   await env.DB.batch([
     env.DB.prepare(
       `INSERT OR IGNORE INTO conversations
@@ -1270,6 +1413,7 @@ async function ensureSavedConversation(
        VALUES (?, ?, 'owner', NULL)`,
     ).bind(conversationId, userId),
   ]);
+  cacheSet(`saved:${userId}`, true, 600_000);
   return conversationId;
 }
 
@@ -1335,6 +1479,38 @@ async function resolveUsernames(
     users: results.filter((u) => u.id !== excludeId),
     missing: wanted.filter((u) => !found.has(u)),
   };
+}
+
+// People search, two-phase (quota audit): the LIKE '%q%' scan of
+// users is unavoidable without FTS, but the post/follower count
+// subqueries must only run for the 20 rows actually returned, not
+// for every match feeding the sorter. Phase 1 pages ids, phase 2
+// fetches those users with counts.
+async function searchUsers(
+  env: Env, like: string, me: string, orderBy: string, orderBinds: unknown[],
+): Promise<Array<UserRow & { post_count: number; follower_count: number }>> {
+  const { results: page } = await env.DB.prepare(
+    `SELECT id FROM users
+     WHERE (username LIKE ? ESCAPE '\\' OR LOWER(display_name) LIKE ? ESCAPE '\\')
+       AND id != ?
+       AND (is_bot = 1 OR NOT ${testUsernameSql("username")})
+     ORDER BY ${orderBy} LIMIT 20`,
+  ).bind(like, like, me, ...orderBinds).all<{ id: string }>();
+  if (page.length === 0) return [];
+  const placeholders = page.map(() => "?").join(",");
+  const { results } = await env.DB.prepare(
+    `SELECT id, username, display_name, bio, avatar_key, is_bot, is_private, public_key, created_at,
+            (SELECT COUNT(*) FROM posts WHERE author_id = users.id AND kind IN ('post', 'reel') AND ${publishedSql("posts")}) AS post_count,
+            (SELECT COUNT(*) FROM follows WHERE followee_id = users.id) AS follower_count
+     FROM users WHERE id IN (${placeholders})`,
+  ).bind(...page.map((r) => r.id)).all<UserRow & {
+    post_count: number; follower_count: number;
+  }>();
+  const byId = new Map(results.map((r) => [r.id, r]));
+  return page.flatMap((entry) => {
+    const row = byId.get(entry.id);
+    return row ? [row] : [];
+  });
 }
 
 async function upsertPref(
@@ -1495,6 +1671,38 @@ async function serveMedia(request: Request, env: Env, key: string): Promise<Resp
   const range416 = (size: number) => json(request, env, {
     error: { code: "range_not_satisfiable", message: "That byte range is outside the file." },
   }, 416, { "Content-Range": `bytes */${size}`, "Accept-Ranges": "bytes" });
+  // Cache API (D1 quota): media keys are unguessable UUIDs and
+  // already served public/immutable for a year, so a colo cache
+  // hit can answer with zero D1 reads (no media_objects seek, no
+  // chunk rows). Range requests slice the cached full object.
+  // Same staleness class as the existing immutable header: a
+  // deleted key may keep answering from caches that already hold
+  // it, exactly as browsers already could.
+  const cacheKey = new Request(
+    `${new URL(request.url).origin}/media/${key}`, { method: "GET" });
+  const cached = await caches.default.match(cacheKey).catch(() => undefined);
+  if (cached) {
+    const total = Number(cached.headers.get("Content-Length") ?? NaN);
+    if (isHead) {
+      return new Response(null, { headers: cached.headers });
+    }
+    const range = Number.isFinite(total)
+      ? parseMediaRange(request.headers.get("Range"), total) : null;
+    if (range === "unsatisfiable") return range416(total);
+    if (!range) return cached;
+    const bytes = new Uint8Array(await cached.arrayBuffer());
+    const slice = bytes.subarray(range.start, range.end + 1);
+    const rangeHeaders = new Headers(cached.headers);
+    rangeHeaders.set("Content-Range", `bytes ${range.start}-${range.end}/${total}`);
+    rangeHeaders.set("Content-Length", String(slice.length));
+    return new Response(slice, { status: 206, headers: rangeHeaders });
+  }
+  const storeInCache = async (response: Response): Promise<Response> => {
+    if (!isHead && response.status === 200) {
+      await caches.default.put(cacheKey, response.clone()).catch(() => {});
+    }
+    return response;
+  };
   const object = await env.DB.prepare(
     "SELECT content_type, size, storage FROM media_objects WHERE key = ?",
   ).bind(key).first<{ content_type: string; size: number; storage: string }>();
@@ -1530,7 +1738,7 @@ async function serveMedia(request: Request, env: Env, key: string): Promise<Resp
           return new Response(r2Object.body, { status: 206, headers });
         }
         headers["Content-Length"] = String(r2Object.size);
-        return new Response(r2Object.body, { headers });
+        return storeInCache(new Response(r2Object.body, { headers }));
       }
     }
   }
@@ -1571,7 +1779,7 @@ async function serveMedia(request: Request, env: Env, key: string): Promise<Resp
   if (filled < length) {
     return error(request, env, 502, "media_incomplete", "Stored media is incomplete; please re-upload.");
   }
-  return new Response(bytes, { status: range ? 206 : 200, headers });
+  return storeInCache(new Response(bytes, { status: range ? 206 : 200, headers }));
 }
 
 // --- AI bot reply hook -------------------------------------------------
@@ -1601,6 +1809,7 @@ export default {
       return await handleFetch(request, env, ctx);
     } catch (err) {
       console.error("unhandled", err instanceof Error ? err.message : String(err));
+      if (isD1QuotaError(err)) return quotaError(request, env);
       return error(request, env, 500, "internal", "Server error. Please retry.");
     }
   },
@@ -1683,7 +1892,8 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
         await env.DB.prepare(
           "INSERT INTO users (id, username, display_name, password_hash, password_salt, password_iterations, recovery_code_hash, invited_by, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
         ).bind(user.id, user.username, user.display_name, hashed.hash, hashed.salt, hashed.iterations, recoveryCodeHash, invitedBy?.id ?? null, user.created_at).run();
-      } catch {
+      } catch (err) {
+        if (isD1QuotaError(err)) return quotaError(request, env);
         return error(request, env, 409, "username_taken", "That username is taken.");
       }
       // Saved Messages exists from the first moment of the
@@ -1805,7 +2015,7 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
     // pages render logged-out; a valid token personalizes
     // reposted_by_me / blocked_by_me, an invalid one falls back to
     // anonymous. /users/search stays auth-only below.
-    const publicUserMatch = path.match(/^\/users\/([^/]+)(\/posts|\/reposts|\/highlights)?$/);
+    const publicUserMatch = path.match(/^\/users\/([^/]+)(\/posts|\/reposts|\/highlights|\/followers|\/following)?$/);
     if (publicUserMatch && method === "GET" &&
         decodeURIComponent(publicUserMatch[1]).toLowerCase() !== "search") {
       const username = decodeURIComponent(publicUserMatch[1]).toLowerCase();
@@ -1825,6 +2035,54 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
         if (sub === "/posts") return json(request, env, { posts: [] });
         if (sub === "/reposts") return json(request, env, { reposts: [] });
         if (sub === "/highlights") return json(request, env, { highlights: [] });
+        // Follow lists of a private account are follower-only;
+        // an empty list would lie against the visible counts, so
+        // answer an honest 403 the sheet can display.
+        if (sub === "/followers" || sub === "/following") {
+          return error(request, env, 403, "private_account",
+            "This account is private. Follow it to see this list.");
+        }
+      }
+      if (sub === "/followers" || sub === "/following") {
+        // FollowList sheet: GET /users/:username/followers|following
+        // ?limit=&offset= -> {users, followers|following, has_more,
+        // limit, offset}. Minimal rows only (no counts/public_key),
+        // newest follow first, served by the follows indexes in
+        // migration 0020 (followee/follower + created_at). One
+        // extra row decides has_more; no COUNT query.
+        const kind = sub.slice(1) as "followers" | "following";
+        const pageLimit = Math.min(Math.max(
+          parseInt(url.searchParams.get("limit") ?? "50", 10) || 50, 1), 100);
+        const offset = Math.min(Math.max(
+          parseInt(url.searchParams.get("offset") ?? "0", 10) || 0, 0), 10000);
+        const joinCol = kind === "followers" ? "f.follower_id" : "f.followee_id";
+        const whereCol = kind === "followers" ? "f.followee_id" : "f.follower_id";
+        const { results } = await env.DB.prepare(
+          `SELECT u.id, u.username, u.display_name, u.bio,
+                  u.avatar_key, u.is_bot, u.is_private,
+                  f.created_at AS followed_at
+           FROM follows f JOIN users u ON u.id = ${joinCol}
+           WHERE ${whereCol} = ?
+           ORDER BY f.created_at DESC, u.username ASC
+           LIMIT ? OFFSET ?`,
+        ).bind(row.id, pageLimit + 1, offset).all<{
+          id: string; username: string; display_name: string;
+          bio: string; avatar_key: string | null; is_bot: number;
+          is_private: number; followed_at: number;
+        }>();
+        const users = results.slice(0, pageLimit).map((u) => ({
+          id: u.id, username: u.username,
+          display_name: u.display_name, bio: u.bio ?? "",
+          avatar_key: u.avatar_key ?? null,
+          avatar_url: mediaUrl(origin, u.avatar_key ?? null),
+          is_bot: u.is_bot === 1, is_private: u.is_private === 1,
+          followed_at: u.followed_at,
+        }));
+        return json(request, env, {
+          users, [kind]: users,
+          has_more: results.length > pageLimit,
+          limit: pageLimit, offset,
+        });
       }
       if (sub === "/posts") {
         const kind = url.searchParams.get("kind");
@@ -1936,9 +2194,16 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
     // and not be a bot. (No revocation list yet — a stolen JWT is
     // valid until its 7-day expiry; deleting the account is the
     // only kill switch. See README security notes.)
-    const authUser = await env.DB.prepare(
-      "SELECT id, username FROM users WHERE id = ? AND is_bot = 0",
-    ).bind(auth.sub).first<{ id: string; username: string }>();
+    // Account-exists check on every authed request: 60s in-isolate
+    // cache (a deleted account's token dies within a minute in
+    // this isolate, immediately in any fresh one).
+    let authUser = cacheGet<{ id: string; username: string }>(`auth:${auth.sub}`);
+    if (!authUser) {
+      authUser = await env.DB.prepare(
+        "SELECT id, username FROM users WHERE id = ? AND is_bot = 0",
+      ).bind(auth.sub).first<{ id: string; username: string }>() ?? undefined;
+      if (authUser) cacheSet(`auth:${auth.sub}`, authUser, 60_000);
+    }
     if (!authUser) return error(request, env, 401, "unauthorized", "Log in first.");
     auth = { ...auth, username: authUser.username };
     const me = auth.sub;
@@ -2148,6 +2413,7 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
         me, merged.likes ? 1 : 0, merged.comments ? 1 : 0,
         merged.follows ? 1 : 0, merged.messages ? 1 : 0, Date.now(),
       ).run();
+      cacheSet(`prefs:${me}`, merged, 60_000);
       return json(request, env, { ok: true, prefs: merged, ...merged });
     }
 
@@ -2711,6 +2977,12 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
           }
         }
       }
+      // Kill this isolate's cached auth/prefs/saved entries so the
+      // deleted account's token dies immediately here (other
+      // isolates expire within their 60s TTL).
+      isolateCache.delete(`auth:${me}`);
+      isolateCache.delete(`prefs:${me}`);
+      isolateCache.delete(`saved:${me}`);
       return json(request, env, { ok: true, deleted: true, username: row.username });
     }
 
@@ -2944,8 +3216,14 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
     // read and deleted opportunistically here.
     if (path === "/notes" && method === "GET") {
       const now = Date.now();
-      await env.DB.prepare("DELETE FROM notes WHERE expires_at <= ?")
-        .bind(now).run().catch(() => null);
+      // Expired notes are filtered on read; the hard delete is
+      // hygiene, throttled to once a minute per isolate instead
+      // of a DELETE on every notes poll (quota audit).
+      if (!cacheGet<boolean>("purge:notes")) {
+        cacheSet("purge:notes", true, 60_000);
+        await env.DB.prepare("DELETE FROM notes WHERE expires_at <= ?")
+          .bind(now).run().catch(() => null);
+      }
       const { results } = await env.DB.prepare(
         `SELECT n.user_id, u.username, u.display_name, u.avatar_key,
                 u.is_bot, n.body, n.created_at, n.expires_at
@@ -3138,7 +3416,8 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
       const key = `avatars/${me}/${crypto.randomUUID()}.${extensionFor(filename, contentType)}`;
       try {
         await storeMedia(env, me, key, bytes, contentType, filename);
-      } catch {
+      } catch (err) {
+        if (isD1QuotaError(err)) return quotaError(request, env);
         return error(request, env, 502, "storage_failed", "Could not store the upload. Please retry.");
       }
       await env.DB.prepare("UPDATE users SET avatar_key = ? WHERE id = ?").bind(key, me).run();
@@ -3166,18 +3445,8 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
       const q = rawQ.replace(/([%_\\])/g, "\\$1");
       if (q.length < 1) return json(request, env, { users: [] });
       const like = `%${q}%`;
-      const { results } = await env.DB.prepare(
-        `SELECT id, username, display_name, bio, avatar_key, is_bot, is_private, public_key, created_at,
-                (SELECT COUNT(*) FROM posts WHERE author_id = users.id AND kind IN ('post', 'reel') AND ${publishedSql("posts")}) AS post_count,
-                (SELECT COUNT(*) FROM follows WHERE followee_id = users.id) AS follower_count
-         FROM users
-         WHERE (username LIKE ? ESCAPE '\\' OR LOWER(display_name) LIKE ? ESCAPE '\\')
-           AND id != ?
-           AND (is_bot = 1 OR NOT ${testUsernameSql("username")})
-         ORDER BY (username = ?) DESC, is_bot ASC, username LIMIT 20`,
-      ).bind(like, like, me, rawQ).all<UserRow & {
-        post_count: number; follower_count: number;
-      }>();
+      const results = await searchUsers(
+        env, like, me, "(username = ?) DESC, is_bot ASC, username", [rawQ]);
       return json(request, env, {
         users: results.map((u) => ({
           ...publicUser(u, origin),
@@ -3193,17 +3462,8 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
       const like = `%${q}%`;
       // Global search keeps AI bots discoverable, but test-pattern
       // throwaways (and their posts) never surface here either.
-      const { results: userRows } = await env.DB.prepare(
-        `SELECT id, username, display_name, bio, avatar_key, is_bot, is_private, public_key, created_at,
-                (SELECT COUNT(*) FROM posts WHERE author_id = users.id AND kind IN ('post', 'reel') AND ${publishedSql("posts")}) AS post_count,
-                (SELECT COUNT(*) FROM follows WHERE followee_id = users.id) AS follower_count
-         FROM users
-         WHERE (username LIKE ? ESCAPE '\\' OR LOWER(display_name) LIKE ? ESCAPE '\\') AND id != ?
-           AND (is_bot = 1 OR NOT ${testUsernameSql("username")})
-         ORDER BY is_bot DESC, username LIMIT 20`,
-      ).bind(like, like, me).all<UserRow & {
-        post_count: number; follower_count: number;
-      }>();
+      const userRows = await searchUsers(
+        env, like, me, "is_bot DESC, username", []);
       await purgeExpiredStories(env);
       const posts = await fetchPosts(
         env, origin, me,
@@ -3265,22 +3525,27 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
     // room-scoped over WebSocket, there is no global last-seen.
     if (path === "/contacts" && method === "GET") {
       await purgeExpired(env);
+      // One last-message lookup per DM (join on the newest message
+      // id) instead of seven correlated subqueries repeating the
+      // same ORDER BY ... LIMIT 1 (quota audit).
       const { results } = await env.DB.prepare(
         `SELECT u.id, u.username, u.display_name, u.bio, u.avatar_key, u.is_bot, u.is_private, u.public_key, u.created_at,
                 c.id AS conversation_id, c.created_at AS conversation_created_at,
                 COALESCE(pref.muted, 0) AS muted,
-                (SELECT MAX(m.created_at) FROM messages m WHERE m.conversation_id = c.id) AS last_message_at,
+                lm.created_at AS last_message_at,
                 (SELECT MAX(m.created_at) FROM messages m WHERE m.conversation_id = c.id AND m.sender_id = u.id) AS last_active_at,
-                (SELECT m.body FROM messages m WHERE m.conversation_id = c.id ORDER BY m.created_at DESC, m.id DESC LIMIT 1) AS last_body,
-                (SELECT m.kind FROM messages m WHERE m.conversation_id = c.id ORDER BY m.created_at DESC, m.id DESC LIMIT 1) AS last_kind,
-                (SELECT m.enc FROM messages m WHERE m.conversation_id = c.id ORDER BY m.created_at DESC, m.id DESC LIMIT 1) AS last_enc,
-                (SELECT m.deleted_at FROM messages m WHERE m.conversation_id = c.id ORDER BY m.created_at DESC, m.id DESC LIMIT 1) AS last_deleted_at,
-                (SELECT sp.kind FROM messages m LEFT JOIN posts sp ON sp.id = m.post_id AND ${publishedSql("sp")} WHERE m.conversation_id = c.id ORDER BY m.created_at DESC, m.id DESC LIMIT 1) AS last_shared_kind
+                lm.body AS last_body, lm.kind AS last_kind,
+                lm.enc AS last_enc, lm.deleted_at AS last_deleted_at,
+                sp.kind AS last_shared_kind
          FROM participants p
          JOIN conversations c ON c.id = p.conversation_id AND c.kind = 'dm'
          JOIN participants p2 ON p2.conversation_id = c.id AND p2.user_id != p.user_id
          JOIN users u ON u.id = p2.user_id
          LEFT JOIN conversation_prefs pref ON pref.user_id = p.user_id AND pref.conversation_id = c.id
+         LEFT JOIN messages lm ON lm.id = (
+           SELECT m.id FROM messages m WHERE m.conversation_id = c.id
+           ORDER BY m.created_at DESC, m.id DESC LIMIT 1)
+         LEFT JOIN posts sp ON sp.id = lm.post_id AND ${publishedSql("sp")}
          WHERE p.user_id = ?
          ORDER BY COALESCE(last_message_at, c.created_at) DESC`,
       ).bind(me).all<UserRow & {
@@ -3345,7 +3610,8 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
       let storage: "r2" | "d1";
       try {
         storage = await storeMedia(env, me, key, bytes, contentType, filename);
-      } catch {
+      } catch (err) {
+        if (isD1QuotaError(err)) return quotaError(request, env);
         return error(request, env, 502, "storage_failed", "Could not store the upload. Please retry.");
       }
       return json(request, env, {
@@ -4254,7 +4520,7 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
       }
       // If that was the last reference to an already-expired story,
       // it is purgeable again; do not leave it lingering.
-      await purgeExpiredStories(env);
+      await purgeExpiredStories(env, true);
       return json(request, env, {
         ok: true,
         removed: (removed.meta.changes ?? 0) > 0,
@@ -4276,7 +4542,7 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
         ]);
         // Stories only this highlight was keeping past expiry are
         // hard-deleted now, same as if never saved.
-        await purgeExpiredStories(env);
+        await purgeExpiredStories(env, true);
         return json(request, env, { ok: true, id: highlightId });
       }
       const body = await readJson(request);
@@ -4432,6 +4698,11 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
       await ensureSavedConversation(env, me);
       await purgeExpired(env);
       await purgeExpiredStories(env);
+      // One last-message lookup per conversation (join on the
+      // newest message id past cleared_before_at) instead of eight
+      // correlated subqueries repeating the same ORDER BY ... LIMIT
+      // 1, plus the unread count and member count (quota audit).
+      // This list is polled, so per-row subqueries multiply fast.
       const { results } = await env.DB.prepare(
         `SELECT c.id AS conversation_id, c.kind, c.title, c.owner_id,
                 c.avatar_key, c.disappearing_seconds,
@@ -4443,33 +4714,13 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
                 u.id AS other_id, u.username AS other_username,
                 u.display_name AS other_display_name, u.avatar_key AS other_avatar_key,
                 u.is_bot AS other_is_bot, u.public_key AS other_public_key,
-                (SELECT m.body FROM messages m WHERE m.conversation_id = c.id
-                   AND m.created_at > COALESCE(pref.cleared_before_at, 0)
-                   ORDER BY m.created_at DESC, m.id DESC LIMIT 1) AS last_body,
-                (SELECT m.kind FROM messages m WHERE m.conversation_id = c.id
-                   AND m.created_at > COALESCE(pref.cleared_before_at, 0)
-                   ORDER BY m.created_at DESC, m.id DESC LIMIT 1) AS last_kind,
-                (SELECT m.sender_id FROM messages m WHERE m.conversation_id = c.id
-                   AND m.created_at > COALESCE(pref.cleared_before_at, 0)
-                   ORDER BY m.created_at DESC, m.id DESC LIMIT 1) AS last_sender_id,
-                (SELECT m.deleted_at FROM messages m WHERE m.conversation_id = c.id
-                   AND m.created_at > COALESCE(pref.cleared_before_at, 0)
-                   ORDER BY m.created_at DESC, m.id DESC LIMIT 1) AS last_deleted_at,
-                (SELECT m.enc FROM messages m WHERE m.conversation_id = c.id
-                   AND m.created_at > COALESCE(pref.cleared_before_at, 0)
-                   ORDER BY m.created_at DESC, m.id DESC LIMIT 1) AS last_enc,
-                (SELECT m.post_id FROM messages m WHERE m.conversation_id = c.id
-                   AND m.created_at > COALESCE(pref.cleared_before_at, 0)
-                   ORDER BY m.created_at DESC, m.id DESC LIMIT 1) AS last_post_id,
-                (SELECT m.duration_ms FROM messages m WHERE m.conversation_id = c.id
-                   AND m.created_at > COALESCE(pref.cleared_before_at, 0)
-                   ORDER BY m.created_at DESC, m.id DESC LIMIT 1) AS last_duration_ms,
-                (SELECT sp.kind FROM messages m LEFT JOIN posts sp ON sp.id = m.post_id AND ${publishedSql("sp")}
-                   WHERE m.conversation_id = c.id
-                   AND m.created_at > COALESCE(pref.cleared_before_at, 0)
-                   ORDER BY m.created_at DESC, m.id DESC LIMIT 1) AS last_shared_kind,
-                (SELECT MAX(m.created_at) FROM messages m WHERE m.conversation_id = c.id
-                   AND m.created_at > COALESCE(pref.cleared_before_at, 0)) AS last_at,
+                lm.body AS last_body, lm.kind AS last_kind,
+                lm.sender_id AS last_sender_id,
+                lm.deleted_at AS last_deleted_at, lm.enc AS last_enc,
+                lm.post_id AS last_post_id,
+                lm.duration_ms AS last_duration_ms,
+                lsp.kind AS last_shared_kind,
+                lm.created_at AS last_at,
                 (SELECT COUNT(*) FROM messages m WHERE m.conversation_id = c.id
                    AND m.sender_id != ? AND m.deleted_at IS NULL
                    AND m.created_at > COALESCE(p.last_read_at, 0)
@@ -4484,6 +4735,11 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
          LEFT JOIN conversation_prefs pref ON pref.user_id = p.user_id AND pref.conversation_id = c.id
          LEFT JOIN participants p2 ON p2.conversation_id = c.id AND p2.user_id != p.user_id AND c.kind = 'dm'
          LEFT JOIN users u ON u.id = p2.user_id
+         LEFT JOIN messages lm ON lm.id = (
+           SELECT m.id FROM messages m WHERE m.conversation_id = c.id
+             AND m.created_at > COALESCE(pref.cleared_before_at, 0)
+           ORDER BY m.created_at DESC, m.id DESC LIMIT 1)
+         LEFT JOIN posts lsp ON lsp.id = lm.post_id AND ${publishedSql("lsp")}
          LEFT JOIN messages pm ON pm.id = c.pinned_message_id
          LEFT JOIN users pu ON pu.id = pm.sender_id
          LEFT JOIN posts psp ON psp.id = pm.post_id AND ${publishedSql("psp")}
@@ -4574,9 +4830,17 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
     if (convMatch) {
       const conversationId = decodeURIComponent(convMatch[1]);
       const sub = convMatch[2] ?? "";
-      const conv = await getConversation(env, conversationId);
-      if (!conv) return error(request, env, 404, "not_found", "No such conversation.");
-      const role = await getRole(env, conversationId, me);
+      // Conversation + my role in one joined seek (was two).
+      const convRow = await env.DB.prepare(
+        `SELECT c.*, p.role AS my_role FROM conversations c
+         LEFT JOIN participants p
+           ON p.conversation_id = c.id AND p.user_id = ?
+         WHERE c.id = ?`,
+      ).bind(me, conversationId)
+        .first<ConversationRow & { my_role: string | null }>();
+      if (!convRow) return error(request, env, 404, "not_found", "No such conversation.");
+      const conv: ConversationRow = convRow;
+      const role = convRow.my_role;
       if (!role) return error(request, env, 403, "forbidden", "You are not in this conversation.");
       // Saved Messages: only its owner is ever a participant, so
       // the role check above is also the whole authorization
@@ -4594,10 +4858,22 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
         if (!stillThere) conv.pinned_message_id = null;
       }
 
+      // Memoized per request: messages/participants responses ask
+      // for the pinned preview and nicknames twice (top level and
+      // inside conversationMeta) -- one D1 read each, not two.
+      let pinnedPreviewCache: ReturnType<typeof messagePreview> | null | undefined;
       const pinnedPreview = async () => {
-        if (!conv.pinned_message_id) return null;
+        if (pinnedPreviewCache !== undefined) return pinnedPreviewCache;
+        if (!conv.pinned_message_id) return (pinnedPreviewCache = null);
         const pinned = await getMessage(env, conv.pinned_message_id);
-        return pinned ? messagePreview(pinned) : null;
+        return (pinnedPreviewCache = pinned ? messagePreview(pinned) : null);
+      };
+      let nicknamesCache: Record<string, string> | undefined;
+      const myNicknames = async () => {
+        if (!nicknamesCache) {
+          nicknamesCache = await nicknamesFor(env, conversationId, me);
+        }
+        return nicknamesCache;
       };
       const conversationMeta = async () => {
         const counts = await env.DB.prepare(
@@ -4616,7 +4892,7 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
           pinned_message_id: conv.pinned_message_id,
           pinned_message: await pinnedPreview(),
           disappearing_seconds: conv.disappearing_seconds ?? 0,
-          nicknames: await nicknamesFor(env, conversationId, me),
+          nicknames: await myNicknames(),
           muted: pref?.muted === 1,
           cleared_before_at: pref?.cleared_before_at ?? null,
           created_at: conv.created_at,
@@ -4641,7 +4917,7 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
           participants: results.map((u) => ({
             ...publicUser(u, origin), role: u.role, nickname: u.nickname ?? null,
           })),
-          nicknames: await nicknamesFor(env, conversationId, me),
+          nicknames: await myNicknames(),
           avatar_key: conv.avatar_key ?? null,
           avatar_url: mediaUrl(origin, conv.avatar_key ?? null),
           conversation: await conversationMeta(),
@@ -4728,7 +5004,8 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
         const key = `avatars/conversations/${conversationId}/${crypto.randomUUID()}.${extensionFor(filename, contentType)}`;
         try {
           await storeMedia(env, me, key, bytes, contentType, filename);
-        } catch {
+        } catch (err) {
+          if (isD1QuotaError(err)) return quotaError(request, env);
           return error(request, env, 502, "storage_failed", "Could not store the upload. Please retry.");
         }
         await env.DB.prepare("UPDATE conversations SET avatar_key = ? WHERE id = ?")
@@ -4754,8 +5031,14 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
         const ticket = randomToken();
         const now = Date.now();
         const expiresAt = now + 60_000;
+        // Expired-ticket cleanup at most once a minute per
+        // isolate, not on every mint/reconnect (quota audit).
+        const sweepTickets = !cacheGet<boolean>("purge:ws_tickets");
+        if (sweepTickets) cacheSet("purge:ws_tickets", true, 60_000);
         await env.DB.batch([
-          env.DB.prepare("DELETE FROM ws_tickets WHERE expires_at <= ?").bind(now),
+          ...(sweepTickets
+            ? [env.DB.prepare("DELETE FROM ws_tickets WHERE expires_at <= ?").bind(now)]
+            : []),
           env.DB.prepare(
             `INSERT INTO ws_tickets (ticket_hash, user_id, conversation_id, expires_at, used_at, created_at)
              VALUES (?, ?, ?, ?, NULL, ?)`,
@@ -4795,7 +5078,7 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
         return json(request, env, {
           messages: rows.map((r) => serializeMessage(r, origin, reactions.get(r.id) ?? [])),
           pinned_message: await pinnedPreview(),
-          nicknames: await nicknamesFor(env, conversationId, me),
+          nicknames: await myNicknames(),
           conversation: await conversationMeta(),
         });
       }

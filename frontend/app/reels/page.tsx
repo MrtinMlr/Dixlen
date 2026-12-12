@@ -61,6 +61,7 @@ import {
 } from "../../lib/real-api";
 import {
   createDm,
+  followSeedOverride,
   isTestUsername,
   listContacts,
   searchUsers,
@@ -587,11 +588,15 @@ function ReelsInner() {
     for (const username of authors) {
       if (followSeededRef.current.has(username)) continue;
       followSeededRef.current.add(username);
+      const seedStartedAt = Date.now();
       getProfileBundle(username)
         .then((bundle) => {
           setFollowing((prev) => {
             const next = new Set(prev);
-            if (bundle.user.is_following) next.add(username);
+            const following =
+              followSeedOverride(username, seedStartedAt) ??
+              Boolean(bundle.user.is_following);
+            if (following) next.add(username);
             else next.delete(username);
             return next;
           });
@@ -1624,6 +1629,29 @@ function ReelsInner() {
         <span className="h-11 w-11" aria-hidden="true" />
       </div>
 
+      {/* Desktop mouse navigation: visible prev/next beside the
+          stage, so Reels never depends on wheel deltas alone. */}
+      <div className="absolute right-5 top-1/2 z-30 hidden -translate-y-1/2 flex-col gap-3 lg:flex">
+        <button
+          type="button"
+          aria-label="Previous reel"
+          disabled={active <= 0}
+          onClick={() => goTo(active - 1)}
+          className="flex h-11 w-11 items-center justify-center rounded-full bg-white/10 text-white backdrop-blur-sm transition-colors hover:bg-white/20 disabled:opacity-35"
+        >
+          <IconChevronDown className="h-6 w-6 rotate-180" />
+        </button>
+        <button
+          type="button"
+          aria-label="Next reel"
+          disabled={active >= reels.length - 1}
+          onClick={() => goTo(active + 1)}
+          className="flex h-11 w-11 items-center justify-center rounded-full bg-white/10 text-white backdrop-blur-sm transition-colors hover:bg-white/20 disabled:opacity-35"
+        >
+          <IconChevronDown className="h-6 w-6" />
+        </button>
+      </div>
+
       {(deepState === "missing" || deepState === "error") && (
         <div
           role="alert"
@@ -2032,7 +2060,7 @@ function ReelStage(props: {
       className="flex h-full snap-start snap-always items-center justify-center bg-black"
       style={{ scrollSnapAlign: "start", scrollSnapStop: "always" }}
     >
-      <div className="relative h-full w-full overflow-hidden bg-neutral-900 lg:aspect-[9/16] lg:h-[min(100dvh,820px)] lg:w-auto lg:rounded-none xl:rounded-2xl">
+      <div className="relative h-full w-full overflow-hidden bg-neutral-900 lg:aspect-[9/16] lg:h-[min(100dvh,820px)] lg:w-auto lg:max-w-[calc(100vw-8rem)] lg:rounded-2xl xl:max-w-[calc(100vw-18rem)]">
         <button
           type="button"
           aria-label={
@@ -2414,17 +2442,19 @@ function RailAction(props: {
         props.onClick();
       }}
       onPointerDown={(event) => {
-        if (!props.onLongPress) return;
+        if (!props.onLongPress || !event.isPrimary || event.button > 0)
+          return;
         // Fresh gesture clears a stale suppress flag (long-press
         // released off-button), so the next tap still likes.
         suppressRef.current = false;
         startRef.current = { x: event.clientX, y: event.clientY };
         cancel();
+        // 420ms, inside the 400-450ms deliberate-press window.
         timerRef.current = window.setTimeout(() => {
           timerRef.current = null;
           suppressRef.current = true;
           props.onLongPress?.();
-        }, 450);
+        }, 420);
       }}
       onPointerMove={(event) => {
         // Swiping to the next reel starting on the heart must not
@@ -2432,19 +2462,21 @@ function RailAction(props: {
         const start = startRef.current;
         if (
           start &&
-          (Math.abs(event.clientX - start.x) > 10 ||
-            Math.abs(event.clientY - start.y) > 10)
+          (Math.abs(event.clientX - start.x) > 14 ||
+            Math.abs(event.clientY - start.y) > 14)
         ) {
           cancel();
         }
       }}
       onPointerUp={cancel}
-      onPointerLeave={cancel}
+      onPointerLeave={(event) => {
+        if (event.pointerType === "mouse") cancel();
+      }}
       onPointerCancel={cancel}
       onContextMenu={(e) => {
         if (props.onLongPress) e.preventDefault();
       }}
-      className="flex min-h-11 min-w-11 select-none flex-col items-center justify-center gap-1 text-white drop-shadow-[0_1px_6px_rgba(0,0,0,0.65)] transition-transform [-webkit-touch-callout:none] active:scale-90"
+      className="flex min-h-11 min-w-11 touch-manipulation select-none flex-col items-center justify-center gap-1 text-white drop-shadow-[0_1px_6px_rgba(0,0,0,0.65)] transition-transform [-webkit-touch-callout:none] active:scale-90"
     >
       {props.children}
       {props.count && (

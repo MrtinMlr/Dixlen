@@ -486,6 +486,14 @@ export function RealMessagesList() {
   const [conversations, setConversations] = useState<RealConversation[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
+  // Slow-load state (audit-7): the resilient loader can retry for
+  // ~2 minutes behind the skeleton. After 12s with nothing on
+  // screen the skeleton gives way to an error + Retry, and the
+  // 15s poll never stacks overlapping loads.
+  const [slowLoad, setSlowLoad] = useState(false);
+  const loadSeqRef = useRef(0);
+  const loadInFlightRef = useRef(false);
+  const hasConversationsRef = useRef(false);
   const [query, setQuery] = useState("");
   const [composeOpen, setComposeOpen] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<RealConversation | null>(null);
@@ -504,14 +512,36 @@ export function RealMessagesList() {
     return () => window.removeEventListener("dixlen:compose-message", open);
   }, []);
 
-  const load = useCallback(async () => {
-    try {
-      setConversations(await realListConversations());
+  const load = useCallback(async (force = false) => {
+    if (loadInFlightRef.current && !force) return;
+    const seq = ++loadSeqRef.current;
+    loadInFlightRef.current = true;
+    if (force) {
+      setSlowLoad(false);
       setError("");
+      if (!hasConversationsRef.current) setLoading(true);
+    }
+    const slowTimer = window.setTimeout(() => {
+      if (loadSeqRef.current === seq && !hasConversationsRef.current)
+        setSlowLoad(true);
+    }, 12_000);
+    try {
+      const rows = await realListConversations();
+      if (loadSeqRef.current !== seq) return;
+      hasConversationsRef.current = rows.length > 0;
+      setConversations(rows);
+      setError("");
+      setSlowLoad(false);
     } catch (err) {
+      if (loadSeqRef.current !== seq) return;
       setError(errorText(err, "Could not load your messages."));
+      setSlowLoad(false);
     } finally {
-      setLoading(false);
+      window.clearTimeout(slowTimer);
+      if (loadSeqRef.current === seq) {
+        loadInFlightRef.current = false;
+        setLoading(false);
+      }
     }
   }, []);
 
@@ -647,13 +677,37 @@ export function RealMessagesList() {
         )}
       </div>
 
-      {error && (
-        <p role="alert" className="mt-4 rounded-[10px] border border-vk-error/30 bg-red-50 px-4 py-3 text-sm font-medium text-vk-error dark:bg-red-950/40">
-          {error}
-        </p>
+      {error && conversations.length > 0 && (
+        <div role="alert" className="mt-4 rounded-[10px] border border-vk-error/30 bg-red-50 px-4 py-3 text-sm font-medium text-vk-error dark:bg-red-950/40">
+          <p>{error}</p>
+          <button
+            type="button"
+            onClick={() => void load(true)}
+            className="mt-2 min-h-11 font-semibold underline"
+          >
+            Try again
+          </button>
+        </div>
       )}
 
-      {loading ? (
+      {slowLoad || (error && conversations.length === 0 && !loading) ? (
+        <div className="dx-card mt-4 px-5 py-6 text-center" role="alert">
+          <h2 className="text-base font-bold text-vk-text dark:text-vk-dark-text">
+            Messages are taking too long to load
+          </h2>
+          <p className="mx-auto mt-1 max-w-sm text-sm leading-6 text-vk-text-alt dark:text-vk-dark-muted">
+            {error ||
+              "The Dixlen server has not answered yet. Your conversations are safe — this is a connection problem, not an empty inbox."}
+          </p>
+          <button
+            type="button"
+            onClick={() => void load(true)}
+            className="dx-btn dx-btn-primary mt-4 min-h-11 px-5"
+          >
+            Try again
+          </button>
+        </div>
+      ) : loading ? (
         <div className="mt-4 space-y-2" aria-label="Loading conversations">
           {[0, 1, 2].map((i) => (
             <div key={i} className="flex items-center gap-3 px-2 py-2">
@@ -802,6 +856,8 @@ export function RealThread({
   const [info, setInfo] = useState<RealConversationInfo | null>(null);
   const [muted, setMuted] = useState(false);
   const [loading, setLoading] = useState(true);
+  const [slowThread, setSlowThread] = useState(false);
+  const [threadAttempt, setThreadAttempt] = useState(0);
   const [loadingOlder, setLoadingOlder] = useState(false);
   const [hasOlder, setHasOlder] = useState(false);
   const [error, setError] = useState("");
@@ -1160,7 +1216,12 @@ export function RealThread({
   useEffect(() => {
     let cancelled = false;
     setLoading(true);
+    setSlowThread(false);
+    setError("");
     seenIdsRef.current = null;
+    const slowTimer = window.setTimeout(() => {
+      if (!cancelled) setSlowThread(true);
+    }, 12_000);
     realHistoryPage(id, { limit: 50 })
       .then((page) => {
         if (cancelled) return;
@@ -1227,12 +1288,17 @@ export function RealThread({
         if (!cancelled) setError(errorText(err, "Could not load this conversation."));
       })
       .finally(() => {
-        if (!cancelled) setLoading(false);
+        window.clearTimeout(slowTimer);
+        if (!cancelled) {
+          setLoading(false);
+          setSlowThread(false);
+        }
       });
     return () => {
       cancelled = true;
+      window.clearTimeout(slowTimer);
     };
-  }, [id, username, applyPage, markRead]);
+  }, [id, username, applyPage, markRead, threadAttempt]);
 
   // Group/channel photo changed in the profile sheet: update the
   // header/sheet disc in place, no reload.
@@ -2845,7 +2911,24 @@ export function RealThread({
           className="relative h-full overflow-y-auto overscroll-contain px-3 pb-4 pt-3 sm:px-4"
           aria-label="Messages"
         >
-          {loading ? (
+          {loading && slowThread ? (
+            <div className="px-4 py-10 text-center" role="alert">
+              <h2 className="text-base font-bold text-vk-text dark:text-vk-dark-text">
+                This conversation is taking too long to load
+              </h2>
+              <p className="mx-auto mt-1 max-w-sm text-sm leading-6 text-vk-text-alt dark:text-vk-dark-muted">
+                The Dixlen server has not answered yet. Your messages
+                are safe — this is a connection problem.
+              </p>
+              <button
+                type="button"
+                onClick={() => setThreadAttempt((n) => n + 1)}
+                className="dx-btn dx-btn-primary mt-4 min-h-11 px-5"
+              >
+                Try again
+              </button>
+            </div>
+          ) : loading ? (
             <div className="space-y-3" aria-label="Loading messages">
               <span className="dx-skeleton block h-10 w-3/5 rounded-[20px]" />
               <span className="dx-skeleton ml-auto block h-10 w-2/5 rounded-[20px]" />

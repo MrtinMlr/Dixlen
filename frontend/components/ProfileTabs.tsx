@@ -136,6 +136,9 @@ export function RepostsPanel({
   /** Reposts from an already-loaded profile bundle, when available. */
   posts?: RealPost[];
 }) {
+  const { realUser } = useAuth();
+  const isOwnPanel =
+    realUser?.username.toLowerCase() === username.toLowerCase();
   const [fetched, setFetched] = useState<RealPost[] | null>(null);
   const [error, setError] = useState("");
 
@@ -183,6 +186,13 @@ export function RepostsPanel({
         setDeletedIds((prev) => new Set(prev).add(detail.id));
       } else {
         const patch = detail.patch;
+        // Un-reposting from any phone surface purges the tile from
+        // my own Reposts grid at once -- no orphan left behind
+        // until the next bundle reload (audit-7).
+        if (isOwnPanel && patch.reposted_by_me === false) {
+          setDeletedIds((prev) => new Set(prev).add(detail.id));
+          return;
+        }
         setEngagementPatches((prev) => ({
           ...prev,
           [detail.id]: { ...prev[detail.id], ...patch },
@@ -195,8 +205,9 @@ export function RepostsPanel({
       window.removeEventListener("dixlen:post-deleted", onDeleted);
       window.removeEventListener("dixlen:post-engagement", onEngagement);
     };
-  }, []);
-  // Repost grid never carries stories; dedupe by id.
+  }, [isOwnPanel]);
+  // Repost grid never carries stories; dedupe by id (which also
+  // drops session-deleted orphans from stale bundles).
   const rawReposts = provided ?? fetched;
   const reposts = rawReposts === null
     ? null

@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useAuth } from "../lib/auth";
 import { profileHref } from "../lib/profile-link";
 import { normalizePathname } from "../lib/pathname";
@@ -112,6 +112,19 @@ export function SideRail() {
   const notifications = useLiveNotifications(serverNotifications);
   const [createOpen, setCreateOpen] = useState(false);
   const [moreOpen, setMoreOpen] = useState(false);
+  const moreButtonRef = useRef<HTMLButtonElement>(null);
+  // Escape closes the More menu and returns focus to its button
+  // (audit-7); it previously only closed on outside click / link tap.
+  useEffect(() => {
+    if (!moreOpen) return;
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      setMoreOpen(false);
+      moreButtonRef.current?.focus();
+    };
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
+  }, [moreOpen]);
   // /@name links land on /u/?username=name (static export), so the
   // profile highlight must read the query — otherwise every /u page
   // lit Profile, whoever it belonged to. Read from location, not
@@ -274,8 +287,10 @@ export function SideRail() {
           {/* More — secondary surfaces, demoted from primary nav */}
           <div className="relative mt-auto">
             <button
+              ref={moreButtonRef}
               type="button"
               onClick={() => setMoreOpen((v) => !v)}
+              aria-haspopup="menu"
               aria-label="More sections"
               aria-expanded={moreOpen}
               className={`flex h-12 w-12 items-center justify-center self-center rounded-xl transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-vk-violet xl:h-12 xl:w-full xl:justify-start xl:px-4 ${
