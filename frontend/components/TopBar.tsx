@@ -4,11 +4,11 @@ import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
 import { useAuth } from "../lib/auth";
-import { assetUrl } from "../lib/asset";
 import { currentTheme, toggleTheme } from "../lib/theme";
 import { useUnread } from "../lib/useUnread";
 import { profileHref } from "../lib/profile-link";
 import { Avatar } from "./Avatar";
+import { DixlenLogo } from "./DixlenLogo";
 import {
   IconBell,
   IconPlus,
@@ -117,12 +117,7 @@ export function TopBar() {
           aria-label="Dixlen home"
           className="flex min-h-11 shrink-0 items-center gap-2 rounded-full px-1 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-vk-violet"
         >
-          <img
-            src={assetUrl("/vk/logo.png")}
-            alt=""
-            aria-hidden="true"
-            className="h-9 w-9 object-contain"
-          />
+          <DixlenLogo className="h-9 w-9 shrink-0" />
           <span className="hidden text-[19px] font-bold tracking-tight text-vk-text dark:text-vk-dark-text md:block">
             Dixlen
           </span>

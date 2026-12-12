@@ -1,5 +1,7 @@
 # Dixlen
 
+<img src="frontend/public/logo.svg" width="96" alt="Dixlen logo" />
+
 [![License: AGPL v3](https://img.shields.io/badge/License-AGPL_v3-blue.svg)](https://www.gnu.org/licenses/agpl-3.0)
 [![Live](https://img.shields.io/badge/live-mrtinmlr.github.io%2FDixlen-brightgreen)](https://mrtinmlr.github.io/Dixlen/)
 [![Backend: Cloudflare Workers](https://img.shields.io/badge/backend-Cloudflare_Workers-orange)](backend-cloudflare/)

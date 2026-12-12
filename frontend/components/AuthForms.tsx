@@ -18,10 +18,10 @@ import {
 } from "react";
 import { api, ApiError } from "../lib/api";
 import { IS_DEMO } from "../lib/demo";
-import { assetUrl } from "../lib/asset";
 import { useAuth } from "../lib/auth";
 import { RealApiError, realResetPassword } from "../lib/real-api";
 import { FloatField } from "./FloatField";
+import { DixlenLogo } from "./DixlenLogo";
 
 export type AuthActionState = { error: string; recoveryCode?: string } | null;
 export type AuthAction = (
@@ -243,12 +243,7 @@ export function authErrorMessage(err: unknown, mode: "login" | "register"): stri
 function Wordmark({ compact = false }: { compact?: boolean }) {
   return (
     <div className="text-center">
-      <img
-        src={assetUrl("/vk/logo.png")}
-        alt=""
-        aria-hidden="true"
-        className={`mx-auto object-contain ${compact ? "h-14 w-14" : "h-24 w-24"}`}
-      />
+      <DixlenLogo className={`mx-auto ${compact ? "h-14 w-14" : "h-24 w-24"}`} />
       <h1
         className={`font-bold tracking-tight text-vk-text dark:text-vk-dark-text ${
           compact ? "mt-2 text-3xl" : "mt-3 text-[44px] leading-none"

@@ -1,5 +1,6 @@
 import Link from "next/link";
 import type { ReactNode } from "react";
+import { DixlenLogo } from "./DixlenLogo";
 
 // Shared shell for the public, signed-out pages (About, Contact, FAQ,
 // Guidelines, Changelog). Same quiet card language as Privacy/Terms,
@@ -71,8 +72,9 @@ export function PublicPage({
       <header className="mb-8 flex min-h-11 items-center justify-between gap-4">
         <Link
           href="/"
-          className="flex min-h-11 items-center text-lg font-bold tracking-tight text-vk-text hover:underline dark:text-vk-dark-text"
+          className="flex min-h-11 items-center gap-2 text-lg font-bold tracking-tight text-vk-text hover:underline dark:text-vk-dark-text"
         >
+          <DixlenLogo className="h-8 w-8" />
           Dixlen
         </Link>
         <span className="flex items-center gap-1 text-sm font-semibold">

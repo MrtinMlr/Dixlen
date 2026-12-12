@@ -114,6 +114,10 @@ try {
   }
   console.log(`Stripped \`instant = false\` from ${instantFiles.length} pages.`);
 
+  // Raster icons from public/logo.svg (binaries are generated, not
+  // pushed): favicon, PWA sizes, apple-touch, OG card.
+  run("node", ["scripts/generate-icons.mjs"], { cwd: root });
+
   // Build the static export.
   run("npx", ["next", "build"], {
     cwd: root,

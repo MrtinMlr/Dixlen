@@ -49,10 +49,10 @@ const SITE_URL = "https://mrtinmlr.github.io/Dixlen/";
 const SITE_DESCRIPTION =
   "Dixlen social community: profiles, feed, groups, and messages.";
 const OG_IMAGE = {
-  url: "https://mrtinmlr.github.io/Dixlen/landing-community.jpg",
-  width: 1920,
-  height: 1280,
-  alt: "People talking together in a community space",
+  url: "https://mrtinmlr.github.io/Dixlen/og-image.png",
+  width: 1200,
+  height: 630,
+  alt: "Dixlen logo",
 };
 
 // No title.template: public pages already carry full titles
@@ -65,6 +65,14 @@ export const metadata: Metadata = {
   title: "Dixlen",
   description: SITE_DESCRIPTION,
   applicationName: "Dixlen",
+  icons: {
+    icon: [
+      { url: "/Dixlen/logo.svg", type: "image/svg+xml" },
+      { url: "/Dixlen/icons/icon-32.png", sizes: "32x32", type: "image/png" },
+      { url: "/Dixlen/icons/icon-16.png", sizes: "16x16", type: "image/png" },
+    ],
+    apple: [{ url: "/Dixlen/icons/apple-touch-icon.png", sizes: "180x180" }],
+  },
   alternates: { canonical: SITE_URL },
   openGraph: {
     type: "website",

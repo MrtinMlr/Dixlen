@@ -6,7 +6,7 @@ import { MobileHeader } from "./MobileHeader";
 import { SideRail } from "./SideRail";
 import { TopBar } from "./TopBar";
 import { useAuth } from "../lib/auth";
-import { assetUrl } from "../lib/asset";
+import { DixlenLogo } from "./DixlenLogo";
 import { normalizePathname } from "../lib/pathname";
 import { getRealToken } from "../lib/real-api";
 
@@ -97,11 +97,7 @@ export function Shell({ children }: { children: React.ReactNode }) {
   if (loading || !user) {
     return (
       <div id="main-content" tabIndex={-1} className="flex min-h-screen flex-col items-center justify-center gap-4 bg-vk-bg px-4 outline-none dark:bg-vk-dark-bg">
-        <img
-          src={assetUrl("/vk/logo.png")}
-          alt="Dixlen"
-          className="h-20 w-20 object-contain"
-        />
+        <DixlenLogo className="h-20 w-20" />
         <span className="text-2xl font-bold tracking-tight text-vk-text dark:text-vk-dark-text">
           Dixlen
         </span>
