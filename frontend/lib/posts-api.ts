@@ -238,6 +238,58 @@ function patchPostCaches(
         : data,
     );
   }
+  // Shared in-memory reconcile: every mounted list (feed tabs,
+  // profile grids, search, saved) merges the server-confirmed patch
+  // into its own copy, so repost/like/comment state can never go
+  // stale when switching tabs or surfaces. patch === null = deleted.
+  try {
+    window.dispatchEvent(
+      new CustomEvent("dixlen:post-engagement", {
+        detail: { id: postId, patch },
+      }),
+    );
+  } catch {
+    /* non-browser context */
+  }
+}
+
+export interface PostEngagementDetail {
+  id: string;
+  patch: Partial<RealPost> | null;
+}
+
+/** Merge one engagement event into a post list (delete purges). */
+export function applyEngagementToList(
+  posts: RealPost[],
+  detail: PostEngagementDetail,
+): RealPost[] {
+  if (detail.patch === null)
+    return posts.filter((post) => post.id !== detail.id);
+  let changed = false;
+  const next = posts.map((post) => {
+    if (post.id !== detail.id) return post;
+    changed = true;
+    return { ...post, ...detail.patch };
+  });
+  return changed ? next : posts;
+}
+
+/** Plain-language delete failure; raw server codes never surface. */
+export function humanDeleteError(err: unknown, noun = "post"): string {
+  if (err instanceof RealApiError) {
+    if (err.status === 404)
+      return `That ${noun} is already gone. Refresh to see the latest.`;
+    if (err.status === 401 || err.status === 403)
+      return `You cannot delete that ${noun}. It may not be yours, or your session expired. Log in again and retry.`;
+    if (err.status === 0 || err.code === "network")
+      return `Could not delete that ${noun}: no connection. Check your internet and try again.`;
+    const msg = err.message.trim();
+    // Only pass through sentences a person wrote; codes like
+    // "not_found" or "Request failed (500)" become plain copy.
+    if (/^[A-Z][^_]*[.!]$/.test(msg) && !/request failed/i.test(msg))
+      return msg;
+  }
+  return `Could not delete that ${noun}. Try again in a moment.`;
 }
 
 /** Stories live only in the story row/viewer, never in grids or feeds. */
@@ -306,6 +358,13 @@ export function updateStoredRealUser(patch: Partial<RealProfile>): void {
     const current = JSON.parse(raw) as Record<string, unknown>;
     localStorage.setItem(REAL_USER_KEY, JSON.stringify({ ...current, ...patch }));
     window.dispatchEvent(new CustomEvent("dixlen:real-user", { detail: patch }));
+    if ("avatar_url" in patch) {
+      window.dispatchEvent(
+        new CustomEvent("dixlen:avatar-changed", {
+          detail: { avatar_url: patch.avatar_url ?? null },
+        }),
+      );
+    }
   } catch {
     /* storage unavailable; the server copy is still saved */
   }
@@ -610,7 +669,9 @@ export async function recordPostShare(id: string): Promise<number> {
     `/posts/${encodeURIComponent(id)}/share`,
     { method: "POST", body: {} },
   );
-  return res.share_count ?? 0;
+  const count = res.share_count ?? 0;
+  patchPostCaches(id, { share_count: count });
+  return count;
 }
 
 export async function listRealPosts(
@@ -697,6 +758,7 @@ export async function updatePostCaption(
     `/posts/${encodeURIComponent(id)}`,
     { method: "PATCH", body: { caption } },
   );
+  patchPostCaches(id, { caption: res.post.caption });
   try {
     window.dispatchEvent(
       new CustomEvent("dixlen:post-updated", { detail: res.post }),
@@ -823,6 +885,22 @@ export async function uploadAvatar(
     avatar_url: res.avatar_url,
   });
   return res;
+}
+
+/** Remove my profile photo (DELETE /me/avatar). */
+export async function deleteAvatar(): Promise<RealProfile | null> {
+  const res = await request<{ user?: RealProfile; avatar_url?: string | null }>(
+    "/me/avatar",
+    { method: "DELETE" },
+  ).catch((err: unknown) => {
+    // Some backends answer 204 with no JSON body; request() would
+    // throw on the empty parse only after a 2xx -- treat a bare
+    // success-shaped failure as removed only if it is not an API error.
+    if (err instanceof RealApiError) throw err;
+    return {} as { user?: RealProfile; avatar_url?: string | null };
+  });
+  updateStoredRealUser({ avatar_url: null });
+  return res.user ? normalizeRealProfile(res.user) : null;
 }
 
 // --- Repost / like ----------------------------------------------------

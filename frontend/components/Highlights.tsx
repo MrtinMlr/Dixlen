@@ -9,6 +9,7 @@
 // New circle and the viewer's remove / rename / delete menu rows.
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { assetUrl } from "../lib/asset";
 import {
   MAX_HIGHLIGHT_TITLE,
@@ -20,6 +21,7 @@ import {
 } from "../lib/highlights-api";
 import {
   activeStories,
+  humanDeleteError,
   listUserPosts,
   type RealPost,
 } from "../lib/posts-api";
@@ -78,8 +80,33 @@ export function Highlights({
 
   useEffect(() => {
     load();
+    const onDeleted = (event: Event) => {
+      const id = (event as CustomEvent<{ id?: string }>).detail?.id;
+      if (id) {
+        setHighlights((prev) =>
+          prev.map((h) => {
+            const items = h.items.filter((i) => i.id !== id);
+            return items.length === h.items.length
+              ? h
+              : {
+                  ...h,
+                  items,
+                  item_count: items.length,
+                  cover: items[0] ?? null,
+                  cover_url: items[0]?.media_url ?? null,
+                  cover_post_id: items[0]?.id ?? null,
+                };
+          }),
+        );
+      }
+      load();
+    };
     window.addEventListener("dixlen:highlights-changed", load);
-    return () => window.removeEventListener("dixlen:highlights-changed", load);
+    window.addEventListener("dixlen:post-deleted", onDeleted);
+    return () => {
+      window.removeEventListener("dixlen:highlights-changed", load);
+      window.removeEventListener("dixlen:post-deleted", onDeleted);
+    };
   }, [load]);
 
   useEffect(() => {
@@ -124,6 +151,24 @@ export function Highlights({
     setBusy(true);
     setError("");
     try {
+      // Optimistic: the item leaves the circle/cover at once.
+      setHighlights((prev) =>
+        prev.map((h) =>
+          h.id === open.id
+            ? {
+                ...h,
+                items: h.items.filter((i) => i.id !== item.id),
+                item_count: Math.max(0, h.item_count - 1),
+                cover:
+                  h.items.find((i) => i.id !== item.id) ?? null,
+                cover_url:
+                  h.items.find((i) => i.id !== item.id)?.media_url ?? null,
+                cover_post_id:
+                  h.items.find((i) => i.id !== item.id)?.id ?? null,
+              }
+            : h,
+        ),
+      );
       const updated = await removeHighlightItem(open.id, item.id);
       if (!updated || updated.item_count === 0) {
         setOpenId(null);
@@ -151,12 +196,14 @@ export function Highlights({
     setError("");
     try {
       await deleteHighlight(highlight.id);
+      // Circle leaves the row immediately; load() reconciles.
+      setHighlights((prev) => prev.filter((h) => h.id !== highlight.id));
       setManage(null);
       setOpenId(null);
       setNotice(`Highlight “${highlight.title}” deleted.`);
       load();
     } catch (err) {
-      fail(err);
+      setError(humanDeleteError(err, "highlight"));
     } finally {
       setBusy(false);
     }
@@ -225,7 +272,7 @@ export function Highlights({
               setViewerIndex(0);
               setOpenId(highlight.id);
             }}
-            className="flex w-16 shrink-0 flex-col items-center gap-1.5 rounded-xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-vk-violet"
+            className="flex w-16 shrink-0 flex-col items-center gap-1.5 self-start rounded-xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-vk-violet"
             aria-label={`Highlight ${highlight.title}, ${highlight.item_count} ${
               highlight.item_count === 1 ? "story" : "stories"
             }`}
@@ -237,7 +284,7 @@ export function Highlights({
             </span>
             <span
               title={highlight.title}
-              className="w-16 truncate text-center text-xs font-medium text-vk-text dark:text-vk-dark-text"
+              className="w-16 break-words text-center text-xs font-medium leading-4 text-vk-text dark:text-vk-dark-text"
             >
               {highlight.title}
             </span>
@@ -270,8 +317,22 @@ export function Highlights({
           }}
           onClose={() => setOpenId(null)}
           onViewed={() => {}}
-          onDeleted={() => {
-            setOpenId(null);
+          onDeleted={(id) => {
+            setHighlights((prev) =>
+              prev.map((h) => {
+                const items = h.items.filter((i) => i.id !== id);
+                return items.length === h.items.length
+                  ? h
+                  : {
+                  ...h,
+                  items,
+                  item_count: items.length,
+                  cover: items[0] ?? null,
+                  cover_url: items[0]?.media_url ?? null,
+                  cover_post_id: items[0]?.id ?? null,
+                };
+              }),
+            );
             setNotice("Story deleted.");
             load();
           }}
@@ -501,9 +562,11 @@ function Sheet({
     return () => window.removeEventListener("keydown", onKey);
   }, [onClose]);
 
-  return (
+  // Portal + z above the story viewer (z-95): delete/rename
+  // confirms opened from inside the viewer must never hide under it.
+  return createPortal(
     <div
-      className="fixed inset-0 z-[80]"
+      className="fixed inset-0 z-[120]"
       role="dialog"
       aria-modal="true"
       aria-label={title}
@@ -522,7 +585,7 @@ function Sheet({
         />
         <div className="flex items-center gap-1 pb-2">
           <span className="w-9 shrink-0" aria-hidden="true" />
-          <h2 className="min-w-0 flex-1 truncate text-center text-base font-bold text-vk-text dark:text-vk-dark-text">
+          <h2 className="min-w-0 flex-1 break-words text-center text-base font-bold text-vk-text dark:text-vk-dark-text">
             {title}
           </h2>
           <button
@@ -536,6 +599,7 @@ function Sheet({
         </div>
         {children}
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 }

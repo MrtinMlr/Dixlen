@@ -69,14 +69,14 @@ const MORE_FORMATS: {
   },
   {
     key: "live",
-    label: "Live",
-    hint: "Saves a draft, streaming is not available yet",
+    label: "Live (not connected yet)",
+    hint: "Streaming is not available yet; this only saves a draft",
     icon: <IconGlobe className="h-5 w-5" />,
   },
   {
     key: "event",
-    label: "Event",
-    hint: "Saves a draft, nobody is invited yet",
+    label: "Event (draft only)",
+    hint: "Events are not connected yet; nobody is invited",
     icon: <IconCalendar className="h-5 w-5" />,
   },
 ];

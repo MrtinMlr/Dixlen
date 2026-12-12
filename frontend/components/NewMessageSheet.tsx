@@ -56,6 +56,30 @@ const AI_SUGGESTIONS: AiSuggestion[] = [
   { username: "grok", name: "Grok", disc: "#17171c", initial: "G" },
 ];
 
+/**
+ * Bots matching a member/people search. searchUsers() deliberately
+ * filters is_bot out, so searching "claude" in the member picker
+ * found nobody even though bots are real accounts that can be added
+ * to a group. Merge the known AI accounts back in locally (matched
+ * on username/name), deduped against the server results.
+ */
+function botMatches(query: string, existing: SocialUser[]): SocialUser[] {
+  const q = query.trim().toLowerCase().replace(/^@/, "");
+  if (!q) return [];
+  const have = new Set(existing.map((u) => u.username.toLowerCase()));
+  return AI_SUGGESTIONS.filter(
+    (ai) =>
+      !have.has(ai.username) &&
+      (ai.username.includes(q) || ai.name.toLowerCase().includes(q)),
+  ).map((ai) => ({
+    id: `bot-${ai.username}`,
+    username: ai.username,
+    display_name: ai.name,
+    avatar_url: ai.logo ? assetUrl(ai.logo) : null,
+    is_bot: true,
+  }));
+}
+
 // --- Inline icons (24px, stroke 1.8 family; not in icons.tsx yet) -----
 
 function IconArrowLeft({ className = "h-5 w-5" }: { className?: string }) {
@@ -252,12 +276,15 @@ function CreateFlow({
     const timer = window.setTimeout(() => {
       searchUsers(q)
         .then((users) => {
-          if (searchSeq.current === seq) setResults(users);
+          if (searchSeq.current === seq) {
+            setResults([...botMatches(q, users), ...users]);
+          }
         })
         .catch((err) => {
           if (searchSeq.current === seq) {
-            setResults([]);
-            setSearchError(errorText(err));
+            const bots = botMatches(q, []);
+            setResults(bots);
+            if (bots.length === 0) setSearchError(errorText(err));
           }
         })
         .finally(() => {
@@ -511,8 +538,13 @@ function CreateFlow({
               >
                 <PersonAvatar user={u} />
                 <span className="min-w-0 flex-1">
-                  <span className="block truncate text-[15px] font-medium text-vk-text dark:text-vk-dark-text">
-                    {u.display_name || u.username}
+                  <span className="flex items-center gap-1.5 truncate text-[15px] font-medium text-vk-text dark:text-vk-dark-text">
+                    <span className="min-w-0 truncate">{u.display_name || u.username}</span>
+                    {u.is_bot && (
+                      <span className="shrink-0 rounded-full bg-vk-violet-soft px-1.5 py-0.5 text-[10px] font-bold text-vk-violet dark:bg-vk-dark-alt dark:text-vk-cyan-light">
+                        BOT
+                      </span>
+                    )}
                   </span>
                   <span className="block truncate text-[13px] text-vk-text-alt2 dark:text-vk-dark-muted2">
                     @{u.username}
@@ -690,15 +722,16 @@ export function NewMessageSheet({
       searchUsers(q)
         .then((users) => {
           if (peopleSeq.current === seq) {
-            setPeople(users);
+            setPeople([...botMatches(q, users), ...users]);
             setPeopleState("done");
           }
         })
         .catch((err) => {
           if (peopleSeq.current === seq) {
-            setPeople([]);
+            const bots = botMatches(q, []);
+            setPeople(bots);
             setPeopleState("done");
-            setError(errorText(err));
+            if (bots.length === 0) setError(errorText(err));
           }
         });
     }, 300);

@@ -16,6 +16,9 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 // {id, token} for every post this run creates (any author), filled
 // by api() below; deleted by the runner after main() settles.
 const createdPosts = [];
+// {username, token} for every account this run registers; deleted
+// via DELETE /me in cleanup (their Saved Messages go with them).
+const createdUsers = [];
 
 async function api(method, path, { token, json, raw, headers, noRetry } = {}) {
   const res = await fetch(BASE + path, {
@@ -55,6 +58,7 @@ async function register(name) {
   check(`register ${name}`, r.status === 201, JSON.stringify(r.data));
   check(`register ${name} returns recovery_code`,
     RECOVERY_RE.test(r.data.recovery_code ?? ""), JSON.stringify(r.data));
+  createdUsers.push({ username, token: r.data.token });
   return { username, token: r.data.token, id: r.data.user.id, recovery_code: r.data.recovery_code };
 }
 
@@ -70,6 +74,7 @@ const peerReg = await api("POST", "/auth/register", {
 check("register peer", peerReg.status === 201, JSON.stringify(peerReg.data));
 check("register peer returns recovery_code", RECOVERY_RE.test(peerReg.data.recovery_code ?? ""));
 const peer = { username: `peer${suffix}`, token: peerReg.data.token, id: peerReg.data.user.id };
+createdUsers.push({ username: peer.username, token: peer.token });
 
 // Profile edit + avatar + public profile + search
 let r = await api("PATCH", "/me", { token: a.token, json: { display_name: "Alice A", bio: "hello bio" } });
@@ -86,12 +91,25 @@ r = await api("GET", `/users/search?q=${peer.username}`, { token: b.token });
 check("picker search finds real user", r.data.users[0]?.username === peer.username && r.data.users[0]?.display_name === "Peer Person", JSON.stringify(r.data.users));
 r = await api("GET", `/users/search?q=${a.username}`, { token: b.token });
 check("picker search excludes t_* throwaway", !r.data.users.some((u) => u.username === a.username), JSON.stringify(r.data.users.map((u) => u.username)));
-for (const q of ["claude", "chatgpt", "wsd_", "t_", "wire_", "lk2_", "test"]) {
+for (const q of ["wsd_", "t_", "wire_", "lk2_", "test"]) {
   r = await api("GET", `/users/search?q=${encodeURIComponent(q)}`, { token: b.token });
-  check(`picker search excludes bots/test for q=${q}`,
-    r.data.users.every((u) => !u.is_bot && !/^(wsd_|t_|wire_|lk2_)/.test(u.username) && !u.username.includes("test")),
+  check(`picker search excludes test for q=${q}`,
+    r.data.users.every((u) => !/^(wsd_|t_|wire_|lk2_)/.test(u.username) && !u.username.includes("test")),
     JSON.stringify(r.data.users.map((u) => u.username)));
 }
+// Bots are real members: picker search includes them when the
+// query matches their username or display name.
+for (const [q, uname] of [["claude", "claude"], ["Claude", "claude"], ["chatgpt", "chatgpt"], ["chat", "chatgpt"], ["gemini", "gemini"]]) {
+  r = await api("GET", `/users/search?q=${encodeURIComponent(q)}`, { token: b.token });
+  const bot = r.data.users.find((u) => u.username === uname);
+  check(`picker search includes bot ${uname} for q=${q}`,
+    !!bot && bot.is_bot === true && typeof bot.follower_count === "number",
+    JSON.stringify(r.data.users.map((u) => u.username)));
+}
+r = await api("GET", "/search?q=claude", { token: b.token });
+check("global search includes bot claude",
+  r.data.users.some((u) => u.username === "claude" && u.is_bot === true),
+  JSON.stringify(r.data.users.map((u) => u.username)));
 r = await api("POST", "/conversations/dm", { token: b.token, json: { username: peer.username } });
 check("DM to real user found via picker search", r.status === 200 && r.data.user.username === peer.username);
 
@@ -227,10 +245,10 @@ check("delete other's post = 403", r.status === 403);
 r = await api("DELETE", `/posts/${postId}`, { token: a.token });
 check("delete own post", r.status === 200);
 
-// Bots: excluded from picker search, DM via Suggested still works,
-// offline note, cannot log in
+// Bots: included in picker search on name/username match, DM
+// works, offline note, cannot log in
 r = await api("GET", "/users/search?q=claude", { token: a.token });
-check("bot not in picker search", !r.data.users.some((u) => u.username === "claude" || u.is_bot));
+check("bot in picker search", r.data.users.some((u) => u.username === "claude" && u.is_bot === true));
 r = await api("POST", "/conversations/dm", { token: a.token, json: { username: "claude" } });
 check("bot dm create", r.status === 200 && r.data.user.is_bot === true);
 const botDm = `/conversations/${encodeURIComponent(r.data.conversation_id)}`;
@@ -472,7 +490,7 @@ check("empty upload JSON error + CORS", r.status === 400 && r.data.error.code ==
 // --- v4: E2E key directory, encrypted DM text, post share,
 // voice, saved GIFs ---
 r = await api("GET", "/health");
-check("health api_version 4", r.data.api_version === 4, JSON.stringify(r.data));
+check("health api_version 5", r.data.api_version === 5, JSON.stringify(r.data));
 r = await api("GET", `/users/${c.username}/public-key`, { token: a.token });
 check("public-key null before publish", r.status === 200 && r.data.username === c.username && r.data.public_key === null, JSON.stringify(r.data));
 r = await api("GET", `/users/${b.username}/public-key`);
@@ -738,6 +756,304 @@ r = await api("PATCH", `/conversations/${channel}/avatar`, { token: a.token, raw
 check("channel avatar owner PATCH", r.status === 200 && !!r.data.avatar_url, JSON.stringify(r.data));
 r = await api("PATCH", `/conversations/${channel}/avatar`, { token: b.token, raw: avatarForm() });
 check("channel avatar member = 403", r.status === 403);
+
+// --- Saved Messages (migration 0019) + save counters + avatar
+// removal + story-delete highlight purge + leave/delete-chat ---
+{
+  r = await api("GET", "/conversations", { token: a.token });
+  const savedRow = r.data.conversations[0];
+  check("saved first in list", savedRow?.kind === "saved" &&
+    savedRow.title === "Saved Messages" && savedRow.is_saved === true &&
+    savedRow.member_count === 1 && savedRow.role === "owner" &&
+    savedRow.other_username == null && savedRow.unread === 0,
+    JSON.stringify(savedRow).slice(0, 300));
+  check("exactly one saved in list",
+    r.data.conversations.filter((x) => x.kind === "saved").length === 1);
+  const savedId = savedRow.conversation_id;
+  check("saved id deterministic", savedId === `saved:${a.id}`, savedId);
+  const savedPath = `/conversations/${encodeURIComponent(savedId)}`;
+  // Idempotent ensure: list again, direct handle, DM-to-self and
+  // a fresh login all resolve to the same single conversation.
+  r = await api("POST", "/conversations/saved", { token: a.token, json: {} });
+  check("POST /conversations/saved same id",
+    r.status === 200 && r.data.conversation_id === savedId &&
+    r.data.kind === "saved" && r.data.title === "Saved Messages",
+    JSON.stringify(r.data));
+  r = await api("POST", "/conversations/dm", { token: a.token, json: { username: a.username } });
+  check("DM to self is saved", r.status === 200 &&
+    r.data.conversation_id === savedId && r.data.kind === "saved",
+    JSON.stringify(r.data));
+  r = await api("POST", "/auth/login", { json: { username: a.username, password: "test-password-1" } });
+  check("login again", r.status === 200 && !!r.data.token);
+  r = await api("GET", "/conversations", { token: r.data.token });
+  check("saved same after login, still one, still first",
+    r.data.conversations[0]?.conversation_id === savedId &&
+    r.data.conversations.filter((x) => x.kind === "saved").length === 1);
+  r = await api("GET", `${savedPath}/participants`, { token: a.token });
+  check("saved only owner participant", r.status === 200 &&
+    r.data.participants.length === 1 &&
+    r.data.participants[0].username === a.username &&
+    r.data.participants[0].role === "owner" &&
+    r.data.conversation.kind === "saved" &&
+    r.data.conversation.title === "Saved Messages",
+    JSON.stringify(r.data).slice(0, 300));
+  r = await api("GET", savedPath, { token: a.token });
+  check("saved meta", r.status === 200 && r.data.conversation.kind === "saved" &&
+    r.data.conversation.title === "Saved Messages" &&
+    r.data.conversation.is_saved === true &&
+    r.data.conversation.member_count === 1, JSON.stringify(r.data));
+
+  // Every message kind works in saved like a DM, and sending to
+  // yourself creates no notification.
+  const unreadBefore = (await api("GET", "/notifications/unread-count", { token: a.token })).data.unread_count;
+  r = await api("POST", `${savedPath}/messages`, { token: a.token, json: { body: "note to self", client_id: `sv1-${suffix}` } });
+  check("saved send text", r.status === 201 && r.data.message.body === "note to self" &&
+    r.data.message.conversation_id === savedId, JSON.stringify(r.data));
+  const savedTextId = r.data.message.id;
+  const unreadAfter = (await api("GET", "/notifications/unread-count", { token: a.token })).data.unread_count;
+  check("saved send no self-notification", unreadAfter === unreadBefore,
+    `${unreadBefore} -> ${unreadAfter}`);
+  r = await api("PATCH", `${savedPath}/messages/${savedTextId}`, { token: a.token, json: { body: "note to self (edited)" } });
+  check("saved edit own", r.status === 200 && r.data.message.body === "note to self (edited)");
+  r = await api("POST", `${savedPath}/messages`, { token: a.token, json: { kind: "sticker", sticker_id: "pack1:wave", client_id: `sv2-${suffix}` } });
+  check("saved sticker", r.status === 201 && r.data.message.kind === "sticker");
+  r = await api("POST", `${savedPath}/messages`, { token: a.token, json: { kind: "file", media_key: mediaKey, media_name: "note.txt", media_mime: "text/plain", client_id: `sv3-${suffix}` } });
+  check("saved media file", r.status === 201 && r.data.message.media_url?.endsWith(mediaKey));
+  r = await api("POST", `${savedPath}/messages`, { token: a.token, json: { kind: "voice", media_key: mediaKey, media_mime: "audio/webm", duration_ms: 1234, client_id: `sv4-${suffix}` } });
+  check("saved voice", r.status === 201 && r.data.message.kind === "voice" && r.data.message.duration_ms === 1234);
+  r = await api("POST", `${savedPath}/messages`, { token: a.token, json: { kind: "gif", media_url: "dixlen-gif:party", client_id: `sv5-${suffix}` } });
+  check("saved gif", r.status === 201 && r.data.message.kind === "gif");
+  r = await api("POST", `${savedPath}/messages`, { token: a.token, json: { kind: "post_share", post_id: peerFeedPostId, client_id: `sv6-${suffix}` } });
+  check("saved post_share", r.status === 201 && r.data.message.kind === "post_share" &&
+    r.data.message.post?.id === peerFeedPostId, JSON.stringify(r.data).slice(0, 200));
+  // Self-encrypted text: ciphertext + iv stored exactly as sent.
+  const savedCipher = Buffer.from("saved-ciphertext-bytes").toString("base64");
+  const savedIv = Buffer.from("123456789012").toString("base64");
+  r = await api("POST", `${savedPath}/messages`, { token: a.token, json: { kind: "text", enc: 1, iv: savedIv, body: savedCipher, client_id: `sv7-${suffix}` } });
+  check("saved enc text stored as sent", r.status === 201 &&
+    r.data.message.enc === 1 && r.data.message.iv === savedIv &&
+    r.data.message.body === savedCipher, JSON.stringify(r.data).slice(0, 200));
+  r = await api("GET", "/conversations", { token: a.token });
+  check("saved list preview hides ciphertext, still first",
+    r.data.conversations[0]?.conversation_id === savedId &&
+    r.data.conversations[0].last_body === "Encrypted message" &&
+    r.data.conversations[0].last_enc === 1,
+    JSON.stringify(r.data.conversations[0]).slice(0, 250));
+  // Forward into saved and back out to a DM.
+  r = await api("POST", `${dmPath}/messages/${m1}/forward`, { token: a.token, json: { to_conversation_id: savedId } });
+  check("forward DM -> saved", r.status === 201 &&
+    r.data.message.conversation_id === savedId &&
+    r.data.message.forwarded_from_id === m1, JSON.stringify(r.data).slice(0, 200));
+  r = await api("POST", `${savedPath}/messages/${savedTextId}/forward`, { token: a.token, json: { to_conversation_id: dm } });
+  check("forward saved -> DM", r.status === 201 &&
+    r.data.message.conversation_id === dm &&
+    r.data.message.body === "note to self (edited)");
+  // Delete a single saved message; pin another.
+  r = await api("POST", `${savedPath}/messages`, { token: a.token, json: { body: "delete me", client_id: `sv8-${suffix}` } });
+  const savedDeleteId = r.data.message.id;
+  r = await api("DELETE", `${savedPath}/messages/${savedDeleteId}`, { token: a.token });
+  check("saved delete single message", r.status === 200 &&
+    r.data.message.deleted_at > 0 && r.data.message.body === "",
+    JSON.stringify(r.data));
+  r = await api("POST", `${savedPath}/pin`, { token: a.token, json: { message_id: savedTextId } });
+  check("saved pin", r.status === 200 && r.data.pinned_message?.id === savedTextId);
+  r = await api("GET", `${savedPath}/messages?limit=100`, { token: a.token });
+  const savedKinds = r.data.messages.map((m) => m.kind);
+  check("saved history has all kinds",
+    ["text", "sticker", "file", "voice", "gif", "post_share"].every((k) => savedKinds.includes(k)) &&
+    r.data.conversation.kind === "saved" &&
+    r.data.pinned_message?.id === savedTextId,
+    JSON.stringify(savedKinds));
+
+  // Nobody else can touch it: participant authz on every route.
+  for (const [method, sub, json] of [
+    ["GET", "", undefined], ["GET", "/messages", undefined],
+    ["GET", "/participants", undefined],
+    ["POST", "/messages", { body: "intrude", client_id: `svx-${suffix}` }],
+    ["POST", "/ws-ticket", {}], ["DELETE", "", undefined],
+    ["POST", "/leave", {}], ["POST", "/clear", {}],
+  ]) {
+    r = await api(method, `${savedPath}${sub}`, { token: b.token, json });
+    check(`saved other-user ${method} ${sub || "/"} = 403`, r.status === 403,
+      `${r.status} ${JSON.stringify(r.data).slice(0, 150)}`);
+  }
+  // Permanent: owner delete/clear/leave/add/disappearing/avatar
+  // all 403 saved_messages_permanent, history survives.
+  for (const [method, sub, json] of [
+    ["DELETE", "", undefined],
+    ["POST", "/delete-chat", {}],
+    ["POST", "/clear", {}],
+    ["DELETE", "/clear", undefined],
+    ["POST", "/leave", {}],
+    ["DELETE", "/leave", undefined],
+    ["POST", "/participants", { usernames: [b.username] }],
+    ["PUT", "/disappearing", { seconds: 3600 }],
+  ]) {
+    r = await api(method, `${savedPath}${sub}`, { token: a.token, json });
+    check(`saved permanent ${method} ${sub}`,
+      r.status === 403 && r.data.error.code === "saved_messages_permanent",
+      `${r.status} ${JSON.stringify(r.data).slice(0, 150)}`);
+  }
+  r = await api("PATCH", `${savedPath}/avatar`, { token: a.token, raw: avatarForm() });
+  check("saved permanent PATCH avatar", r.status === 403 &&
+    r.data.error.code === "saved_messages_permanent", JSON.stringify(r.data));
+  r = await api("GET", `${savedPath}/messages?limit=100`, { token: a.token });
+  check("saved history intact after permanent guards",
+    r.data.messages.some((m) => m.id === savedTextId) &&
+    r.data.messages.length >= 8, `${r.data.messages.length}`);
+  r = await api("POST", `${savedPath}/mute`, { token: a.token, json: { muted: true } });
+  check("saved mute allowed", r.status === 200 && r.data.muted === true);
+  r = await api("POST", `${savedPath}/mute`, { token: a.token, json: { muted: false } });
+  check("saved unmute", r.status === 200 && r.data.muted === false);
+  r = await api("POST", `${savedPath}/read`, { token: a.token, json: {} });
+  check("saved read allowed", r.status === 200 && r.data.read_at > 0);
+  // b's own saved is a different conversation, also first.
+  r = await api("GET", "/conversations", { token: b.token });
+  check("b saved first + distinct", r.data.conversations[0]?.kind === "saved" &&
+    r.data.conversations[0].conversation_id === `saved:${b.id}` &&
+    r.data.conversations[0].conversation_id !== savedId);
+
+  // Authoritative like/repost/save/comment counters in feed.
+  r = await api("POST", "/posts", { token: peer.token, json: { kind: "post", caption: `counter probe ${suffix}` } });
+  check("counter probe post", r.status === 201, JSON.stringify(r.data));
+  const counterPost = r.data.post.id;
+  check("new post counters zero", r.data.post.like_count === 0 &&
+    r.data.post.repost_count === 0 && r.data.post.save_count === 0 &&
+    r.data.post.saved_by_me === false, JSON.stringify(r.data.post));
+  r = await api("POST", `/posts/${counterPost}/like`, { token: a.token, json: {} });
+  check("counter like", r.status === 200 && r.data.liked === true && r.data.like_count === 1);
+  r = await api("POST", `/posts/${counterPost}/repost`, { token: a.token, json: {} });
+  check("counter repost", r.status === 200 && r.data.reposted === true && r.data.repost_count === 1);
+  r = await api("POST", `/posts/${counterPost}/save`, { token: a.token, json: {} });
+  check("counter save", r.status === 200 && r.data.saved === true &&
+    r.data.saved_by_me === true && r.data.save_count === 1 &&
+    r.data.post?.save_count === 1 && r.data.post?.saved_by_me === true,
+    JSON.stringify(r.data).slice(0, 250));
+  r = await api("POST", `/posts/${counterPost}/save`, { token: b.token, json: {} });
+  check("counter save second user", r.status === 200 && r.data.save_count === 2);
+  r = await api("DELETE", `/posts/${counterPost}/save`, { token: b.token });
+  check("counter unsave idempotent endpoint", r.status === 200 &&
+    r.data.saved === false && r.data.save_count === 1);
+  r = await api("POST", `/posts/${counterPost}/comments`, { token: a.token, json: { body: "counter comment" } });
+  check("counter comment", r.status === 201 && r.data.comment_count === 1);
+  r = await api("GET", "/posts?limit=100", { token: a.token });
+  const feedRow = r.data.posts.find((p) => p.id === counterPost);
+  check("feed counters authoritative (a)",
+    feedRow?.like_count === 1 && feedRow.repost_count === 1 &&
+    feedRow.save_count === 1 && feedRow.saved_count === 1 &&
+    feedRow.comment_count === 1 && feedRow.liked_by_me === true &&
+    feedRow.reposted_by_me === true && feedRow.saved_by_me === true,
+    JSON.stringify(feedRow).slice(0, 300));
+  r = await api("GET", "/posts?limit=100", { token: b.token });
+  const feedRowB = r.data.posts.find((p) => p.id === counterPost);
+  check("feed counters authoritative (b view)",
+    feedRowB?.like_count === 1 && feedRowB.repost_count === 1 &&
+    feedRowB.save_count === 1 && feedRowB.liked_by_me === false &&
+    feedRowB.reposted_by_me === false && feedRowB.saved_by_me === false,
+    JSON.stringify(feedRowB).slice(0, 300));
+  r = await api("GET", "/me/saved-posts", { token: a.token });
+  check("saved-posts list", r.status === 200 &&
+    r.data.posts.some((p) => p.id === counterPost && p.saved_by_me === true),
+    JSON.stringify(r.data).slice(0, 200));
+  r = await api("POST", `/posts/${counterPost}/save`, { token: a.token, json: {} });
+  check("save toggle off", r.status === 200 && r.data.saved === false && r.data.save_count === 0);
+  r = await api("GET", `/posts/${counterPost}`, { token: a.token });
+  check("post save_count back to 0", r.data.post.save_count === 0 &&
+    r.data.post.saved_by_me === false && r.data.post.like_count === 1);
+
+  // Remove profile photo: DELETE /me/avatar + PATCH null.
+  r = await api("POST", "/me/avatar", { token: b.token, raw: png, headers: { "Content-Type": "image/png", "X-Filename": "b.png" } });
+  check("b avatar upload", r.status === 200 && !!r.data.avatar_url);
+  r = await api("DELETE", "/me/avatar", { token: b.token });
+  check("DELETE /me/avatar", r.status === 200 && r.data.avatar_key === null &&
+    r.data.avatar_url === null && r.data.user.avatar_url === null,
+    JSON.stringify(r.data));
+  r = await api("GET", `/users/${b.username}`, { token: a.token });
+  check("profile avatar gone", r.data.user.avatar_url === null && r.data.user.avatar_key === null);
+  r = await api("DELETE", "/me/avatar", { token: b.token });
+  check("DELETE /me/avatar idempotent", r.status === 200 && r.data.avatar_url === null);
+  r = await api("POST", "/me/avatar", { token: b.token, raw: png, headers: { "Content-Type": "image/png", "X-Filename": "b.png" } });
+  check("b avatar re-upload", r.status === 200 && !!r.data.avatar_url);
+  r = await api("PATCH", "/me", { token: b.token, json: { avatar_key: null } });
+  check("PATCH /me avatar_key null removes", r.status === 200 &&
+    r.data.user.avatar_key === null && r.data.user.avatar_url === null,
+    JSON.stringify(r.data));
+  r = await api("PATCH", "/me", { token: b.token, json: { avatar_key: "avatars/evil.png" } });
+  check("PATCH /me avatar_key string rejected", r.status === 400 &&
+    r.data.error.code === "bad_avatar", JSON.stringify(r.data));
+
+  // Deleting a story purges it from highlights (cover falls back).
+  const mkStory = async (caption) => {
+    const res = await api("POST", "/posts", { token: a.token, json: { kind: "story", caption, media_key: mediaKey } });
+    check(`highlight story ${caption}`, res.status === 201, JSON.stringify(res.data));
+    return res.data.post.id;
+  };
+  const story1 = await mkStory(`hl one ${suffix}`);
+  const story2 = await mkStory(`hl two ${suffix}`);
+  r = await api("POST", "/highlights", { token: a.token, json: { title: `HL ${suffix}`, post_id: story1 } });
+  check("highlight create", r.status === 201 && r.data.highlight.item_count === 1 &&
+    r.data.highlight.cover_post_id === story1, JSON.stringify(r.data).slice(0, 250));
+  const highlightId = r.data.highlight.id;
+  r = await api("POST", `/highlights/${highlightId}/items`, { token: a.token, json: { post_id: story2 } });
+  check("highlight add second story", (r.status === 200 || r.status === 201) &&
+    r.data.highlight.item_count === 2, JSON.stringify(r.data).slice(0, 250));
+  r = await api("DELETE", `/posts/${story1}`, { token: a.token });
+  check("delete cover story", r.status === 200);
+  r = await api("GET", `/users/${a.username}/highlights`, { token: a.token });
+  let hl = r.data.highlights.find((h) => h.id === highlightId);
+  check("deleted story purged from highlight, cover falls back",
+    hl?.item_count === 1 && hl.items[0]?.id === story2 &&
+    hl.cover_post_id === story2 && !hl.items.some((i) => i.id === story1),
+    JSON.stringify(hl).slice(0, 300));
+  r = await api("DELETE", `/posts/${story2}`, { token: a.token });
+  check("delete last highlight story", r.status === 200);
+  r = await api("GET", `/users/${a.username}/highlights`, { token: a.token });
+  hl = r.data.highlights.find((h) => h.id === highlightId);
+  check("highlight empty after story deletes",
+    hl?.item_count === 0 && hl.items.length === 0 && hl.cover === null,
+    JSON.stringify(hl).slice(0, 250));
+  r = await api("GET", `/users/${a.username}/highlights`, { token: b.token });
+  check("empty highlight hidden from others",
+    !r.data.highlights.some((h) => h.id === highlightId));
+  r = await api("DELETE", `/highlights/${highlightId}`, { token: a.token });
+  check("highlight delete cleanup", r.status === 200);
+
+  // Leave + DELETE conversation on ordinary conversations.
+  r = await api("POST", "/conversations/group", { token: a.token, json: { title: `Leave ${suffix}`, usernames: [c.username, "claude"] } });
+  check("group with bot member", r.status === 201 &&
+    r.data.participants.some((p) => p.username === "claude" && p.is_bot === true),
+    JSON.stringify(r.data).slice(0, 300));
+  const leaveGroup = r.data.conversation_id;
+  r = await api("POST", `/conversations/${leaveGroup}/leave`, { token: c.token, json: {} });
+  check("leave group", r.status === 200 && r.data.left === true && r.data.member_count === 2,
+    JSON.stringify(r.data));
+  r = await api("GET", "/conversations", { token: c.token });
+  check("left group gone from list + saved still first",
+    r.data.conversations[0]?.kind === "saved" &&
+    !r.data.conversations.some((x) => x.conversation_id === leaveGroup));
+  r = await api("GET", `/conversations/${leaveGroup}/participants`, { token: a.token });
+  check("participants after leave (bot stays)",
+    !r.data.participants.some((p) => p.username === c.username) &&
+    r.data.participants.some((p) => p.username === "claude"),
+    JSON.stringify(r.data.participants.map((p) => p.username)));
+  r = await api("POST", "/conversations/group", { token: a.token, json: { title: `Del ${suffix}`, usernames: [b.username] } });
+  const delGroup = r.data.conversation_id;
+  await sleep(5);
+  r = await api("DELETE", `/conversations/${delGroup}`, { token: b.token });
+  check("DELETE conversation (hide for me)", r.status === 200 && r.data.ok === true);
+  r = await api("GET", "/conversations", { token: b.token });
+  check("deleted conversation hidden, saved first",
+    r.data.conversations[0]?.kind === "saved" &&
+    !r.data.conversations.some((x) => x.conversation_id === delGroup));
+  await sleep(5);
+  r = await api("POST", `/conversations/${delGroup}/messages`, { token: a.token, json: { body: "still here", client_id: `dg1-${suffix}` } });
+  check("message after delete-chat", r.status === 201);
+  r = await api("GET", "/conversations", { token: b.token });
+  check("conversation reappears on new message",
+    r.data.conversations.some((x) => x.conversation_id === delGroup));
+  r = await api("POST", `/conversations/${delGroup}/leave`, { token: b.token, json: {} });
+  check("leave after delete", r.status === 200 && r.data.left === true && r.data.member_count === 1);
+}
 
 // --- Security hardening: headers, upload types, WS tickets,
 // rate limits (rate-limit checks last: they exhaust this IP's
@@ -1263,6 +1579,29 @@ check("ws legacy ?token= still works",
     JSON.stringify(data.notifications.slice(0, 3)));
 }
 
+// Saved Messages dies with the account: register, use it,
+// delete the account, token + login both dead afterwards.
+{
+  const del = await register("savedel");
+  let r = await api("GET", "/conversations", { token: del.token });
+  check("new account saved first immediately",
+    r.data.conversations[0]?.kind === "saved" &&
+    r.data.conversations[0].conversation_id === `saved:${del.id}` &&
+    r.data.conversations.length === 1, JSON.stringify(r.data).slice(0, 250));
+  const delSaved = `/conversations/${encodeURIComponent(`saved:${del.id}`)}`;
+  r = await api("POST", `${delSaved}/messages`, { token: del.token, json: { body: "gone with account", client_id: `sd1-${suffix}` } });
+  check("dedicated saved send", r.status === 201);
+  r = await api("DELETE", "/me", { token: del.token, json: { password: "wrong-password-1" } });
+  check("account delete wrong password 401", r.status === 401);
+  r = await api("DELETE", "/me", { token: del.token, json: { password: "test-password-1" } });
+  check("account delete with saved", r.status === 200 && r.data.deleted === true,
+    JSON.stringify(r.data));
+  r = await api("GET", "/conversations", { token: del.token });
+  check("deleted account token dead", r.status === 401);
+  r = await api("POST", "/auth/login", { json: { username: del.username, password: "test-password-1" } });
+  check("deleted account login dead", r.status === 401);
+}
+
 // Rate limit: register 5/min per IP. LAST: exhausts this IP's
 // register bucket until the window rolls.
 {
@@ -1273,7 +1612,10 @@ check("ws legacy ?token= still works",
       json: { username: `t_rl${i}_${suffix}`, password: "test-password-1" }, noRetry: true,
     });
     if (attempt.status === 429) saw429 = attempt;
-    else if (attempt.status === 201) created++;
+    else if (attempt.status === 201) {
+      created++;
+      createdUsers.push({ username: `t_rl${i}_${suffix}`, token: attempt.data.token });
+    }
     else check("register rate-limit attempt status", false, `${attempt.status} ${JSON.stringify(attempt.data)}`);
   }
   check("register rate limited 429", !!saw429 && created <= 10, `created=${created}`);
@@ -1299,9 +1641,13 @@ let cleanupFailures = 0;
 for (const { id, token } of [...createdPosts].reverse()) {
   try {
     const res = await api("DELETE", `/posts/${id}`, { token });
-    if (res.status !== 200 && res.status !== 404) cleanupFailures++;
-  } catch {
+    if (res.status !== 200 && res.status !== 404) {
+      cleanupFailures++;
+      console.log(`cleanup post ${id} failed: ${res.status} ${JSON.stringify(res.data).slice(0, 200)}`);
+    }
+  } catch (err) {
     cleanupFailures++;
+    console.log(`cleanup post ${id} threw: ${err.message}`);
   }
 }
 console.log(`cleanup: ${createdPosts.length - cleanupFailures}/${createdPosts.length} created posts deleted`);
@@ -1309,6 +1655,26 @@ if (!mainError && createdPosts.length > 0) {
   const probe = await api("GET", `/posts/${createdPosts[createdPosts.length - 1].id}`);
   check("cleanup verified (created post gone)", probe.status === 404, `${probe.status}`);
 }
+// Delete every account this run registered (DELETE /me, password
+// confirmed): their posts/messages/Saved Messages go with them,
+// so production keeps no live-check users either. c's password
+// was rotated by the recovery checks; try the known candidates.
+let userCleanupFailures = 0;
+for (const { username, token } of [...createdUsers].reverse()) {
+  let deleted = false;
+  for (const password of ["test-password-1", "test-password-3", "test-password-2"]) {
+    try {
+      const res = await api("DELETE", "/me", { token, json: { password } });
+      if (res.status === 200) { deleted = true; break; }
+      if (res.status === 401 && res.data?.error?.code === "unauthorized") {
+        deleted = true; break; // already gone
+      }
+    } catch { /* try next candidate */ }
+  }
+  if (!deleted) userCleanupFailures++;
+}
+console.log(`cleanup: ${createdUsers.length - userCleanupFailures}/${createdUsers.length} created users deleted`);
 if (mainError) throw mainError;
 if (cleanupFailures > 0) throw new Error(`cleanup failed for ${cleanupFailures} post(s)`);
+if (userCleanupFailures > 0) throw new Error(`cleanup failed for ${userCleanupFailures} user(s)`);
 console.log(`\nALL ${passed} CHECKS PASSED against ${BASE} (users t_*_${suffix})`);

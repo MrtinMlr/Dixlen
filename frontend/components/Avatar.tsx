@@ -1,4 +1,8 @@
+"use client";
+
 import Image from "next/image";
+import { useEffect, useState } from "react";
+import { getStoredRealProfile } from "../lib/posts-api";
 import { assetUrl } from "../lib/asset";
 import { BotAvatar } from "../lib/bot-avatar";
 import { botForUsername } from "../lib/bots";
@@ -67,7 +71,33 @@ export function Avatar({
 }) {
   const s = SIZES[size];
   const px = pixelSize ?? s.px;
-  const hasPhoto = Boolean(avatarUrl && avatarUrl.trim());
+  // Global avatar refresh: when I change/remove my photo, every
+  // mounted Avatar of me (feed, nav, comments, profile) adopts the
+  // stored copy at once instead of waiting for its parent list to
+  // refetch. Other people's avatars are untouched.
+  const [ownOverride, setOwnOverride] = useState<{
+    url: string | null;
+    version: number;
+  } | null>(null);
+  useEffect(() => {
+    const sync = () => {
+      const me = getStoredRealProfile();
+      if (me && me.username.toLowerCase() === username.toLowerCase()) {
+        setOwnOverride((prev) => ({
+          url: me.avatar_url,
+          version: (prev?.version ?? 0) + 1,
+        }));
+      }
+    };
+    window.addEventListener("dixlen:avatar-changed", sync);
+    window.addEventListener("dixlen:real-user", sync);
+    return () => {
+      window.removeEventListener("dixlen:avatar-changed", sync);
+      window.removeEventListener("dixlen:real-user", sync);
+    };
+  }, [username]);
+  const effectiveAvatarUrl = ownOverride ? ownOverride.url : avatarUrl;
+  const hasPhoto = Boolean(effectiveAvatarUrl && effectiveAvatarUrl.trim());
   const bot = botForUsername(username);
   // Logo asset beats a photo (one consistent mark for the bot);
   // a photo beats the initial disc for bots with no asset.
@@ -94,7 +124,7 @@ export function Avatar({
           <span className="relative block h-full w-full overflow-hidden rounded-full bg-vk-violet-soft dark:bg-vk-dark-alt">
             {hasPhoto ? (
               <Image
-                src={assetUrl(avatarUrl as string)}
+                src={`${assetUrl(effectiveAvatarUrl as string)}${ownOverride && ownOverride.version >= 1 ? `${assetUrl(effectiveAvatarUrl as string).includes("?") ? "&" : "?"}v=${ownOverride.version}` : ""}`}
                 alt={displayName ?? username}
                 fill
                 sizes="164px"

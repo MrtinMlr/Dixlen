@@ -10,6 +10,7 @@ import { useEffect, useRef, useState, type FormEvent } from "react";
 import { Avatar } from "../../../components/Avatar";
 import { PageBanner } from "../../../components/PageBanner";
 import { IconSearch, IconX } from "../../../components/icons";
+import { AI_BOTS } from "../../../lib/bots";
 import {
   createChannel,
   createGroup,
@@ -42,15 +43,38 @@ export default function NewGroupPage() {
     const seq = ++searchSeq.current;
     setSearching(true);
     const timer = window.setTimeout(() => {
+      // searchUsers filters bots out; merge matching AI accounts
+      // back in so member search finds them (they are real
+      // accounts and can join a group).
+      const bots = AI_BOTS.filter(
+        (b) =>
+          b.username.includes(q.trim().toLowerCase().replace(/^@/, "")) ||
+          b.name.toLowerCase().includes(q.trim().toLowerCase()),
+      ).map((b) => ({
+        id: `bot-${b.username}`,
+        username: b.username,
+        display_name: b.name,
+        avatar_url: null,
+        is_bot: true,
+      }));
       searchUsers(q)
         .then((users) => {
           if (searchSeq.current !== seq) return;
+          const have = new Set(users.map((u) => u.username));
           setResults(
-            users.filter((u) => !members.some((m) => m.username === u.username)),
+            [...bots.filter((b) => !have.has(b.username)), ...users].filter(
+              (u) => !members.some((m) => m.username === u.username),
+            ),
           );
         })
         .catch(() => {
-          if (searchSeq.current === seq) setResults([]);
+          if (searchSeq.current === seq) {
+            setResults(
+              bots.filter(
+                (u) => !members.some((m) => m.username === u.username),
+              ),
+            );
+          }
         })
         .finally(() => {
           if (searchSeq.current === seq) setSearching(false);
@@ -211,6 +235,7 @@ export default function NewGroupPage() {
                           </span>
                           <span className="block truncate text-[13px] text-vk-text-alt dark:text-vk-dark-muted">
                             @{user.username}
+                            {user.is_bot ? " · BOT" : ""}
                           </span>
                         </span>
                         <span className="shrink-0 text-sm font-bold text-vk-violet dark:text-vk-cyan-light">

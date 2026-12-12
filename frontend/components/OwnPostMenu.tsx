@@ -9,10 +9,12 @@ import { useEffect, useRef, useState } from "react";
 import {
   MAX_CAPTION_CHARS,
   deleteRealPost,
+  humanDeleteError,
   updatePostCaption,
   type RealPost,
 } from "../lib/posts-api";
 import { RealApiError } from "../lib/real-api";
+import { purgeSavedPost } from "../lib/local-social";
 import { IconDelete, IconDots, IconEdit } from "./icons";
 
 /** True when a menu of `menuHeight` would spill past the viewport. */
@@ -177,12 +179,11 @@ export function OwnPostMenu({
     setError("");
     try {
       await deleteRealPost(post.id);
+      purgeSavedPost(post.id);
       setOpen(false);
       onDeleted?.(post.id);
     } catch (err) {
-      setError(
-        err instanceof RealApiError ? err.message : "Could not delete this post.",
-      );
+      setError(humanDeleteError(err, "post"));
       setBusy(false);
     }
   };

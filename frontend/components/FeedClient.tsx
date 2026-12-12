@@ -13,16 +13,19 @@ import { useAuth } from "../lib/auth";
 import { AiBadge } from "../lib/bot-avatar";
 import {
   FAVORITES_MAX,
+  purgeSavedPost,
   toggleFavoriteAuthor,
   useFavorites,
 } from "../lib/local-social";
 import {
+  applyEngagementToList,
   dedupePosts,
   listRealPosts,
   myReactionOf,
   nonStoryPosts,
   reactionCountsOf,
   sortPostsNewest,
+  type PostEngagementDetail,
   visiblePosts as filterVisiblePosts,
   type RealPost,
 } from "../lib/posts-api";
@@ -133,6 +136,7 @@ function SuggestedRow({
   busy: boolean;
   onFollow: () => void;
 }) {
+  const [confirmingUnfollow, setConfirmingUnfollow] = useState(false);
   return (
     <li className="flex min-h-11 items-center gap-3 px-2 py-1.5">
       <Link
@@ -165,15 +169,45 @@ function SuggestedRow({
           </span>
         </span>
       </Link>
-      <button
-        type="button"
-        disabled={busy}
-        aria-pressed={following}
-        onClick={onFollow}
-        className="dx-chip min-h-11 shrink-0"
-      >
-        {busy ? "…" : following ? "Following" : "Follow"}
-      </button>
+      {confirmingUnfollow ? (
+        <span className="flex shrink-0 items-center gap-1">
+          <button
+            type="button"
+            disabled={busy}
+            aria-busy={busy}
+            onClick={() => {
+              setConfirmingUnfollow(false);
+              onFollow();
+            }}
+            className="dx-chip min-h-11 shrink-0 text-vk-error"
+          >
+            Unfollow @{person.username}?
+          </button>
+          <button
+            type="button"
+            onClick={() => setConfirmingUnfollow(false)}
+            className="dx-chip min-h-11 shrink-0"
+          >
+            Keep
+          </button>
+        </span>
+      ) : (
+        <button
+          type="button"
+          disabled={busy}
+          aria-busy={busy}
+          aria-pressed={following}
+          aria-label={
+            following
+              ? `Following @${person.username}. Tap to unfollow`
+              : `Follow @${person.username}`
+          }
+          onClick={() => (following ? setConfirmingUnfollow(true) : onFollow())}
+          className="dx-chip min-h-11 shrink-0"
+        >
+          {following ? "Following" : "Follow"}
+        </button>
+      )}
     </li>
   );
 }
@@ -281,13 +315,34 @@ export function FeedClient({ q }: FeedClientProps) {
   useEffect(() => {
     void load(false);
     const onPublished = () => void load(false);
+    const onDeleted = (event: Event) => {
+      const id = (event as CustomEvent<{ id?: string }>).detail?.id;
+      if (id) {
+        purgeSavedPost(id);
+        setPosts((prev) => prev.filter((post) => post.id !== id));
+        setPendingPosts((prev) =>
+          prev ? prev.filter((post) => post.id !== id) : prev,
+        );
+      }
+      void load(false);
+    };
+    const onEngagement = (event: Event) => {
+      const detail = (event as CustomEvent<PostEngagementDetail>).detail;
+      if (!detail) return;
+      setPosts((prev) => applyEngagementToList(prev, detail));
+      setPendingPosts((prev) =>
+        prev ? applyEngagementToList(prev, detail) : prev,
+      );
+    };
     window.addEventListener("dixlen:post-published", onPublished);
-    window.addEventListener("dixlen:post-deleted", onPublished);
+    window.addEventListener("dixlen:post-deleted", onDeleted);
     window.addEventListener("dixlen:post-updated", onPublished);
+    window.addEventListener("dixlen:post-engagement", onEngagement);
     return () => {
       window.removeEventListener("dixlen:post-published", onPublished);
-      window.removeEventListener("dixlen:post-deleted", onPublished);
+      window.removeEventListener("dixlen:post-deleted", onDeleted);
       window.removeEventListener("dixlen:post-updated", onPublished);
+      window.removeEventListener("dixlen:post-engagement", onEngagement);
     };
   }, [load]);
 
@@ -424,7 +479,10 @@ export function FeedClient({ q }: FeedClientProps) {
       : feedTab === "following"
         ? {
             title: "Nothing from people you follow yet",
-            body: "Following shows posts by your contacts, the people you message, newest first. Your own posts live on your profile, not here.",
+            body:
+              posts.some((p) => p.author.username === meUsername)
+                ? "Following shows posts by your contacts, the people you message, newest first. Your own posts and reels are not shown here on purpose; they live on your profile."
+                : "Following shows posts by your contacts, the people you message, newest first. Your own posts live on your profile, not here.",
             action: (
               <Link href="/search" className="dx-btn dx-btn-primary mt-4">
                 Find people in Explore
@@ -559,7 +617,7 @@ export function FeedClient({ q }: FeedClientProps) {
                   }}
                   aria-label={
                     t.key === "favorites" && favorites.length > 0
-                      ? `Favorites, ${favorites.length}`
+                      ? `Favorites, ${favorites.length} ${favorites.length === 1 ? "person" : "people"}`
                       : t.label
                   }
                   className="dx-tab"
@@ -751,7 +809,7 @@ export function FeedClient({ q }: FeedClientProps) {
           </div>
         )}
 
-        {loading && (
+        {loading && visiblePosts.length === 0 && (
           <div className="space-y-4" aria-busy="true">
             <p className="sr-only" role="status">
               Loading the feed

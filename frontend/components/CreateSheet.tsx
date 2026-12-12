@@ -129,6 +129,7 @@ export function CreateSheet({
     label: string;
     hint?: string;
     icon: React.ReactNode;
+    disabled?: boolean;
     onClick: () => void;
   }[] = [
     {
@@ -167,8 +168,9 @@ export function CreateSheet({
     },
     {
       key: "live",
-      label: "Live",
-      hint: "Not connected yet",
+      label: "Live (not connected yet)",
+      hint: "Live streaming is not available yet",
+      disabled: true,
       icon: <IconBroadcast className="h-6 w-6" />,
       onClick: () =>
         setNote("Going live is not connected yet. There is no live streaming backend, so nothing starts when you tap this."),
@@ -200,7 +202,7 @@ export function CreateSheet({
           aria-hidden="true"
           className="mx-auto mb-1 h-1.5 w-10 rounded-full bg-vk-border dark:bg-vk-dark-border sm:hidden"
         />
-        <div className="flex items-center gap-1 pb-2">
+        <div className="sticky top-0 z-10 flex items-center gap-1 bg-white pb-2 dark:bg-vk-dark-card">
           {view.name !== "menu" && view.name !== "done" ? (
             <button
               type="button"
@@ -251,7 +253,9 @@ export function CreateSheet({
                   <button
                     type="button"
                     onClick={row.onClick}
-                    className="flex min-h-14 w-full items-center gap-4 rounded-[10px] px-2 py-2 text-left transition-colors hover:bg-vk-highlight focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-vk-violet dark:hover:bg-vk-dark-alt"
+                    disabled={row.disabled}
+                    aria-disabled={row.disabled || undefined}
+                    className="flex min-h-14 w-full items-center gap-4 rounded-[10px] px-2 py-2 text-left transition-colors hover:bg-vk-highlight focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-vk-violet disabled:cursor-not-allowed disabled:opacity-50 disabled:hover:bg-transparent dark:hover:bg-vk-dark-alt dark:disabled:hover:bg-transparent"
                   >
                     <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-vk-highlight text-vk-text dark:bg-vk-dark-alt dark:text-vk-dark-text">
                       {row.icon}
@@ -795,24 +799,33 @@ function RealComposer({
         </p>
       )}
 
-      <button
-        type="button"
-        onClick={() => void publish()}
-        disabled={!canPublish}
-        className="dx-btn dx-btn-primary mt-4 min-h-12 w-full text-[15px]"
-      >
-        {publishing
-          ? preparing
-            ? "Preparing photo…"
-            : progress !== null
-              ? "Uploading…"
-              : scheduleOn && kind !== "story"
-                ? "Scheduling…"
-                : "Publishing…"
-          : scheduleOn && kind !== "story"
-            ? `Schedule ${KIND_LABEL[kind].toLowerCase()}`
-            : `Publish ${KIND_LABEL[kind].toLowerCase()}`}
-      </button>
+      {/* Sticky footer: Publish stays visible however tall the
+          preview/caption/schedule form gets; the sheet itself is
+          capped at 92dvh and scrolls behind it. */}
+      <div className="sticky bottom-0 -mx-1 mt-4 bg-white px-1 pb-1 pt-2 dark:bg-vk-dark-card">
+        <button
+          type="button"
+          onClick={() => void publish()}
+          disabled={!canPublish}
+          className="dx-btn dx-btn-primary min-h-12 w-full text-[15px]"
+        >
+          {publishing
+            ? preparing
+              ? "Preparing photo…"
+              : progress !== null
+                ? "Uploading…"
+                : scheduleOn && kind !== "story"
+                  ? "Scheduling…"
+                  : "Publishing…"
+            : scheduleOn && kind !== "story"
+              ? `Schedule ${KIND_LABEL[kind].toLowerCase()}`
+              : kind === "post"
+                ? "Publish post"
+                : kind === "reel"
+                  ? "Publish reel"
+                  : "Publish story"}
+        </button>
+      </div>
     </div>
   );
 }

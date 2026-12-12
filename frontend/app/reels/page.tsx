@@ -735,6 +735,48 @@ function ReelsInner() {
     return () => window.clearInterval(timer);
   }, [playing, sheet, reel, autoplayNext, active, reels.length, goTo, activeIsVideo]);
 
+  // Desktop mouse wheel: one notch = one reel. Native scrolling
+  // into a mandatory-snap scroller either snapped back (small
+  // trackpad deltas) or momentum-skipped, so the wheel is taken
+  // over: accumulate normalized deltaY to a threshold, advance
+  // exactly one reel via goTo, then lock until the scroll settles
+  // (plus a quiet-gap reset) so one flick can never double-advance.
+  // Touch/trackpad swipe scrolling is untouched (wheel events from
+  // a trackpad flick still land here, but the lock eats inertia).
+  const wheelLockRef = useRef(0);
+  const wheelAccRef = useRef(0);
+  const wheelLastRef = useRef(0);
+  useEffect(() => {
+    const root = scrollerRef.current;
+    if (!root || !hasReels) return;
+    const onWheelNav = (event: WheelEvent) => {
+      if (sheet || event.ctrlKey) return;
+      if (Math.abs(event.deltaX) > Math.abs(event.deltaY)) return;
+      // Let inner scrollables (comments sheet, caption) scroll.
+      const target = event.target as HTMLElement | null;
+      if (target?.closest("[data-reel-scroll]")) return;
+      event.preventDefault();
+      const now = Date.now();
+      if (now - wheelLastRef.current > 250) wheelAccRef.current = 0;
+      wheelLastRef.current = now;
+      if (now < wheelLockRef.current) return;
+      const delta =
+        event.deltaMode === 1
+          ? event.deltaY * 33
+          : event.deltaMode === 2
+            ? event.deltaY * root.clientHeight
+            : event.deltaY;
+      wheelAccRef.current += delta;
+      if (Math.abs(wheelAccRef.current) < 40) return;
+      const dir = wheelAccRef.current > 0 ? 1 : -1;
+      wheelAccRef.current = 0;
+      wheelLockRef.current = now + 650;
+      goTo(activeRef.current + dir);
+    };
+    root.addEventListener("wheel", onWheelNav, { passive: false });
+    return () => root.removeEventListener("wheel", onWheelNav);
+  }, [hasReels, sheet, goTo]);
+
   // Keyboard: arrows and j/k move between reels, Escape closes sheets.
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {

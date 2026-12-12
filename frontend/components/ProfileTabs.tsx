@@ -6,11 +6,10 @@
 // Shop has no products endpoint yet, so it is an honest empty state
 // with a real next step (DM / register interest), never fake products.
 //
-// Count definition (2026-12-12 audit): the header "posts" count is
-// posts + reels (the backend's post_count), so the Posts tab is the
-// combined posts+reels grid and Reels is the reels-only subset.
-// That keeps "2 posts" from sitting above an empty Posts tab when
-// both items are reels.
+// Count definition: the header count is labelled "posts + reels"
+// (the backend's post_count). The Posts tab is photo/text posts
+// only and the Reels tab is reels only, each tab labelled with its
+// own grid count, so no item appears in two tabs.
 import Link from "next/link";
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
@@ -22,12 +21,14 @@ import {
   IconReels,
 } from "./icons";
 import {
+  applyEngagementToList,
   dedupePosts,
   getProfileBundle,
   isVideoPost,
   listUserPosts,
   nonStoryPosts,
   sortPostsNewest,
+  type PostEngagementDetail,
   type RealPost,
   type RealPostKind,
 } from "../lib/posts-api";
@@ -48,9 +49,12 @@ const TABS: { key: ProfileTabKey; label: string; icon: React.ReactNode }[] = [
 export function ProfileTabBar({
   tab,
   onChange,
+  counts,
 }: {
   tab: ProfileTabKey;
   onChange: (t: ProfileTabKey) => void;
+  /** Grid counts per tab, shown next to the label when known. */
+  counts?: Partial<Record<ProfileTabKey, number>>;
 }) {
   return (
     <div
@@ -64,7 +68,11 @@ export function ProfileTabBar({
           type="button"
           role="tab"
           aria-selected={tab === t.key}
-          aria-label={t.label}
+          aria-label={
+            counts?.[t.key] !== undefined
+              ? `${t.label}, ${counts[t.key]}`
+              : t.label
+          }
           title={t.label}
           onClick={() => onChange(t.key)}
           className={`flex min-h-14 flex-col items-center justify-center gap-0.5 border-t-2 py-1.5 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-vk-violet ${
@@ -74,7 +82,14 @@ export function ProfileTabBar({
           }`}
         >
           {t.icon}
-          <span className="text-[13px] font-semibold leading-4">{t.label}</span>
+          <span className="text-[13px] font-semibold leading-4">
+            {t.label}
+            {counts?.[t.key] !== undefined && (
+              <span className="ml-1 font-medium text-vk-text-alt2 dark:text-vk-dark-muted2">
+                {counts[t.key]}
+              </span>
+            )}
+          </span>
         </button>
       ))}
     </div>
@@ -144,11 +159,53 @@ export function RepostsPanel({
 
   const [deletedIds, setDeletedIds] = useState<Set<string>>(new Set());
   const [captionOverrides, setCaptionOverrides] = useState<Record<string, string>>({});
+  const [engagementPatches, setEngagementPatches] = useState<
+    Record<string, Partial<RealPost>>
+  >({});
+  const [panelUsername, setPanelUsername] = useState(username);
+  if (panelUsername !== username) {
+    setPanelUsername(username);
+    setDeletedIds(new Set());
+    setCaptionOverrides({});
+    setEngagementPatches({});
+  }
+  // A deleted post's repost ghost leaves this grid at once, and
+  // server-confirmed engagement merges into the tile copy.
+  useEffect(() => {
+    const onDeleted = (event: Event) => {
+      const id = (event as CustomEvent<{ id?: string }>).detail?.id;
+      if (id) setDeletedIds((prev) => new Set(prev).add(id));
+    };
+    const onEngagement = (event: Event) => {
+      const detail = (event as CustomEvent<PostEngagementDetail>).detail;
+      if (!detail) return;
+      if (detail.patch === null) {
+        setDeletedIds((prev) => new Set(prev).add(detail.id));
+      } else {
+        const patch = detail.patch;
+        setEngagementPatches((prev) => ({
+          ...prev,
+          [detail.id]: { ...prev[detail.id], ...patch },
+        }));
+      }
+    };
+    window.addEventListener("dixlen:post-deleted", onDeleted);
+    window.addEventListener("dixlen:post-engagement", onEngagement);
+    return () => {
+      window.removeEventListener("dixlen:post-deleted", onDeleted);
+      window.removeEventListener("dixlen:post-engagement", onEngagement);
+    };
+  }, []);
   // Repost grid never carries stories; dedupe by id.
   const rawReposts = provided ?? fetched;
   const reposts = rawReposts === null
     ? null
-    : nonStoryPosts(rawReposts)
+    : dedupePosts(nonStoryPosts(rawReposts))
+        .map((post) =>
+          engagementPatches[post.id]
+            ? { ...post, ...engagementPatches[post.id] }
+            : post,
+        )
         .filter((post) => !deletedIds.has(post.id))
         .map((post) =>
           captionOverrides[post.id] !== undefined
@@ -245,7 +302,7 @@ export function ShopPanel({
     return (
       <ProfileEmpty
         title="Your shop is not connected yet"
-        body="Listings, checkout and payments do not exist on Dixlen yet, so there is nothing to set up here. For now, say what you sell in your bio and take orders by DM."
+        body="Listings, checkout and payments do not exist on Dixlen yet, so there is nothing to set up here. Do not take payment outside Dixlen or share bank or card details in DMs; selling opens when in-app checkout exists."
         action={
           <>
             <button
@@ -269,7 +326,7 @@ export function ShopPanel({
   return (
     <ProfileEmpty
       title="Nothing for sale yet"
-      body={`@${username} has no listings, and Dixlen has no checkout or payments yet. If they sell something, ask in a DM and agree on payment and delivery there — only pay people you trust.`}
+      body={`@${username} has no listings, and Dixlen has no checkout or payments yet. Do not pay outside Dixlen or share payment details in DMs; wait for in-app checkout, where payment is protected.`}
       action={
         onMessage ? (
           <button
@@ -334,6 +391,7 @@ export function RealPostTile({
           src={post.media_url}
           caption={post.caption}
           compact
+          preload="auto"
           loop
           className="absolute inset-0 h-full w-full object-cover"
         />
@@ -381,14 +439,15 @@ export function RealPostTile({
   );
 }
 
-/** "all" = the Posts tab: posts + reels (what the header count says). */
+/** "all" is legacy for the Posts tab: photo/text posts only.
+ *  Reels live only in the Reels tab, so nothing shows twice. */
 export type ProfileGridKind = RealPostKind | "all";
 
 function visibleGridPosts(raw: RealPost[], kind: ProfileGridKind): RealPost[] {
-  if (kind === "all") {
-    return sortPostsNewest(nonStoryPosts(raw));
-  }
-  return sortPostsNewest(dedupePosts(raw).filter((post) => post.kind === kind));
+  const wanted = kind === "all" ? "post" : kind;
+  return sortPostsNewest(
+    dedupePosts(raw).filter((post) => post.kind === wanted),
+  );
 }
 
 export function RealPostsPanel({
@@ -414,8 +473,7 @@ export function RealPostsPanel({
 }) {
   const [fetched, setFetched] = useState<RealPost[] | null>(null);
   // Stories never enter a profile grid, duplicates collapse by id.
-  // "all" (Posts) shows posts + reels so it matches the header
-  // count; "reel" (Reels) is the reels-only subset.
+  // Posts = photo/text only; Reels = reels only.
   const [deletedIds, setDeletedIds] = useState<Set<string>>(new Set());
   const [captionOverrides, setCaptionOverrides] = useState<Record<string, string>>({});
   const rawPosts = provided ?? fetched;
@@ -438,11 +496,10 @@ export function RealPostsPanel({
     }
     setError("");
     try {
-      // No kind = backend profile grid (posts + reels, no stories).
-      const next =
-        kind === "all"
-          ? await listUserPosts(username, { limit: 100 })
-          : await listUserPosts(username, { kind, limit: 100 });
+      const next = await listUserPosts(username, {
+        kind: kind === "all" ? "post" : kind,
+        limit: 100,
+      });
       const clean = visibleGridPosts(next, kind);
       setPosts(clean);
       onCount?.(clean.length);
@@ -457,15 +514,41 @@ export function RealPostsPanel({
   useEffect(() => {
     void load();
     const onPublished = () => void load();
+    const onDeleted = (event: Event) => {
+      const id = (event as CustomEvent<{ id?: string }>).detail?.id;
+      if (id) setDeletedIds((prev) => new Set(prev).add(id));
+      void load();
+    };
+    const onEngagement = (event: Event) => {
+      const detail = (event as CustomEvent<PostEngagementDetail>).detail;
+      if (!detail) return;
+      if (detail.patch === null) {
+        setDeletedIds((prev) => new Set(prev).add(detail.id));
+      } else {
+        setFetched((prev) =>
+          prev ? applyEngagementToList(prev, detail) : prev,
+        );
+      }
+    };
     window.addEventListener("dixlen:post-published", onPublished);
-    window.addEventListener("dixlen:post-deleted", onPublished);
+    window.addEventListener("dixlen:post-deleted", onDeleted);
     window.addEventListener("dixlen:post-updated", onPublished);
+    window.addEventListener("dixlen:post-engagement", onEngagement);
     return () => {
       window.removeEventListener("dixlen:post-published", onPublished);
-      window.removeEventListener("dixlen:post-deleted", onPublished);
+      window.removeEventListener("dixlen:post-deleted", onDeleted);
       window.removeEventListener("dixlen:post-updated", onPublished);
+      window.removeEventListener("dixlen:post-engagement", onEngagement);
     };
   }, [load]);
+
+  // Keep the parent's tab count in step with the visible grid,
+  // including optimistic deletes (no counter lag).
+  const visibleCount = posts?.length;
+  useEffect(() => {
+    if (visibleCount !== undefined) onCount?.(visibleCount);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [visibleCount]);
 
   if (posts === null) {
     return (

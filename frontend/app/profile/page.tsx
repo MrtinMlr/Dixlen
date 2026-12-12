@@ -43,6 +43,9 @@ function RealProfile() {
     getStoredRealProfile(),
   );
   const [postsCount, setPostsCount] = useState<number | null>(null);
+  const [reelsCount, setReelsCount] = useState<number | null>(null);
+  const [bundlePosts, setBundlePosts] = useState<RealPost[] | undefined>(undefined);
+  const [bundleReels, setBundleReels] = useState<RealPost[] | undefined>(undefined);
   // Backend total (posts + reels); the grid is capped, so this wins
   // when known. Refreshed on publish/delete below.
   const [backendTotal, setBackendTotal] = useState<number | null>(null);
@@ -64,6 +67,8 @@ function RealProfile() {
         .then((bundle) => {
           if (cancelled) return;
           setProfile(bundle.user);
+          setBundlePosts(bundle.posts);
+          setBundleReels(bundle.reels);
           setReposts(bundle.reposts);
           setStories(bundle.stories);
           setHighlights(bundle.highlights);
@@ -80,23 +85,32 @@ function RealProfile() {
     loadBundle();
     window.addEventListener("dixlen:post-published", loadBundle);
     window.addEventListener("dixlen:post-deleted", loadBundle);
+    window.addEventListener("dixlen:avatar-changed", loadBundle);
+    window.addEventListener("dixlen:real-user", loadBundle);
     return () => {
       cancelled = true;
       window.removeEventListener("dixlen:post-published", loadBundle);
       window.removeEventListener("dixlen:post-deleted", loadBundle);
+      window.removeEventListener("dixlen:avatar-changed", loadBundle);
+      window.removeEventListener("dixlen:real-user", loadBundle);
     };
   }, [username]);
 
   const onPostsCount = useCallback((count: number) => setPostsCount(count), []);
+  const onReelsCount = useCallback((count: number) => setReelsCount(count), []);
 
   if (!realUser) return null;
 
   const displayName = profile?.display_name || realUser.display_name;
   const bio = profile?.bio ?? "";
-  // Header "posts" = posts + reels, exactly what the Posts tab grid
-  // shows (Reels tab is the subset). Backend total first (uncapped),
-  // visible grid count until it loads.
-  const totalPosts = backendTotal ?? postsCount;
+  // Header count is labelled "posts + reels" (backend total,
+  // uncapped). The Posts tab grid is photo/text only and the Reels
+  // tab reels only; each tab carries its own grid count.
+  const totalPosts =
+    backendTotal ??
+    (postsCount === null && reelsCount === null
+      ? null
+      : (postsCount ?? 0) + (reelsCount ?? 0));
 
   const joined = new Date(realUser.created_at).toLocaleDateString(undefined, {
     month: "long",
@@ -151,7 +165,7 @@ function RealProfile() {
         </ProfileNoteWrap>
         <dl className="grid min-w-0 flex-1 grid-cols-3 text-center">
           {[
-            [totalPosts === null ? "–" : String(totalPosts), "posts"],
+            [totalPosts === null ? "–" : String(totalPosts), "posts + reels"],
             [String(followers), "followers"],
             [String(following), "following"],
           ].map(([value, label]) => (
@@ -218,7 +232,15 @@ function RealProfile() {
       />
 
       <div className="mt-6">
-        <ProfileTabBar tab={tab} onChange={setTab} />
+        <ProfileTabBar
+          tab={tab}
+          onChange={setTab}
+          counts={{
+            posts: postsCount ?? bundlePosts?.length,
+            reels: reelsCount ?? bundleReels?.length,
+            reposts: reposts?.length,
+          }}
+        />
       </div>
 
       {/* Posts (posts + reels) and Reels stay mounted so tab
@@ -226,9 +248,10 @@ function RealProfile() {
       <div className={tab === "posts" ? "" : "hidden"}>
         <RealPostsPanel
           username={realUser.username}
-          kind="all"
+          kind="post"
+          posts={bundlePosts}
           emptyTitle="No posts yet"
-          emptyBody="Posts and reels you publish with the + button will show up here."
+          emptyBody="Photo and text posts you publish with the + button will show up here. Reels live in the Reels tab."
           onCount={onPostsCount}
         />
       </div>
@@ -236,8 +259,10 @@ function RealProfile() {
         <RealPostsPanel
           username={realUser.username}
           kind="reel"
+          posts={bundleReels}
           emptyTitle="No reels yet"
           emptyBody="Reels you publish with the + button will show up here."
+          onCount={onReelsCount}
         />
       </div>
       {tab === "reposts" && (

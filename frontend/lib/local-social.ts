@@ -268,3 +268,31 @@ export function toggleSavedPost(username: string, postId: string): boolean {
   savePostToCollection(username, postId, target.id);
   return true;
 }
+
+/** Reactive saved state for exactly one post id (never leaks to
+ *  neighbouring cards: the snapshot is a boolean for this id only). */
+export function useIsPostSaved(
+  username: string | null | undefined,
+  postId: string,
+): boolean {
+  return useSyncExternalStore(
+    subscribe,
+    () => (username ? isPostSaved(username, postId) : false),
+    () => false,
+  );
+}
+
+/** A deleted post leaves every saved collection (no ghost tiles). */
+export function purgeSavedPost(postId: string): void {
+  const all = loadCollections();
+  let changed = false;
+  const next: Record<string, LocalCollection[]> = {};
+  for (const [user, list] of Object.entries(all)) {
+    next[user] = list.map((c) => {
+      if (!c.postIds.includes(postId)) return c;
+      changed = true;
+      return { ...c, postIds: c.postIds.filter((id) => id !== postId) };
+    });
+  }
+  if (changed) saveCollections(next);
+}

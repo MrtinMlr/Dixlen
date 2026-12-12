@@ -152,7 +152,7 @@ interface UserRow {
 
 interface ConversationRow {
   id: string;
-  kind: "dm" | "group" | "channel";
+  kind: "dm" | "group" | "channel" | "saved";
   title: string | null;
   owner_id: string | null;
   pinned_message_id: string | null;
@@ -366,6 +366,9 @@ interface PostJoined extends PostRow {
   reposted_by_me: number;
   like_count: number;
   liked_by_me: number;
+  // Saved/bookmarked posts (migration 0019 post_saves).
+  save_count: number;
+  saved_by_me: number;
   comment_count: number;
   share_count: number;
   // Post reactions (migration 0017): summary as JSON text from
@@ -387,6 +390,8 @@ function postSelect(extra = ""): string {
                  EXISTS(SELECT 1 FROM reposts r2 WHERE r2.post_id = p.id AND r2.user_id = ?) AS reposted_by_me,
                  (SELECT COUNT(*) FROM post_likes l WHERE l.post_id = p.id) AS like_count,
                  EXISTS(SELECT 1 FROM post_likes l2 WHERE l2.post_id = p.id AND l2.user_id = ?) AS liked_by_me,
+                 (SELECT COUNT(*) FROM post_saves s WHERE s.post_id = p.id) AS save_count,
+                 EXISTS(SELECT 1 FROM post_saves s2 WHERE s2.post_id = p.id AND s2.user_id = ?) AS saved_by_me,
                  (SELECT COUNT(*) FROM post_comments c WHERE c.post_id = p.id) AS comment_count,
                  ${shareCountSql("p")} AS share_count,
                  COALESCE((SELECT json_group_array(json_object('reaction', reaction, 'count', cnt))
@@ -409,8 +414,9 @@ function serializeJoinedPost(post: PostJoined, origin: string) {
   }, origin);
 }
 
-// First three binds are always the requester id ("" when
-// anonymous) for reposted_by_me / liked_by_me / my_reaction; then
+// First four binds are always the requester id ("" when
+// anonymous) for reposted_by_me / liked_by_me / saved_by_me /
+// my_reaction; then
 // the WHERE binds; then the private-account gate binds; then limit.
 async function fetchPosts(
   env: Env, origin: string, me: string, where: string, binds: unknown[],
@@ -435,7 +441,7 @@ async function fetchPosts(
   const { results } = await env.DB.prepare(
     `${postSelect(extraSelect)} ${extraFrom} ${clauses.length ? `WHERE ${clauses.join(" AND ")}` : ""}
      ORDER BY ${order} LIMIT ?`,
-  ).bind(me, me, me, ...binds, me, me, limit).all<PostJoined>();
+  ).bind(me, me, me, me, ...binds, me, me, limit).all<PostJoined>();
   return results.map((post) => serializeJoinedPost(post, origin));
 }
 
@@ -499,7 +505,7 @@ async function fetchHighlights(
      JOIN highlights h ON h.id = hi.highlight_id
      WHERE h.user_id = ?
      ORDER BY hi.created_at ASC, p.created_at ASC, p.id ASC`,
-  ).bind(me, me, me, ownerId).all<PostJoined>();
+  ).bind(me, me, me, me, ownerId).all<PostJoined>();
   const itemsByHighlight = new Map<string, ReturnType<typeof serializeJoinedPost>[]>();
   for (const item of itemRows) {
     const list = itemsByHighlight.get(item.highlight_id!) ?? [];
@@ -743,11 +749,15 @@ async function purgeExpiredStories(env: Env): Promise<void> {
   const expired = `SELECT id FROM posts WHERE kind = 'story' AND created_at <= ?
     AND id NOT IN (SELECT post_id FROM highlight_items)`;
   await env.DB.batch([
+    // Notifications first: notifications.comment_id references
+    // post_comments, so deleting comments first FK-fails when a
+    // comment notification exists.
+    env.DB.prepare(`DELETE FROM notifications WHERE post_id IN (${expired})`).bind(cutoff),
     env.DB.prepare(`DELETE FROM post_likes WHERE post_id IN (${expired})`).bind(cutoff),
     env.DB.prepare(`DELETE FROM reposts WHERE post_id IN (${expired})`).bind(cutoff),
     env.DB.prepare(`DELETE FROM post_comments WHERE post_id IN (${expired})`).bind(cutoff),
     env.DB.prepare(`DELETE FROM post_reactions WHERE post_id IN (${expired})`).bind(cutoff),
-    env.DB.prepare(`DELETE FROM notifications WHERE post_id IN (${expired})`).bind(cutoff),
+    env.DB.prepare(`DELETE FROM post_saves WHERE post_id IN (${expired})`).bind(cutoff),
     // Shares lose their summary; story_reply rows keep post_id +
     // their snapshot so the card can say the story expired.
     env.DB.prepare(`UPDATE messages SET post_id = NULL WHERE post_id IN (${expired}) AND kind != 'story_reply'`).bind(cutoff),
@@ -1216,6 +1226,81 @@ function canPost(conv: ConversationRow, role: string): boolean {
   return role === "owner" || role === "admin";
 }
 
+// --- Saved Messages (migration 0019) --------------------------------
+// Exactly one permanent self-conversation per non-bot account:
+// kind 'saved', deterministic id 'saved:<user_id>', title
+// 'Saved Messages', owner as the only participant. Backfilled by
+// the migration for existing accounts and ensured lazily here on
+// register, login and GET /conversations, so a missing row
+// self-heals. INSERT OR IGNORE + the partial unique index on
+// (owner_id) WHERE kind='saved' make concurrent ensures safe.
+// Messages behave like a DM with yourself, including enc=1 text
+// stored exactly as sent (self-encryption is a client choice; the
+// server neither requires nor can read it). Delete/clear/leave/
+// add-participant/disappearing/avatar are rejected in the
+// conversation routes with 403 saved_messages_permanent.
+const SAVED_TITLE = "Saved Messages";
+function savedConversationId(userId: string): string {
+  return `saved:${userId}`;
+}
+async function ensureSavedConversation(
+  env: Env, userId: string, createdAt = Date.now(),
+): Promise<string> {
+  const conversationId = savedConversationId(userId);
+  await env.DB.batch([
+    env.DB.prepare(
+      `INSERT OR IGNORE INTO conversations
+         (id, kind, title, owner_id, pinned_message_id, created_at,
+          disappearing_seconds, avatar_key)
+       VALUES (?, 'saved', ?, ?, NULL, ?, 0, NULL)`,
+    ).bind(conversationId, SAVED_TITLE, userId, createdAt),
+    // Heal a row that exists with drifted identity fields (the
+    // title/kind/owner are contract, not user-editable). The
+    // WHERE keeps this a no-op write when everything matches.
+    env.DB.prepare(
+      `UPDATE conversations
+       SET kind = 'saved', title = ?, owner_id = ?,
+           disappearing_seconds = 0
+       WHERE id = ? AND (kind != 'saved' OR title IS NOT ?
+         OR owner_id IS NOT ? OR disappearing_seconds != 0)`,
+    ).bind(SAVED_TITLE, userId, conversationId, SAVED_TITLE, userId),
+    env.DB.prepare(
+      `INSERT OR IGNORE INTO participants
+         (conversation_id, user_id, role, last_read_at)
+       VALUES (?, ?, 'owner', NULL)`,
+    ).bind(conversationId, userId),
+  ]);
+  return conversationId;
+}
+
+// Remove my profile photo (DELETE /me/avatar, PATCH /me with
+// avatar_key: null). Idempotent. The stored bytes are deleted
+// too when nothing else references the key (a post/message/
+// another avatar reusing the same key keeps it alive, same rule
+// as account deletion's media transfer).
+async function removeProfileAvatar(env: Env, userId: string): Promise<void> {
+  const row = await env.DB.prepare(
+    "SELECT avatar_key FROM users WHERE id = ?",
+  ).bind(userId).first<{ avatar_key: string | null }>();
+  const key = row?.avatar_key ?? null;
+  await env.DB.prepare("UPDATE users SET avatar_key = NULL WHERE id = ?")
+    .bind(userId).run();
+  if (!key) return;
+  const referenced = await env.DB.prepare(
+    `SELECT 1 AS ok WHERE
+       EXISTS (SELECT 1 FROM users WHERE avatar_key = ?)
+       OR EXISTS (SELECT 1 FROM conversations WHERE avatar_key = ?)
+       OR EXISTS (SELECT 1 FROM posts WHERE media_key = ?)
+       OR EXISTS (SELECT 1 FROM messages WHERE media_key = ?)`,
+  ).bind(key, key, key, key).first().catch(() => ({ ok: 1 }));
+  if (referenced) return;
+  await env.DB.batch([
+    env.DB.prepare("DELETE FROM media_chunks WHERE key = ?").bind(key),
+    env.DB.prepare("DELETE FROM media_objects WHERE key = ?").bind(key),
+  ]).catch(() => {});
+  if (env.MEDIA) await env.MEDIA.delete(key).catch(() => {});
+}
+
 function roomStub(env: Env, conversationId: string) {
   return env.CONVERSATION.get(env.CONVERSATION.idFromName(conversationId));
 }
@@ -1535,7 +1620,7 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
     }
     if (path === "/health") {
       return json(request, env, {
-        ok: true, api_version: 4, media_storage: env.MEDIA ? "r2" : "d1",
+        ok: true, api_version: 5, media_storage: env.MEDIA ? "r2" : "d1",
         max_media_bytes: MAX_MEDIA_BYTES,
       });
     }
@@ -1601,6 +1686,9 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
       } catch {
         return error(request, env, 409, "username_taken", "That username is taken.");
       }
+      // Saved Messages exists from the first moment of the
+      // account (also ensured on login/list; idempotent).
+      await ensureSavedConversation(env, user.id, user.created_at);
       const token = await signJwt(user.id, user.username, env.JWT_SECRET);
       return json(request, env, {
         token, user: publicUser(user, origin), recovery_code: recoveryCode,
@@ -1643,6 +1731,7 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
       if (!row || !verified) {
         return error(request, env, 401, "bad_credentials", "Wrong username or password.");
       }
+      await ensureSavedConversation(env, row.id, row.created_at);
       const token = await signJwt(row.id, row.username, env.JWT_SECRET);
       return json(request, env, { token, user: publicUser(row, origin) });
     }
@@ -2109,8 +2198,21 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
         sets.push("is_private = ?");
         binds.push(body.is_private ? 1 : 0);
       }
-      if (sets.length === 0) return error(request, env, 400, "nothing_to_update", "Send display_name, bio and/or is_private.");
-      await env.DB.prepare(`UPDATE users SET ${sets.join(", ")} WHERE id = ?`).bind(...binds, me).run();
+      // Removing the profile photo: {avatar_key: null} (aliases
+      // avatar_url/avatar). Setting one goes through
+      // POST /me/avatar (upload), never a client-chosen key.
+      const avatarField = "avatar_key" in body ? body.avatar_key
+        : "avatar_url" in body ? body.avatar_url
+        : "avatar" in body ? body.avatar : undefined;
+      if (avatarField !== undefined && avatarField !== null) {
+        return error(request, env, 400, "bad_avatar",
+          "Send avatar_key: null to remove the photo, or POST /me/avatar to upload one.");
+      }
+      if (sets.length === 0 && avatarField === undefined) return error(request, env, 400, "nothing_to_update", "Send display_name, bio, is_private and/or avatar_key: null.");
+      if (sets.length > 0) {
+        await env.DB.prepare(`UPDATE users SET ${sets.join(", ")} WHERE id = ?`).bind(...binds, me).run();
+      }
+      if (avatarField === null) await removeProfileAvatar(env, me);
       const row = await myRow();
       return json(request, env, { user: publicUser(row!, origin) });
     }
@@ -2168,7 +2270,7 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
       };
       const [
         invitedByRow, inviteCountRow, postsRes, commentsRes,
-        likesRes, repostsRes, reactionsRes, followersRes,
+        likesRes, repostsRes, savesRes, reactionsRes, followersRes,
         followingRes, blockedRes, closeFriendsRes, gifsRes,
         noteRow, highlightsRes, highlightItemsRes, mediaRes,
         conversationsRes, participantsRes, messagesRes,
@@ -2195,6 +2297,9 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
         ).bind(me, CAPS.posts + 1).all<Record<string, unknown>>(),
         env.DB.prepare(
           "SELECT post_id, created_at FROM reposts WHERE user_id = ? ORDER BY created_at DESC LIMIT ?",
+        ).bind(me, CAPS.posts + 1).all<Record<string, unknown>>(),
+        env.DB.prepare(
+          "SELECT post_id, created_at FROM post_saves WHERE user_id = ? ORDER BY created_at DESC LIMIT ?",
         ).bind(me, CAPS.posts + 1).all<Record<string, unknown>>(),
         env.DB.prepare(
           "SELECT post_id, reaction, created_at, updated_at FROM post_reactions WHERE user_id = ? ORDER BY created_at DESC LIMIT ?",
@@ -2309,6 +2414,7 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
         comments_truncated: comments.truncated,
         likes: capped(likesRes.results, CAPS.posts).items,
         reposts: capped(repostsRes.results, CAPS.posts).items,
+        saved_posts: capped(savesRes.results, CAPS.posts).items,
         post_reactions: capped(reactionsRes.results, CAPS.posts).items,
         followers: capped(followersRes.results, CAPS.follows).items,
         following: capped(followingRes.results, CAPS.follows).items,
@@ -2448,6 +2554,7 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
         env.DB.prepare(`DELETE FROM reposts WHERE user_id = ? OR post_id IN (${myPosts})`).bind(me, me),
         env.DB.prepare(`DELETE FROM post_likes WHERE user_id = ? OR post_id IN (${myPosts})`).bind(me, me),
         env.DB.prepare(`DELETE FROM post_reactions WHERE user_id = ? OR post_id IN (${myPosts})`).bind(me, me),
+        env.DB.prepare(`DELETE FROM post_saves WHERE user_id = ? OR post_id IN (${myPosts})`).bind(me, me),
         env.DB.prepare(`DELETE FROM post_comments WHERE author_id = ? OR post_id IN (${myPosts})`).bind(me, me),
         env.DB.prepare(
           `UPDATE messages SET post_id = NULL
@@ -2730,6 +2837,20 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
     // GET /me/scheduled: my not-yet-due posts/reels, soonest first.
     // Cancel = DELETE /posts/:id (existing, author-only) or publish
     // immediately via PATCH /posts/:id/publish below.
+    // My saved/bookmarked posts, most recently saved first.
+    // Full post objects (authoritative counts incl. save_count);
+    // private-author/scheduled/expired-story gating is fetchPosts'.
+    if ((path === "/me/saved-posts" || path === "/me/bookmarks") &&
+        method === "GET") {
+      const limit = Math.min(Math.max(parseInt(url.searchParams.get("limit") ?? "50", 10) || 50, 1), 100);
+      const posts = await fetchPosts(
+        env, origin, me, "ps.user_id = ? AND p.kind != 'story'", [me], limit,
+        "ps.created_at DESC, p.id DESC", "",
+        "JOIN post_saves ps ON ps.post_id = p.id",
+      );
+      return json(request, env, { posts, saved_count: posts.length });
+    }
+
     if (path === "/me/scheduled" && method === "GET") {
       const limit = Math.min(Math.max(parseInt(url.searchParams.get("limit") ?? "50", 10) || 50, 1), 100);
       const posts = await fetchPosts(
@@ -2756,6 +2877,8 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
              WHERE p.author_id = ? AND p.kind IN ('post', 'reel') AND ${published}) AS like_count,
            (SELECT COUNT(*) FROM reposts r JOIN posts p ON p.id = r.post_id
              WHERE p.author_id = ? AND p.kind IN ('post', 'reel') AND ${published}) AS repost_count,
+           (SELECT COUNT(*) FROM post_saves s JOIN posts p ON p.id = s.post_id
+             WHERE p.author_id = ? AND p.kind IN ('post', 'reel') AND ${published}) AS save_count,
            (SELECT COALESCE(SUM(p.external_share_count), 0) FROM posts p
              WHERE p.author_id = ? AND p.kind IN ('post', 'reel') AND ${published}) AS external_share_count,
            (SELECT COUNT(*) FROM messages sm JOIN posts p ON p.id = sm.post_id
@@ -2764,9 +2887,10 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
            (SELECT COUNT(*) FROM posts p WHERE p.author_id = ?
               AND p.publish_at IS NOT NULL AND p.publish_at > ?) AS scheduled_count,
            (SELECT COUNT(*) FROM follows WHERE followee_id = ?) AS follower_count`,
-      ).bind(me, me, me, me, me, me, me, Date.now(), me).first<{
+      ).bind(me, me, me, me, me, me, me, me, Date.now(), me).first<{
         post_count: number; view_count: number; like_count: number;
-        repost_count: number; external_share_count: number;
+        repost_count: number; save_count: number;
+        external_share_count: number;
         message_share_count: number; scheduled_count: number;
         follower_count: number;
       }>();
@@ -2775,6 +2899,7 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
                 p.created_at, p.publish_at, p.views AS view_count,
                 (SELECT COUNT(*) FROM post_likes l WHERE l.post_id = p.id) AS like_count,
                 (SELECT COUNT(*) FROM reposts r WHERE r.post_id = p.id) AS repost_count,
+                (SELECT COUNT(*) FROM post_saves s WHERE s.post_id = p.id) AS save_count,
                 ${shareCountSql("p")} AS share_count
          FROM posts p
          WHERE p.author_id = ? AND p.kind IN ('post', 'reel') AND ${published}
@@ -2784,7 +2909,7 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
         id: string; kind: string; caption: string; media_key: string | null;
         media_type: string | null; created_at: number; publish_at: number | null;
         view_count: number; like_count: number; repost_count: number;
-        share_count: number;
+        save_count: number; share_count: number;
       }>();
       const shareTotal = (totals?.external_share_count ?? 0) +
         (totals?.message_share_count ?? 0);
@@ -2794,6 +2919,7 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
           view_count: totals?.view_count ?? 0,
           like_count: totals?.like_count ?? 0,
           repost_count: totals?.repost_count ?? 0,
+          save_count: totals?.save_count ?? 0,
           share_count: shareTotal,
           message_share_count: totals?.message_share_count ?? 0,
           external_share_count: totals?.external_share_count ?? 0,
@@ -3022,24 +3148,40 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
       });
     }
 
+    if (path === "/me/avatar" && method === "DELETE") {
+      await removeProfileAvatar(env, me);
+      const row = await myRow();
+      return json(request, env, {
+        ok: true, avatar_key: null, avatar_url: null,
+        user: row ? publicUser(row, origin) : null,
+      });
+    }
+
     if (path === "/users/search" && method === "GET") {
-      // People-picker endpoint (New Message sheet, add-member): real
-      // humans only. AI bots are reached through the Suggested section
-      // (direct DM create, not search) and test-pattern accounts are
-      // probe throwaways, so neither belongs in a member picker.
-      const q = (url.searchParams.get("q") ?? "").toLowerCase().replace(/([%_\\])/g, "\\$1");
+      // People-picker endpoint (New Message sheet, add-member).
+      // AI bots ARE included when the query matches their username
+      // or display name (they are real DM/group members); only
+      // test-pattern throwaway accounts are excluded.
+      const rawQ = (url.searchParams.get("q") ?? "").trim().toLowerCase();
+      const q = rawQ.replace(/([%_\\])/g, "\\$1");
       if (q.length < 1) return json(request, env, { users: [] });
+      const like = `%${q}%`;
       const { results } = await env.DB.prepare(
         `SELECT id, username, display_name, bio, avatar_key, is_bot, is_private, public_key, created_at,
-                (SELECT COUNT(*) FROM posts WHERE author_id = users.id AND kind IN ('post', 'reel') AND ${publishedSql("posts")}) AS post_count
+                (SELECT COUNT(*) FROM posts WHERE author_id = users.id AND kind IN ('post', 'reel') AND ${publishedSql("posts")}) AS post_count,
+                (SELECT COUNT(*) FROM follows WHERE followee_id = users.id) AS follower_count
          FROM users
-         WHERE username LIKE ? ESCAPE '\\' AND id != ?
-           AND is_bot = 0 AND NOT ${testUsernameSql("username")}
-         ORDER BY username LIMIT 20`,
-      ).bind(`%${q}%`, me).all<UserRow & { post_count: number }>();
+         WHERE (username LIKE ? ESCAPE '\\' OR LOWER(display_name) LIKE ? ESCAPE '\\')
+           AND id != ?
+           AND (is_bot = 1 OR NOT ${testUsernameSql("username")})
+         ORDER BY (username = ?) DESC, is_bot ASC, username LIMIT 20`,
+      ).bind(like, like, me, rawQ).all<UserRow & {
+        post_count: number; follower_count: number;
+      }>();
       return json(request, env, {
         users: results.map((u) => ({
-          ...publicUser(u, origin), post_count: u.post_count, follower_count: 0,
+          ...publicUser(u, origin),
+          post_count: u.post_count, follower_count: u.follower_count,
         })),
       });
     }
@@ -3053,12 +3195,15 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
       // throwaways (and their posts) never surface here either.
       const { results: userRows } = await env.DB.prepare(
         `SELECT id, username, display_name, bio, avatar_key, is_bot, is_private, public_key, created_at,
-                (SELECT COUNT(*) FROM posts WHERE author_id = users.id AND kind IN ('post', 'reel') AND ${publishedSql("posts")}) AS post_count
+                (SELECT COUNT(*) FROM posts WHERE author_id = users.id AND kind IN ('post', 'reel') AND ${publishedSql("posts")}) AS post_count,
+                (SELECT COUNT(*) FROM follows WHERE followee_id = users.id) AS follower_count
          FROM users
          WHERE (username LIKE ? ESCAPE '\\' OR LOWER(display_name) LIKE ? ESCAPE '\\') AND id != ?
-           AND NOT ${testUsernameSql("username")}
+           AND (is_bot = 1 OR NOT ${testUsernameSql("username")})
          ORDER BY is_bot DESC, username LIMIT 20`,
-      ).bind(like, like, me).all<UserRow & { post_count: number }>();
+      ).bind(like, like, me).all<UserRow & {
+        post_count: number; follower_count: number;
+      }>();
       await purgeExpiredStories(env);
       const posts = await fetchPosts(
         env, origin, me,
@@ -3067,7 +3212,8 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
       );
       return json(request, env, {
         users: userRows.map((u) => ({
-          ...publicUser(u, origin), post_count: u.post_count, follower_count: 0,
+          ...publicUser(u, origin),
+          post_count: u.post_count, follower_count: u.follower_count,
         })),
         posts,
       });
@@ -3467,6 +3613,53 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
         liked: state?.liked === 1,
         liked_by_me: state?.liked === 1,
         like_count: state?.n ?? 0,
+      });
+    }
+
+    // Saved/bookmarked posts (migration 0019): POST
+    // /posts/:id/save toggles, DELETE /posts/:id/save unsaves
+    // idempotently. No notification (saving is private, Instagram
+    // model). Response state is re-read from the DB, so
+    // {saved, save_count} is authoritative; post objects carry
+    // the same save_count/saved_by_me everywhere (postSelect).
+    const saveMatch = path.match(/^\/posts\/([^/]+)\/save$/);
+    if (saveMatch && (method === "POST" || method === "DELETE")) {
+      const limit = await checkRateLimit(env.DB, `saves:${me}`, 60);
+      if (!limit.allowed) return rateLimited(request, env, limit);
+      const postId = decodeURIComponent(saveMatch[1]);
+      const post = await env.DB.prepare("SELECT id, author_id, kind, created_at, publish_at FROM posts WHERE id = ?")
+        .bind(postId).first<{ id: string; author_id: string; kind: string; created_at: number; publish_at: number | null }>();
+      if (!post || isExpiredStory(post.kind, post.created_at) ||
+          isScheduledPost(post.publish_at) ||
+          !(await canViewAuthor(env, post.author_id, me))) {
+        return error(request, env, 404, "not_found", "No such post.");
+      }
+      const existing = await env.DB.prepare(
+        "SELECT 1 AS ok FROM post_saves WHERE user_id = ? AND post_id = ?",
+      ).bind(me, postId).first();
+      if (existing || method === "DELETE") {
+        await env.DB.prepare(
+          "DELETE FROM post_saves WHERE user_id = ? AND post_id = ?",
+        ).bind(me, postId).run();
+      } else {
+        await env.DB.prepare(
+          "INSERT OR IGNORE INTO post_saves (user_id, post_id, created_at) VALUES (?, ?, ?)",
+        ).bind(me, postId, Date.now()).run();
+      }
+      const state = await env.DB.prepare(
+        `SELECT (SELECT COUNT(*) FROM post_saves WHERE post_id = ?) AS n,
+                EXISTS(SELECT 1 FROM post_saves
+                       WHERE post_id = ? AND user_id = ?) AS saved`,
+      ).bind(postId, postId, me).first<{ n: number; saved: number }>();
+      const [full] = await fetchPosts(env, origin, me, "p.id = ?", [postId], 1)
+        .catch(() => [undefined]);
+      return json(request, env, {
+        post_id: postId,
+        saved: state?.saved === 1,
+        saved_by_me: state?.saved === 1,
+        save_count: state?.n ?? 0,
+        saved_count: state?.n ?? 0,
+        post: full ?? null,
       });
     }
 
@@ -3885,11 +4078,13 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
         // highlight (cover falls back to the first remaining item).
         env.DB.prepare("DELETE FROM highlight_items WHERE post_id = ?").bind(post.id),
         env.DB.prepare("UPDATE highlights SET cover_post_id = NULL WHERE cover_post_id = ?").bind(post.id),
+        // Notifications first (comment_id FK into post_comments).
+        env.DB.prepare("DELETE FROM notifications WHERE post_id = ?").bind(post.id),
         env.DB.prepare("DELETE FROM reposts WHERE post_id = ?").bind(post.id),
         env.DB.prepare("DELETE FROM post_likes WHERE post_id = ?").bind(post.id),
         env.DB.prepare("DELETE FROM post_comments WHERE post_id = ?").bind(post.id),
         env.DB.prepare("DELETE FROM post_reactions WHERE post_id = ?").bind(post.id),
-        env.DB.prepare("DELETE FROM notifications WHERE post_id = ?").bind(post.id),
+        env.DB.prepare("DELETE FROM post_saves WHERE post_id = ?").bind(post.id),
         // Shares of a deleted post keep their row, summary reads
         // null. Story replies keep post_id + snapshot (expired card).
         env.DB.prepare("UPDATE messages SET post_id = NULL WHERE post_id = ? AND kind != 'story_reply'").bind(post.id),
@@ -4115,7 +4310,16 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
         "SELECT id, username, display_name, bio, avatar_key, is_bot, is_private, public_key, created_at FROM users WHERE username = ?",
       ).bind(username).first<UserRow>();
       if (!other) return error(request, env, 404, "not_found", "No such user.");
-      if (other.id === me) return error(request, env, 400, "self_dm", "You cannot DM yourself.");
+      if (other.id === me) {
+        // DM-ing yourself is Saved Messages (Telegram model).
+        const savedId = await ensureSavedConversation(env, me, other.created_at);
+        return json(request, env, {
+          conversation_id: savedId, kind: "saved", title: SAVED_TITLE,
+          user: publicUser(other, origin),
+          avatar_key: null, avatar_url: null,
+          disappearing_seconds: 0, nicknames: {},
+        });
+      }
       const blockedByOther = await env.DB.prepare(
         "SELECT 1 AS ok FROM blocks WHERE blocker_id = ? AND blocked_id = ?",
       ).bind(other.id, me).first();
@@ -4140,6 +4344,26 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
         avatar_url: mediaUrl(origin, existingConv?.avatar_key ?? null),
         disappearing_seconds: existingConv?.disappearing_seconds ?? 0,
         nicknames: await nicknamesFor(env, conversationId, me),
+      });
+    }
+
+    // My Saved Messages, get-or-create (it also always rides
+    // first in GET /conversations; this is the direct handle).
+    if (path === "/conversations/saved" && (method === "GET" || method === "POST")) {
+      const savedId = await ensureSavedConversation(env, me);
+      const conv = await getConversation(env, savedId);
+      return json(request, env, {
+        conversation_id: savedId, kind: "saved", title: SAVED_TITLE,
+        conversation: {
+          conversation_id: savedId, kind: "saved", title: SAVED_TITLE,
+          owner_id: me, avatar_key: null, avatar_url: null,
+          role: "owner", member_count: 1,
+          pinned_message_id: conv?.pinned_message_id ?? null,
+          pinned_message: null, muted: false,
+          disappearing_seconds: 0, nicknames: {}, unread: 0,
+          last_body: null, last_at: null,
+          created_at: conv?.created_at ?? null,
+        },
       });
     }
 
@@ -4191,6 +4415,8 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
     }
 
     if (path === "/conversations" && method === "GET") {
+      // Lazy ensure: Saved Messages is always there, always first.
+      await ensureSavedConversation(env, me);
       await purgeExpired(env);
       await purgeExpiredStories(env);
       const { results } = await env.DB.prepare(
@@ -4249,7 +4475,8 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
          LEFT JOIN users pu ON pu.id = pm.sender_id
          LEFT JOIN posts psp ON psp.id = pm.post_id AND ${publishedSql("psp")}
          WHERE p.user_id = ?
-         ORDER BY COALESCE(last_at, c.created_at) DESC`,
+         ORDER BY CASE WHEN c.kind = 'saved' THEN 0 ELSE 1 END,
+                  COALESCE(last_at, c.created_at) DESC`,
       ).bind(me, me).all<Record<string, unknown>>();
       const { results: nicknameRows } = await env.DB.prepare(
         `SELECT n.conversation_id AS conversation_id, u.username AS username,
@@ -4264,6 +4491,8 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
       }
       const conversations = results
         .filter((r) => {
+          // Saved Messages can never be hidden/deleted.
+          if (r.kind === "saved") return true;
           // Deleted chat stays hidden until a newer message arrives.
           const deletedAt = r.chat_deleted_at as number | null;
           if (!deletedAt) return true;
@@ -4280,6 +4509,10 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
           } = r;
           return {
             ...rest,
+            // Saved Messages identity is contract, not stored data.
+            ...(r.kind === "saved"
+              ? { title: SAVED_TITLE, is_saved: true }
+              : { is_saved: false }),
             // last_body is a preview, never raw ciphertext.
             last_body: r.last_body === null || r.last_body === undefined
               ? null
@@ -4332,6 +4565,14 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
       if (!conv) return error(request, env, 404, "not_found", "No such conversation.");
       const role = await getRole(env, conversationId, me);
       if (!role) return error(request, env, 403, "forbidden", "You are not in this conversation.");
+      // Saved Messages: only its owner is ever a participant, so
+      // the role check above is also the whole authorization
+      // story -- anyone else gets 403 forbidden on every route.
+      const isSaved = conv.kind === "saved";
+      if (isSaved) conv.title = SAVED_TITLE;
+      const savedPermanent = () => error(request, env, 403,
+        "saved_messages_permanent",
+        "Saved Messages is permanent and cannot be deleted, cleared or left.");
       await purgeExpired(env, conversationId);
       await purgeExpiredStories(env);
       if (conv.pinned_message_id) {
@@ -4354,6 +4595,7 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
         ).bind(me, conversationId).first<{ muted: number; cleared_before_at: number | null; deleted_at: number | null }>();
         return {
           conversation_id: conv.id, kind: conv.kind, title: conv.title,
+          is_saved: isSaved,
           owner_id: conv.owner_id,
           avatar_key: conv.avatar_key ?? null,
           avatar_url: mediaUrl(origin, conv.avatar_key ?? null),
@@ -4394,6 +4636,7 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
       }
 
       if (sub === "/participants" && method === "POST") {
+        if (isSaved) return savedPermanent();
         if (conv.kind === "dm") {
           return error(request, env, 400, "dm_fixed", "You cannot add people to a DM; create a group instead.");
         }
@@ -4438,6 +4681,7 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
       // Multipart file/avatar field, or a raw image body — same
       // storage path and limits as POST /me/avatar.
       if (sub === "/avatar" && method === "PATCH") {
+        if (isSaved) return savedPermanent();
         if (conv.kind === "dm") {
           return error(request, env, 400, "dm_no_avatar", "DMs cannot have a conversation avatar; create a group or channel.");
         }
@@ -4967,6 +5211,7 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
       }
 
       if (sub === "/disappearing" && method === "PUT") {
+        if (isSaved) return savedPermanent();
         if (conv.kind === "channel" && role !== "owner") {
           return error(request, env, 403, "forbidden", "Only the channel owner can change disappearing messages.");
         }
@@ -5029,7 +5274,8 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
         return json(request, env, { muted: body.muted });
       }
 
-      if (sub === "/clear" && method === "POST") {
+      if (sub === "/clear" && (method === "POST" || method === "DELETE")) {
+        if (isSaved) return savedPermanent();
         const now = Date.now();
         await upsertPref(env, me, conversationId, { cleared_before_at: now });
         await env.DB.prepare(
@@ -5039,9 +5285,99 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
       }
 
       if (sub === "/delete-chat" && method === "POST") {
+        if (isSaved) return savedPermanent();
         const now = Date.now();
         await upsertPref(env, me, conversationId, { deleted_at: now });
         return json(request, env, { deleted_at: now });
+      }
+
+      // DELETE /conversations/:id -- same per-user semantics as
+      // delete-chat (hide from my list until a new message; the
+      // other side keeps everything). Saved Messages: permanent.
+      if (sub === "" && method === "DELETE") {
+        if (isSaved) return savedPermanent();
+        const now = Date.now();
+        await upsertPref(env, me, conversationId, { deleted_at: now });
+        return json(request, env, {
+          ok: true, conversation_id: conversationId, deleted_at: now,
+        });
+      }
+
+      // Leave a conversation. Group/channel: my participant row
+      // goes (an owner leaving promotes the next admin/member;
+      // the last one out reaps the conversation). DM: there is
+      // nobody to leave to, so it hides like delete-chat.
+      // Saved Messages: permanent, 403.
+      if (sub === "/leave" && (method === "POST" || method === "DELETE")) {
+        if (isSaved) return savedPermanent();
+        if (conv.kind === "dm") {
+          const now = Date.now();
+          await upsertPref(env, me, conversationId, { deleted_at: now });
+          return json(request, env, {
+            ok: true, left: false, conversation_id: conversationId,
+            kind: conv.kind, deleted_at: now,
+          });
+        }
+        await env.DB.batch([
+          env.DB.prepare(
+            "DELETE FROM conversation_nicknames WHERE conversation_id = ? AND (setter_id = ? OR target_id = ?)",
+          ).bind(conversationId, me, me),
+          env.DB.prepare(
+            "DELETE FROM conversation_prefs WHERE conversation_id = ? AND user_id = ?",
+          ).bind(conversationId, me),
+          env.DB.prepare(
+            "DELETE FROM participants WHERE conversation_id = ? AND user_id = ?",
+          ).bind(conversationId, me),
+        ]);
+        const remaining = await env.DB.prepare(
+          `SELECT user_id, role FROM participants WHERE conversation_id = ?
+           ORDER BY CASE role WHEN 'owner' THEN 0 WHEN 'admin' THEN 1 ELSE 2 END,
+                    user_id`,
+        ).bind(conversationId).all<{ user_id: string; role: string }>();
+        if (remaining.results.length === 0) {
+          await env.DB.batch([
+            env.DB.prepare(
+              `DELETE FROM message_reactions WHERE message_id IN (
+                 SELECT id FROM messages WHERE conversation_id = ?)`,
+            ).bind(conversationId),
+            env.DB.prepare(
+              `UPDATE messages SET reply_to_id = NULL WHERE reply_to_id IN (
+                 SELECT id FROM messages WHERE conversation_id = ?)`,
+            ).bind(conversationId),
+            env.DB.prepare("DELETE FROM messages WHERE conversation_id = ?")
+              .bind(conversationId),
+            env.DB.prepare("DELETE FROM notifications WHERE conversation_id = ?")
+              .bind(conversationId),
+            env.DB.prepare("DELETE FROM ws_tickets WHERE conversation_id = ?")
+              .bind(conversationId),
+            env.DB.prepare("DELETE FROM conversations WHERE id = ?")
+              .bind(conversationId),
+          ]);
+          return json(request, env, {
+            ok: true, left: true, conversation_id: conversationId,
+            kind: conv.kind, member_count: 0,
+          });
+        }
+        if (conv.owner_id === me) {
+          const next = remaining.results[0];
+          await env.DB.batch([
+            env.DB.prepare(
+              "UPDATE participants SET role = 'owner' WHERE conversation_id = ? AND user_id = ?",
+            ).bind(conversationId, next.user_id),
+            env.DB.prepare(
+              "UPDATE conversations SET owner_id = ? WHERE id = ?",
+            ).bind(next.user_id, conversationId),
+          ]);
+        }
+        await broadcast(env, conversationId, {
+          type: "participants:update", conversation_id: conversationId,
+          added: [], left: [auth.username],
+          member_count: remaining.results.length,
+        });
+        return json(request, env, {
+          ok: true, left: true, conversation_id: conversationId,
+          kind: conv.kind, member_count: remaining.results.length,
+        });
       }
 
       if (sub === "/read" && method === "POST") {
@@ -5085,6 +5421,7 @@ function serializePost(
   post: PostRow & {
     repost_count?: number; reposted_by_me?: number | boolean;
     like_count?: number; liked_by_me?: number | boolean;
+    save_count?: number; saved_by_me?: number | boolean;
     comment_count?: number;
     share_count?: number;
     reposted_at?: number | null;
@@ -5116,6 +5453,9 @@ function serializePost(
     reposted_by_me: post.reposted_by_me === 1 || post.reposted_by_me === true,
     like_count: post.like_count ?? 0,
     liked_by_me: post.liked_by_me === 1 || post.liked_by_me === true,
+    save_count: post.save_count ?? 0,
+    saved_count: post.save_count ?? 0,
+    saved_by_me: post.saved_by_me === 1 || post.saved_by_me === true,
     comment_count: post.comment_count ?? 0,
     comments_count: post.comment_count ?? 0,
     reactions,

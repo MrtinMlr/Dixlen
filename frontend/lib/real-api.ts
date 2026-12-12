@@ -49,7 +49,7 @@ export interface RealUser {
   created_at: number;
 }
 
-export type RealConversationKind = "dm" | "group" | "channel";
+export type RealConversationKind = "dm" | "group" | "channel" | "saved";
 export type RealMessageKind =
   | "text"
   | "sticker"

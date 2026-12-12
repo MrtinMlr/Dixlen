@@ -13,11 +13,11 @@ export function CollectionsTab({
   return (
     <div className="dx-card mt-3 px-6 py-10 text-center">
       <h2 className="text-base font-bold text-vk-text dark:text-vk-dark-text">
-        {isOwn ? "No collections yet" : "Saved is private"}
+        {isOwn ? "Nothing saved yet" : "Saved is private"}
       </h2>
       <p className="mx-auto mt-1 max-w-sm text-sm leading-6 text-vk-text-alt dark:text-vk-dark-muted">
         {isOwn
-          ? "Collections are not connected yet, so saved posts cannot be grouped here for now."
+          ? "Tap the bookmark on any post or reel and it will show up in your saved posts."
           : "Only the owner can see their saved posts."}
       </p>
     </div>

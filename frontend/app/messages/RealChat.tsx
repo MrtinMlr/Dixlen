@@ -28,6 +28,7 @@ import {
   IconChevronDown,
   IconCompose,
   IconDots,
+  IconIgBookmark,
   IconMute,
   IconPhone,
   IconSearch,
@@ -39,7 +40,6 @@ import {
 import { NewMessageSheet } from "@/components/NewMessageSheet";
 import { NotesRow } from "../../components/Notes";
 import {
-  EmojiPanel,
   StickerPanel,
   parseSticker,
   stickerPreview,
@@ -169,6 +169,7 @@ function nicknameOf(
 }
 
 function conversationTitle(c: RealConversation): string {
+  if (c.kind === "saved") return "Saved Messages";
   if (c.kind === "group" || c.kind === "channel") return c.title || "Untitled";
   const nickname = nicknameOf(
     (c as { nicknames?: NicknameMap }).nicknames,
@@ -299,8 +300,21 @@ function GroupDisc({
   );
 }
 
+/** Saved Messages disc: violet circle, white bookmark (Telegram). */
+function SavedDisc({ className }: { className: string }) {
+  return (
+    <span
+      className={`flex shrink-0 items-center justify-center rounded-full bg-vk-violet text-white ${className}`}
+      aria-hidden="true"
+    >
+      <IconIgBookmark filled className="h-[55%] w-[55%]" />
+    </span>
+  );
+}
+
 function KindTile({ c, size = "md" }: { c: RealConversation; size?: "sm" | "md" }) {
   const box = size === "sm" ? "h-11 w-11" : "h-14 w-14";
+  if (c.kind === "saved") return <SavedDisc className={box} />;
   if (c.kind === "group" || c.kind === "channel") {
     return (
       <GroupDisc
@@ -348,11 +362,13 @@ function RealRow({
   const actionBtn =
     "flex w-16 flex-col items-center justify-center gap-1 text-[11px] font-semibold text-white dx-press";
   const title = conversationTitle(c);
+  const isSaved = c.kind === "saved";
   return (
     <li
       className="dx-row-in relative min-w-0 max-w-full overflow-hidden rounded-2xl bg-vk-bg dark:bg-vk-dark-bg"
       style={{ animationDelay: `${Math.min(index, 8) * 35}ms` }}
     >
+      {!isSaved && (
       <div
         className={`absolute inset-y-0 right-0 flex ${actionsShown ? "" : "invisible"}`}
         aria-hidden={offset === 0}
@@ -367,10 +383,12 @@ function RealRow({
           <IconArchive className="h-5 w-5" />Delete
         </button>
       </div>
+      )}
       <Link
         href={threadHref(c)}
         draggable={false}
         onPointerDown={(e) => {
+          if (isSaved) return;
           drag.current = { startX: e.clientX, base: offset, moved: false };
         }}
         onPointerMove={(e) => {
@@ -419,7 +437,12 @@ function RealRow({
             <span className={`min-w-0 truncate text-[15px] text-vk-text dark:text-vk-dark-text ${c.unread > 0 ? "font-bold" : "font-semibold"}`}>
               {title}
             </span>
-            {c.other_is_bot && (
+            {isSaved && (
+              <span className="shrink-0 text-[13px] text-vk-text-alt2 dark:text-vk-dark-muted2">
+                private to you
+              </span>
+            )}
+            {c.other_is_bot && !isSaved && (
               <span className="shrink-0 rounded-full bg-vk-violet-soft px-1.5 py-0.5 text-[10px] font-bold text-vk-violet dark:bg-vk-dark-alt dark:text-vk-cyan-light">
                 BOT
               </span>
@@ -441,10 +464,10 @@ function RealRow({
           </span>
           <span className="mt-0.5 flex items-center gap-2">
             <span className={`min-w-0 flex-1 truncate text-sm ${c.unread > 0 ? "font-semibold text-vk-text dark:text-vk-dark-text" : "text-vk-text-alt dark:text-vk-dark-muted"}`}>
-              {listPreview(c)}
+              {isSaved && !c.last_kind ? "Save messages, links and media here" : listPreview(c)}
               {c.unread > 0 && <span className="sr-only"> ({c.unread} unread)</span>}
             </span>
-            {c.unread > 0 && (
+            {!isSaved && c.unread > 0 && (
               <span className={`flex h-5 min-w-5 shrink-0 items-center justify-center rounded-full px-1.5 text-[11px] font-bold text-white ${c.muted ? "bg-vk-text-alt2" : "bg-vk-violet"}`}>
                 {c.unread > 99 ? "99+" : c.unread}
               </span>
@@ -561,9 +584,13 @@ export function RealMessagesList() {
   };
 
   const visible = useMemo(() => {
+    // Saved Messages is pinned to the top of the list, always.
+    const ordered = [...conversations].sort((a, b) =>
+      a.kind === "saved" ? -1 : b.kind === "saved" ? 1 : 0,
+    );
     const q = query.trim().toLowerCase();
-    if (!q) return conversations;
-    return conversations.filter(
+    if (!q) return ordered;
+    return ordered.filter(
       (c) =>
         conversationTitle(c).toLowerCase().includes(q) ||
         (c.other_username ?? "").toLowerCase().includes(q) ||
@@ -790,7 +817,7 @@ export function RealThread({
   const [socketOnline, setSocketOnline] = useState(false);
   const [replyTo, setReplyTo] = useState<RealMessage | null>(null);
   const [editing, setEditing] = useState<RealMessage | null>(null);
-  const [panel, setPanel] = useState<"none" | "emoji" | "sticker">("none");
+  const [panel, setPanel] = useState<"none" | "picker">("none");
   const [attachOpen, setAttachOpen] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
@@ -855,13 +882,41 @@ export function RealThread({
   const kind = info?.kind ?? kindProp ?? "dm";
   const isGroup = kind === "group";
   const isChannel = kind === "channel";
+  const isSaved = kind === "saved";
   const role = info?.role ?? null;
   const canPost = !isChannel || role === "owner" || role === "admin";
-  const isBot = Boolean(info?.other_is_bot || botForUsername(other?.username ?? ""));
+  const isBot =
+    !isSaved &&
+    Boolean(info?.other_is_bot || botForUsername(other?.username ?? ""));
   const peerNickname = nicknameOf(nicknames, other?.username);
-  const title = isGroup || isChannel
-    ? info?.title || titleProp || (isChannel ? "Channel" : "Group")
-    : peerNickname || other?.name || "Conversation";
+  // Peer identity fallback from the messages themselves: opening a
+  // DM from a notification carries no ?u=/?n=, and if the list
+  // fallback has not landed yet the header must still name the peer
+  // (their sender payload), never "Conversation" with a "?" disc.
+  const peerFromMessages = !isGroup && !isChannel && !isSaved
+    ? messages.find(
+        (m) =>
+          m.sender_id !== realUser?.id &&
+          (m.sender?.username || m.sender_username),
+      )
+    : undefined;
+  const peerUsername =
+    other?.username ??
+    info?.other_username ??
+    peerFromMessages?.sender?.username ??
+    peerFromMessages?.sender_username ??
+    null;
+  const peerName =
+    peerNickname ||
+    other?.name ||
+    info?.other_display_name ||
+    peerFromMessages?.sender?.display_name ||
+    peerUsername;
+  const title = isSaved
+    ? "Saved Messages"
+    : isGroup || isChannel
+      ? info?.title || titleProp || (isChannel ? "Channel" : "Group")
+      : peerName || "Conversation";
   peerNameRef.current = title;
   const memberCount = info?.member_count ?? null;
   // Header/profile avatar: conversation info first, then the peer's
@@ -912,11 +967,16 @@ export function RealThread({
       setEncChecked(true);
       return;
     }
-    if (!other?.username) return;
+    // Saved Messages: encrypt to our own key (ECDH with ourselves),
+    // so saved text is ciphertext on the server like a DM. If the
+    // key cannot be resolved it stays plaintext and the header
+    // labels it private to you, never "encrypted".
+    const peerForKey = isSaved ? realUser.username : other?.username;
+    if (!peerForKey) return;
     let cancelled = false;
     let timer = 0;
     const resolve = async () => {
-      const key = await dmKeyFor(realUser.username, other.username, id);
+      const key = await dmKeyFor(realUser.username, peerForKey, id);
       if (cancelled) return;
       encCheckedAtRef.current = Date.now();
       setEncChecked(true);
@@ -941,7 +1001,7 @@ export function RealThread({
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [id, realUser?.username, other?.username, isGroup, isChannel, showNotice]);
+  }, [id, realUser?.username, other?.username, isGroup, isChannel, isSaved, showNotice]);
 
   // Decrypt enc messages (and reply quotes) as they arrive.
   useEffect(() => {
@@ -990,12 +1050,13 @@ export function RealThread({
    * has appeared.
    */
   const keyForSend = useCallback(async (): Promise<CryptoKey | null> => {
-    if (isGroup || isChannel || !realUser?.username || !other?.username) {
+    const peerForKey = isSaved ? realUser?.username : other?.username;
+    if (isGroup || isChannel || !realUser?.username || !peerForKey) {
       return null;
     }
     if (dmKeyRef.current) return dmKeyRef.current.key;
     if (Date.now() - encCheckedAtRef.current < 15_000) return null;
-    const key = await dmKeyFor(realUser.username, other.username, id);
+    const key = await dmKeyFor(realUser.username, peerForKey, id);
     encCheckedAtRef.current = Date.now();
     setEncChecked(true);
     if (key) {
@@ -1004,7 +1065,7 @@ export function RealThread({
       return key.key;
     }
     return null;
-  }, [id, isGroup, isChannel, realUser?.username, other?.username]);
+  }, [id, isGroup, isChannel, isSaved, realUser?.username, other?.username]);
 
   /** Body fields for a text/caption: encrypted when a DM key exists. */
   const bodyFields = useCallback(
@@ -1064,7 +1125,10 @@ export function RealThread({
           other_is_bot: page.conversation?.other_is_bot ?? prev?.other_is_bot,
         }));
         if (typeof page.conversation.muted === "boolean") setMuted(page.conversation.muted);
-        if (page.conversation.other_username) {
+        if (
+          page.conversation.other_username &&
+          page.conversation.kind !== "saved"
+        ) {
           setOther({
             username: page.conversation.other_username,
             name:
@@ -1112,6 +1176,7 @@ export function RealThread({
         if (
           !page.conversation?.other_avatar_url ||
           !page.conversation?.other_username ||
+          !page.conversation?.other_display_name ||
           ((page.conversation?.kind === "group" ||
             page.conversation?.kind === "channel") &&
             !page.conversation?.avatar_url)
@@ -1146,7 +1211,7 @@ export function RealThread({
                 other_avatar_url: prev?.other_avatar_url ?? found.other_avatar_url,
                 other_is_bot: prev?.other_is_bot ?? found.other_is_bot,
               }));
-              if (found.other_username) {
+              if (found.other_username && found.kind !== "saved") {
                 setOther({
                   username: found.other_username,
                   name: found.other_display_name || found.other_username,
@@ -1517,20 +1582,53 @@ export function RealThread({
     }
   };
 
+  const stickerSendingRef = useRef(false);
   const sendSticker = async (stickerId: string) => {
+    // Double-send guard: a second tap while one is in flight is a
+    // no-op (the panel disables its buttons too).
+    if (stickerSendingRef.current) return;
+    stickerSendingRef.current = true;
     setError("");
+    const clientId = newClientId();
+    // Optimistic bubble: the tap gets instant feedback instead of
+    // waiting on the network; upsert swaps in the server copy by
+    // client_id, and a failure removes it with an error.
+    upsertMessage({
+      id: `tmp-${clientId}`,
+      conversation_id: id,
+      sender_id: realUser?.id ?? "",
+      body: null,
+      kind: "sticker",
+      reply_to_id: replyTo?.id ?? null,
+      forwarded_from_id: null,
+      sticker_id: stickerId,
+      media_key: null,
+      media_url: null,
+      media_name: null,
+      media_mime: null,
+      media_size: null,
+      client_id: clientId,
+      edited_at: null,
+      deleted_at: null,
+      created_at: Date.now(),
+      sender_username: realUser?.username,
+      reactions: [],
+    });
+    nearBottomRef.current = true;
     try {
       const res = await realSend(id, {
         kind: "sticker",
         sticker_id: stickerId,
-        client_id: newClientId(),
+        client_id: clientId,
         ...(replyTo ? { reply_to_id: replyTo.id } : {}),
       });
       handleSendResult(res);
       setReplyTo(null);
     } catch (err) {
+      setMessages((prev) => prev.filter((m) => m.client_id !== clientId));
       setError(errorText(err, "Sticker could not be sent."));
     } finally {
+      stickerSendingRef.current = false;
       // Sticker insert keeps the keyboard up too.
       composerRef.current?.focus({ preventScroll: true });
     }
@@ -1594,7 +1692,10 @@ export function RealThread({
     }
   };
 
+  const gifSendingRef = useRef(false);
   const sendGif = async (url: string) => {
+    if (gifSendingRef.current) return;
+    gifSendingRef.current = true;
     setError("");
     try {
       const res = await realSend(id, {
@@ -1608,6 +1709,7 @@ export function RealThread({
     } catch (err) {
       setError(errorText(err, "GIF could not be sent."));
     } finally {
+      gifSendingRef.current = false;
       composerRef.current?.focus({ preventScroll: true });
     }
   };
@@ -1744,12 +1846,18 @@ export function RealThread({
     setForwardMsg(msg);
     try {
       const list = await realListConversations();
+      // Saved Messages first in the forward picker, like Telegram.
+      const ordered = [...list].sort((a, b) =>
+        a.kind === "saved" ? -1 : b.kind === "saved" ? 1 : 0,
+      );
       setForwardTargets(
-        list.map((c) => ({
+        ordered.map((c) => ({
           id: c.conversation_id,
           title: conversationTitle(c),
           subtitle:
-            c.kind === "group"
+            c.kind === "saved"
+              ? "Private to you"
+              : c.kind === "group"
               ? `${c.member_count ?? 0} members`
               : c.kind === "channel"
                 ? `${c.member_count ?? 0} subscribers`
@@ -1829,11 +1937,13 @@ export function RealThread({
     jumpToMessage(searchMatches[next].id);
   };
 
-  const status = typingName
-    ? isGroup
-      ? `${typingName} is typing…`
-      : "typing…"
-    : isChannel
+  const status = isSaved
+    ? "private to you"
+    : typingName
+      ? isGroup
+        ? `${typingName} is typing…`
+        : "typing…"
+      : isChannel
       ? `${memberCount ?? 0} subscribers`
       : isGroup
         ? `${memberCount ?? 0} members${onlineIds.length > 1 ? `, ${onlineIds.length} online` : ""}`
@@ -1846,8 +1956,13 @@ export function RealThread({
   const openContextMenu = (msg: RealMessage, x: number, y: number) =>
     setContextMenu({ msg, x, y });
 
+  const isMine = (msg: RealMessage): boolean =>
+    Boolean(realUser) &&
+    (msg.sender_id === realUser!.id ||
+      (msg.sender?.username ?? msg.sender_username) === realUser!.username);
+
   const contextActions = (msg: RealMessage): ContextMenuAction[] => {
-    const mine = msg.sender_id === realUser?.id;
+    const mine = isMine(msg);
     const actions: ContextMenuAction[] = [
       {
         key: "reply",
@@ -1914,7 +2029,7 @@ export function RealThread({
         },
       });
     }
-    if (mine) {
+    if (mine && !msg.id.startsWith("tmp-")) {
       actions.push({
         key: "delete",
         label: "Delete",
@@ -1977,7 +2092,7 @@ export function RealThread({
   };
 
   const renderMessage = (m: RealMessage, i: number) => {
-    const mine = m.sender_id === realUser?.id && !isChannel;
+    const mine = isMine(m) && !isChannel;
     const prev = visibleMessages[i - 1];
     const next = visibleMessages[i + 1];
     const newDay = !prev || dayLabel(tsOf(prev.created_at)) !== dayLabel(tsOf(m.created_at));
@@ -1997,7 +2112,7 @@ export function RealThread({
     const animate = seenIdsRef.current !== null && !seenIdsRef.current.has(m.id);
     const timeRow = (
       <span
-        className={`inline-flex items-center gap-1 text-xs font-medium ${
+        className={`inline-flex shrink-0 items-center gap-1 whitespace-nowrap pr-0.5 text-xs font-medium ${
           mine ? "text-white/80" : "text-vk-text-alt2 dark:text-vk-dark-muted2"
         }`}
       >
@@ -2102,7 +2217,7 @@ export function RealThread({
 
     const textBubble = (includeMeta: boolean): ReactNode => (
       <div
-        className={`px-3.5 py-2 shadow-sm ${
+        className={`py-2 pl-3.5 pr-4 shadow-sm ${
           mine
             ? `rounded-[18px] bg-vk-violet text-white ${lastOfGroup ? "dx-tail dx-tail-mine rounded-br-[6px]" : ""}`
             : `rounded-[18px] bg-white text-vk-text dark:bg-vk-dark-alt dark:text-vk-dark-text ${lastOfGroup ? "dx-tail dx-tail-peer rounded-bl-[6px]" : ""}`
@@ -2131,7 +2246,7 @@ export function RealThread({
         ) : (
           <p dir="auto" className="whitespace-pre-wrap break-words text-[15px] leading-6">
             <LinkifiedText text={displayBody(m) ?? ""} mine={mine} />
-            <span className="float-right ml-2 mt-2 translate-y-0.5" dir="ltr">{timeRow}</span>
+            <span className="float-right mb-0.5 ml-2.5 mt-2 translate-y-0.5 pr-0.5" dir="ltr">{timeRow}</span>
           </p>
         )}
         {(!displayBody(m) || displayBody(m) === UNDECRYPTABLE) && (
@@ -2512,12 +2627,16 @@ export function RealThread({
         </Link>
         <button
           type="button"
-          onClick={() => setProfileOpen(true)}
-          aria-label={`${title} details`}
-          aria-haspopup="dialog"
+          onClick={() => {
+            if (!isSaved) setProfileOpen(true);
+          }}
+          aria-label={isSaved ? "Saved Messages, private to you" : `${title} details`}
+          aria-haspopup={isSaved ? undefined : "dialog"}
           className="dx-press absolute left-1/2 flex max-w-[calc(100%-10.75rem)] -translate-x-1/2 items-center gap-2.5 rounded-full bg-vk-highlight py-1 pl-1 pr-4 text-left dark:bg-vk-dark-alt sm:max-w-md"
         >
-          {isGroup || isChannel ? (
+          {isSaved ? (
+            <SavedDisc className="h-11 w-11" />
+          ) : isGroup || isChannel ? (
             <GroupDisc
               title={title}
               kind={kind}
@@ -2527,8 +2646,8 @@ export function RealThread({
             />
           ) : (
             <Avatar
-              username={other?.username ?? "?"}
-              displayName={other?.name}
+              username={peerUsername ?? "?"}
+              displayName={peerName}
               avatarUrl={peerAvatarUrl}
               size="sm"
               ring={false}
@@ -2547,7 +2666,7 @@ export function RealThread({
               {encState === "on" && (
                 <IconLockSmall className="h-4 w-4 shrink-0 text-vk-violet dark:text-vk-cyan-light" aria-label="End-to-end encrypted" />
               )}
-              {(encState === "off" || encState === "bot") && (
+              {!isSaved && (encState === "off" || encState === "bot") && (
                 <IconLockOff
                   className="h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400"
                   aria-label={
@@ -2560,17 +2679,21 @@ export function RealThread({
             </span>
             <span className="block max-w-[9rem] truncate text-xs font-medium text-vk-text-alt dark:text-vk-dark-muted sm:max-w-[14rem]" role="status">
               {status}
-              {encState === "off"
-                ? " · not end-to-end encrypted yet"
-                : encState === "bot"
-                  ? " · not end-to-end encrypted"
-                  : ""}
+              {isSaved
+                ? encState === "on"
+                  ? " · end-to-end encrypted"
+                  : ""
+                : encState === "off"
+                  ? " · not end-to-end encrypted yet"
+                  : encState === "bot"
+                    ? " · not end-to-end encrypted"
+                    : ""}
               {!socketOnline && !loading ? " · reconnecting…" : ""}
             </span>
           </span>
         </button>
         <div className="relative flex shrink-0 items-center rounded-full bg-vk-highlight p-0.5 dark:bg-vk-dark-alt">
-          {!isChannel && (
+          {!isChannel && !isSaved && (
             <button
               type="button"
               onClick={() =>
@@ -2605,13 +2728,17 @@ export function RealThread({
                 onClick={() => setMenuOpen(false)}
               />
               <div role="menu" className="dx-menu absolute right-0 top-12 z-50 w-64">
-                {menuItem("Chat details", () => setProfileOpen(true))}
-                {menuItem(muted ? "Unmute" : "Mute", () => void toggleMute())}
+                {!isSaved && menuItem("Chat details", () => setProfileOpen(true))}
+                {!isSaved && menuItem(muted ? "Unmute" : "Mute", () => void toggleMute())}
                 {menuItem("Search", () => setSearchOpen(true))}
                 {menuItem("Change Wallpaper", cycleWallpaper, { hint: wallpaper.name })}
-                <div className="my-1 border-t border-vk-divider dark:border-vk-dark-border" />
-                {menuItem("Clear History", () => setConfirmKind("clear"))}
-                {menuItem("Delete Chat", () => setConfirmKind("delete"), { danger: true })}
+                {!isSaved && (
+                  <>
+                    <div className="my-1 border-t border-vk-divider dark:border-vk-dark-border" />
+                    {menuItem("Clear History", () => setConfirmKind("clear"))}
+                    {menuItem("Delete Chat", () => setConfirmKind("delete"), { danger: true })}
+                  </>
+                )}
               </div>
             </>
           )}
@@ -2726,7 +2853,9 @@ export function RealThread({
             </div>
           ) : visibleMessages.length === 0 ? (
             <div className="mx-auto flex max-w-sm flex-col items-center px-4 pb-2 pt-8 text-center">
-              {isGroup || isChannel ? (
+              {isSaved ? (
+                <SavedDisc className="h-[100px] w-[100px]" />
+              ) : isGroup || isChannel ? (
                 <GroupDisc
                   title={title}
                   kind={kind}
@@ -2735,12 +2864,16 @@ export function RealThread({
                   badgeClassName={null}
                 />
               ) : (
-                <Avatar username={other?.username ?? "?"} displayName={other?.name} avatarUrl={peerAvatarUrl} size="lg" ring={false} />
+                <Avatar username={peerUsername ?? "?"} displayName={peerName} avatarUrl={peerAvatarUrl} size="lg" ring={false} />
               )}
               <h2 className="mt-3 text-lg font-bold text-vk-text dark:text-vk-dark-text">{title}</h2>
               <p className="text-sm text-vk-text-alt dark:text-vk-dark-muted">{status}</p>
               <p className="mt-2 text-sm leading-6 text-vk-text-alt dark:text-vk-dark-muted">
-{encState === "on"
+{isSaved
+                  ? encState === "on"
+                    ? "Your private space. Save messages, links and media here; only you can see them, and text is end-to-end encrypted to your own key."
+                    : "Your private space. Save messages, links and media here; only you can see them."
+                  : encState === "on"
                   ? "This is the beginning of your conversation. Messages here are end-to-end encrypted: only your two devices can read them."
                   : encState === "group"
                     ? isChannel
@@ -2846,35 +2979,18 @@ export function RealThread({
           {panel !== "none" && (
             // mousedown cancelled so picking emoji/stickers never
             // blurs the composer (keyboard stays up); clicks still fire.
+            // One picker, one tab row (Emoji / Stickers / GIFs /
+            // Saved inside StickerPanel), opening on Emoji.
             <div onMouseDown={(e) => e.preventDefault()}>
-              <div className="mb-2 flex gap-1 rounded-full bg-vk-highlight p-1 dark:bg-vk-dark-alt" role="tablist" aria-label="Emoji and stickers">
-                {(["emoji", "sticker"] as const).map((tab) => (
-                  <button
-                    key={tab}
-                    type="button"
-                    role="tab"
-                    aria-selected={panel === tab}
-                    onClick={() => setPanel(tab)}
-                    className={`dx-press flex h-10 flex-1 items-center justify-center rounded-full text-sm font-semibold ${
-                      panel === tab
-                        ? "bg-vk-violet text-white"
-                        : "text-vk-text-alt hover:bg-vk-hover dark:text-vk-dark-muted dark:hover:bg-vk-dark-border"
-                    }`}
-                  >
-                    {tab === "emoji" ? "Emoji" : "Stickers"}
-                  </button>
-                ))}
-              </div>
-              {panel === "emoji" ? (
-                <EmojiPanel
-                  onPick={(emoji) => {
-                    updateBody(body + emoji);
-                    composerRef.current?.focus();
-                  }}
-                />
-              ) : (
-                <StickerPanel onPick={(stickerId) => void sendSticker(stickerId)} onPickGif={(url) => void sendGif(url)} />
-              )}
+              <StickerPanel
+                initialTab="emoji"
+                onPickEmoji={(emoji) => {
+                  updateBody(body + emoji);
+                  composerRef.current?.focus();
+                }}
+                onPick={(stickerId) => sendSticker(stickerId)}
+                onPickGif={(url) => sendGif(url)}
+              />
             </div>
           )}
 
@@ -2895,7 +3011,7 @@ export function RealThread({
             maxLength={4000}
             onEnterSend={() => void send()}
             onToggleStickers={() =>
-              setPanel((p) => (p === "none" ? "sticker" : "none"))
+              setPanel((p) => (p === "none" ? "picker" : "none"))
             }
             stickersOpen={panel !== "none"}
             onAttach={() => setAttachOpen(true)}
@@ -2910,7 +3026,7 @@ export function RealThread({
       )}
 
       <ChatProfileSheet
-        open={profileOpen}
+        open={profileOpen && !isSaved}
         onClose={() => setProfileOpen(false)}
         mode="real"
         title={title}

@@ -56,7 +56,13 @@ function actionText(n: RealNotification): string {
 
 function targetHref(n: RealNotification): string {
   if (n.type === "message" && n.conversation_id) {
-    return `/messages/thread?id=${encodeURIComponent(n.conversation_id)}`;
+    // Carry the peer identity: without ?u=/?n= the thread header
+    // opened as "Conversation" with a "?" disc until (unless) the
+    // conversation-list fallback landed.
+    const params = new URLSearchParams({ id: n.conversation_id });
+    if (n.actor.username) params.set("u", n.actor.username);
+    if (n.actor.display_name) params.set("n", n.actor.display_name);
+    return `/messages/thread?${params}`;
   }
   if ((n.type === "like" || n.type === "repost" || n.type === "comment") && n.post_id) {
     return n.post?.kind === "reel"

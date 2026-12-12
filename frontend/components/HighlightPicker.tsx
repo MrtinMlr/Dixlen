@@ -136,7 +136,7 @@ export function SaveToHighlightSheet({
 
   return (
     <div
-      className="fixed inset-0 z-[80]"
+      className="fixed inset-0 z-[120]"
       role="dialog"
       aria-modal="true"
       aria-label="Add to highlight"

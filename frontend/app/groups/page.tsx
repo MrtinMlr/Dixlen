@@ -8,16 +8,45 @@ import Link from "next/link";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { PageBanner } from "../../components/PageBanner";
 import { IconSearch, IconUsers } from "../../components/icons";
-import { realListConversations, type RealConversation } from "../../lib/real-api";
+import { useAuth } from "../../lib/auth";
+import {
+  peekStaleCache,
+  realListConversations,
+  type RealConversation,
+} from "../../lib/real-api";
 import { hasRealSession } from "../../lib/social-api";
+
+// Module-level copy of the last good list. Navigating to
+// /groups/new and cancelling remounts this page; without a seed the
+// remount started from [] and a slow/failed refetch left the list
+// vanished behind the empty state. The seed (plus the session stale
+// cache realListConversations maintains) paints instantly and the
+// refetch only ever replaces it with fresh data.
+let cachedGroups: RealConversation[] | null = null;
+
+function seedGroups(): RealConversation[] {
+  // Module cache only: reading sessionStorage in a state initializer
+  // would disagree with the static-export HTML (hydration). The
+  // session stale cache is applied in an effect below instead.
+  return cachedGroups ?? [];
+}
+
+function staleGroups(): RealConversation[] {
+  const stale = peekStaleCache<RealConversation[]>("conversations", {
+    storage: "session",
+  });
+  if (!stale) return [];
+  return stale.data.filter((c) => c.kind === "group" || c.kind === "channel");
+}
 
 function threadHref(id: string): string {
   return `/messages/thread?id=${encodeURIComponent(id)}`;
 }
 
 export default function GroupsPage() {
-  const [groups, setGroups] = useState<RealConversation[]>([]);
-  const [loading, setLoading] = useState(true);
+  const { loading: authLoading } = useAuth();
+  const [groups, setGroups] = useState<RealConversation[]>(seedGroups);
+  const [loading, setLoading] = useState(() => seedGroups().length === 0);
   const [error, setError] = useState("");
   const [query, setQuery] = useState("");
 
@@ -26,23 +55,51 @@ export default function GroupsPage() {
       setLoading(false);
       return;
     }
-    setLoading(true);
-    setError("");
+    // Only show the skeleton when there is nothing to paint; a
+    // refetch over a seeded list must never blank it.
+    setLoading((prev) => prev && seedGroups().length === 0);
     try {
       const conversations = await realListConversations();
-      setGroups(
-        conversations.filter((c) => c.kind === "group" || c.kind === "channel"),
+      const next = conversations.filter(
+        (c) => c.kind === "group" || c.kind === "channel",
       );
+      cachedGroups = next;
+      setGroups(next);
+      setError("");
     } catch {
-      setError("Could not load your groups. Check your connection and try again.");
+      // Keep whatever is already on screen; the error card only
+      // replaces the list when there is no list to keep.
+      if (seedGroups().length === 0 && staleGroups().length === 0) {
+        setError("Could not load your groups. Check your connection and try again.");
+      }
     } finally {
       setLoading(false);
     }
   }, []);
 
   useEffect(() => {
+    // Wait for auth restore: fetching (or deciding signed-out)
+    // before the session is resolved is the reload race.
+    if (authLoading) return;
+    // First mount after a reload: paint the session stale cache
+    // immediately while the refetch runs.
+    if (seedGroups().length === 0) {
+      const stale = staleGroups();
+      if (stale.length > 0) {
+        cachedGroups = stale;
+        setGroups(stale);
+        setLoading(false);
+      }
+    }
     void load();
-  }, [load]);
+    const onFocus = () => void load();
+    window.addEventListener("focus", onFocus);
+    window.addEventListener("pageshow", onFocus);
+    return () => {
+      window.removeEventListener("focus", onFocus);
+      window.removeEventListener("pageshow", onFocus);
+    };
+  }, [load, authLoading]);
 
   const visible = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -73,7 +130,7 @@ export default function GroupsPage() {
         />
       </label>
 
-      {error && (
+      {error && groups.length === 0 && (
         <div className="dx-card mt-4 px-6 py-10 text-center" role="alert">
           <p className="text-sm font-medium text-vk-text-alt dark:text-vk-dark-muted">
             {error}
@@ -88,7 +145,7 @@ export default function GroupsPage() {
         </div>
       )}
 
-      {!error && loading && (
+      {loading && groups.length === 0 && (
         <div className="dx-card mt-4 animate-pulse px-5 py-5" aria-busy="true">
           <p className="sr-only" role="status">
             Loading your groups
@@ -107,7 +164,7 @@ export default function GroupsPage() {
         </div>
       )}
 
-      {!error && !loading && visible.length === 0 && (
+      {!loading && visible.length === 0 && groups.length === 0 && (
         <div className="dx-card mt-4 px-6 py-12 text-center">
           <h2 className="text-base font-bold text-vk-text dark:text-vk-dark-text">
             {query.trim() ? "No groups match that search" : "No groups yet"}
@@ -133,7 +190,22 @@ export default function GroupsPage() {
         </div>
       )}
 
-      {!error && !loading && visible.length > 0 && (
+      {!loading && groups.length > 0 && visible.length === 0 && (
+        <div className="dx-card mt-4 px-6 py-12 text-center">
+          <h2 className="text-base font-bold text-vk-text dark:text-vk-dark-text">
+            No groups match that search
+          </h2>
+          <button
+            type="button"
+            onClick={() => setQuery("")}
+            className="dx-btn dx-btn-primary mt-5"
+          >
+            Clear search
+          </button>
+        </div>
+      )}
+
+      {visible.length > 0 && (
         <ul className="dx-card mt-4 divide-y divide-vk-divider dark:divide-vk-dark-border">
           {visible.map((group) => (
             <li key={group.conversation_id}>

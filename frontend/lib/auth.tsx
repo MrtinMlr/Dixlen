@@ -18,6 +18,8 @@ import {
   getRealToken,
   getStoredRealUser,
   realLogin,
+  realMe,
+  storeRealSession,
   realRegister,
   type RealUser,
 } from "./real-api";
@@ -72,16 +74,15 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [user, setUser] = useState<MeView | null>(null);
   const [token, setToken] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
-  // Real session, restored synchronously so the first paint knows
-  // the mode. A legacy "demo" mode flag no longer hides it.
-  const [realUser, setRealUser] = useState<RealUser | null>(() => {
-    try {
-      if (!getRealToken()) return null;
-      return getStoredRealUser();
-    } catch {
-      return null;
-    }
-  });
+  // Real session is restored in the effect below, NOT in the state
+  // initializer: reading localStorage during the first client render
+  // disagrees with the static-export HTML (hydration), and React
+  // recovering from that mismatch could drop the restored user while
+  // `loading` still flipped false — the intermittent "reload of
+  // /groups bounces to /login" race. `loading` stays true until the
+  // restore below has a definitive answer, so the Shell guard can
+  // never redirect before auth is resolved.
+  const [realUser, setRealUser] = useState<RealUser | null>(null);
 
   const clearSession = useCallback(() => {
     localStorage.removeItem(TOKEN_KEY);
@@ -124,8 +125,49 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       } catch {
         /* storage unavailable; nothing to clear */
       }
-      setLoading(false);
-      return;
+      const realToken = getRealToken();
+      if (!realToken) {
+        setRealUser(null);
+        setLoading(false);
+        return;
+      }
+      const stored = getStoredRealUser();
+      if (stored) {
+        setRealUser(stored);
+        setLoading(false);
+        return;
+      }
+      // Token without a stored user (partially cleared storage, an
+      // older build): the session may still be valid, so resolve it
+      // against /me instead of treating the user as signed out.
+      // Only a definitive 401 ends the session; transient failures
+      // keep `loading` true and retry, so no redirect can fire on a
+      // flaky network.
+      let cancelled = false;
+      let timer = 0;
+      const resolve = async () => {
+        try {
+          const me = await realMe();
+          if (cancelled) return;
+          storeRealSession(realToken, me);
+          setRealUser(me);
+          setLoading(false);
+        } catch (err) {
+          if (cancelled) return;
+          const status = (err as { status?: unknown })?.status;
+          if (status === 401) {
+            clearSession();
+            setLoading(false);
+            return;
+          }
+          timer = window.setTimeout(() => void resolve(), 4000);
+        }
+      };
+      void resolve();
+      return () => {
+        cancelled = true;
+        window.clearTimeout(timer);
+      };
     }
     // If localStorage was cleared but the plain cookie mirror from a
     // client-side login is still there, restore the token from it. (The

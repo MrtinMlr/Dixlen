@@ -232,6 +232,7 @@ export function SafeVideo({
         // Explicit first-frame seek: #t=0.1 alone leaves some
         // browsers on a grey/black cover until playback.
         const video = e.currentTarget;
+        setLoaded(true);
         if (!poster && video.paused && video.currentTime === 0) {
           try {
             video.currentTime = Math.min(0.1, (video.duration || 1) / 2);

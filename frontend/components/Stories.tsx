@@ -8,6 +8,7 @@ import {
   useState,
   type ReactNode,
 } from "react";
+import { createPortal } from "react-dom";
 import { assetUrl } from "../lib/asset";
 import { useAuth } from "../lib/auth";
 import { timeAgo } from "../lib/api";
@@ -16,6 +17,7 @@ import { Avatar } from "./Avatar";
 import {
   activeStories,
   deleteRealPost,
+  humanDeleteError,
   listRealPosts,
   listUserPosts,
   visiblePosts,
@@ -285,6 +287,14 @@ export function StoryViewer({
     return () => window.removeEventListener("keydown", onKey);
   }, [go, onClose]);
 
+  useEffect(() => {
+    const previous = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    return () => {
+      document.body.style.overflow = previous;
+    };
+  }, []);
+
   if (!story) return null;
   const authorName = story.displayName ?? story.username;
   const isOwnStory = Boolean(
@@ -331,11 +341,7 @@ export function StoryViewer({
       onDeleted?.(story.id);
       if (!onDeleted) onClose();
     } catch (err) {
-      setDeleteError(
-        err instanceof RealApiError
-          ? err.message
-          : "Could not delete that story. Try again.",
-      );
+      setDeleteError(humanDeleteError(err, "story"));
     } finally {
       setDeleting(false);
     }
@@ -356,12 +362,15 @@ export function StoryViewer({
     },
   });
 
-  return (
+  // Portal to body: fullscreen is consistent wherever the viewer
+  // was opened from (feed row, profile ring, highlight, create
+  // sheet) -- no transformed ancestor can shrink or offset it.
+  return createPortal(
     <div
       role="dialog"
       aria-modal="true"
       aria-label={`${authorName}'s story`}
-      className="fixed inset-0 z-[95] flex flex-col bg-black"
+      className="fixed inset-0 z-[95] flex h-dvh flex-col bg-black"
     >
       {/* Progress segments: this author's stories */}
       <div className="flex gap-1 px-3 pt-3" aria-hidden="true">
@@ -432,7 +441,7 @@ export function StoryViewer({
       </div>
 
       {/* Media, with tap zones (hold to pause) */}
-      <div className="relative flex min-h-0 flex-1 items-center justify-center p-4">
+      <div className="relative flex min-h-0 flex-1 items-center justify-center sm:p-4">
         {isVideo ? (
           <video
             key={`${story.id}-${mediaAttempt}`}
@@ -443,7 +452,7 @@ export function StoryViewer({
             playsInline
             preload="auto"
             aria-label={`${authorName}'s story`}
-            className={`max-h-full max-w-full rounded-lg object-contain transition-opacity ${mediaLoaded ? "opacity-100" : "opacity-0"}`}
+            className={`h-full max-h-full w-full max-w-full object-contain transition-opacity sm:rounded-lg ${mediaLoaded ? "opacity-100" : "opacity-0"}`}
             onLoadedData={() => setMediaLoaded(true)}
             onCanPlay={() => setMediaLoaded(true)}
             onError={() => {
@@ -466,7 +475,7 @@ export function StoryViewer({
               setMediaFailed(true);
               setMediaLoaded(true);
             }}
-            className={`max-h-full max-w-full rounded-lg object-contain transition-opacity ${mediaLoaded ? "opacity-100" : "opacity-0"}`}
+            className={`h-full max-h-full w-full max-w-full object-contain transition-opacity sm:rounded-lg ${mediaLoaded ? "opacity-100" : "opacity-0"}`}
           />
         ) : (
           // Full text, never clipped mid-sentence: long captions
@@ -694,7 +703,8 @@ export function StoryViewer({
           onClose={() => setPickerOpen(false)}
         />
       )}
-    </div>
+    </div>,
+    document.body,
   );
 }
 
@@ -774,7 +784,9 @@ export function StoriesRow() {
           username,
           stories: chronological.map(realToViewerStory),
           latestAt: chronological[chronological.length - 1].created_at,
-          seen: chronological.every((p) => viewed.has(p.id)),
+          seen:
+            chronological.length > 0 &&
+            chronological.every((p) => viewed.has(p.id)),
         };
       },
     );

@@ -11,16 +11,21 @@ import {
   collectionsContaining,
   createCollection,
   isFavoriteAuthor,
-  isPostSaved,
   removePostFromCollection,
   savePostToCollection,
   toggleFavoriteAuthor,
+  purgeSavedPost,
   toggleSavedPost,
   useCollections,
+  useIsPostSaved,
 } from "../lib/local-social";
 import {
   changePostReaction,
   deleteRealPost,
+  humanDeleteError,
+  myReactionOf,
+  reactionCountsOf,
+  type PostEngagementDetail,
   recordPostShare,
   toggleRepost,
   type ReactionKey,
@@ -415,6 +420,8 @@ export function PostCard({
   const reactionBusyRef = useRef(false);
   const repostBusyRef = useRef(false);
   const longPressTimerRef = useRef<number | null>(null);
+  const pickerOpenTimerRef = useRef<number | null>(null);
+  const pickerCloseTimerRef = useRef<number | null>(null);
   const suppressClickRef = useRef(false);
 
   const author = displayNameOf(post.author);
@@ -482,6 +489,47 @@ export function PostCard({
       setCommentCount(realPost.comment_count);
     }
   }, [realPost]);
+
+  // Server-confirmed engagement from any surface (another tab's
+  // copy of this card, Reels, profile) reconciles this card too.
+  useEffect(() => {
+    const onEngagement = (event: Event) => {
+      const detail = (event as CustomEvent<PostEngagementDetail>).detail;
+      if (!detail || detail.id !== effectivePostId) return;
+      if (detail.patch === null) {
+        setPostDeleted(true);
+        return;
+      }
+      const patch = detail.patch;
+      if (!repostBusyRef.current) {
+        if (patch.reposted_by_me !== undefined)
+          setReposted(Boolean(patch.reposted_by_me));
+        if (patch.repost_count !== undefined)
+          setRepostCount(patch.repost_count);
+      }
+      if (patch.comment_count !== undefined)
+        setCommentCount(patch.comment_count);
+      if (patch.share_count !== undefined) setShareCount(patch.share_count);
+      if (!reactionBusyRef.current && patch.my_reaction !== undefined) {
+        setPost((prev) => ({
+          ...prev,
+          my_reaction: myReactionOf(patch),
+          reaction_counts:
+            patch.reactions || patch.reaction_counts ||
+            patch.like_count !== undefined
+              ? reactionCountsOf({
+                  reactions: patch.reactions,
+                  reaction_counts: patch.reaction_counts,
+                  like_count: patch.like_count,
+                })
+              : prev.reaction_counts,
+        }));
+      }
+    };
+    window.addEventListener("dixlen:post-engagement", onEngagement);
+    return () =>
+      window.removeEventListener("dixlen:post-engagement", onEngagement);
+  }, [effectivePostId]);
 
   useEffect(() => {
     if (!menuOpen && !pickerOpen) return;
@@ -566,7 +614,40 @@ export function PostCard({
     }
   };
 
+  const cancelPickerTimers = () => {
+    if (pickerOpenTimerRef.current) window.clearTimeout(pickerOpenTimerRef.current);
+    if (pickerCloseTimerRef.current) window.clearTimeout(pickerCloseTimerRef.current);
+    pickerOpenTimerRef.current = null;
+    pickerCloseTimerRef.current = null;
+  };
+  // Hover intent: a short delay to open (no flicker while passing
+  // over) and a grace period to close, so moving the mouse up into
+  // the picker -- across the bridge below -- never closes it
+  // before the click lands.
+  const pickerMouseEnter = () => {
+    if (!window.matchMedia("(hover: hover)").matches) return;
+    if (pickerCloseTimerRef.current) window.clearTimeout(pickerCloseTimerRef.current);
+    pickerCloseTimerRef.current = null;
+    if (!pickerOpen && !pickerOpenTimerRef.current) {
+      pickerOpenTimerRef.current = window.setTimeout(() => {
+        pickerOpenTimerRef.current = null;
+        setPickerOpen(true);
+      }, 220);
+    }
+  };
+  const pickerMouseLeave = () => {
+    if (pickerOpenTimerRef.current) window.clearTimeout(pickerOpenTimerRef.current);
+    pickerOpenTimerRef.current = null;
+    if (pickerCloseTimerRef.current) window.clearTimeout(pickerCloseTimerRef.current);
+    pickerCloseTimerRef.current = window.setTimeout(() => {
+      pickerCloseTimerRef.current = null;
+      setPickerOpen(false);
+    }, 400);
+  };
+
   const onLikeButton = () => {
+    cancelPickerTimers();
+    setPickerOpen(false);
     if (suppressClickRef.current) {
       suppressClickRef.current = false;
       return;
@@ -634,13 +715,12 @@ export function PostCard({
     setActionError("");
     try {
       await deleteRealPost(effectivePostId);
+      purgeSavedPost(effectivePostId);
       setMenuOpen(false);
       setPostDeleted(true);
     } catch (err) {
       setMenuOpen(false);
-      setActionError(
-        err instanceof RealApiError ? err.message : "Could not delete this post.",
-      );
+      setActionError(humanDeleteError(err, "post"));
       setDeletingPost(false);
     }
   };
@@ -699,7 +779,7 @@ export function PostCard({
   const savedHere = me
     ? collectionsContaining(me.username, effectivePostId)
     : [];
-  const isSaved = me ? isPostSaved(me.username, effectivePostId) : false;
+  const isSaved = useIsPostSaved(me?.username, effectivePostId);
   const authorIsFavorite = !isOwnPost && isFavoriteAuthor(post.author.username);
 
   // Footer Save: one tap saves to your first collection (creating
@@ -739,11 +819,11 @@ export function PostCard({
   // the feed around (the old in-flow "Link copied" pill and
   // appearing counts/labels shifted everything under the card).
   const actionBtn =
-    "flex h-11 min-w-0 flex-1 items-center justify-center gap-1 rounded-full px-0.5 text-[13px] font-semibold transition-colors hover:bg-vk-highlight dark:hover:bg-vk-dark-alt sm:gap-1.5 sm:px-1 sm:text-sm";
+    "flex h-11 min-w-0 flex-1 items-center justify-center gap-1 rounded-full px-0 text-[13px] font-semibold transition-colors hover:bg-vk-highlight dark:hover:bg-vk-dark-alt sm:gap-1.5 sm:px-1 sm:text-sm";
   const actionLabel =
-    "hidden w-[52px] shrink-0 truncate text-left min-[420px]:inline-block";
+    "hidden shrink-0 whitespace-nowrap text-left min-[420px]:inline-block";
   const actionCount =
-    "inline-block min-w-[2ch] shrink-0 text-left tabular-nums";
+    "inline-block min-w-[1ch] shrink-0 text-left tabular-nums";
 
   if (postDeleted) {
     return (
@@ -1232,12 +1312,8 @@ export function PostCard({
         <div
           className="flex min-w-0 flex-1"
           ref={pickerRef}
-          onMouseEnter={() => {
-            if (window.matchMedia("(hover: hover)").matches) {
-              setPickerOpen(true);
-            }
-          }}
-          onMouseLeave={() => setPickerOpen(false)}
+          onMouseEnter={pickerMouseEnter}
+          onMouseLeave={pickerMouseLeave}
         >
           <button
             type="button"
@@ -1285,10 +1361,13 @@ export function PostCard({
             />
           </button>
           {pickerOpen && (
+            <div className="absolute bottom-full left-0 z-50 pb-2">
             <div
               role="menu"
               aria-label="Choose a reaction"
-              className="dx-menu absolute bottom-full left-0 z-50 mb-1 flex max-w-[calc(100vw-2rem)] gap-0.5 overflow-x-auto"
+              onMouseEnter={pickerMouseEnter}
+              onMouseLeave={pickerMouseLeave}
+              className="dx-menu flex max-w-[calc(100vw-2rem)] gap-0.5 overflow-x-auto"
             >
               {REACTIONS.map((r) => (
                 <button
@@ -1312,6 +1391,7 @@ export function PostCard({
                 </button>
               ))}
             </div>
+            </div>
           )}
         </div>
         <button
@@ -1333,7 +1413,7 @@ export function PostCard({
           onClick={() => void onRepost()}
           disabled={repostBusy}
           aria-pressed={reposted}
-          aria-label={`${reposted ? "Remove repost" : "Repost this post"}, ${repostCount} reposts`}
+          aria-label={`${reposted ? "Remove repost" : "Repost this post"}, ${repostCount} repost${repostCount === 1 ? "" : "s"}`}
           className={`${actionBtn} ${
             reposted
               ? "text-emerald-600 dark:text-emerald-400"

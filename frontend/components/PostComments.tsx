@@ -15,6 +15,7 @@ import {
   MAX_COMMENT_CHARS,
   createPostComment,
   deletePostComment,
+  humanDeleteError,
   listPostComments,
   type RealComment,
 } from "../lib/posts-api";
@@ -47,6 +48,7 @@ export function PostComments({
   const [draft, setDraft] = useState("");
   const [posting, setPosting] = useState(false);
   const [deletingId, setDeletingId] = useState<string | null>(null);
+  const [confirmingId, setConfirmingId] = useState<string | null>(null);
   const listRef = useRef<HTMLUListElement>(null);
   const countRef = useRef(onCountChange);
   countRef.current = onCountChange;
@@ -157,9 +159,7 @@ export function PostComments({
         return next;
       });
       reportCount(previousCount);
-      setError(
-        err instanceof RealApiError ? err.message : "Could not delete that comment.",
-      );
+      setError(humanDeleteError(err, "comment"));
     } finally {
       setDeletingId(null);
     }
@@ -235,10 +235,36 @@ export function PostComments({
                   {comment.body}
                 </p>
               </div>
-              {canDelete && (
+              {canDelete && confirmingId === comment.id ? (
+                <span className="flex shrink-0 flex-col items-end gap-1">
+                  <span className={`text-[13px] font-semibold ${bodyText}`}>
+                    Delete this comment?
+                  </span>
+                  <span className="flex gap-1">
+                    <button
+                      type="button"
+                      onClick={() => setConfirmingId(null)}
+                      className={`flex min-h-11 items-center rounded-full px-3 text-sm font-semibold ${dark ? "text-white/70 hover:bg-white/10" : "text-vk-text-alt hover:bg-vk-highlight dark:text-vk-dark-muted dark:hover:bg-vk-dark-alt"}`}
+                    >
+                      Keep
+                    </button>
+                    <button
+                      type="button"
+                      disabled={deletingId === comment.id}
+                      onClick={() => {
+                        setConfirmingId(null);
+                        void remove(comment);
+                      }}
+                      className="flex min-h-11 items-center rounded-full bg-vk-error px-3 text-sm font-semibold text-white disabled:opacity-50"
+                    >
+                      {deletingId === comment.id ? "Deleting…" : "Delete"}
+                    </button>
+                  </span>
+                </span>
+              ) : canDelete ? (
                 <button
                   type="button"
-                  onClick={() => void remove(comment)}
+                  onClick={() => setConfirmingId(comment.id)}
                   disabled={deletingId === comment.id}
                   aria-label={
                     comment.author.username === meUsername
@@ -254,7 +280,7 @@ export function PostComments({
                 >
                   <IconDelete className="h-5 w-5" />
                 </button>
-              )}
+              ) : null}
             </li>
           );
         })}

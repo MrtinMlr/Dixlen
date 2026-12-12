@@ -20,6 +20,7 @@ import { AiBadge, BotAvatar } from "../../lib/bot-avatar";
 import { botForUsername } from "../../lib/bots";
 import {
   isPostSaved,
+  purgeSavedPost,
   savedPostIds,
   toggleSavedPost,
   useCollections,
@@ -34,12 +35,14 @@ import {
   IconX,
 } from "../../components/icons";
 import {
+  applyEngagementToList,
   dedupePosts,
   getRealPost,
   listRealPosts,
   nonStoryPosts,
   sortPostsNewest,
   visiblePosts,
+  type PostEngagementDetail,
   type RealPost,
 } from "../../lib/posts-api";
 import { profileHref } from "../../lib/profile-link";
@@ -119,6 +122,7 @@ function SearchInner() {
   const [suggested, setSuggested] = useState<SuggestedPerson[]>([]);
   const [followed, setFollowed] = useState<Set<string>>(new Set());
   const [followBusy, setFollowBusy] = useState<string | null>(null);
+  const [confirmUnfollow, setConfirmUnfollow] = useState<string | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const pendingSaveRef = useRef(false);
   const meUsernameRef = useRef<string | null>(null);
@@ -225,8 +229,30 @@ function SearchInner() {
   useEffect(() => {
     void loadExplore();
     const onPublished = () => void loadExplore();
+    const onDeleted = (event: Event) => {
+      const id = (event as CustomEvent<{ id?: string }>).detail?.id;
+      if (id) {
+        purgeSavedPost(id);
+        setExploreRealPosts((prev) => prev.filter((post) => post.id !== id));
+        setRealPostResults((prev) => prev.filter((post) => post.id !== id));
+        setFetchedSaved((prev) => prev.filter((post) => post.id !== id));
+      }
+      void loadExplore();
+    };
+    const onEngagement = (event: Event) => {
+      const detail = (event as CustomEvent<PostEngagementDetail>).detail;
+      if (!detail) return;
+      setExploreRealPosts((prev) => applyEngagementToList(prev, detail));
+      setRealPostResults((prev) => applyEngagementToList(prev, detail));
+    };
     window.addEventListener("dixlen:post-published", onPublished);
-    return () => window.removeEventListener("dixlen:post-published", onPublished);
+    window.addEventListener("dixlen:post-deleted", onDeleted);
+    window.addEventListener("dixlen:post-engagement", onEngagement);
+    return () => {
+      window.removeEventListener("dixlen:post-published", onPublished);
+      window.removeEventListener("dixlen:post-deleted", onDeleted);
+      window.removeEventListener("dixlen:post-engagement", onEngagement);
+    };
   }, [loadExplore]);
 
   const runSearch = useCallback(
@@ -567,19 +593,49 @@ function SearchInner() {
                     @{person.username} · {person.reason}
                   </span>
                 </Link>
-                <button
-                  type="button"
-                  disabled={followBusy === person.username}
-                  aria-pressed={followed.has(person.username)}
-                  onClick={() => void followSuggested(person.username)}
-                  className="dx-chip mt-3 min-h-11 w-full justify-center"
-                >
-                  {followBusy === person.username
-                    ? "…"
-                    : followed.has(person.username)
-                      ? "Following"
-                      : "Follow"}
-                </button>
+                {confirmUnfollow === person.username ? (
+                  <span className="mt-3 flex w-full flex-col gap-1">
+                    <button
+                      type="button"
+                      disabled={followBusy === person.username}
+                      aria-busy={followBusy === person.username}
+                      onClick={() => {
+                        setConfirmUnfollow(null);
+                        void followSuggested(person.username);
+                      }}
+                      className="dx-chip min-h-11 w-full justify-center text-vk-error"
+                    >
+                      Unfollow @{person.username}?
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setConfirmUnfollow(null)}
+                      className="dx-chip min-h-11 w-full justify-center"
+                    >
+                      Keep following
+                    </button>
+                  </span>
+                ) : (
+                  <button
+                    type="button"
+                    disabled={followBusy === person.username}
+                    aria-busy={followBusy === person.username}
+                    aria-pressed={followed.has(person.username)}
+                    aria-label={
+                      followed.has(person.username)
+                        ? `Following @${person.username}. Tap to unfollow`
+                        : `Follow @${person.username}`
+                    }
+                    onClick={() =>
+                      followed.has(person.username)
+                        ? setConfirmUnfollow(person.username)
+                        : void followSuggested(person.username)
+                    }
+                    className="dx-chip mt-3 min-h-11 w-full justify-center"
+                  >
+                    {followed.has(person.username) ? "Following" : "Follow"}
+                  </button>
+                )}
               </li>
             ))}
           </ul>
@@ -590,12 +646,17 @@ function SearchInner() {
         (showSaved ? (
           savedPosts.length === 0 ? (
             <div className="py-12 text-center">
-              <p className="text-sm text-vk-text-alt dark:text-vk-dark-muted">
+              {!savedLoading && savedIds.length === 0 && (
+                <h2 className="text-base font-bold text-vk-text dark:text-vk-dark-text">
+                  Nothing saved yet
+                </h2>
+              )}
+              <p className="mt-1 text-sm text-vk-text-alt dark:text-vk-dark-muted">
                 {savedLoading
                   ? "Loading your saved posts…"
                   : savedIds.length > 0
                     ? "Your saved posts could not be loaded. They may have been deleted."
-                    : "Nothing saved yet. Tap the bookmark on any post or reel and it will show up here."}
+                    : "Tap the bookmark on any post or reel and it will show up here."}
               </p>
               <button
                 type="button"
@@ -758,10 +819,11 @@ function SearchInner() {
       {view === "search" && trimmed && (
         <div className="mx-auto max-w-2xl" aria-busy={loading}>
           {loading && !hasRealResults && (
-            <div className="space-y-4 px-2 pt-4" aria-busy="true" aria-label="Searching">
+            <div className="animate-pulse space-y-4 px-2 pt-4" aria-busy="true" aria-label="Searching">
+              <p className="sr-only" role="status">Searching…</p>
               {[0, 1, 2].map((i) => (
                 <div key={i} className="flex items-center gap-3">
-                  <span className="h-11 w-11 shrink-0 rounded-full bg-vk-highlight dark:bg-vk-dark-alt" />
+                  <span className="dx-skeleton h-11 w-11 shrink-0 rounded-full" />
                   <span className="min-w-0 flex-1 space-y-2">
                     <span className="block h-3.5 w-2/5 rounded bg-vk-highlight dark:bg-vk-dark-alt" />
                     <span className="block h-3 w-3/5 rounded bg-vk-highlight dark:bg-vk-dark-alt" />

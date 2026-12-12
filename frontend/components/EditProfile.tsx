@@ -10,7 +10,9 @@ import { useEffect, useRef, useState } from "react";
 import { useAuth } from "../lib/auth";
 import {
   MAX_BIO_CHARS,
+  deleteAvatar,
   getStoredRealProfile,
+  humanDeleteError,
   patchMe,
   uploadAvatar,
   type RealProfile,
@@ -36,6 +38,9 @@ export function EditProfile({
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
   const [error, setError] = useState("");
   const [saving, setSaving] = useState(false);
+  const [confirmingRemovePhoto, setConfirmingRemovePhoto] = useState(false);
+  const [removingPhoto, setRemovingPhoto] = useState(false);
+  const [photoNotice, setPhotoNotice] = useState("");
   const fileRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
@@ -47,6 +52,8 @@ export function EditProfile({
     setAvatarFile(null);
     setPreviewUrl(null);
     setError("");
+    setConfirmingRemovePhoto(false);
+    setPhotoNotice("");
     const onKey = (event: KeyboardEvent) => {
       if (event.key === "Escape") onClose();
     };
@@ -81,6 +88,36 @@ export function EditProfile({
     // large phone photo still succeeds.
     setAvatarFile(file);
     setPreviewUrl(URL.createObjectURL(file));
+  };
+
+  const removePhoto = async () => {
+    if (removingPhoto) return;
+    // A not-yet-saved preview is simply discarded.
+    if (previewUrl && !avatarUrl) {
+      setAvatarFile(null);
+      setPreviewUrl(null);
+      setConfirmingRemovePhoto(false);
+      return;
+    }
+    setRemovingPhoto(true);
+    setError("");
+    try {
+      const profile = await deleteAvatar();
+      setAvatarUrl(null);
+      setAvatarFile(null);
+      setPreviewUrl(null);
+      setConfirmingRemovePhoto(false);
+      setPhotoNotice("Profile photo removed.");
+      if (profile) onSaved?.(profile);
+      else {
+        const stored = getStoredRealProfile();
+        if (stored) onSaved?.(stored);
+      }
+    } catch (err) {
+      setError(humanDeleteError(err, "profile photo"));
+    } finally {
+      setRemovingPhoto(false);
+    }
   };
 
   const save = async () => {
@@ -195,6 +232,42 @@ export function EditProfile({
               >
                 {avatarUrl || previewUrl ? "Change profile photo" : "Add profile photo"}
               </button>
+              {(avatarUrl || previewUrl) &&
+                (confirmingRemovePhoto ? (
+                  <span className="flex flex-wrap items-center justify-center gap-1">
+                    <span className="text-sm font-semibold text-vk-text dark:text-vk-dark-text">
+                      Remove profile photo?
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setConfirmingRemovePhoto(false)}
+                      className="min-h-11 px-3 text-sm font-semibold text-vk-text-alt hover:underline dark:text-vk-dark-muted"
+                    >
+                      Keep it
+                    </button>
+                    <button
+                      type="button"
+                      disabled={removingPhoto}
+                      onClick={() => void removePhoto()}
+                      className="min-h-11 px-3 text-sm font-semibold text-vk-error hover:underline disabled:opacity-50"
+                    >
+                      {removingPhoto ? "Removing…" : "Remove photo"}
+                    </button>
+                  </span>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => setConfirmingRemovePhoto(true)}
+                    className="min-h-11 px-3 text-sm font-semibold text-vk-error hover:underline"
+                  >
+                    Remove profile photo
+                  </button>
+                ))}
+              {photoNotice && (
+                <p role="status" className="text-sm font-medium text-emerald-700 dark:text-emerald-400">
+                  {photoNotice}
+                </p>
+              )}
               <input
                 ref={fileRef}
                 type="file"
@@ -263,14 +336,16 @@ export function EditProfile({
               </p>
             )}
 
-            <button
-              type="button"
-              onClick={() => void save()}
-              disabled={saving || !displayName.trim()}
-              className="dx-btn dx-btn-primary mt-4 min-h-12 w-full text-[15px]"
-            >
-              {saving ? "Saving…" : "Save"}
-            </button>
+            <div className="sticky bottom-0 -mx-1 mt-4 bg-white px-1 pb-1 pt-2 dark:bg-vk-dark-card">
+              <button
+                type="button"
+                onClick={() => void save()}
+                disabled={saving || !displayName.trim()}
+                className="dx-btn dx-btn-primary min-h-12 w-full text-[15px]"
+              >
+                {saving ? "Saving…" : "Save"}
+              </button>
+            </div>
           </div>
         )}
       </div>

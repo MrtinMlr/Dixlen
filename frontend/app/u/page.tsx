@@ -5,13 +5,31 @@
 // /u/?username=name, because the static export cannot prerender a
 // page per real username. Both routes render the same ProfileClient.
 
-import { Suspense } from "react";
+import { Suspense, useEffect } from "react";
 import { useSearchParams } from "next/navigation";
 import ProfileClient from "./[username]/ProfileClient";
 
 function ProfileFromQuery() {
   const searchParams = useSearchParams();
   const username = (searchParams.get("username") ?? "").trim().replace(/^@/, "");
+  // Canonical profile URL: /u/?username=name is only the static
+  // export's internal route. Rewrite the address bar to
+  // /@username (basePath-aware) without navigating, so copied
+  // links and history carry the canonical form; a reload of that
+  // URL is served by the 404 redirect back here.
+  useEffect(() => {
+    if (!/^[A-Za-z0-9_]{1,30}$/.test(username)) return;
+    const base = window.location.pathname.startsWith("/Dixlen/")
+      ? "/Dixlen"
+      : "";
+    const rest = new URLSearchParams(window.location.search);
+    rest.delete("username");
+    const query = rest.toString();
+    const canonical = `${base}/@${encodeURIComponent(username.toLowerCase())}${query ? `?${query}` : ""}`;
+    if (window.location.pathname + window.location.search !== canonical) {
+      window.history.replaceState(window.history.state, "", canonical);
+    }
+  }, [username]);
   if (!username) {
     return (
       <div className="dx-card mx-auto max-w-2xl px-4 py-16 text-center">

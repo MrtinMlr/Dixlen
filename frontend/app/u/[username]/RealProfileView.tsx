@@ -8,7 +8,7 @@
 // profile is reachable here too (/@ownname) with Edit profile.
 
 import { useRouter } from "next/navigation";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Avatar } from "../../../components/Avatar";
 import { EditProfile } from "../../../components/EditProfile";
 import { Highlights } from "../../../components/Highlights";
@@ -25,7 +25,15 @@ import { IconMessage } from "../../../components/icons";
 import { useAuth } from "../../../lib/auth";
 import { AiBadge, BotAvatar } from "../../../lib/bot-avatar";
 import { botForUsername } from "../../../lib/bots";
-import type { ProfileBundle, RealProfile } from "../../../lib/posts-api";
+import {
+  getStoredRealProfile,
+  type ProfileBundle,
+  type RealProfile,
+} from "../../../lib/posts-api";
+
+function isOwnProfile(bundle: ProfileBundle, me?: string): boolean {
+  return Boolean(me && me.toLowerCase() === bundle.user.username.toLowerCase());
+}
 import { shareProfileUrl } from "../../../lib/profile-link";
 import {
   SocialApiError,
@@ -48,6 +56,31 @@ export default function RealProfileView({
   const [editOpen, setEditOpen] = useState(false);
   const [profile, setProfile] = useState<RealProfile>(bundle.user);
   const [following, setFollowing] = useState(Boolean(bundle.user.is_following));
+  const [confirmingUnfollow, setConfirmingUnfollow] = useState(false);
+  const [postsGridCount, setPostsGridCount] = useState<number | null>(null);
+  const [reelsGridCount, setReelsGridCount] = useState<number | null>(null);
+  // Avatar/name refresh when this is my own profile and I edit it.
+  useEffect(() => {
+    if (!isOwnProfile(bundle, realUser?.username)) return;
+    const sync = () => {
+      const stored = getStoredRealProfile();
+      if (stored && stored.username.toLowerCase() === bundle.user.username.toLowerCase()) {
+        setProfile((prev) => ({
+          ...prev,
+          display_name: stored.display_name,
+          bio: stored.bio,
+          avatar_url: stored.avatar_url,
+        }));
+      }
+    };
+    window.addEventListener("dixlen:avatar-changed", sync);
+    window.addEventListener("dixlen:real-user", sync);
+    return () => {
+      window.removeEventListener("dixlen:avatar-changed", sync);
+      window.removeEventListener("dixlen:real-user", sync);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [bundle.user.username, realUser?.username]);
   const [followers, setFollowers] = useState<number | null>(
     bundle.user.followers_count ?? null,
   );
@@ -58,8 +91,9 @@ export default function RealProfileView({
   const isBot = Boolean(profile.is_bot || bot);
   const displayName = profile.display_name || bot?.name || username;
   const bio = profile.bio || bot?.bio || "";
-  // Header "posts" = posts + reels (backend post_count, normalized
-  // to posts_count); the Posts tab shows that same combined grid.
+  // Header count is labelled "posts + reels" (backend post_count).
+  // Posts tab = photo/text only, Reels tab = reels only, each with
+  // its own grid count in the tab bar.
   const [deletedIds, setDeletedIds] = useState<Set<string>>(new Set());
   const deletedCount = deletedIds.size;
   const noteDeleted = (id: string) =>
@@ -175,7 +209,7 @@ export default function RealProfileView({
         </ProfileNoteWrap>
         <dl className="grid min-w-0 flex-1 grid-cols-3 text-center">
           {[
-            [String(postsTotal), "posts"],
+            [String(postsTotal), "posts + reels"],
             [followers === null ? "0" : String(followers), "followers"],
             [String(followingCount), "following"],
           ].map(([value, label]) => (
@@ -243,17 +277,48 @@ export default function RealProfileView({
           </>
         ) : (
           <>
-            {!isBot && (
-              <button
-                type="button"
-                onClick={() => void follow()}
-                disabled={busy}
-                aria-pressed={following}
-                className={`dx-btn min-h-11 flex-1 ${following ? "dx-btn-secondary" : "dx-btn-primary"}`}
-              >
-                {following ? "Following" : "Follow"}
-              </button>
-            )}
+            {!isBot &&
+              (confirmingUnfollow ? (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setConfirmingUnfollow(false);
+                      void follow();
+                    }}
+                    disabled={busy}
+                    aria-busy={busy}
+                    className="dx-btn min-h-11 flex-1 bg-vk-error text-white hover:bg-vk-red-hover"
+                  >
+                    Unfollow @{username}?
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setConfirmingUnfollow(false)}
+                    className="dx-btn dx-btn-secondary min-h-11 flex-1"
+                  >
+                    Keep following
+                  </button>
+                </>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() =>
+                    following ? setConfirmingUnfollow(true) : void follow()
+                  }
+                  disabled={busy}
+                  aria-busy={busy}
+                  aria-pressed={following}
+                  aria-label={
+                    following
+                      ? `Following @${username}. Tap to unfollow`
+                      : `Follow @${username}`
+                  }
+                  className={`dx-btn min-h-11 flex-1 ${following ? "dx-btn-secondary" : "dx-btn-primary"}`}
+                >
+                  {following ? "Following" : "Follow"}
+                </button>
+              ))}
             <button
               type="button"
               onClick={() => void message()}
@@ -262,7 +327,11 @@ export default function RealProfileView({
               className={`dx-btn min-h-11 flex-1 ${isBot ? "dx-btn-primary" : "dx-btn-secondary"}`}
             >
               <IconMessage className="h-4 w-4" />
-              {messageBusy ? "Opening…" : "Message"}
+              {messageBusy
+                ? "Opening…"
+                : isBot
+                  ? "Message AI (replies not connected yet)"
+                  : "Message"}
             </button>
             <button
               type="button"
@@ -296,24 +365,31 @@ export default function RealProfileView({
       />
 
       <div className="mt-6">
-        <ProfileTabBar tab={tab} onChange={setTab} />
+        <ProfileTabBar
+          tab={tab}
+          onChange={setTab}
+          counts={{
+            posts: postsGridCount ?? bundle.posts.length,
+            reels: reelsGridCount ?? bundle.reels.length,
+            reposts: bundle.reposts.length,
+          }}
+        />
       </div>
 
       {tab === "posts" && (
         <RealPostsPanel
           username={username}
-          kind="all"
+          kind="post"
           onDeleted={noteDeleted}
-          posts={[...bundle.posts, ...bundle.reels].filter(
-            (post) => !deletedIds.has(post.id),
-          )}
+          onCount={setPostsGridCount}
+          posts={bundle.posts.filter((post) => !deletedIds.has(post.id))}
           hideCreateAction={!isOwn}
           emptyTitle={isPrivateLocked ? "This account is private" : "No posts yet"}
           emptyBody={
             isBot
               ? `@${username} has not posted anything.`
               : isOwn
-                ? "Posts and reels you publish with the + button will show up here."
+                ? "Photo and text posts you publish with the + button will show up here. Reels live in the Reels tab."
                 : `@${username} has not posted yet.`
           }
         />
@@ -323,6 +399,7 @@ export default function RealProfileView({
           username={username}
           kind="reel"
           onDeleted={noteDeleted}
+          onCount={setReelsGridCount}
           posts={bundle.reels.filter((post) => !deletedIds.has(post.id))}
           hideCreateAction={!isOwn}
           emptyTitle="No reels yet"
