@@ -1063,6 +1063,26 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
       return json(request, env, { post_id: postId, liked, like_count: count?.n ?? 0 });
     }
 
+    // Count a view. Everyone except the author counts (honest
+    // reach); the author's own view returns the current count
+    // unchanged. Not deduplicated per viewer — the client decides
+    // when a view is real (e.g. reel on screen).
+    const viewMatch = path.match(/^\/posts\/([^/]+)\/view$/);
+    if (viewMatch && method === "POST") {
+      const postId = decodeURIComponent(viewMatch[1]);
+      const post = await env.DB.prepare(
+        "SELECT author_id, views FROM posts WHERE id = ?",
+      ).bind(postId).first<{ author_id: string; views: number }>();
+      if (!post) return error(request, env, 404, "not_found", "No such post.");
+      if (post.author_id === me) {
+        return json(request, env, { post_id: postId, view_count: post.views ?? 0 });
+      }
+      const updated = await env.DB.prepare(
+        "UPDATE posts SET views = views + 1 WHERE id = ? RETURNING views",
+      ).bind(postId).first<{ views: number }>();
+      return json(request, env, { post_id: postId, view_count: updated?.views ?? (post.views ?? 0) + 1 });
+    }
+
     const followMatch = path.match(/^\/users\/([^/]+)\/follow$/);
     if (followMatch && method === "POST") {
       const uname = decodeURIComponent(followMatch[1]).toLowerCase();
@@ -1759,6 +1779,7 @@ interface PostRow {
   media_key: string | null;
   media_type: string | null;
   created_at: number;
+  views?: number;
 }
 
 function serializePost(
@@ -1785,6 +1806,7 @@ function serializePost(
     reposted_by_me: post.reposted_by_me === 1 || post.reposted_by_me === true,
     like_count: post.like_count ?? 0,
     liked_by_me: post.liked_by_me === 1 || post.liked_by_me === true,
+    view_count: post.views ?? 0,
     ...(post.reposted_at ? { reposted_at: post.reposted_at } : {}),
     author: publicUser(author, origin),
   };

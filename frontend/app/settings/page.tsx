@@ -585,8 +585,8 @@ export default function SettingsPage() {
               <p>{activity || "Counting what you have published…"}</p>
             ) : (
               <p>
-                You are exploring the demo as Marina. Activity here is demo
-                content, not a record of a real account.
+                Log in with a real account to see your activity. Sample
+                content marked Demo is not a record of a real account.
               </p>
             )}
             <div className="flex flex-wrap gap-x-5">

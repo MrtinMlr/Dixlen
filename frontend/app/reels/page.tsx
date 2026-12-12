@@ -38,12 +38,25 @@ import { DEMO_REELS, type DemoReel, type ReelComment } from "../../lib/demo-reel
 import {
   deleteRealPost,
   listRealPosts,
+  recordPostView,
   toggleLike,
   toggleRepost,
   type RealPost,
 } from "../../lib/posts-api";
+import {
+  RealApiError,
+  newClientId,
+  realAvatarUrl,
+  realSend,
+} from "../../lib/real-api";
+import {
+  createDm,
+  isTestUsername,
+  listContacts,
+  searchUsers,
+  type SocialUser,
+} from "../../lib/social-api";
 import { profileHref } from "../../lib/profile-link";
-import { RealApiError } from "../../lib/real-api";
 
 // A reel in the stage: demo reels keep their sample data and wear a
 // Demo label; real reels come from GET /posts?kind=reel and their
@@ -193,15 +206,22 @@ function ReelsInner() {
           if (cancelled) return;
           const mapped = posts.map(realToReel);
           setRealReels(mapped);
+          // Server truth per post id: replace this batch's entries
+          // wholesale so a like can never leak onto another reel
+          // when the list reorders (Martin, 2026-12-12).
           setLiked((prev) => {
-            const next = new Set(prev);
+            const next = new Set(
+              [...prev].filter((id) => !posts.some((post) => post.id === id)),
+            );
             posts.forEach((post) => {
               if (post.liked_by_me) next.add(post.id);
             });
             return next;
           });
           setReposted((prev) => {
-            const next = new Set(prev);
+            const next = new Set(
+              [...prev].filter((id) => !posts.some((post) => post.id === id)),
+            );
             posts.forEach((post) => {
               if (post.reposted_by_me) next.add(post.id);
             });
@@ -254,13 +274,15 @@ function ReelsInner() {
   }, [targetId]);
 
   const [active, setActive] = useState(0);
-  const [playing, setPlaying] = useState(true);
+  // Pause is per reel id, never one global flag: pausing one reel
+  // must not leave every following reel stopped (Martin, 2026-12-12).
+  const [pausedIds, setPausedIds] = useState<Set<string>>(new Set());
   const [muted, setMuted] = useState(true);
   const [autoplayNext, setAutoplayNext] = useState(true);
   const [elapsed, setElapsed] = useState(0);
   const [sheet, setSheet] = useState<Sheet>(null);
   const [notice, setNotice] = useState("");
-  const [burst, setBurst] = useState(0);
+  const [burst, setBurst] = useState<{ id: string; n: number } | null>(null);
   const [liked, setLiked] = useState<Set<string>>(new Set());
   const [saved, setSaved] = useState<Set<string>>(new Set());
   const [reposted, setReposted] = useState<Set<string>>(new Set());
@@ -275,6 +297,22 @@ function ReelsInner() {
   const noticeTimerRef = useRef<number | null>(null);
 
   const reel = reels[Math.min(active, reels.length - 1)] ?? reels[0];
+  const playing = reel ? !pausedIds.has(reel.id) : true;
+  const setPlaying = useCallback(
+    (next: boolean | ((prev: boolean) => boolean)) => {
+      if (!reel) return;
+      setPausedIds((prev) => {
+        const isPlaying = !prev.has(reel.id);
+        const want = typeof next === "function" ? next(isPlaying) : next;
+        if (want === isPlaying) return prev;
+        const updated = new Set(prev);
+        if (want) updated.delete(reel.id);
+        else updated.add(reel.id);
+        return updated;
+      });
+    },
+    [reel],
+  );
 
   const showNotice = useCallback((text: string) => {
     setNotice(text);
@@ -298,6 +336,27 @@ function ReelsInner() {
     scrollerRef.current?.scrollTo({ top: 0 });
   }, [deepItem]);
 
+  // Arriving on a reel always starts it playing, and counts one
+  // real view per session for real posts (server skips the author).
+  const viewedRef = useRef<Set<string>>(new Set());
+  const activeReelId = reel?.id;
+  const activeReelDemo = reel?.demo;
+  useEffect(() => {
+    if (!activeReelId) return;
+    setPausedIds((prev) => {
+      if (!prev.has(activeReelId)) return prev;
+      const next = new Set(prev);
+      next.delete(activeReelId);
+      return next;
+    });
+    if (!activeReelDemo && realUser && !viewedRef.current.has(activeReelId)) {
+      viewedRef.current.add(activeReelId);
+      recordPostView(activeReelId).catch(() => {
+        viewedRef.current.delete(activeReelId);
+      });
+    }
+  }, [activeReelId, activeReelDemo, realUser]);
+
   const goTo = useCallback(
     (index: number) => {
       const clamped = Math.max(0, Math.min(index, reels.length - 1));
@@ -318,7 +377,14 @@ function ReelsInner() {
               (entry.target as HTMLElement).dataset.index ?? 0,
             );
             setActive((prev) => {
-              if (prev !== index) setElapsed(0);
+              if (prev !== index) {
+                setElapsed(0);
+                // A pending single-tap pause belongs to the old reel;
+                // never let it land on the next one.
+                if (tapTimerRef.current)
+                  window.clearTimeout(tapTimerRef.current);
+                lastTapRef.current = 0;
+              }
               return index;
             });
           }
@@ -375,13 +441,15 @@ function ReelsInner() {
 
   const likeReel = useCallback(
     (target: ReelItem, fromDoubleTap = false) => {
-      let willLike = false;
-      setLiked((prev) => {
-        if (fromDoubleTap && prev.has(target.id)) return prev;
-        willLike = !prev.has(target.id);
-        return toggleIn(prev, target.id);
-      });
-      if (fromDoubleTap) setBurst((b) => b + 1);
+      const alreadyLiked = liked.has(target.id);
+      if (fromDoubleTap && alreadyLiked) {
+        setBurst((b) => ({ id: target.id, n: (b?.n ?? 0) + 1 }));
+        return;
+      }
+      const willLike = !alreadyLiked;
+      setLiked((prev) => toggleIn(prev, target.id));
+      if (fromDoubleTap)
+        setBurst((b) => ({ id: target.id, n: (b?.n ?? 0) + 1 }));
       if (!target.demo && realUser && !(fromDoubleTap && !willLike)) {
         toggleLike(target.id)
           .then((res) => {
@@ -426,7 +494,7 @@ function ReelsInner() {
           });
       }
     },
-    [realUser, showNotice],
+    [realUser, showNotice, liked],
   );
 
   const repostReel = useCallback(
@@ -548,32 +616,22 @@ function ReelsInner() {
             reel={item}
             index={index}
             isActive={index === active}
-            playing={playing && index === active}
+            playing={index === active && !pausedIds.has(item.id)}
             muted={muted}
             progress={
               index === active ? Math.min(1, elapsed / item.duration) : 0
             }
-            burst={index === active ? burst : 0}
+            burst={burst?.id === item.id ? burst.n : 0}
             liked={liked.has(item.id)}
             saved={saved.has(item.id)}
             reposted={reposted.has(item.id)}
             following={following.has(item.author.username)}
             isOwn={user?.username === item.author.username}
             commentCount={(comments[item.id] ?? []).length}
-            friendsOnly={friendsOnly}
             sectionRef={(el) => {
               sectionRefs.current[index] = el;
             }}
             onMediaTap={() => onMediaTap(item, index)}
-            onCreate={() =>
-              window.dispatchEvent(new Event("dixlen:create"))
-            }
-            onToggleFriends={() => {
-              setFriendsOnly((v) => !v);
-              setActive(0);
-              setElapsed(0);
-              scrollerRef.current?.scrollTo({ top: 0 });
-            }}
             onLike={() => likeReel(item)}
             onComment={() => setSheet("comments")}
             onRepost={() => repostReel(item)}
@@ -586,8 +644,57 @@ function ReelsInner() {
             onFollow={() =>
               setFollowing((prev) => toggleIn(prev, item.author.username))
             }
+            onDemoAuthor={() =>
+              showNotice("Demo creator: sample content, no real profile")
+            }
           />
         ))}
+      </div>
+
+
+      {/* Fixed top bar: + / Reels / Friends stay put while reels
+          scroll underneath (Martin, 2026-12-12). */}
+      <div className="pointer-events-none absolute inset-x-0 top-0 z-30 mx-auto flex w-full items-start px-4 pt-[calc(0.75rem+env(safe-area-inset-top))] lg:w-[calc(min(100dvh,820px)*9/16)]">
+        <button
+          type="button"
+          aria-label="Create"
+          onClick={() => window.dispatchEvent(new Event("dixlen:create"))}
+          className="pointer-events-auto flex h-11 w-11 items-center justify-center rounded-full text-white drop-shadow-[0_1px_6px_rgba(0,0,0,0.6)]"
+        >
+          <IconPlus className="h-8 w-8" />
+        </button>
+        <div className="pointer-events-auto mx-auto flex items-center gap-5 pt-1.5">
+          <span className="flex items-center gap-1 text-[19px] font-bold drop-shadow-[0_1px_6px_rgba(0,0,0,0.6)]">
+            Reels
+            <IconChevronDown className="h-4 w-4" />
+          </span>
+          <button
+            type="button"
+            onClick={() => {
+              setFriendsOnly((v) => !v);
+              setActive(0);
+              setElapsed(0);
+              scrollerRef.current?.scrollTo({ top: 0 });
+            }}
+            aria-pressed={friendsOnly}
+            className={`flex items-center gap-2 text-[19px] font-semibold drop-shadow-[0_1px_6px_rgba(0,0,0,0.6)] ${
+              friendsOnly ? "text-white" : "text-white/85"
+            }`}
+          >
+            Friends
+            <span className="flex -space-x-2.5" aria-hidden="true">
+              {DEMO_USERS.slice(1, 4).map((u) => (
+                <img
+                  key={u.id}
+                  src={u.avatar_url ?? ""}
+                  alt=""
+                  className="h-6 w-6 rounded-full border-2 border-black/30 object-cover"
+                />
+              ))}
+            </span>
+          </button>
+        </div>
+        <span className="h-11 w-11" aria-hidden="true" />
       </div>
 
       {notice && (
@@ -753,11 +860,8 @@ function ReelStage(props: {
   following: boolean;
   isOwn: boolean;
   commentCount: number;
-  friendsOnly: boolean;
   sectionRef: (el: HTMLElement | null) => void;
   onMediaTap: () => void;
-  onCreate: () => void;
-  onToggleFriends: () => void;
   onLike: () => void;
   onComment: () => void;
   onRepost: () => void;
@@ -765,6 +869,7 @@ function ReelStage(props: {
   onSave: () => void;
   onMore: () => void;
   onFollow: () => void;
+  onDemoAuthor: () => void;
 }) {
   const { reel } = props;
   return (
@@ -830,45 +935,6 @@ function ReelStage(props: {
           )}
         </button>
 
-        {/* Top bar: +, Reels, Friends */}
-        <div className="pointer-events-none absolute inset-x-0 top-0 z-10 flex items-start px-4 pt-[calc(0.75rem+env(safe-area-inset-top))]">
-          <button
-            type="button"
-            aria-label="Create"
-            onClick={props.onCreate}
-            className="pointer-events-auto flex h-11 w-11 items-center justify-center rounded-full text-white drop-shadow-[0_1px_6px_rgba(0,0,0,0.6)]"
-          >
-            <IconPlus className="h-8 w-8" />
-          </button>
-          <div className="pointer-events-auto mx-auto flex items-center gap-5 pt-1.5">
-            <span className="flex items-center gap-1 text-[19px] font-bold drop-shadow-[0_1px_6px_rgba(0,0,0,0.6)]">
-              Reels
-              <IconChevronDown className="h-4 w-4" />
-            </span>
-            <button
-              type="button"
-              onClick={props.onToggleFriends}
-              aria-pressed={props.friendsOnly}
-              className={`flex items-center gap-2 text-[19px] font-semibold drop-shadow-[0_1px_6px_rgba(0,0,0,0.6)] ${
-                props.friendsOnly ? "text-white" : "text-white/85"
-              }`}
-            >
-              Friends
-              <span className="flex -space-x-2.5" aria-hidden="true">
-                {DEMO_USERS.slice(1, 4).map((u) => (
-                  <img
-                    key={u.id}
-                    src={u.avatar_url ?? ""}
-                    alt=""
-                    className="h-6 w-6 rounded-full border-2 border-black/30 object-cover"
-                  />
-                ))}
-              </span>
-            </button>
-          </div>
-          <span className="h-11 w-11" aria-hidden="true" />
-        </div>
-
         {/* Right action rail */}
         <div className="absolute bottom-24 right-2.5 z-10 flex flex-col items-center gap-5">
           <RailAction
@@ -919,30 +985,56 @@ function ReelStage(props: {
         {/* Author + caption */}
         <div className="absolute bottom-7 left-4 right-20 z-10">
           <div className="flex items-center gap-2.5">
-            <Link
-              href={profileHref(reel.author.username)}
-              aria-label={`${reel.author.username} profile`}
-              className="shrink-0"
-            >
-              {reel.author.avatar_url ? (
-                <img
-                  src={assetUrl(reel.author.avatar_url)}
-                  alt=""
-                  className="h-10 w-10 rounded-full border border-white/40 object-cover"
-                />
-              ) : (
-                <span className="flex h-10 w-10 items-center justify-center rounded-full border border-white/40 bg-vk-violet text-sm font-bold text-white">
-                  {reel.author.username.charAt(0).toUpperCase()}
+            {reel.demo ? (
+              <button
+                type="button"
+                onClick={props.onDemoAuthor}
+                aria-label={`${reel.author.username}, demo creator`}
+                className="flex min-w-0 items-center gap-2.5 text-left"
+              >
+                {reel.author.avatar_url ? (
+                  <img
+                    src={assetUrl(reel.author.avatar_url)}
+                    alt=""
+                    className="h-10 w-10 shrink-0 rounded-full border border-white/40 object-cover"
+                  />
+                ) : (
+                  <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full border border-white/40 bg-vk-violet text-sm font-bold text-white">
+                    {reel.author.username.charAt(0).toUpperCase()}
+                  </span>
+                )}
+                <span className="truncate text-[15px] font-bold drop-shadow-[0_1px_6px_rgba(0,0,0,0.7)]">
+                  {reel.author.username}
                 </span>
-              )}
-            </Link>
-            <Link
-              href={profileHref(reel.author.username)}
-              className="truncate text-[15px] font-bold drop-shadow-[0_1px_6px_rgba(0,0,0,0.7)]"
-            >
-              {reel.author.username}
-            </Link>
-            {!props.isOwn && (
+              </button>
+            ) : (
+              <>
+                <Link
+                  href={profileHref(reel.author.username)}
+                  aria-label={`${reel.author.username} profile`}
+                  className="shrink-0"
+                >
+                  {reel.author.avatar_url ? (
+                    <img
+                      src={assetUrl(reel.author.avatar_url)}
+                      alt=""
+                      className="h-10 w-10 rounded-full border border-white/40 object-cover"
+                    />
+                  ) : (
+                    <span className="flex h-10 w-10 items-center justify-center rounded-full border border-white/40 bg-vk-violet text-sm font-bold text-white">
+                      {reel.author.username.charAt(0).toUpperCase()}
+                    </span>
+                  )}
+                </Link>
+                <Link
+                  href={profileHref(reel.author.username)}
+                  className="truncate text-[15px] font-bold drop-shadow-[0_1px_6px_rgba(0,0,0,0.7)]"
+                >
+                  {reel.author.username}
+                </Link>
+              </>
+            )}
+            {!props.isOwn && !reel.demo && (
               <button
                 type="button"
                 onClick={props.onFollow}
@@ -1095,13 +1187,13 @@ function CommentsSheet(props: {
           const liked = likedComments.has(item.id);
           return (
             <li key={item.id} className="flex gap-3 py-3">
-              <Link href={profileHref(item.author.username)} className="shrink-0">
+              <span className="shrink-0" aria-hidden="true">
                 <img
                   src={item.author.avatar_url ?? ""}
                   alt=""
                   className="h-10 w-10 rounded-full object-cover"
                 />
-              </Link>
+              </span>
               <div className="min-w-0 flex-1">
                 <p className="text-sm">
                   <span className="font-bold">{item.author.username}</span>{" "}
@@ -1240,16 +1332,104 @@ function ShareSheet(props: {
   reel: ReelItem;
   onNotice: (text: string) => void;
 }) {
+  const { realUser } = useAuth();
   const [query, setQuery] = useState("");
   const [sentTo, setSentTo] = useState<Set<string>>(new Set());
-  const people = DEMO_USERS.filter(
-    (u) =>
-      u.username.includes(query.toLowerCase()) ||
-      (u.display_name ?? "").toLowerCase().includes(query.toLowerCase()),
-  );
+  const [sendingTo, setSendingTo] = useState<string | null>(null);
+  const [contacts, setContacts] = useState<SocialUser[]>([]);
+  const [results, setResults] = useState<SocialUser[]>([]);
+  const [loading, setLoading] = useState(Boolean(realUser));
+  const [loadError, setLoadError] = useState("");
+
+  // Real people only (Martin, 2026-12-12): DM contacts first, then
+  // username search. Test-pattern accounts and bots never list;
+  // demo personas are not share targets at all.
+  useEffect(() => {
+    if (!realUser) return;
+    let cancelled = false;
+    listContacts()
+      .then((rows) => {
+        if (cancelled) return;
+        setContacts(
+          rows.filter(
+            (u) =>
+              !u.is_bot &&
+              !isTestUsername(u.username) &&
+              u.username !== realUser.username,
+          ),
+        );
+      })
+      .catch(() => {
+        if (!cancelled)
+          setLoadError("Your contacts could not be loaded. Search by username instead.");
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [realUser]);
+
+  useEffect(() => {
+    const q = query.trim();
+    if (!realUser || !q) {
+      setResults([]);
+      return;
+    }
+    let cancelled = false;
+    const timer = window.setTimeout(() => {
+      searchUsers(q)
+        .then((rows) => {
+          if (!cancelled)
+            setResults(rows.filter((u) => u.username !== realUser.username));
+        })
+        .catch(() => {
+          if (!cancelled) setResults([]);
+        });
+    }, 250);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [query, realUser]);
+
+  const people = query.trim()
+    ? [
+        ...contacts.filter(
+          (u) =>
+            u.username.includes(query.trim().toLowerCase()) ||
+            u.display_name.toLowerCase().includes(query.trim().toLowerCase()),
+        ),
+        ...results.filter(
+          (u) => !contacts.some((c) => c.username === u.username),
+        ),
+      ]
+    : contacts;
 
   const reelUrl = () =>
     `${window.location.origin}${window.location.pathname}?id=${encodeURIComponent(props.reel.id)}`;
+
+  const sendTo = async (person: SocialUser) => {
+    if (sentTo.has(person.username) || sendingTo) return;
+    setSendingTo(person.username);
+    try {
+      const conversationId = await createDm(person.username);
+      const caption = props.reel.caption.trim();
+      await realSend(conversationId, {
+        body: `Shared a reel by @${props.reel.author.username}${caption ? `\n${caption}` : ""}\n${reelUrl()}`,
+        client_id: newClientId(),
+      });
+      setSentTo((prev) => new Set(prev).add(person.username));
+      props.onNotice(`Sent to @${person.username}`);
+    } catch (err) {
+      props.onNotice(
+        err instanceof Error ? err.message : `Could not send to @${person.username}`,
+      );
+    } finally {
+      setSendingTo(null);
+    }
+  };
 
   const copyLink = async () => {
     try {
@@ -1292,7 +1472,7 @@ function ShareSheet(props: {
           type="button"
           aria-label="Add people"
           onClick={() =>
-            props.onNotice("Adding people is not connected in this demo")
+            props.onNotice("Search a username above to send this reel")
           }
           className="flex h-12 w-12 shrink-0 items-center justify-center rounded-full bg-white/10"
         >
@@ -1301,49 +1481,69 @@ function ShareSheet(props: {
       </div>
 
       <div className="min-h-0 flex-1 overflow-y-auto px-5 py-3">
-        {people.length === 0 ? (
+        {!realUser ? (
           <p className="py-10 text-center text-white/60">
-            No people match &ldquo;{query}&rdquo;.
+            Log in with a real account to send this reel to a friend.
+          </p>
+        ) : loading ? (
+          <p className="py-10 text-center text-white/60" role="status">
+            Loading your people…
+          </p>
+        ) : people.length === 0 ? (
+          <p className="py-10 text-center text-white/60">
+            {query.trim()
+              ? `No people match “${query.trim()}”.`
+              : loadError ||
+                "No chats yet. Search a username to send this reel."}
           </p>
         ) : (
-          <ul className="grid grid-cols-3 gap-x-3 gap-y-6">
-            {people.map((person) => {
-              const sent = sentTo.has(person.username);
-              return (
-                <li key={person.id}>
-                  <button
-                    type="button"
-                    aria-pressed={sent}
-                    onClick={() => {
-                      setSentTo((prev) => toggleIn(prev, person.username));
-                      props.onNotice(
-                        sent
-                          ? `Removed ${person.username}`
-                          : `Demo: reel not sent to ${person.username}`,
-                      );
-                    }}
-                    className="flex w-full flex-col items-center gap-2"
-                  >
-                    <span className="relative">
-                      <img
-                        src={person.avatar_url ?? ""}
-                        alt=""
-                        className="h-[76px] w-[76px] rounded-full object-cover"
-                      />
-                      {sent && (
-                        <span className="absolute bottom-0 right-0 flex h-6 w-6 items-center justify-center rounded-full bg-sky-500 text-white ring-2 ring-[#16181d]">
-                          <IconCheckCircle className="h-4 w-4" />
-                        </span>
-                      )}
-                    </span>
-                    <span className="w-full truncate text-center text-sm font-medium">
-                      {person.username}
-                    </span>
-                  </button>
-                </li>
-              );
-            })}
-          </ul>
+          <>
+            {!query.trim() && (
+              <p className="pb-4 text-sm font-semibold text-white/60">
+                Send to
+              </p>
+            )}
+            <ul className="grid grid-cols-3 gap-x-3 gap-y-6">
+              {people.map((person) => {
+                const sent = sentTo.has(person.username);
+                const sending = sendingTo === person.username;
+                const avatar = realAvatarUrl(person.avatar_url);
+                return (
+                  <li key={person.id}>
+                    <button
+                      type="button"
+                      aria-pressed={sent}
+                      disabled={sending}
+                      onClick={() => void sendTo(person)}
+                      className="flex w-full flex-col items-center gap-2 disabled:opacity-60"
+                    >
+                      <span className="relative">
+                        {avatar ? (
+                          <img
+                            src={avatar}
+                            alt=""
+                            className="h-[76px] w-[76px] rounded-full object-cover"
+                          />
+                        ) : (
+                          <span className="flex h-[76px] w-[76px] items-center justify-center rounded-full bg-vk-violet text-2xl font-bold text-white">
+                            {person.username.charAt(0).toUpperCase()}
+                          </span>
+                        )}
+                        {sent && (
+                          <span className="absolute bottom-0 right-0 flex h-6 w-6 items-center justify-center rounded-full bg-sky-500 text-white ring-2 ring-[#16181d]">
+                            <IconCheckCircle className="h-4 w-4" />
+                          </span>
+                        )}
+                      </span>
+                      <span className="w-full truncate text-center text-sm font-medium">
+                        {sending ? "Sending…" : sent ? "Sent" : person.username}
+                      </span>
+                    </button>
+                  </li>
+                );
+              })}
+            </ul>
+          </>
         )}
       </div>
 
@@ -1351,7 +1551,7 @@ function ShareSheet(props: {
         <ShareAction
           label="Add to story"
           onClick={() =>
-            props.onNotice("Stories are not connected in this demo")
+            props.onNotice("Stories are not connected yet")
           }
         >
           <span className="flex h-14 w-14 items-center justify-center rounded-full bg-white/10">
@@ -1375,7 +1575,7 @@ function ShareSheet(props: {
         <ShareAction
           label="WhatsApp Status"
           onClick={() =>
-            props.onNotice("WhatsApp Status is not connected in this demo")
+            props.onNotice("WhatsApp Status is not connected yet")
           }
         >
           <span className="flex h-14 w-14 items-center justify-center rounded-full border-2 border-dashed border-[#25d366] bg-white/10 text-[#25d366]">

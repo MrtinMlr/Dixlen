@@ -24,10 +24,9 @@ export default function PrivacyPage() {
           <section>
             <h2 className="text-base font-bold">Demo preview</h2>
             <p className="mt-2 text-vk-text-alt dark:text-vk-dark-muted">
-              This public preview uses sample people and sample content. The
-              one-tap Marina account is a demo account, and actions in the
-              preview do not create a real Dixlen account or send reports to
-              a moderator.
+              This public preview mixes sample people and sample content
+              (marked Demo) with real accounts. Demo personas are not real
+              Dixlen accounts.
             </p>
           </section>
         )}

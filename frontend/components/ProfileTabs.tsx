@@ -14,6 +14,7 @@ import { money } from "./DemoSections";
 import {
   IconCart,
   IconGrid,
+  IconIgEye,
   IconIgHeart,
   IconIgPlay,
   IconIgRepost,
@@ -375,9 +376,12 @@ export function RealPostTile({
           {post.kind}
         </span>
       )}
+      {/* Instagram Explore grammar: eye + real view count bottom-left,
+          never a username/id label on the tile (Martin, 2026-12-12). */}
       <span className="pointer-events-none absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/55 to-transparent px-2 pb-1.5 pt-6 text-xs font-semibold text-white">
-        <span className="block truncate drop-shadow-[0_1px_2px_rgba(0,0,0,0.6)]">
-          @{post.author.username}
+        <span className="flex items-center gap-1 drop-shadow-[0_1px_2px_rgba(0,0,0,0.6)]">
+          <IconIgEye className="h-4 w-4" />
+          {fmtK(post.view_count ?? 0)}
         </span>
       </span>
     </Link>

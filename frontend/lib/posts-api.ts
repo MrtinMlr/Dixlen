@@ -46,6 +46,7 @@ export interface RealPost {
   reposted_by_me?: boolean;
   like_count?: number;
   liked_by_me?: boolean;
+  view_count?: number;
   created_at: number;
   author: {
     id: string;
@@ -321,6 +322,15 @@ export async function listUserPosts(
     `/users/${encodeURIComponent(username.toLowerCase())}/posts?${params}`,
   );
   return res.posts;
+}
+
+/** Count one real view of a post/reel (server skips the author). */
+export async function recordPostView(id: string): Promise<number> {
+  const res = await request<{ view_count: number }>(
+    `/posts/${encodeURIComponent(id)}/view`,
+    { method: "POST", body: {} },
+  );
+  return res.view_count ?? 0;
 }
 
 export async function deleteRealPost(id: string): Promise<void> {

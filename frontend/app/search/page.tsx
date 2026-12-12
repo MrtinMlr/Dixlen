@@ -73,7 +73,7 @@ function buildExploreTiles(): ExploreTile[] {
   const photoPosts = DEMO_POSTS.filter((p) => p.image_url);
   const videoPost = DEMO_POSTS.find((p) => p.media?.kind === "video");
   const live = DEMO_STREAMS.filter((s) => s.live);
-  const avatarUsers = ["neko", "sarah", "dex", "tim", "bearded", "goo", "alice", "bob", "marina", "nick"];
+  const avatarUsers = ["neko", "sarah", "dex", "tim", "bearded", "goo", "alice", "bob", "nick"];
 
   const pushReel = (i: number, tall = false) => {
     const r = DEMO_REELS[i];
@@ -176,8 +176,8 @@ function buildExploreTiles(): ExploreTile[] {
     id: "tile-cover",
     kind: "photo",
     image: assetUrl("/vk/default-cover.png"),
-    href: profileHref("marina"),
-    title: "Marina's cover photo",
+    href: "/reels",
+    title: "Demo cover art",
   });
   pushProduct(5);
   pushAvatar(7);
