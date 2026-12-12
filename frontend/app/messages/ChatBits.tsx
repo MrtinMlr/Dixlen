@@ -28,11 +28,10 @@ import {
   IconGallery,
   IconImage,
   IconMic,
-  IconPlus,
   IconReply,
-  IconSticker,
   IconSearch,
   IconSend,
+  IconSmile,
   IconThumbtack,
   IconUser,
   IconX,
@@ -318,26 +317,20 @@ export function useThreadViewportStyle(): CSSProperties | undefined {
   return height === null ? undefined : { height: `${height}px` };
 }
 
-// --- Instagram composer --------------------------------------------------
-// One pill, no separate circle button beside it: camera circle inside
-// on the left, the Message input, then mic / sticker / plus inside
-// the pill (gallery lives in the attach sheet, IG-style). As soon as there is text the right icons collapse
-// into Instagram's text "Send" button. The thread wires the
-// callbacks to its own send path.
-//
-// Keyboard: Send / mic / sticker cancel pointerdown+mousedown so the
-// textarea never blurs and the on-screen keyboard stays up after
-// sending (touchstart is NOT cancelled: cancelling it suppresses the
-// click itself on mobile browsers, so the tap would never send).
-// Camera / gallery / plus deliberately let focus go: a file picker or
-// the attach sheet is taking over the screen anyway.
+// --- Telegram composer -------------------------------------------------
+// One pill (emoji/sticker left, Message input, attach clip right) and
+// a separate round violet button that morphs mic -> send when text
+// appears, Telegram-style. Camera/gallery live in the attach sheet.
+// Keyboard: emoji / mic / send cancel pointerdown+mousedown so the
+// textarea never blurs (touchstart is NOT cancelled: cancelling it
+// suppresses the click itself on mobile browsers).
 
 const keepFocus = {
   onPointerDown: (e: ReactPointerEvent) => e.preventDefault(),
   onMouseDown: (e: { preventDefault: () => void }) => e.preventDefault(),
 };
 
-export function IgComposer({
+export function TelegramComposer({
   value,
   onChange,
   textareaRef,
@@ -345,7 +338,6 @@ export function IgComposer({
   sending = false,
   maxLength,
   onEnterSend,
-  onPickImages,
   onToggleStickers,
   stickersOpen = false,
   onAttach,
@@ -359,95 +351,74 @@ export function IgComposer({
   sending?: boolean;
   maxLength: number;
   onEnterSend: () => void;
-  /** Camera capture and gallery picks both land here as image files. */
-  onPickImages: (files: File[]) => void;
   onToggleStickers: () => void;
   stickersOpen?: boolean;
   onAttach: () => void;
   onMic: () => void;
   micLabel: string;
 }) {
-  const cameraInput = useRef<HTMLInputElement>(null);
   const hasText = value.trim().length > 0;
   const iconBtn =
-    "dx-press flex h-10 w-9 shrink-0 items-center justify-center rounded-full text-vk-text hover:bg-vk-highlight dark:text-vk-dark-text dark:hover:bg-vk-dark-alt";
-  const pick = (list: FileList | null) => {
-    const files = list ? Array.from(list).filter((f) => f.type.startsWith("image/")) : [];
-    if (files.length > 0) onPickImages(files);
-  };
+    "dx-press mb-0.5 flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-vk-text-alt hover:bg-vk-highlight dark:text-vk-dark-muted dark:hover:bg-vk-dark-alt";
   return (
-    <div className="flex min-w-0 items-end gap-0.5 rounded-[28px] border border-vk-border bg-white py-1 pl-1 pr-1.5 shadow-sm dark:border-vk-dark-border dark:bg-vk-dark-card">
-      <button
-        type="button"
-        onClick={() => cameraInput.current?.click()}
-        aria-label="Take a photo"
-        className="dx-press mb-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-vk-violet text-white"
-      >
-        <IconCamera className="h-5 w-5" />
-      </button>
-      <textarea
-        ref={textareaRef}
-        value={value}
-        onChange={(e) => onChange(e.target.value)}
-        onKeyDown={(e) => {
-          if (
-            e.key === "Enter" &&
-            !e.shiftKey &&
-            window.matchMedia("(pointer: fine)").matches
-          ) {
-            e.preventDefault();
-            onEnterSend();
-          }
-        }}
-        rows={1}
-        maxLength={maxLength}
-        placeholder="Message..."
-        aria-label="Write a message"
-        className="max-h-32 min-h-10 min-w-0 flex-1 resize-none overflow-y-auto bg-transparent py-2 pl-1.5 text-base leading-6 text-vk-text outline-none placeholder:text-vk-text-alt2 dark:text-vk-dark-text dark:placeholder:text-vk-dark-muted2"
-      />
-      {hasText ? (
+    <div className="flex min-w-0 items-end gap-2">
+      <div className="flex min-w-0 flex-1 items-end gap-0.5 rounded-[26px] bg-white py-1 pl-1 pr-1 shadow-sm ring-1 ring-black/5 dark:bg-vk-dark-card dark:ring-white/10">
         <button
-          type="submit"
-          disabled={sending}
+          type="button"
+          onClick={onToggleStickers}
           {...keepFocus}
-          aria-label={editing ? "Save edit" : "Send message"}
-          className="dx-press flex h-10 shrink-0 items-center rounded-full px-3 text-[15px] font-semibold text-vk-violet disabled:opacity-50 dark:text-vk-cyan-light"
+          aria-label="Emoji and stickers"
+          aria-expanded={stickersOpen}
+          className={`${iconBtn} ${stickersOpen ? "text-vk-violet dark:text-vk-cyan-light" : ""}`}
         >
-          {editing ? "Save" : "Send"}
+          <IconSmile className="h-6 w-6" />
         </button>
-      ) : (
-        <>
-          <button type="button" onClick={onMic} {...keepFocus} aria-label={micLabel} className={iconBtn}>
-            <IconMic className="h-6 w-6" />
-          </button>
-          <button
-            type="button"
-            onClick={onToggleStickers}
-            {...keepFocus}
-            aria-label="Emoji and stickers"
-            aria-expanded={stickersOpen}
-            className={`${iconBtn} ${stickersOpen ? "text-vk-violet dark:text-vk-cyan-light" : ""}`}
-          >
-            <IconSticker className="h-6 w-6" />
-          </button>
-          <button type="button" onClick={onAttach} aria-label="Attach" className={iconBtn}>
-            <IconPlus className="h-6 w-6" />
-          </button>
-        </>
-      )}
-      <input
-        ref={cameraInput}
-        type="file"
-        accept="image/*"
-        capture="environment"
-        className="hidden"
-        aria-hidden="true"
-        tabIndex={-1}
-        onChange={(e) => {
-          pick(e.target.files);
-          e.target.value = "";
-        }}
-      />
+        <textarea
+          ref={textareaRef}
+          value={value}
+          onChange={(e) => onChange(e.target.value)}
+          onKeyDown={(e) => {
+            if (
+              e.key === "Enter" &&
+              !e.shiftKey &&
+              window.matchMedia("(pointer: fine)").matches
+            ) {
+              e.preventDefault();
+              onEnterSend();
+            }
+          }}
+          rows={1}
+          maxLength={maxLength}
+          placeholder="Message"
+          aria-label="Write a message"
+          dir="auto"
+          className="max-h-32 min-h-10 min-w-0 flex-1 resize-none overflow-y-auto bg-transparent py-2 text-base leading-6 text-vk-text outline-none placeholder:text-vk-text-alt2 dark:text-vk-dark-text dark:placeholder:text-vk-dark-muted2"
+        />
+        <button type="button" onClick={onAttach} aria-label="Attach" className={iconBtn}>
+          <IconAttach className="h-6 w-6" />
+        </button>
+      </div>
+      <button
+        type={hasText ? "submit" : "button"}
+        disabled={sending}
+        onClick={hasText ? undefined : onMic}
+        {...keepFocus}
+        aria-label={hasText ? (editing ? "Save edit" : "Send message") : micLabel}
+        className="dx-press relative flex h-12 w-12 shrink-0 items-center justify-center overflow-hidden rounded-full bg-vk-violet text-white shadow-md disabled:opacity-60"
+      >
+        <span
+          aria-hidden="true"
+          className={`absolute transition-all duration-200 ${hasText ? "translate-x-6 opacity-0" : "translate-x-0 opacity-100"}`}
+        >
+          <IconMic className="h-6 w-6" />
+        </span>
+        <span
+          aria-hidden="true"
+          className={`absolute transition-all duration-200 ${hasText ? "translate-x-0 opacity-100" : "-translate-x-6 opacity-0"}`}
+        >
+          {editing ? <IconCheck className="h-6 w-6" /> : <IconSend className="h-6 w-6" />}
+        </span>
+      </button>
     </div>
   );
 }
@@ -1250,17 +1221,42 @@ export function VoiceBubble({
       </button>
       <span className="min-w-0 flex-1">
         <span
-          className={`block h-1.5 overflow-hidden rounded-full ${mine ? "bg-white/30" : "bg-vk-highlight dark:bg-vk-dark-card"}`}
-          role="progressbar"
+          className="flex h-8 cursor-pointer items-center gap-[2.5px]"
+          role="slider"
           aria-label="Voice message progress"
           aria-valuemin={0}
           aria-valuemax={100}
           aria-valuenow={Math.round(progress * 100)}
+          tabIndex={0}
+          onClick={(e) => {
+            const audio = audioRef.current;
+            if (!audio || !total) return;
+            const r = e.currentTarget.getBoundingClientRect();
+            audio.currentTime = Math.max(0, Math.min(1, (e.clientX - r.left) / r.width)) * total;
+          }}
+          onKeyDown={(e) => {
+            const audio = audioRef.current;
+            if (!audio || !total) return;
+            if (e.key === "ArrowRight") audio.currentTime = Math.min(total, audio.currentTime + 5);
+            if (e.key === "ArrowLeft") audio.currentTime = Math.max(0, audio.currentTime - 5);
+          }}
         >
-          <span
-            className={`block h-full rounded-full ${mine ? "bg-white" : "bg-vk-violet"}`}
-            style={{ width: `${Math.round(progress * 100)}%` }}
-          />
+          {Array.from({ length: 28 }, (_, i) => {
+            const h = 6 + Math.abs(Math.sin((i + 1) * (src.length % 7 + 2) * 1.7)) * 20;
+            const played = i / 28 <= progress;
+            return (
+              <span
+                key={i}
+                aria-hidden="true"
+                className={`w-[3px] shrink-0 rounded-full ${
+                  played
+                    ? mine ? "bg-white" : "bg-vk-violet"
+                    : mine ? "bg-white/35" : "bg-vk-text-alt2/40 dark:bg-vk-dark-muted2/40"
+                }`}
+                style={{ height: `${Math.round(h)}px` }}
+              />
+            );
+          })}
         </span>
         <span
           className={`mt-1.5 flex items-center justify-between text-xs font-medium ${

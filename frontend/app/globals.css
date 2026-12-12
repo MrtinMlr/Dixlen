@@ -643,3 +643,21 @@ html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
   outline: 2px solid #615dfa;
   outline-offset: 2px;
 }
+
+/* Telegram-style bubble tails (original CSS, last of group only). */
+.dx-tail { position: relative; }
+.dx-tail::after {
+  content: ""; position: absolute; bottom: 0; width: 12px; height: 14px;
+  pointer-events: none;
+}
+.dx-tail-mine::after {
+  right: -5px; background: #615dfa;
+  clip-path: path("M0 0 C1 7 4 12 12 14 L0 14 Z");
+}
+.dx-tail-peer::after {
+  left: -5px; background: #ffffff;
+  clip-path: path("M12 0 C11 7 8 12 0 14 L12 14 Z");
+}
+.dark .dx-tail-peer::after { background: #1f1f26; }
+@keyframes dx-fab-pop { from { opacity: 0; transform: translateY(10px) scale(.85); } to { opacity: 1; transform: none; } }
+.dx-fab-pop { animation: dx-fab-pop .22s var(--dx-ease) both; }

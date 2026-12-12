@@ -734,13 +734,27 @@ export function connectConversation(
   let reconnectTimer = 0;
   let pingTimer = 0;
 
-  const connect = () => {
+  const connect = async () => {
     if (closed) return;
     const token = getRealToken();
     if (!token) return;
     const wsBase = REAL_API_URL.replace(/^http/, "ws");
+    // Prefer a short-lived single-use ticket so the long-lived JWT
+    // never sits in a URL (logs/history). Fall back to ?token= only
+    // if ticket minting fails (older backend).
+    let authQuery = `token=${encodeURIComponent(token)}`;
+    try {
+      const res = await request<{ ticket?: string }>(
+        `/conversations/${encodeURIComponent(conversationId)}/ws-ticket`,
+        { method: "POST" },
+      );
+      if (res.ticket) authQuery = `ticket=${encodeURIComponent(res.ticket)}`;
+    } catch {
+      /* token fallback */
+    }
+    if (closed) return;
     socket = new WebSocket(
-      `${wsBase}/conversations/${encodeURIComponent(conversationId)}/ws?token=${encodeURIComponent(token)}`,
+      `${wsBase}/conversations/${encodeURIComponent(conversationId)}/ws?${authQuery}`,
     );
     socket.onopen = () => {
       attempt = 0;
@@ -767,7 +781,7 @@ export function connectConversation(
       if (closed) return;
       attempt += 1;
       const delay = Math.min(1000 * 2 ** attempt, 15000);
-      reconnectTimer = window.setTimeout(connect, delay);
+      reconnectTimer = window.setTimeout(() => void connect(), delay);
     };
     socket.onerror = () => {
       try {
@@ -778,7 +792,7 @@ export function connectConversation(
     };
   };
 
-  connect();
+  void connect();
 
   return {
     sendTyping: (typing: boolean) => {

@@ -47,8 +47,19 @@ export function validPublicKeyJwk(value: unknown): PublicKeyJwk | null {
   }
   if (typeof jwk !== "object" || jwk === null) return null;
   const { kty, crv, x, y } = jwk as Record<string, unknown>;
-  const coord = (v: unknown): v is string =>
-    typeof v === "string" && /^[A-Za-z0-9_-]{40,48}={0,2}$/.test(v);
+  const coord = (v: unknown): v is string => {
+    if (typeof v !== "string" || !/^[A-Za-z0-9_-]{40,48}={0,2}$/.test(v)) return false;
+    // A P-256 coordinate is exactly 32 bytes; reject other lengths
+    // so the directory never serves a key clients cannot import.
+    // (Point-on-curve is still the importing client's check.)
+    try {
+      const b64 = v.replace(/-/g, "+").replace(/_/g, "/")
+        .padEnd(Math.ceil(v.length / 4) * 4, "=");
+      return atob(b64).length === 32;
+    } catch {
+      return false;
+    }
+  };
   if (kty !== "EC" || crv !== "P-256" || !coord(x) || !coord(y)) return null;
   // Store only the key material; ext/key_ops from the export are
   // client-side usage hints, not part of the directory entry.

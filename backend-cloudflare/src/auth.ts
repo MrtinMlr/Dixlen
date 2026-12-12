@@ -81,7 +81,8 @@ export async function verifyJwt(token: string, secret: string, nowSeconds = Math
   const [header, body, sig] = parts;
   try {
     const headerJson = JSON.parse(dec.decode(base64UrlDecode(header)));
-    if (headerJson.alg !== "HS256") return null;
+    // Pin alg AND typ: no alg-confusion, no other token kinds.
+    if (headerJson.alg !== "HS256" || headerJson.typ !== "JWT") return null;
     const ok = await crypto.subtle.verify(
       "HMAC",
       await hmacKey(secret),
@@ -89,10 +90,36 @@ export async function verifyJwt(token: string, secret: string, nowSeconds = Math
       enc.encode(`${header}.${body}`),
     );
     if (!ok) return null;
-    const payload = JSON.parse(dec.decode(base64UrlDecode(body))) as JwtPayload;
-    if (!payload.sub || payload.exp <= nowSeconds) return null;
+    const payload = JSON.parse(dec.decode(base64UrlDecode(body))) as JwtPayload & {
+      purpose?: unknown;
+    };
+    // Strict claim shape: a session JWT is exactly what signJwt
+    // mints — string sub/username, numeric iat/exp, lifetime at
+    // most the 7-day TTL, not issued in the future (60s skew).
+    // Anything else (incl. purpose-scoped tokens) is rejected even
+    // if the signature is valid.
+    if (typeof payload.sub !== "string" || !payload.sub) return null;
+    if (typeof payload.username !== "string" || !payload.username) return null;
+    if (typeof payload.iat !== "number" || !Number.isFinite(payload.iat)) return null;
+    if (typeof payload.exp !== "number" || !Number.isFinite(payload.exp)) return null;
+    if (payload.purpose !== undefined) return null;
+    if (payload.exp <= nowSeconds) return null;
+    if (payload.iat > nowSeconds + 60) return null;
+    if (payload.exp - payload.iat > JWT_TTL_SECONDS + 60) return null;
     return payload;
   } catch {
     return null;
   }
+}
+
+// Opaque random token (WS tickets): 32 random bytes, base64url.
+// Only its SHA-256 hash is ever stored server-side.
+export function randomToken(): string {
+  return base64UrlEncode(crypto.getRandomValues(new Uint8Array(32)));
+}
+
+export async function sha256Hex(text: string): Promise<string> {
+  const digest = await crypto.subtle.digest("SHA-256", enc.encode(text));
+  return [...new Uint8Array(digest)]
+    .map((b) => b.toString(16).padStart(2, "0")).join("");
 }

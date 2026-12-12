@@ -11,7 +11,7 @@ function check(name, cond, extra = "") {
 }
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-async function api(method, path, { token, json, raw, headers } = {}) {
+async function api(method, path, { token, json, raw, headers, noRetry } = {}) {
   const res = await fetch(BASE + path, {
     method,
     headers: {
@@ -25,6 +25,15 @@ async function api(method, path, { token, json, raw, headers } = {}) {
   const text = await res.text();
   let data = null;
   try { data = JSON.parse(text); } catch { /* binary */ }
+  // Rate limits are real now (register 5/min/IP etc.): a rerun in
+  // the same minute legitimately gets 429s. Wait out Retry-After
+  // and retry, except in the dedicated rate-limit checks.
+  if (res.status === 429 && !noRetry) {
+    const wait = Math.min(65, parseInt(res.headers.get("retry-after") ?? "60", 10) || 60);
+    console.log(`   (429 on ${method} ${path}; waiting ${wait}s for rate-limit window)`);
+    await sleep((wait + 1) * 1000);
+    return api(method, path, { token, json, raw, headers, noRetry: true });
+  }
   return { status: res.status, data, text, headers: res.headers };
 }
 
@@ -565,5 +574,135 @@ check("voice duration alias (ms)", r.status === 201 && r.data.message.duration_m
 r = await api("POST", `${dmPath}/messages`, { token: a.token, json: { kind: "voice", media_key: voiceKey, duration: 2.5, client_id: `v6-${suffix}` } });
 check("voice fractional duration = seconds", r.status === 201 && r.data.message.duration_ms === 2500 && r.data.message.duration === 2500);
 console.log(`   (v4 enc message ${encId} ciphertext ${ciphertext.slice(0, 24)}... iv ${ivB64})`);
+
+// --- Security hardening: headers, upload types, WS tickets,
+// rate limits (rate-limit checks last: they exhaust this IP's
+// register bucket for the rest of the minute) ---
+{
+  const health = await fetch(BASE + "/health", { headers: { Origin: "https://mrtinmlr.github.io" } });
+  check("security headers on API JSON",
+    health.headers.get("x-content-type-options") === "nosniff" &&
+    health.headers.get("referrer-policy") === "no-referrer" &&
+    health.headers.get("x-frame-options") === "DENY" &&
+    (health.headers.get("content-security-policy") ?? "").includes("frame-ancestors 'none'") &&
+    health.headers.get("cache-control") === "no-store",
+    JSON.stringify([...health.headers.entries()].filter(([k]) => k.startsWith("x-") || k.includes("security") || k.includes("referrer"))));
+  const mediaHead = await fetch(avatarUrl);
+  check("security headers on media",
+    mediaHead.headers.get("x-content-type-options") === "nosniff" &&
+    (mediaHead.headers.get("content-security-policy") ?? "").includes("sandbox") &&
+    mediaHead.headers.get("x-frame-options") === "DENY");
+  r = await api("POST", "/media", { token: a.token, raw: Buffer.from("<script>alert(1)</script>"), headers: { "Content-Type": "text/html", "X-Filename": "x.html" } });
+  check("html upload blocked", r.status === 400 && r.data.error.code === "bad_type", JSON.stringify(r.data));
+  r = await api("POST", "/media", { token: a.token, raw: Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>'), headers: { "Content-Type": "image/svg+xml", "X-Filename": "x.svg" } });
+  check("svg upload allowed", r.status === 201, JSON.stringify(r.data));
+  const svgRes = await fetch(r.data.url);
+  check("svg served sandboxed",
+    svgRes.headers.get("content-type") === "image/svg+xml" &&
+    (svgRes.headers.get("content-security-policy") ?? "").includes("sandbox") &&
+    svgRes.headers.get("x-content-type-options") === "nosniff");
+  r = await api("POST", `${dmPath}/messages`, { token: a.token, json: { kind: "image", media_url: "javascript:alert(1)", client_id: `sec1-${suffix}` } });
+  check("javascript: media_url rejected", r.status === 400 && r.data.error.code === "bad_media_url", JSON.stringify(r.data));
+  r = await api("POST", `${dmPath}/messages`, { token: a.token, json: { kind: "file", media_key: "../etc/passwd", client_id: `sec2-${suffix}` } });
+  check("traversal media_key rejected", r.status === 400 && r.data.error.code === "bad_media_key", JSON.stringify(r.data));
+}
+
+// WS tickets: mint -> connect once -> reuse/wrong-room rejected.
+const wsConnect = (pathAndQuery) => new Promise((resolve) => {
+  const sock = new WebSocket(BASE.replace(/^http/, "ws") + pathAndQuery);
+  const timer = setTimeout(() => { try { sock.close(); } catch {} resolve(false); }, 8000);
+  sock.onopen = () => { clearTimeout(timer); sock.close(); resolve(true); };
+  sock.onerror = () => { clearTimeout(timer); resolve(false); };
+});
+r = await api("POST", `${dmPath}/ws-ticket`, { token: c.token, json: {} });
+check("ws-ticket non-participant 403", r.status === 403, JSON.stringify(r.data));
+r = await api("POST", `${dmPath}/ws-ticket`, { json: {} });
+check("ws-ticket requires auth", r.status === 401);
+r = await api("POST", `${dmPath}/ws-ticket`, { token: b.token, json: {} });
+check("ws-ticket mint", r.status === 201 && typeof r.data.ticket === "string" &&
+  r.data.ticket.length >= 40 && r.data.expires_in === 60 && r.data.expires_at > Date.now(),
+  JSON.stringify(r.data).slice(0, 120));
+const ticket1 = r.data.ticket;
+check("ws ticket wrong conversation rejected",
+  !(await wsConnect(`/conversations/${group}/ws?ticket=${encodeURIComponent(ticket1)}`)));
+check("ws ticket connect", await wsConnect(`${dmPath}/ws?ticket=${encodeURIComponent(ticket1)}`));
+check("ws ticket reuse rejected (single-use)",
+  !(await wsConnect(`${dmPath}/ws?ticket=${encodeURIComponent(ticket1)}`)));
+check("ws garbage ticket rejected",
+  !(await wsConnect(`${dmPath}/ws?ticket=not-a-real-ticket`)));
+check("ws legacy ?token= still works",
+  await wsConnect(`${dmPath}/ws?token=${b.token}`));
+
+// Rate limit: login 10/min per IP+username (fresh username).
+{
+  let saw429 = null;
+  let unauthorized = 0;
+  for (let i = 0; i < 25 && !saw429; i++) {
+    const attempt = await api("POST", "/auth/login", {
+      json: { username: `rl_${suffix}`, password: "wrong-password-1" }, noRetry: true,
+    });
+    if (attempt.status === 429) saw429 = attempt;
+    else if (attempt.status === 401) unauthorized++;
+    else check("login rate-limit attempt status", false, `${attempt.status} ${JSON.stringify(attempt.data)}`);
+  }
+  check("login rate limited 429", !!saw429 && unauthorized >= 10 && unauthorized <= 20,
+    `401s=${unauthorized}`);
+  check("login 429 shape + headers + CORS",
+    saw429.data.error.code === "rate_limited" &&
+    Number(saw429.headers.get("retry-after")) >= 1 &&
+    saw429.headers.get("x-ratelimit-limit") === "10" &&
+    saw429.headers.get("x-ratelimit-remaining") === "0" &&
+    saw429.headers.get("access-control-allow-origin") === "https://mrtinmlr.github.io",
+    JSON.stringify(saw429.data));
+}
+
+// Rate limit: messages 60/min per user (peer has sent none yet).
+{
+  const dmPeer = await api("POST", "/conversations/dm", { token: peer.token, json: { username: b.username } });
+  const peerPath = `/conversations/${encodeURIComponent(dmPeer.data.conversation_id)}`;
+  let sent = 0;
+  let saw429 = null;
+  for (let batch = 0; batch < 14 && !saw429; batch++) {
+    const results = await Promise.all(Array.from({ length: 10 }, (_, j) => {
+      const i = batch * 10 + j;
+      return api("POST", `${peerPath}/messages`, {
+        token: peer.token, noRetry: true,
+        json: { body: `rate limit probe ${i}`, client_id: `rl-${suffix}-${i}` },
+      });
+    }));
+    for (const res of results) {
+      if (res.status === 201) sent++;
+      else if (res.status === 429) saw429 = res;
+      else check("message rate-limit attempt status", false, `${res.status} ${JSON.stringify(res.data)}`);
+    }
+  }
+  check("messages rate limited 429 after 60/min", !!saw429 && sent >= 60 && sent <= 120,
+    `sent=${sent}`);
+  check("message 429 headers",
+    saw429.data.error.code === "rate_limited" &&
+    saw429.headers.get("x-ratelimit-limit") === "60" &&
+    Number(saw429.headers.get("retry-after")) >= 1);
+}
+
+// Rate limit: register 5/min per IP. LAST: exhausts this IP's
+// register bucket until the window rolls.
+{
+  let saw429 = null;
+  let created = 0;
+  for (let i = 0; i < 12 && !saw429; i++) {
+    const attempt = await api("POST", "/auth/register", {
+      json: { username: `t_rl${i}_${suffix}`, password: "test-password-1" }, noRetry: true,
+    });
+    if (attempt.status === 429) saw429 = attempt;
+    else if (attempt.status === 201) created++;
+    else check("register rate-limit attempt status", false, `${attempt.status} ${JSON.stringify(attempt.data)}`);
+  }
+  check("register rate limited 429", !!saw429 && created <= 10, `created=${created}`);
+  check("register 429 headers",
+    saw429.data.error.code === "rate_limited" &&
+    saw429.headers.get("x-ratelimit-limit") === "5" &&
+    Number(saw429.headers.get("retry-after")) >= 1 &&
+    saw429.headers.get("access-control-allow-origin") === "https://mrtinmlr.github.io");
+}
 
 console.log(`\nALL ${passed} CHECKS PASSED against ${BASE} (users t_*_${suffix})`);

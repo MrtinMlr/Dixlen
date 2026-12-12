@@ -16,7 +16,11 @@
 // switch. See README "Media / R2".
 
 import { DurableObject } from "cloudflare:workers";
-import { hashPassword, signJwt, verifyJwt, verifyPassword, type JwtPayload } from "./auth";
+import {
+  hashPassword, randomToken, sha256Hex, signJwt, verifyJwt,
+  verifyPassword, type JwtPayload,
+} from "./auth";
+import { checkRateLimit, clientIp, type RateLimitResult } from "./ratelimit";
 import {
   validBio, validCiphertext, validClientId, validDisplayName, validDurationMs,
   validEmoji, validGifRef, validGifUrl, validIv, validMessageBody, validPassword,
@@ -127,25 +131,73 @@ interface ReactionSummary {
   user_ids: string[];
 }
 
+function allowedOrigins(env: Env): string[] {
+  return env.ALLOWED_ORIGINS.split(",").map((o) => o.trim());
+}
+
 function corsHeaders(request: Request, env: Env): Record<string, string> {
   const origin = request.headers.get("Origin") ?? "";
-  const allowed = env.ALLOWED_ORIGINS.split(",").map((o) => o.trim());
-  if (!allowed.includes(origin)) return {};
+  if (!allowedOrigins(env).includes(origin)) return {};
   return {
     "Access-Control-Allow-Origin": origin,
     "Access-Control-Allow-Methods": "GET, POST, PUT, PATCH, DELETE, OPTIONS",
     "Access-Control-Allow-Headers":
       request.headers.get("Access-Control-Request-Headers") ??
       "Authorization, Content-Type, X-Filename",
+    // Let browser JS read rate-limit guidance on 429s.
+    "Access-Control-Expose-Headers":
+      "Retry-After, X-RateLimit-Limit, X-RateLimit-Remaining, X-RateLimit-Reset",
     "Access-Control-Max-Age": "86400",
     Vary: "Origin",
   };
 }
 
-function json(request: Request, env: Env, data: unknown, status = 200): Response {
+// Security headers on every API response. The API serves JSON (and
+// media bytes) only, never HTML documents, so a maximally strict
+// CSP is safe: nothing may load, frame or script from this origin.
+// CORP is cross-origin on purpose: the frontend (github.io /
+// dixlen.com) embeds media and fetches JSON cross-origin.
+const SECURITY_HEADERS: Record<string, string> = {
+  "X-Content-Type-Options": "nosniff",
+  "Referrer-Policy": "no-referrer",
+  "X-Frame-Options": "DENY",
+  "Content-Security-Policy": "default-src 'none'; frame-ancestors 'none'; sandbox",
+  "Cross-Origin-Resource-Policy": "cross-origin",
+  "Permissions-Policy": "camera=(), microphone=(), geolocation=()",
+  "Strict-Transport-Security": "max-age=31536000",
+};
+
+function json(
+  request: Request, env: Env, data: unknown, status = 200,
+  extraHeaders: Record<string, string> = {},
+): Response {
   return new Response(JSON.stringify(data), {
     status,
-    headers: { "Content-Type": "application/json", ...corsHeaders(request, env) },
+    headers: {
+      "Content-Type": "application/json",
+      // Auth responses carry tokens; API JSON is never cacheable.
+      "Cache-Control": "no-store",
+      ...SECURITY_HEADERS,
+      ...corsHeaders(request, env),
+      ...extraHeaders,
+    },
+  });
+}
+
+// 429 with the standard error shape + CORS (via json) and
+// Retry-After / X-RateLimit-* so clients can back off honestly.
+function rateLimited(request: Request, env: Env, result: RateLimitResult): Response {
+  return json(request, env, {
+    error: {
+      code: "rate_limited",
+      message: `Too many requests. Retry in ${result.retryAfterSeconds} seconds.`,
+      retry_after: result.retryAfterSeconds,
+    },
+  }, 429, {
+    "Retry-After": String(result.retryAfterSeconds),
+    "X-RateLimit-Limit": String(result.limit),
+    "X-RateLimit-Remaining": String(result.remaining),
+    "X-RateLimit-Reset": String(result.resetAtSeconds),
   });
 }
 
@@ -585,9 +637,34 @@ async function upsertPref(
 
 // --- Media storage ---------------------------------------------------
 
+// Content types that must never be stored/served from the API
+// origin: an uploaded HTML/JS file would otherwise be a stored-XSS
+// page on dixlen-api.* (and later api.dixlen.com). SVG stays
+// allowed (avatars/icons) but is served with CSP sandbox + nosniff,
+// so its scripts cannot run when opened directly.
+const BLOCKED_CONTENT_TYPES = new Set([
+  "text/html", "application/xhtml+xml", "text/javascript",
+  "application/javascript", "application/x-javascript",
+  "text/x-html", "application/x-html",
+]);
+
+function normalizeContentType(raw: string): string {
+  const type = raw.split(";")[0].trim().toLowerCase();
+  return /^[a-z0-9!#$&^_.+-]+\/[a-z0-9!#$&^_.+-]+$/.test(type)
+    ? type : "application/octet-stream";
+}
+
+const BLOCKED_EXTENSIONS = new Set([
+  "html", "htm", "xhtml", "shtml", "js", "mjs", "xml", "php",
+  "asp", "aspx", "jsp", "exe", "dll", "sh", "bat", "cmd", "com",
+]);
+
 function extensionFor(filename: string | null, contentType: string): string {
   const fromName = filename?.match(/\.([A-Za-z0-9]{1,10})$/)?.[1]?.toLowerCase();
-  if (fromName) return fromName;
+  if (fromName && !BLOCKED_EXTENSIONS.has(fromName) &&
+      (fromName !== "svg" || contentType === "image/svg+xml")) {
+    return fromName;
+  }
   const byMime: Record<string, string> = {
     "image/jpeg": "jpg", "image/png": "png", "image/gif": "gif", "image/webp": "webp",
     "image/svg+xml": "svg", "video/mp4": "mp4", "video/webm": "webm",
@@ -646,7 +723,25 @@ async function serveMedia(request: Request, env: Env, key: string): Promise<Resp
   const headers: Record<string, string> = {
     "Cache-Control": "public, max-age=31536000, immutable",
     "Access-Control-Allow-Origin": "*",
-    "X-Content-Type-Options": "nosniff",
+    ...SECURITY_HEADERS,
+  };
+  // CSP sandbox (in SECURITY_HEADERS) stops script execution if a
+  // stored SVG/text file is opened as a document; embedded
+  // <img>/<video> use is unaffected. PDF is the one exception:
+  // sandbox can break the browser PDF viewer, and uploads of
+  // active HTML/JS types are rejected at the door.
+  const applyContentType = (contentType: string) => {
+    headers["Content-Type"] = contentType;
+    if (contentType === "application/pdf") {
+      headers["Content-Security-Policy"] =
+        "default-src 'none'; frame-ancestors 'none'";
+    }
+    const inlineSafe = contentType.startsWith("image/") ||
+      contentType.startsWith("video/") || contentType.startsWith("audio/") ||
+      contentType === "application/pdf" || contentType === "text/plain";
+    if (!inlineSafe) {
+      headers["Content-Disposition"] = "attachment";
+    }
   };
   const object = await env.DB.prepare(
     "SELECT content_type, size, storage FROM media_objects WHERE key = ?",
@@ -655,7 +750,10 @@ async function serveMedia(request: Request, env: Env, key: string): Promise<Resp
   if (env.MEDIA && (!object || object.storage === "r2")) {
     const r2Object = await env.MEDIA.get(key);
     if (r2Object) {
-      headers["Content-Type"] = object?.content_type ?? r2Object.httpMetadata?.contentType ?? "application/octet-stream";
+      const stored = normalizeContentType(
+        object?.content_type ?? r2Object.httpMetadata?.contentType ?? "application/octet-stream",
+      );
+      applyContentType(BLOCKED_CONTENT_TYPES.has(stored) ? "application/octet-stream" : stored);
       headers["Content-Length"] = String(r2Object.size);
       return new Response(r2Object.body, { headers });
     }
@@ -677,7 +775,8 @@ async function serveMedia(request: Request, env: Env, key: string): Promise<Resp
   if (offset < object.size) {
     return error(request, env, 502, "media_incomplete", "Stored media is incomplete; please re-upload.");
   }
-  headers["Content-Type"] = object.content_type;
+  const storedType = normalizeContentType(object.content_type);
+  applyContentType(BLOCKED_CONTENT_TYPES.has(storedType) ? "application/octet-stream" : storedType);
   headers["Content-Length"] = String(object.size);
   return new Response(bytes, { headers });
 }
@@ -721,7 +820,10 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
     const method = request.method;
 
     if (method === "OPTIONS") {
-      return new Response(null, { status: 204, headers: corsHeaders(request, env) });
+      return new Response(null, {
+        status: 204,
+        headers: { ...SECURITY_HEADERS, ...corsHeaders(request, env) },
+      });
     }
     if (path === "/health") {
       return json(request, env, {
@@ -737,9 +839,14 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
     }
 
     // --- Auth -------------------------------------------------------
-    // Rate limiting note: add Cloudflare Rate Limiting rules or
-    // Turnstile before public launch.
+    // Rate limits (D1 fixed window, see src/ratelimit.ts):
+    // register 5/min per IP, login 10/min per IP+username.
+    // Turnstile is still worth adding before public launch.
     if (path === "/auth/register" && method === "POST") {
+      const limit = await checkRateLimit(
+        env.DB, `register:${clientIp(request)}`, 5,
+      );
+      if (!limit.allowed) return rateLimited(request, env, limit);
       const body = await readJson(request);
       if (!body) return error(request, env, 400, "bad_json", "Invalid JSON body.");
       const username = typeof body.username === "string" ? body.username.toLowerCase() : body.username;
@@ -771,6 +878,10 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
       const body = await readJson(request);
       if (!body) return error(request, env, 400, "bad_json", "Invalid JSON body.");
       const username = typeof body.username === "string" ? body.username.toLowerCase() : "";
+      const limit = await checkRateLimit(
+        env.DB, `login:${clientIp(request)}:${username.slice(0, 64)}`, 10,
+      );
+      if (!limit.allowed) return rateLimited(request, env, limit);
       const row = await env.DB.prepare(
         `SELECT id, username, display_name, bio, avatar_key, is_bot, public_key, created_at,
                 password_hash, password_salt, password_iterations
@@ -778,10 +889,24 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
       ).bind(username).first<UserRow & {
         password_hash: string | null; password_salt: string | null; password_iterations: number | null;
       }>();
-      // Same error for unknown user, bot account and wrong password.
-      if (!row || row.is_bot === 1 || !row.password_hash || !row.password_salt ||
-          !row.password_iterations || !validPassword(body.password) ||
-          !(await verifyPassword(body.password, row.password_hash, row.password_salt, row.password_iterations))) {
+      // Same error AND same PBKDF2 cost for unknown user, bot
+      // account and wrong password: without the dummy hash, the
+      // fast 401 for unknown users is a username-enumeration
+      // timing oracle.
+      const passwordOk = validPassword(body.password);
+      let verified = false;
+      if (row && row.is_bot !== 1 && row.password_hash && row.password_salt &&
+          row.password_iterations && passwordOk) {
+        verified = await verifyPassword(
+          body.password as string, row.password_hash, row.password_salt, row.password_iterations,
+        );
+      } else {
+        await hashPassword(
+          passwordOk ? (body.password as string) : "dummy-password-for-timing",
+          "AAAAAAAAAAAAAAAAAAAAAA",
+        );
+      }
+      if (!row || !verified) {
         return error(request, env, 401, "bad_credentials", "Wrong username or password.");
       }
       const token = await signJwt(row.id, row.username, env.JWT_SECRET);
@@ -828,13 +953,62 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
 
     // --- Everything below requires auth -----------------------------
     // WebSocket upgrade cannot set Authorization headers from the
-    // browser, so /ws accepts ?token= instead (test-phase tradeoff;
-    // revisit with short-lived tickets before public launch).
+    // browser. Preferred: a short-lived (60s), single-use ticket
+    // minted via POST /conversations/:id/ws-ticket (Bearer auth),
+    // passed as ?ticket=. The long-lived JWT in ?token= still works
+    // as a legacy fallback until the frontend switches; it is the
+    // weaker path (URLs land in logs/history) and should be removed
+    // once no client uses it.
     const wsMatch = path.match(/^\/conversations\/([^/]+)\/ws$/);
-    const auth = wsMatch
-      ? await verifyJwt(url.searchParams.get("token") ?? "", env.JWT_SECRET)
-      : await authenticate(request, env);
+    let auth: JwtPayload | null = null;
+    if (wsMatch) {
+      // Browsers always send Origin on WS upgrades; reject origins
+      // outside the CORS allowlist (cross-site WS hijacking guard).
+      // Non-browser clients without Origin are unaffected — they
+      // still need a ticket/token, which is not ambient authority.
+      const wsOrigin = request.headers.get("Origin");
+      if (wsOrigin && !allowedOrigins(env).includes(wsOrigin)) {
+        return error(request, env, 403, "forbidden_origin", "Origin not allowed.");
+      }
+      const ticket = url.searchParams.get("ticket");
+      if (ticket) {
+        const conversationId = decodeURIComponent(wsMatch[1]);
+        const now = Date.now();
+        // Atomic consume: exactly one upgrade can claim a ticket.
+        const claimed = await env.DB.prepare(
+          `UPDATE ws_tickets SET used_at = ?
+           WHERE ticket_hash = ? AND conversation_id = ?
+             AND used_at IS NULL AND expires_at > ?
+           RETURNING user_id`,
+        ).bind(now, await sha256Hex(ticket), conversationId, now)
+          .first<{ user_id: string }>().catch(() => null);
+        if (claimed) {
+          const ticketUser = await env.DB.prepare(
+            "SELECT username FROM users WHERE id = ? AND is_bot = 0",
+          ).bind(claimed.user_id).first<{ username: string }>();
+          if (ticketUser) {
+            auth = {
+              sub: claimed.user_id, username: ticketUser.username,
+              iat: Math.floor(now / 1000), exp: Math.floor(now / 1000) + 60,
+            };
+          }
+        }
+      } else {
+        auth = await verifyJwt(url.searchParams.get("token") ?? "", env.JWT_SECRET);
+      }
+    } else {
+      auth = await authenticate(request, env);
+    }
     if (!auth) return error(request, env, 401, "unauthorized", "Log in first.");
+    // The token alone is not enough: the account must still exist
+    // and not be a bot. (No revocation list yet — a stolen JWT is
+    // valid until its 7-day expiry; deleting the account is the
+    // only kill switch. See README security notes.)
+    const authUser = await env.DB.prepare(
+      "SELECT id, username FROM users WHERE id = ? AND is_bot = 0",
+    ).bind(auth.sub).first<{ id: string; username: string }>();
+    if (!authUser) return error(request, env, 401, "unauthorized", "Log in first.");
+    auth = { ...auth, username: authUser.username };
     const me = auth.sub;
 
     const myRow = async (): Promise<UserRow | null> => env.DB.prepare(
@@ -977,6 +1151,7 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
       if (bytes.byteLength > MAX_AVATAR_BYTES) {
         return error(request, env, 413, "too_large", "Avatar must be at most 5 MB.");
       }
+      contentType = normalizeContentType(contentType);
       if (!contentType.startsWith("image/")) {
         return error(request, env, 400, "bad_type", "Avatar must be an image.");
       }
@@ -1154,6 +1329,10 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
       if (bytes.byteLength > MAX_MEDIA_BYTES) {
         return error(request, env, 413, "too_large", "Media must be at most 25 MB.");
       }
+      contentType = normalizeContentType(contentType);
+      if (BLOCKED_CONTENT_TYPES.has(contentType)) {
+        return error(request, env, 400, "bad_type", "HTML/JS uploads are not allowed.");
+      }
       const key = `users/${me}/${crypto.randomUUID()}.${extensionFor(filename, contentType)}`;
       let storage: "r2" | "d1";
       try {
@@ -1178,6 +1357,9 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
       const caption = typeof body.caption === "string" ? body.caption.trim() : "";
       if (caption.length > 2200) return error(request, env, 400, "bad_caption", "Caption must be at most 2200 characters.");
       const mediaKey = typeof body.media_key === "string" && body.media_key ? body.media_key : null;
+      if (mediaKey && (!/^[A-Za-z0-9][A-Za-z0-9/_.\-]*$/.test(mediaKey) || mediaKey.includes(".."))) {
+        return error(request, env, 400, "bad_media_key", "media_key must be a key returned by POST /media.");
+      }
       if ((kind === "reel" || kind === "story") && !mediaKey) {
         return error(request, env, 400, "media_required", "Reels and stories need media_key.");
       }
@@ -1648,6 +1830,32 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
         });
       }
 
+      // Mint a short-lived, single-use WebSocket ticket.
+      // Contract: POST /conversations/:id/ws-ticket with Bearer
+      // auth (participant only, checked above) ->
+      // 201 {ticket, expires_in: 60, expires_at}. Connect within
+      // 60s to GET /conversations/:id/ws?ticket=<ticket>. Each
+      // ticket works exactly once and only for this conversation;
+      // mint a fresh one per connect/reconnect. Only the SHA-256
+      // hash is stored.
+      if (sub === "/ws-ticket" && method === "POST") {
+        const limit = await checkRateLimit(env.DB, `ws_ticket:${me}`, 60);
+        if (!limit.allowed) return rateLimited(request, env, limit);
+        const ticket = randomToken();
+        const now = Date.now();
+        const expiresAt = now + 60_000;
+        await env.DB.batch([
+          env.DB.prepare("DELETE FROM ws_tickets WHERE expires_at <= ?").bind(now),
+          env.DB.prepare(
+            `INSERT INTO ws_tickets (ticket_hash, user_id, conversation_id, expires_at, used_at, created_at)
+             VALUES (?, ?, ?, ?, NULL, ?)`,
+          ).bind(await sha256Hex(ticket), me, conversationId, expiresAt, now),
+        ]);
+        return json(request, env, {
+          ticket, expires_in: 60, expires_at: expiresAt,
+        }, 201);
+      }
+
       if (sub === "/ws" && method === "GET") {
         if (request.headers.get("Upgrade") !== "websocket") {
           return error(request, env, 426, "upgrade_required", "WebSocket upgrade required.");
@@ -1704,6 +1912,9 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
             }
           }
         }
+        // 60 messages/min per user across all conversations.
+        const limit = await checkRateLimit(env.DB, `messages:${me}`, 60);
+        if (!limit.allowed) return rateLimited(request, env, limit);
         const body = await readJson(request);
         if (!body) return error(request, env, 400, "bad_json", "Invalid JSON body.");
         const kind = body.kind === undefined ? "text" : body.kind;
@@ -1746,12 +1957,25 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
         let mediaKey = typeof body.media_key === "string" && body.media_key ? body.media_key : null;
         let mediaUrlField = typeof body.media_url === "string" && body.media_url ? body.media_url : null;
         if (!mediaKey && mediaUrlField) {
-          const marker = "/media/";
-          const at = mediaUrlField.indexOf(marker);
-          if (at >= 0) {
-            mediaKey = decodeURIComponent(mediaUrlField.slice(at + marker.length));
-            mediaUrlField = null;
-          }
+          // Only this API's own /media/ URLs collapse to a key;
+          // a foreign URL containing "/media/" stays an external
+          // URL (validated below), never a local key reference.
+          try {
+            const parsed = new URL(mediaUrlField);
+            if (parsed.origin === origin && parsed.pathname.startsWith("/media/")) {
+              mediaKey = decodeURIComponent(parsed.pathname.slice("/media/".length));
+              mediaUrlField = null;
+            }
+          } catch { /* not a URL: handled by validation below */ }
+        }
+        if (mediaKey && (!/^[A-Za-z0-9][A-Za-z0-9/_.\-]*$/.test(mediaKey) || mediaKey.includes(".."))) {
+          return error(request, env, 400, "bad_media_key", "media_key must be a key returned by POST /media.");
+        }
+        if (mediaUrlField && kind !== "gif" &&
+            (!validGifUrl(mediaUrlField) || validGifRef(mediaUrlField))) {
+          // External media must be a plain https URL (no
+          // javascript:/data:/credentialed URLs rendered by clients).
+          return error(request, env, 400, "bad_media_url", "media_url must be an https URL.");
         }
         if ((kind === "image" || kind === "file" || kind === "voice" || kind === "gif") && !mediaKey && !mediaUrlField) {
           return error(request, env, 400, "media_required", "media_key (from POST /media) is required for image/file/voice/gif messages.");
@@ -1946,6 +2170,9 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
           if (!canPost(target, targetRole)) {
             return error(request, env, 403, "channel_read_only", "Only the channel owner/admins can post there.");
           }
+          // Forwards create messages too; same 60/min budget.
+          const limit = await checkRateLimit(env.DB, `messages:${me}`, 60);
+          if (!limit.allowed) return rateLimited(request, env, limit);
           const newId = crypto.randomUUID();
           const fwdNow = Date.now();
           await env.DB.prepare(

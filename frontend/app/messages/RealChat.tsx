@@ -91,7 +91,7 @@ import {
   IconFileDoc,
   IconLockOff,
   IconLockSmall,
-  IgComposer,
+  TelegramComposer,
   LinkifiedText,
   MessageContextMenu,
   PinnedBar,
@@ -686,6 +686,10 @@ export function RealThread({
   const [encChecked, setEncChecked] = useState(false);
   const [decrypted, setDecrypted] = useState<Record<string, string>>({});
   const [voiceSeconds, setVoiceSeconds] = useState<number | null>(null);
+  const [showScrollFab, setShowScrollFab] = useState(false);
+  const [unreadBelow, setUnreadBelow] = useState(0);
+  const [unreadDividerId, setUnreadDividerId] = useState<string | null>(null);
+  const prevMsgCountRef = useRef(0);
   const [voiceSending, setVoiceSending] = useState(false);
   const {
     wallpaperIndex,
@@ -1177,7 +1181,18 @@ export function RealThread({
       firstScrollRef.current = false;
     } else if (nearBottomRef.current) {
       el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
+      setUnreadBelow(0);
+      setUnreadDividerId(null);
+    } else if (visibleMessages.length > prevMsgCountRef.current) {
+      const fresh = visibleMessages.slice(prevMsgCountRef.current).filter(
+        (m) => m.sender_id !== realUser?.id,
+      );
+      if (fresh.length > 0) {
+        setUnreadBelow((n) => n + fresh.length);
+        setUnreadDividerId((cur) => cur ?? fresh[0].id);
+      }
     }
+    prevMsgCountRef.current = visibleMessages.length;
   }, [visibleMessages, typingName]);
 
   // Composer grows with the draft.
@@ -1807,7 +1822,7 @@ export function RealThread({
     const groupedWithPrev =
       !newDay &&
       prev?.sender_id === m.sender_id &&
-      tsOf(m.created_at) - tsOf(prev.created_at) < 120 * 60 * 1000;
+      tsOf(m.created_at) - tsOf(prev.created_at) < 10 * 60 * 1000;
     const lastOfGroup =
       !next ||
       next.sender_id !== m.sender_id ||
@@ -1933,7 +1948,7 @@ export function RealThread({
           </button>
           {displayBody(m) && (
             <div className="px-3.5 py-2">
-              <p className="whitespace-pre-wrap break-words text-[15px] leading-6">
+              <p dir="auto" className="whitespace-pre-wrap break-words text-[15px] leading-6">
                 <LinkifiedText text={displayBody(m) ?? ""} mine={mine} />
               </p>
               <p className="mt-0.5 flex justify-end">{timeRow}</p>
@@ -1974,10 +1989,10 @@ export function RealThread({
     } else {
       content = (
         <div
-          className={`px-4 py-2.5 shadow-sm ${
+          className={`px-3.5 py-2 shadow-sm ${
             mine
-              ? `rounded-[20px] bg-vk-violet text-white ${lastOfGroup ? "rounded-br-md" : ""}`
-              : `rounded-[20px] bg-white text-vk-text dark:bg-vk-dark-alt dark:text-vk-dark-text ${lastOfGroup ? "rounded-bl-md" : ""}`
+              ? `rounded-[18px] bg-vk-violet text-white ${lastOfGroup ? "dx-tail dx-tail-mine rounded-br-[6px]" : ""}`
+              : `rounded-[18px] bg-white text-vk-text dark:bg-vk-dark-alt dark:text-vk-dark-text ${lastOfGroup ? "dx-tail dx-tail-peer rounded-bl-[6px]" : ""}`
           }`}
         >
           {m.forwarded_from_id && (
@@ -2029,11 +2044,14 @@ export function RealThread({
               🔒 Encrypted message
             </p>
           ) : (
-            <p className="whitespace-pre-wrap break-words text-[15px] leading-6">
+            <p dir="auto" className="whitespace-pre-wrap break-words text-[15px] leading-6">
               <LinkifiedText text={displayBody(m) ?? ""} mine={mine} />
+              <span className="float-right ml-2 mt-2 translate-y-0.5" dir="ltr">{timeRow}</span>
             </p>
           )}
-          <p className="mt-1 flex justify-end">{timeRow}</p>
+          {(!displayBody(m) || displayBody(m) === UNDECRYPTABLE) && (
+            <p className="mt-1 flex justify-end">{timeRow}</p>
+          )}
         </div>
       );
     }
@@ -2042,12 +2060,17 @@ export function RealThread({
     return (
       <div key={m.id}>
         {newDay && (
-          <div className="flex items-center gap-3 py-3" aria-label={dayLabel(tsOf(m.created_at))}>
-            <span className="h-px flex-1 bg-vk-border/70 dark:bg-vk-dark-border" aria-hidden="true" />
-            <span className="rounded-full bg-white/80 px-3 py-1 text-xs font-semibold text-vk-text-alt shadow-sm dark:bg-vk-dark-alt dark:text-vk-dark-muted">
+          <div className="flex justify-center py-3" aria-label={dayLabel(tsOf(m.created_at))}>
+            <span className="rounded-full bg-black/25 px-3 py-1 text-xs font-semibold text-white backdrop-blur-sm dark:bg-white/15">
               {dayLabel(tsOf(m.created_at))}
             </span>
-            <span className="h-px flex-1 bg-vk-border/70 dark:bg-vk-dark-border" aria-hidden="true" />
+          </div>
+        )}
+        {unreadDividerId === m.id && (
+          <div className="flex items-center gap-3 py-2" role="separator" aria-label="Unread messages">
+            <span className="h-px flex-1 bg-vk-violet/50" aria-hidden="true" />
+            <span className="text-xs font-bold text-vk-violet dark:text-vk-cyan-light">Unread messages</span>
+            <span className="h-px flex-1 bg-vk-violet/50" aria-hidden="true" />
           </div>
         )}
         <SwipeToReply
@@ -2059,7 +2082,7 @@ export function RealThread({
         >
           <div
             id={`msg-${m.id}`}
-            className={`relative flex items-end gap-2 ${mine ? "justify-end" : "justify-start"} ${groupedWithPrev ? "mt-1" : "mt-3"} ${animate ? `dx-msg-in ${mine ? "" : "dx-msg-in-left"}` : ""}`}
+            className={`relative flex items-end gap-2 ${mine ? "justify-end" : "justify-start"} ${groupedWithPrev ? "mt-[3px]" : "mt-2.5"} ${animate ? `dx-msg-in ${mine ? "" : "dx-msg-in-left"}` : ""}`}
           >
             <div
               onContextMenu={(e) => {
@@ -2099,7 +2122,7 @@ export function RealThread({
               {content}
               {doubleTap.burstId === m.id && <HeartBurst key={doubleTap.burstKey} />}
               {reactions.length > 0 && (
-                <div className={`mt-1 flex flex-wrap gap-1 ${mine ? "justify-end" : "justify-start"}`}>
+                <div className={`relative z-10 -mt-2.5 flex flex-wrap gap-1 px-2 ${mine ? "justify-end" : "justify-start"}`}>
                   {reactions.map((r) => (
                     <button
                       key={r.emoji}
@@ -2270,7 +2293,13 @@ export function RealThread({
           ref={scrollRef}
           onScroll={(e) => {
             const el = e.currentTarget;
-            nearBottomRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 120;
+            const gap = el.scrollHeight - el.scrollTop - el.clientHeight;
+            nearBottomRef.current = gap < 120;
+            setShowScrollFab(gap > 320);
+            if (gap < 120) {
+              setUnreadBelow(0);
+              setUnreadDividerId(null);
+            }
           }}
           className={`relative h-full overflow-y-auto overscroll-contain px-3 pb-4 sm:px-4 ${pinned && searchOpen ? "pt-[7rem]" : pinned ? "pt-14" : searchOpen ? "pt-[4.75rem]" : "pt-3"}`}
           aria-label="Messages"
@@ -2315,15 +2344,6 @@ export function RealThread({
                 </div>
               )}
               {visibleMessages.map((m, i) => renderMessage(m, i))}
-              {typingName && (
-                <div className="mt-3 flex items-end gap-2" role="status" aria-label={`${typingName} is typing`}>
-                  <span className="flex items-center gap-1 rounded-[20px] rounded-bl-md bg-white px-4 py-3.5 shadow-sm dark:bg-vk-dark-alt" aria-hidden="true">
-                    <span className="dx-typing-dot h-1.5 w-1.5 rounded-full bg-vk-text-alt2" />
-                    <span className="dx-typing-dot h-1.5 w-1.5 rounded-full bg-vk-text-alt2 [animation-delay:150ms]" />
-                    <span className="dx-typing-dot h-1.5 w-1.5 rounded-full bg-vk-text-alt2 [animation-delay:300ms]" />
-                  </span>
-                </div>
-              )}
             </>
           )}
         </div>
@@ -2408,6 +2428,26 @@ export function RealThread({
       )}
 
         </div>
+        {showScrollFab && (
+          <button
+            type="button"
+            aria-label={unreadBelow > 0 ? `Scroll to bottom, ${unreadBelow} unread` : "Scroll to bottom"}
+            onClick={() => {
+              const el = scrollRef.current;
+              if (el) el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
+              setUnreadBelow(0);
+              setUnreadDividerId(null);
+            }}
+            className="dx-fab-pop dx-press absolute bottom-4 right-4 z-30 flex h-11 w-11 items-center justify-center rounded-full bg-white text-vk-text shadow-lg ring-1 ring-black/10 dark:bg-vk-dark-alt dark:text-vk-dark-text"
+          >
+            <IconChevronDown className="h-6 w-6" />
+            {unreadBelow > 0 && (
+              <span className="absolute -top-1.5 right-0 flex h-5 min-w-5 items-center justify-center rounded-full bg-vk-violet px-1 text-[11px] font-bold text-white">
+                {unreadBelow > 99 ? "99+" : unreadBelow}
+              </span>
+            )}
+          </button>
+        )}
       </div>
 
       {!canPost ? (
@@ -2505,7 +2545,7 @@ export function RealThread({
               onSend={() => void finishVoice(false)}
             />
           ) : (
-          <IgComposer
+          <TelegramComposer
             value={body}
             onChange={updateBody}
             textareaRef={composerRef}
@@ -2513,7 +2553,6 @@ export function RealThread({
             sending={sending}
             maxLength={4000}
             onEnterSend={() => void send()}
-            onPickImages={(files) => void sendImages(files, "")}
             onToggleStickers={() =>
               setPanel((p) => (p === "none" ? "sticker" : "none"))
             }
