@@ -3,7 +3,7 @@
 // Real conversation thread. A static export cannot prerender real
 // conversation ids (they are created at runtime on the backend), so
 // the id travels in the query string and this one page serves every
-// real thread. Demo threads keep their /messages/[id] routes.
+// real thread.
 import Link from "next/link";
 import { Suspense } from "react";
 import { useSearchParams } from "next/navigation";

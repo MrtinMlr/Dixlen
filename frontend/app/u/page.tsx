@@ -3,8 +3,7 @@
 // Profile view route behind /@username links (Martin, 2026-12-12):
 // the exported 404 page redirects /Dixlen/@name here as
 // /u/?username=name, because the static export cannot prerender a
-// page per real username. /u/[username] still exists for demo
-// profiles; both render the same ProfileClient.
+// page per real username. Both routes render the same ProfileClient.
 
 import { Suspense } from "react";
 import { useSearchParams } from "next/navigation";

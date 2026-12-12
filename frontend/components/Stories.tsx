@@ -3,9 +3,9 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { assetUrl } from "../lib/asset";
 import { useAuth } from "../lib/auth";
-import { DEMO_STORIES, demoAuthor } from "../lib/demo-data";
-import { toViewerStory, useUserStories } from "../lib/demo-feed";
 import { timeAgo } from "../lib/api";
+import { AiBadge, BotAvatar } from "../lib/bot-avatar";
+import { listRealPosts, type RealPost } from "../lib/posts-api";
 import { IconPlus, IconX } from "./icons";
 
 // Stories, the way every social app does them: a row of circles with
@@ -22,9 +22,27 @@ import { IconPlus, IconX } from "./icons";
 export interface ViewerStory {
   id: string;
   username: string;
+  displayName?: string;
+  avatarUrl?: string | null;
+  isBot?: boolean;
   image: string;
+  mediaType?: string | null;
   created_at: string;
   caption?: string;
+}
+
+function realToViewerStory(post: RealPost): ViewerStory {
+  return {
+    id: post.id,
+    username: post.author.username,
+    displayName: post.author.display_name,
+    avatarUrl: post.author.avatar_url,
+    isBot: Boolean(post.author.is_bot),
+    image: post.media_url ?? "",
+    mediaType: post.media_type,
+    created_at: new Date(post.created_at).toISOString(),
+    caption: post.caption || undefined,
+  };
 }
 
 export function StoryViewer({
@@ -47,7 +65,13 @@ export function StoryViewer({
   pausedRef.current = paused;
 
   const story = stories[index];
-  const author = story ? demoAuthor(story.username) : null;
+  const author = story
+    ? {
+        username: story.username,
+        display_name: story.displayName ?? story.username,
+        avatar_url: story.avatarUrl ?? null,
+      }
+    : null;
 
   const go = useCallback(
     (dir: 1 | -1) => {
@@ -122,14 +146,26 @@ export function StoryViewer({
 
       {/* Header: author, time, pause, close */}
       <div className="flex items-center gap-2 px-3 pt-2">
-        <img
-          src={assetUrl(author.avatar_url ?? "/vk/default-avatar.jpg")}
-          alt=""
-          aria-hidden="true"
-          className="h-10 w-10 shrink-0 rounded-full object-cover"
-        />
-        <span className="min-w-0 flex-1 truncate text-sm font-bold text-white">
+        {story.isBot ? (
+          <BotAvatar username={author.username} size={40} />
+        ) : author.avatar_url ? (
+          <img
+            src={assetUrl(author.avatar_url)}
+            alt=""
+            aria-hidden="true"
+            className="h-10 w-10 shrink-0 rounded-full object-cover"
+          />
+        ) : (
+          <span
+            aria-hidden="true"
+            className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-vk-violet text-sm font-bold text-white"
+          >
+            {author.username.charAt(0).toUpperCase()}
+          </span>
+        )}
+        <span className="flex min-w-0 flex-1 items-center gap-2 truncate text-sm font-bold text-white">
           {author.display_name ?? author.username}
+          {story.isBot && <AiBadge />}
           <span className="ml-2 font-medium text-white/60">
             {timeAgo(story.created_at)}
           </span>
@@ -154,11 +190,23 @@ export function StoryViewer({
 
       {/* Image, with tap zones for touch */}
       <div className="relative flex min-h-0 flex-1 items-center justify-center p-4">
-        <img
-          src={assetUrl(story.image)}
-          alt={`${author.display_name ?? author.username}'s story`}
-          className="max-h-full max-w-full rounded-lg object-contain"
-        />
+        {story.mediaType?.startsWith("video/") ? (
+          <video
+            src={assetUrl(story.image)}
+            autoPlay
+            muted
+            playsInline
+            loop
+            aria-label={`${author.display_name ?? author.username}'s story`}
+            className="max-h-full max-w-full rounded-lg object-contain"
+          />
+        ) : (
+          <img
+            src={assetUrl(story.image)}
+            alt={`${author.display_name ?? author.username}'s story`}
+            className="max-h-full max-w-full rounded-lg object-contain"
+          />
+        )}
         <button
           type="button"
           onClick={() => go(-1)}
@@ -206,17 +254,40 @@ export function StoryViewer({
 }
 
 export function StoriesRow() {
-  const { user } = useAuth();
+  const { user, realUser } = useAuth();
   const [openIndex, setOpenIndex] = useState<number | null>(null);
   const [viewed, setViewed] = useState<Set<string>>(new Set());
-  // Stories created this session in the Composer go first, newest
-  // first, then the demo stories.
-  const userStories = useUserStories();
-  const stories: ViewerStory[] = [
-    ...userStories.map(toViewerStory),
-    ...DEMO_STORIES.map(toViewerStory),
-  ];
-  const hasOwnStory = userStories.length > 0;
+  const [stories, setStories] = useState<ViewerStory[]>([]);
+
+  // Real stories only (GET /posts?kind=story). No real stories, no
+  // row at all — never sample circles.
+  useEffect(() => {
+    let cancelled = false;
+    const load = () => {
+      listRealPosts({ kind: "story", limit: 60 })
+        .then((posts) => {
+          if (cancelled) return;
+          const dayAgo = Date.now() - 24 * 60 * 60 * 1000;
+          setStories(
+            posts
+              .filter((post) => post.media_url && post.created_at >= dayAgo)
+              .sort((a, b) => b.created_at - a.created_at)
+              .map(realToViewerStory),
+          );
+        })
+        .catch(() => {
+          if (!cancelled) setStories([]);
+        });
+    };
+    load();
+    window.addEventListener("dixlen:post-published", load);
+    window.addEventListener("dixlen:post-deleted", load);
+    return () => {
+      cancelled = true;
+      window.removeEventListener("dixlen:post-published", load);
+      window.removeEventListener("dixlen:post-deleted", load);
+    };
+  }, []);
 
   const markViewed = useCallback((id: string) => {
     setViewed((prev) => {
@@ -227,14 +298,44 @@ export function StoriesRow() {
     });
   }, []);
 
-  const circle = (src: string, ringClass: string) => (
+  if (stories.length === 0) return null;
+
+  const meUsername = realUser?.username ?? user?.username;
+  // One circle per author (their newest story), your own first.
+  const byAuthor = new Map<string, { story: ViewerStory; index: number }>();
+  stories.forEach((story, index) => {
+    if (!byAuthor.has(story.username)) byAuthor.set(story.username, { story, index });
+  });
+  const entries = [...byAuthor.values()].sort((a, b) =>
+    a.story.username === meUsername
+      ? -1
+      : b.story.username === meUsername
+        ? 1
+        : 0,
+  );
+  const hasOwnStory = meUsername ? byAuthor.has(meUsername) : false;
+
+  const circle = (story: ViewerStory, ringClass: string) => (
     <span className={`block shrink-0 rounded-full p-[2.5px] ${ringClass}`}>
-      <img
-        src={src}
-        alt=""
-        aria-hidden="true"
-        className="h-14 w-14 rounded-full border-2 border-white object-cover dark:border-vk-dark-bg"
-      />
+      {story.isBot ? (
+        <span className="block overflow-hidden rounded-full border-2 border-white dark:border-vk-dark-bg">
+          <BotAvatar username={story.username} size={56} />
+        </span>
+      ) : story.avatarUrl ? (
+        <img
+          src={assetUrl(story.avatarUrl)}
+          alt=""
+          aria-hidden="true"
+          className="h-14 w-14 rounded-full border-2 border-white object-cover dark:border-vk-dark-bg"
+        />
+      ) : (
+        <span
+          aria-hidden="true"
+          className="flex h-14 w-14 items-center justify-center rounded-full border-2 border-white bg-vk-violet text-lg font-bold text-white dark:border-vk-dark-bg"
+        >
+          {story.username.charAt(0).toUpperCase()}
+        </span>
+      )}
     </span>
   );
 
@@ -245,71 +346,70 @@ export function StoriesRow() {
         role="list"
         aria-label="Stories"
       >
-        {/* Your entry first. With a story posted this session it
-            opens the viewer; without one it is honestly "Add
-            story" and jumps to the composer. */}
-        {user &&
-          (hasOwnStory ? (
-            <button
-              type="button"
-              role="listitem"
-              onClick={() => setOpenIndex(0)}
-              className="flex w-16 shrink-0 flex-col items-center gap-1.5 rounded-xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-vk-violet"
-              aria-label="Your story"
-            >
-              <span className="relative">
-                {circle(
-                  assetUrl(user.avatar_url ?? "/vk/default-avatar.jpg"),
-                  "bg-vk-violet",
+        {user && !hasOwnStory && (
+          <button
+            type="button"
+            role="listitem"
+            onClick={() => window.dispatchEvent(new Event("dixlen:create"))}
+            className="flex w-16 shrink-0 flex-col items-center gap-1.5 rounded-xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-vk-violet"
+            aria-label="Add a story"
+          >
+            <span className="relative">
+              <span className="block shrink-0 rounded-full bg-vk-border p-[2.5px] dark:bg-vk-dark-border">
+                {user.avatar_url ? (
+                  <img
+                    src={assetUrl(user.avatar_url)}
+                    alt=""
+                    aria-hidden="true"
+                    className="h-14 w-14 rounded-full border-2 border-white object-cover dark:border-vk-dark-bg"
+                  />
+                ) : (
+                  <span
+                    aria-hidden="true"
+                    className="flex h-14 w-14 items-center justify-center rounded-full border-2 border-white bg-vk-violet text-lg font-bold text-white dark:border-vk-dark-bg"
+                  >
+                    {user.username.charAt(0).toUpperCase()}
+                  </span>
                 )}
-                <span className="absolute -bottom-0.5 -right-0.5 flex h-5 w-5 items-center justify-center rounded-full border-2 border-white bg-vk-violet text-white dark:border-vk-dark-bg">
-                  <IconPlus className="h-3 w-3" />
-                </span>
               </span>
-              <span className="w-full truncate text-center text-xs text-vk-text-alt dark:text-vk-dark-muted">
-                Your story
+              <span className="absolute -bottom-0.5 -right-0.5 flex h-5 w-5 items-center justify-center rounded-full border-2 border-white bg-vk-violet text-white dark:border-vk-dark-bg">
+                <IconPlus className="h-3 w-3" />
               </span>
-            </button>
-          ) : (
-            <a
-              href="#create-post"
-              role="listitem"
-              className="flex w-16 shrink-0 flex-col items-center gap-1.5 rounded-xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-vk-violet"
-              aria-label="Add a story"
-            >
-              <span className="relative">
-                {circle(
-                  assetUrl(user.avatar_url ?? "/vk/default-avatar.jpg"),
-                  "bg-vk-border dark:bg-vk-dark-border",
-                )}
-                <span className="absolute -bottom-0.5 -right-0.5 flex h-5 w-5 items-center justify-center rounded-full border-2 border-white bg-vk-violet text-white dark:border-vk-dark-bg">
-                  <IconPlus className="h-3 w-3" />
-                </span>
-              </span>
-              <span className="w-full truncate text-center text-xs text-vk-text-alt dark:text-vk-dark-muted">
-                Add story
-              </span>
-            </a>
-          ))}
+            </span>
+            <span className="w-full truncate text-center text-xs text-vk-text-alt dark:text-vk-dark-muted">
+              Add story
+            </span>
+          </button>
+        )}
 
-        {stories.map((story, i) => {
-          const author = demoAuthor(story.username);
+        {entries.map(({ story, index }) => {
           const seen = viewed.has(story.id);
-          // Your own session stories are already the first entry.
-          if (i < userStories.length) return null;
+          const isOwn = story.username === meUsername;
+          const name = isOwn
+            ? "Your story"
+            : (story.displayName ?? story.username);
           return (
             <button
               key={story.id}
               type="button"
               role="listitem"
-              onClick={() => setOpenIndex(i)}
+              onClick={() => setOpenIndex(index)}
               className="flex w-16 shrink-0 flex-col items-center gap-1.5 rounded-xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-vk-violet"
-              aria-label={`${author.display_name ?? author.username}'s story${seen ? " (viewed)" : ""}`}
+              aria-label={`${name}${story.isBot ? " (AI)" : ""}${seen ? " (viewed)" : ""}`}
             >
-              {circle(
-                assetUrl(author.avatar_url ?? "/vk/default-avatar.jpg"),
-                seen ? "bg-vk-border dark:bg-vk-dark-border" : "bg-vk-violet",
-              )}
+              <span className="relative">
+                {circle(
+                  story,
+                  seen
+                    ? "bg-vk-border dark:bg-vk-dark-border"
+                    : "bg-vk-violet",
+                )}
+                {isOwn && (
+                  <span className="absolute -bottom-0.5 -right-0.5 flex h-5 w-5 items-center justify-center rounded-full border-2 border-white bg-vk-violet text-white dark:border-vk-dark-bg">
+                    <IconPlus className="h-3 w-3" />
+                  </span>
+                )}
+              </span>
               <span
                 className={`w-full truncate text-center text-xs ${
                   seen
@@ -317,7 +417,7 @@ export function StoriesRow() {
                     : "font-medium text-vk-text dark:text-vk-dark-text"
                 }`}
               >
-                {author.display_name ?? author.username}
+                {name}
               </span>
             </button>
           );

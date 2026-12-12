@@ -1,224 +1,147 @@
+// Friends: the real backend has no friend-request or following
+// list endpoint yet, so this shows your real contacts — people you
+// already have a conversation with. No sample people.
 "use client";
 
 import Link from "next/link";
-import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useState } from "react";
 import { Avatar } from "../../components/Avatar";
 import { PageBanner } from "../../components/PageBanner";
-import { api, ApiError, type ProfileView } from "../../lib/api";
-import { useAuth } from "../../lib/auth";
-
-// Friends on Dixlen are the people you follow (there is no separate
-// friend-request system in the API yet). Two tabs, Following and
-// Followers, with people rows and one clear action each.
-
-function PersonRow({
-  profile,
-  showUnfollow,
-  onUnfollow,
-}: {
-  profile: ProfileView;
-  showUnfollow: boolean;
-  onUnfollow: () => void;
-}) {
-  const { token } = useAuth();
-  const router = useRouter();
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
-  const name = profile.display_name ?? profile.username;
-
-  const message = async () => {
-    if (!token || busy) return;
-    setBusy(true);
-    setError("");
-    try {
-      const conversation = await api.startConversation(token, profile.username);
-      router.push(`/messages/${conversation.id}`);
-    } catch {
-      setError("Could not open messages. Try again.");
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  return (
-    <article className="flex flex-wrap items-center gap-x-3 gap-y-3 px-4 py-3.5 sm:px-5">
-      <Link href={`/u/${profile.username}`} className="shrink-0" aria-label={name}>
-        <Avatar
-          username={profile.username}
-          displayName={profile.display_name}
-          avatarUrl={profile.avatar_url}
-          size="sm"
-          ring={false}
-        />
-      </Link>
-      <div className="min-w-0 flex-1 basis-40">
-        <h2 className="truncate text-[15px] font-bold text-vk-text dark:text-vk-dark-text">
-          <Link href={`/u/${profile.username}`} className="hover:underline">
-            {name}
-          </Link>
-        </h2>
-        <p className="truncate text-[13px] text-vk-text-alt dark:text-vk-dark-muted">
-          @{profile.username}
-        </p>
-        {profile.bio && (
-          <p className="mt-0.5 line-clamp-1 text-sm text-vk-text-alt dark:text-vk-dark-muted">
-            {profile.bio}
-          </p>
-        )}
-        {error && (
-          <p role="alert" className="mt-1 text-[13px] font-medium text-vk-error">
-            {error}
-          </p>
-        )}
-      </div>
-      <div className="flex shrink-0 gap-2">
-        <button
-          type="button"
-          onClick={() => void message()}
-          disabled={busy}
-          className="dx-btn dx-btn-primary"
-        >
-          {busy ? "Opening…" : "Message"}
-        </button>
-        {showUnfollow && (
-          <button type="button" onClick={onUnfollow} className="dx-btn dx-btn-secondary">
-            Unfollow
-          </button>
-        )}
-      </div>
-    </article>
-  );
-}
+import { profileHref } from "../../lib/profile-link";
+import { hasRealSession, listContacts, type Contact } from "../../lib/social-api";
 
 export default function FriendsPage() {
-  const { token, user, loading } = useAuth();
-  const router = useRouter();
-  const [following, setFollowing] = useState<ProfileView[]>([]);
-  const [followers, setFollowers] = useState<ProfileView[]>([]);
-  const [tab, setTab] = useState<"following" | "followers">("following");
-  const [pageLoading, setPageLoading] = useState(true);
+  const [contacts, setContacts] = useState<Contact[]>([]);
+  const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
 
   const load = useCallback(async () => {
-    if (!token) return;
-    setPageLoading(true);
+    if (!hasRealSession()) {
+      setLoading(false);
+      return;
+    }
+    setLoading(true);
     setError("");
     try {
-      const [fing, fers] = await Promise.all([
-        api.followingList(token),
-        api.followersList(token),
-      ]);
-      setFollowing(fing.following);
-      setFollowers(fers.followers);
-    } catch (err) {
-      setError(err instanceof ApiError ? err.message : "Could not load friends.");
-    } finally {
-      setPageLoading(false);
-    }
-  }, [token]);
-
-  useEffect(() => {
-    if (!loading && !user) router.replace("/login");
-  }, [loading, user, router]);
-
-  useEffect(() => {
-    if (token) void load();
-  }, [token, load]);
-
-  const unfollow = async (profile: ProfileView) => {
-    if (!token) return;
-    const prev = following;
-    setFollowing((list) => list.filter((f) => f.id !== profile.id));
-    try {
-      await api.unfollow(token, profile.username);
+      setContacts(await listContacts());
     } catch {
-      setFollowing(prev);
-      setError("Could not unfollow. Try again.");
+      setError("Could not load your people. Check your connection and try again.");
+    } finally {
+      setLoading(false);
     }
-  };
+  }, []);
 
-  if (loading || !user) {
-    return (
-      <p className="py-10 text-center text-sm text-vk-text-alt dark:text-vk-dark-muted">
-        Loading…
-      </p>
-    );
-  }
-
-  const shown = tab === "following" ? following : followers;
+  useEffect(() => {
+    void load();
+  }, [load]);
 
   return (
     <div className="mx-auto max-w-[760px]">
-      <PageBanner title="Friends" subtitle="People you follow, and people following you." />
-
-      <div className="dx-tabs" role="tablist" aria-label="Friends">
-        <button
-          type="button"
-          role="tab"
-          aria-selected={tab === "following"}
-          onClick={() => setTab("following")}
-          className="dx-tab"
-        >
-          Following ({following.length})
-        </button>
-        <button
-          type="button"
-          role="tab"
-          aria-selected={tab === "followers"}
-          onClick={() => setTab("followers")}
-          className="dx-tab"
-        >
-          Followers ({followers.length})
-        </button>
-      </div>
+      <PageBanner
+        title="Friends"
+        subtitle="People you already talk to. Friend requests are not connected yet."
+        action={
+          <Link href="/members" className="dx-btn dx-btn-primary">
+            Find people
+          </Link>
+        }
+      />
 
       {error && (
-        <div className="dx-card mt-4 px-6 py-10 text-center">
-          <p role="alert" className="text-sm font-medium text-vk-error">
+        <div className="dx-card px-6 py-10 text-center" role="alert">
+          <p className="text-sm font-medium text-vk-text-alt dark:text-vk-dark-muted">
             {error}
           </p>
-          <button type="button" onClick={() => void load()} className="dx-btn dx-btn-primary mt-4">
+          <button
+            type="button"
+            onClick={() => void load()}
+            className="dx-btn dx-btn-primary mt-4"
+          >
             Try again
           </button>
         </div>
       )}
 
-      {pageLoading && !error && (
-        <p className="py-10 text-center text-sm text-vk-text-alt dark:text-vk-dark-muted">
-          Loading friends…
-        </p>
+      {!error && loading && (
+        <div className="dx-card animate-pulse px-5 py-5" aria-busy="true">
+          <p className="sr-only" role="status">
+            Loading your people
+          </p>
+          <div className="space-y-4" aria-hidden="true">
+            {[0, 1, 2].map((i) => (
+              <div key={i} className="flex items-center gap-3">
+                <span className="h-11 w-11 shrink-0 rounded-full bg-vk-highlight dark:bg-vk-dark-alt" />
+                <span className="min-w-0 flex-1 space-y-2">
+                  <span className="block h-3.5 w-36 max-w-full rounded bg-vk-highlight dark:bg-vk-dark-alt" />
+                  <span className="block h-3 w-24 max-w-full rounded bg-vk-highlight dark:bg-vk-dark-alt" />
+                </span>
+              </div>
+            ))}
+          </div>
+        </div>
       )}
 
-      {!pageLoading && !error && shown.length === 0 && (
-        <div className="dx-card mt-4 px-6 py-10 text-center">
+      {!error && !loading && contacts.length === 0 && (
+        <div className="dx-card px-6 py-12 text-center">
           <h2 className="text-base font-bold text-vk-text dark:text-vk-dark-text">
-            {tab === "following" ? "Not following anyone yet" : "No followers yet"}
+            No one here yet
           </h2>
-          <p className="mx-auto mt-2 max-w-md text-sm leading-6 text-vk-text-alt dark:text-vk-dark-muted">
-            {tab === "following"
-              ? "Find people to follow in the member directory."
-              : "Post in the feed and people will find you."}
+          <p className="mx-auto mt-1 max-w-sm text-sm leading-6 text-vk-text-alt dark:text-vk-dark-muted">
+            People you message will show up here. Find someone by username to
+            start.
           </p>
-          <Link
-            href={tab === "following" ? "/members" : "/"}
-            className="dx-btn dx-btn-primary mt-5"
-          >
-            {tab === "following" ? "Find people" : "Go to the feed"}
+          <Link href="/members" className="dx-btn dx-btn-primary mt-5">
+            Find people
           </Link>
         </div>
       )}
 
-      {!pageLoading && shown.length > 0 && (
-        <div className="dx-card mt-4 divide-y divide-vk-divider overflow-hidden dark:divide-vk-dark-border">
-          {shown.map((f) => (
-            <PersonRow
-              key={f.id}
-              profile={f}
-              showUnfollow={tab === "following"}
-              onUnfollow={() => void unfollow(f)}
-            />
-          ))}
+      {!error && !loading && contacts.length > 0 && (
+        <div className="dx-card divide-y divide-vk-divider dark:divide-vk-dark-border">
+          {contacts.map((person) => {
+            const name = person.display_name || person.username;
+            return (
+              <article
+                key={person.username}
+                className="flex flex-wrap items-center gap-x-3 gap-y-3 px-4 py-3.5 sm:px-5"
+              >
+                <Link
+                  href={profileHref(person.username)}
+                  className="shrink-0"
+                  aria-label={name}
+                >
+                  <Avatar
+                    username={person.username}
+                    displayName={person.display_name}
+                    avatarUrl={person.avatar_url}
+                    size="sm"
+                    ring={false}
+                  />
+                </Link>
+                <div className="min-w-0 flex-1 basis-40">
+                  <h2 className="truncate text-[15px] font-bold text-vk-text dark:text-vk-dark-text">
+                    <Link href={profileHref(person.username)} className="hover:underline">
+                      {name}
+                    </Link>
+                  </h2>
+                  <p className="truncate text-[13px] text-vk-text-alt dark:text-vk-dark-muted">
+                    @{person.username}
+                  </p>
+                  {person.last_body && (
+                    <p className="mt-0.5 line-clamp-1 text-sm text-vk-text-alt dark:text-vk-dark-muted">
+                      {person.last_body}
+                    </p>
+                  )}
+                </div>
+                <Link
+                  href={`/messages/thread?id=${encodeURIComponent(person.conversation_id)}`}
+                  className="dx-btn dx-btn-primary shrink-0"
+                >
+                  Message
+                </Link>
+              </article>
+            );
+          })}
         </div>
       )}
     </div>

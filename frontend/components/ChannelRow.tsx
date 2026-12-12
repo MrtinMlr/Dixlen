@@ -1,103 +1,65 @@
-// ChannelRow — one row of a group's channel list (Discord's model:
-// the channel list replaces the global nav inside a group).
-// Kinds: announcements (admins only), text, forum (threaded topics),
-// voice (UI-only demo preview — no live call).
-import type { GroupChannel, GroupChannelKind } from "../lib/demo-groups";
-import {
-  IconForum,
-  IconHeadphones,
-  IconLock,
-  IconMessage,
-  IconPin,
-} from "./icons";
+// ChannelRow: one real group/channel conversation row, linking
+// into Messages where the conversation lives. No sample channels.
+import Link from "next/link";
+import { IconForum, IconUsers } from "./icons";
+
+export type ChannelKind = "group" | "channel";
 
 export function ChannelKindIcon({
   kind,
   className = "h-4 w-4",
 }: {
-  kind: GroupChannelKind;
+  kind: ChannelKind | string;
   className?: string;
 }) {
-  switch (kind) {
-    case "announcements":
-      return <IconPin className={className} />;
-    case "forum":
-      return <IconForum className={className} />;
-    case "voice":
-      return <IconHeadphones className={className} />;
-    default:
-      return <IconMessage className={className} />;
-  }
+  return kind === "channel" ? (
+    <IconForum className={className} />
+  ) : (
+    <IconUsers className={className} />
+  );
 }
 
-export function channelKindLabel(kind: GroupChannelKind): string {
-  switch (kind) {
-    case "announcements":
-      return "Announcements";
-    case "forum":
-      return "Forum";
-    case "voice":
-      return "Voice room";
-    default:
-      return "Text channel";
-  }
+export function channelKindLabel(kind: ChannelKind | string): string {
+  return kind === "channel" ? "Channel" : "Group";
 }
 
 export function ChannelRow({
-  channel,
-  active,
-  unread,
-  onSelect,
+  title,
+  kind,
+  href,
+  memberCount,
+  unread = 0,
 }: {
-  channel: GroupChannel;
-  active?: boolean;
+  title: string;
+  kind: ChannelKind | string;
+  href: string;
+  memberCount?: number | null;
   unread?: number;
-  onSelect?: (channel: GroupChannel) => void;
 }) {
   return (
-    <button
-      type="button"
-      onClick={() => onSelect?.(channel)}
-      aria-current={active ? "true" : undefined}
-      title={channel.description}
-      className={`flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-sm font-semibold transition-colors ${
-        active
-          ? "bg-vk-violet/10 text-vk-violet dark:bg-vk-violet/20 dark:text-vk-violet"
-          : "text-vk-text-alt hover:bg-vk-highlight hover:text-vk-text dark:text-vk-dark-muted dark:hover:bg-vk-dark-alt dark:hover:text-vk-dark-text"
-      }`}
+    <Link
+      href={href}
+      className="flex min-h-11 items-center gap-3 px-4 py-3 transition-colors hover:bg-vk-highlight/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-vk-violet dark:hover:bg-vk-dark-alt/60"
     >
-      <span className="shrink-0">
-        <ChannelKindIcon kind={channel.kind} />
+      <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-vk-violet-soft text-vk-violet dark:bg-vk-violet/15 dark:text-vk-cyan-light">
+        <ChannelKindIcon kind={kind} className="h-5 w-5" />
       </span>
-      <span className="min-w-0 flex-1 truncate">{channel.name}</span>
-      {channel.locked && (
-        <span title="Members only" className="shrink-0">
-          <IconLock className="h-3.5 w-3.5" />
+      <span className="min-w-0 flex-1">
+        <span className="block truncate text-[15px] font-bold text-vk-text dark:text-vk-dark-text">
+          {title}
+        </span>
+        <span className="block truncate text-[13px] text-vk-text-alt dark:text-vk-dark-muted">
+          {channelKindLabel(kind)}
+          {memberCount
+            ? ` · ${memberCount} member${memberCount === 1 ? "" : "s"}`
+            : ""}
+        </span>
+      </span>
+      {unread > 0 && (
+        <span className="flex h-5 min-w-5 shrink-0 items-center justify-center rounded-full bg-vk-red px-1.5 text-[11px] font-bold leading-none text-white">
+          {unread > 99 ? "99+" : unread}
         </span>
       )}
-      {channel.slowModeSeconds > 0 && (
-        <span
-          title={`Slow mode: one message every ${channel.slowModeSeconds}s`}
-          className="shrink-0 rounded-full bg-vk-highlight px-1.5 py-0.5 text-xs font-semibold text-vk-text-alt2 dark:bg-vk-dark-alt"
-        >
-          {channel.slowModeSeconds}s
-        </span>
-      )}
-      {channel.kind === "voice" && (channel.inVoice ?? 0) > 0 && (
-        <span className="shrink-0 rounded-full bg-vk-online/15 px-1.5 py-0.5 text-xs font-semibold text-green-700 dark:text-green-400">
-          {channel.inVoice} in voice
-        </span>
-      )}
-      {channel.kind === "forum" && (channel.topicCount ?? 0) > 0 && (
-        <span className="shrink-0 rounded-full bg-vk-highlight px-1.5 py-0.5 text-xs font-semibold text-vk-text-alt2 dark:bg-vk-dark-alt">
-          {channel.topicCount} topic{channel.topicCount === 1 ? "" : "s"}
-        </span>
-      )}
-      {unread !== undefined && unread > 0 && (
-        <span className="flex h-4 min-w-4 shrink-0 items-center justify-center rounded-full bg-vk-red px-1 text-xs font-semibold text-white">
-          {unread}
-        </span>
-      )}
-    </button>
+    </Link>
   );
 }

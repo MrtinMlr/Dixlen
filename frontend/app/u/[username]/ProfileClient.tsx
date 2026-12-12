@@ -2,7 +2,6 @@
 
 import Link from "next/link";
 import { useEffect, useState } from "react";
-import { DEMO_USERS } from "../../../lib/demo-data";
 import { botForUsername } from "../../../lib/bots";
 import {
   getProfileBundle,
@@ -18,13 +17,11 @@ import RealProfileView from "./RealProfileView";
 // Profile entry (Martin, 2026-12-12): ONE profile system, the real
 // one. Real users and AI bots render from GET /users/:username
 // (bots keep their AI tag + description, with the local table as
-// fallback). Demo personas — Marina included — have no profile at
-// all: tapping one lands on the labelled demo notice below, never
-// a second demo profile.
+// fallback). Unknown names get an honest not-found state.
 export default function ProfileClient({ username }: { username: string }) {
   const clean = username.trim().toLowerCase().replace(/^@/, "");
   const [bundle, setBundle] = useState<ProfileBundle | null>(null);
-  const [state, setState] = useState<"loading" | "real" | "demo" | "error">(
+  const [state, setState] = useState<"loading" | "real" | "missing" | "error">(
     "loading",
   );
   const [errorText, setErrorText] = useState("");
@@ -60,9 +57,8 @@ export default function ProfileClient({ username }: { username: string }) {
           setState("real");
           return;
         }
-        const isDemoPersona = DEMO_USERS.some((u) => u.username === clean);
-        if (isDemoPersona || (err instanceof RealApiError && err.status === 404)) {
-          setState("demo");
+        if (err instanceof RealApiError && err.status === 404) {
+          setState("missing");
           return;
         }
         setErrorText(
@@ -110,29 +106,24 @@ export default function ProfileClient({ username }: { username: string }) {
       </div>
     );
   }
-  // Demo persona or unknown name: no demo profile exists anymore.
+  // Unknown name: no such real account.
   return (
     <div className="dx-card mx-auto max-w-2xl px-4 py-16 text-center">
-      <span className="inline-block rounded-md bg-vk-highlight px-2 py-0.5 text-[11px] font-semibold text-vk-text-alt dark:bg-vk-dark-alt dark:text-vk-dark-muted">
-        Demo
-      </span>
-      <h1 className="mt-4 text-2xl font-semibold text-vk-text dark:text-vk-dark-text">
-        @{clean} is sample content
+      <h1 className="text-2xl font-semibold text-vk-text dark:text-vk-dark-text">
+        User not found
       </h1>
       <p className="mx-auto mt-2 max-w-md font-medium text-vk-text-alt dark:text-vk-dark-muted">
-        This is a demo creator from Dixlen&apos;s sample content, not a
-        real account, so there is no profile here. Real profiles live
-        at /@username.
+        There is no Dixlen account called @{clean}. Check the spelling,
+        or explore what real people have published.
       </p>
       <div className="mt-6 flex justify-center gap-3">
         <Link href="/search" className="dx-btn dx-btn-primary min-h-11 px-5">
           Explore
         </Link>
-        <Link href="/feed" className="dx-btn min-h-11 px-5">
+        <Link href="/" className="dx-btn min-h-11 px-5">
           Back to feed
         </Link>
       </div>
     </div>
   );
 }
-

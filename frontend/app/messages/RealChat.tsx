@@ -8,8 +8,7 @@
 // wired to the Cloudflare backend (lib/real-api.ts); the only
 // device-local bits are the wallpaper choice, drafts and
 // "hide for me" on other people's messages (the backend only lets
-// you delete your own). The Marina demo thread shares the same UI
-// pieces via ChatBits.tsx.
+// you delete your own). Shared UI pieces live in ChatBits.tsx.
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
@@ -44,6 +43,20 @@ import {
   stickerPreview,
 } from "../../components/StickerPanel";
 import { assetUrl } from "../../lib/asset";
+import {
+  UNDECRYPTABLE,
+  decryptText,
+  dmKeyFor,
+  encryptText,
+  ensurePublicKeyUploaded,
+  type DmKey,
+} from "../../lib/chat-crypto";
+import { gifLabel, resolveGifUrl } from "../../lib/chat-gifs";
+import {
+  MAX_VOICE_SECONDS,
+  VoiceRecorder,
+  formatVoiceDuration,
+} from "../../lib/chat-voice";
 import { useAuth } from "../../lib/auth";
 import {
   RealApiError,
@@ -58,8 +71,10 @@ import {
   realListConversations,
   realMarkRead,
   realMediaUrl,
+  realAvatarUrl,
   realMuteConversation,
   realPinMessage,
+  saveGif,
   realSend,
   realToggleReaction,
   realUploadMedia,
@@ -74,11 +89,17 @@ import {
   ForwardPicker,
   IconDownload,
   IconFileDoc,
+  IconLockOff,
+  IconLockSmall,
   IgComposer,
   LinkifiedText,
   MessageContextMenu,
+  PinnedBar,
+  PostShareCard,
   SwipeToReply,
   Ticks,
+  VoiceBubble,
+  VoiceRecordingBar,
   WallpaperLayer,
   clockTime,
   dayLabel,
@@ -150,22 +171,33 @@ function conversationTitle(c: RealConversation): string {
   return nickname || c.other_display_name || c.other_username || "Conversation";
 }
 
-function messagePreview(m: RealMessage | null | undefined): string {
+function messagePreview(
+  m: RealMessage | null | undefined,
+  decrypted?: Record<string, string>,
+): string {
   if (!m) return "";
   if (m.deleted_at) return "Message deleted";
+  const body = m.enc ? (decrypted?.[m.id] ?? "🔒 Encrypted message") : m.body;
   switch (m.kind) {
     case "sticker":
       return stickerPreview(m.sticker_id);
     case "image":
-      return m.body ? `Photo · ${m.body}` : "Photo";
+      return body && !m.enc ? `Photo · ${body}` : m.enc && decrypted?.[m.id] ? `Photo · ${body}` : "Photo";
     case "file":
       return m.media_name || "File";
+    case "gif":
+      return gifLabel(m.media_url);
+    case "voice":
+      return `🎤 Voice message${m.duration ? ` · ${formatVoiceDuration(m.duration)}` : ""}`;
+    case "post_share":
+      return "Shared post";
     default:
-      return m.body ?? "";
+      return body ?? "";
   }
 }
 
 function listPreview(c: RealConversation): string {
+  if (c.last_enc) return "🔒 Encrypted message";
   switch (c.last_kind) {
     case "sticker":
       return "Sticker";
@@ -173,6 +205,12 @@ function listPreview(c: RealConversation): string {
       return c.last_body ? `Photo · ${c.last_body}` : "Photo";
     case "file":
       return c.last_body || "File";
+    case "gif":
+      return "GIF";
+    case "voice":
+      return "🎤 Voice message";
+    case "post_share":
+      return "Shared post";
     default:
       return c.last_body ?? "Say hello";
   }
@@ -334,6 +372,12 @@ export function RealMessagesList() {
   const [composeOpen, setComposeOpen] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<RealConversation | null>(null);
   const [busy, setBusy] = useState(false);
+
+  // Publish this device's E2E public key as soon as chat opens, so
+  // peers can start encrypting to us without opening a thread first.
+  useEffect(() => {
+    if (realUser?.username) void ensurePublicKeyUploaded(realUser.username);
+  }, [realUser?.username]);
 
   // Mobile header compose icon opens the same new-message sheet.
   useEffect(() => {
@@ -636,6 +680,13 @@ export function RealThread({
   const [nicknames, setNicknames] = useState<Record<string, string>>({});
   const [disappearingSeconds, setDisappearingSeconds] = useState<number | null>(null);
   const [blocked, setBlocked] = useState<boolean | null>(null);
+  // E2E: derived DM key (null = peer has no key yet / group), the
+  // resolved state for header+profile, and decrypted bodies by id.
+  const [dmKey, setDmKey] = useState<DmKey | null>(null);
+  const [encChecked, setEncChecked] = useState(false);
+  const [decrypted, setDecrypted] = useState<Record<string, string>>({});
+  const [voiceSeconds, setVoiceSeconds] = useState<number | null>(null);
+  const [voiceSending, setVoiceSending] = useState(false);
   const {
     wallpaperIndex,
     wallpaper,
@@ -658,6 +709,12 @@ export function RealThread({
   const seenIdsRef = useRef<Set<string> | null>(null);
   const longPressRef = useRef<{ timer: number; x: number; y: number } | null>(null);
   const noticeTimerRef = useRef(0);
+  const dmKeyRef = useRef<DmKey | null>(null);
+  const encCheckedAtRef = useRef(0);
+  const recorderRef = useRef<VoiceRecorder | null>(null);
+  const decryptedRef = useRef<Record<string, string>>({});
+  decryptedRef.current = decrypted;
+  const voiceTimerRef = useRef(0);
 
   const kind = info?.kind ?? kindProp ?? "dm";
   const isGroup = kind === "group";
@@ -682,12 +739,140 @@ export function RealThread({
     )?.sender?.avatar_url ??
     null;
   const otherOnline = onlineIds.some((uid) => uid !== realUser?.id);
+  const encState: "on" | "off" | "group" | "checking" =
+    isGroup || isChannel
+      ? "group"
+      : dmKey
+        ? "on"
+        : encChecked
+          ? "off"
+          : "checking";
+  /** Plaintext to show for a message (decrypted when enc). */
+  const displayBody = useCallback(
+    (m: RealMessage): string | null =>
+      m.enc ? (decrypted[m.id] ?? null) : m.body,
+    [decrypted],
+  );
 
   const showNotice = useCallback((text: string) => {
     setNotice(text);
     window.clearTimeout(noticeTimerRef.current);
     noticeTimerRef.current = window.setTimeout(() => setNotice(""), 4000);
   }, []);
+
+  // Resolve the DM encryption key: upload ours, fetch the peer's.
+  // No peer key yet -> plaintext with a visible lock-off notice,
+  // rechecked periodically so encryption turns on by itself once
+  // the peer opens a current version.
+  useEffect(() => {
+    if (!realUser?.username) return;
+    if (isGroup || isChannel) {
+      void ensurePublicKeyUploaded(realUser.username);
+      setEncChecked(true);
+      return;
+    }
+    if (!other?.username) return;
+    let cancelled = false;
+    let timer = 0;
+    const resolve = async () => {
+      const key = await dmKeyFor(realUser.username, other.username, id);
+      if (cancelled) return;
+      encCheckedAtRef.current = Date.now();
+      setEncChecked(true);
+      if (key) {
+        const changed =
+          key.peerKeyChanged && dmKeyRef.current?.peerJwk.x !== key.peerJwk.x;
+        dmKeyRef.current = key;
+        setDmKey(key);
+        if (changed) {
+          showNotice(
+            "Encryption key changed for this chat. Verify the safety number in chat details.",
+          );
+        }
+      } else {
+        dmKeyRef.current = null;
+        setDmKey(null);
+        timer = window.setTimeout(() => void resolve(), 20_000);
+      }
+    };
+    void resolve();
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [id, realUser?.username, other?.username, isGroup, isChannel, showNotice]);
+
+  // Decrypt enc messages (and reply quotes) as they arrive.
+  useEffect(() => {
+    const pending: Array<{ id: string; body: string | null; iv?: string | null }> = [];
+    for (const m of messages) {
+      if (m.enc && !(m.id in decrypted)) pending.push(m);
+      if (m.reply_to?.enc && !(m.reply_to.id in decrypted)) {
+        pending.push({ id: m.reply_to.id, body: m.reply_to.body, iv: m.reply_to.iv });
+      }
+    }
+    if (pinned?.enc && !(pinned.id in decrypted)) pending.push(pinned);
+    if (pending.length === 0) return;
+    if (!dmKey) {
+      // Resolved with no key: these cannot be read on this device.
+      if (encChecked) {
+        setDecrypted((prev) => {
+          const next = { ...prev };
+          for (const item of pending) next[item.id] = UNDECRYPTABLE;
+          return next;
+        });
+      }
+      return;
+    }
+    let cancelled = false;
+    void Promise.all(
+      pending.map(async (item) => ({
+        id: item.id,
+        text: (await decryptText(dmKey.key, item.body, item.iv)) ?? UNDECRYPTABLE,
+      })),
+    ).then((results) => {
+      if (cancelled) return;
+      setDecrypted((prev) => {
+        const next = { ...prev };
+        for (const r of results) next[r.id] = r.text;
+        return next;
+      });
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [messages, pinned, dmKey, encChecked, decrypted]);
+
+  /**
+   * Key to encrypt the next send with. Rechecks a stale "no peer
+   * key" result so we never send plaintext after the peer's key
+   * has appeared.
+   */
+  const keyForSend = useCallback(async (): Promise<CryptoKey | null> => {
+    if (isGroup || isChannel || !realUser?.username || !other?.username) {
+      return null;
+    }
+    if (dmKeyRef.current) return dmKeyRef.current.key;
+    if (Date.now() - encCheckedAtRef.current < 15_000) return null;
+    const key = await dmKeyFor(realUser.username, other.username, id);
+    encCheckedAtRef.current = Date.now();
+    setEncChecked(true);
+    if (key) {
+      dmKeyRef.current = key;
+      setDmKey(key);
+      return key.key;
+    }
+    return null;
+  }, [id, isGroup, isChannel, realUser?.username, other?.username]);
+
+  /** Body fields for a text/caption: encrypted when a DM key exists. */
+  const bodyFields = useCallback(
+    async (text: string) => {
+      const key = await keyForSend();
+      return key ? encryptText(key, text) : { body: text };
+    },
+    [keyForSend],
+  );
 
   const upsertMessage = useCallback((message: RealMessage) => {
     setMessages((prev) => {
@@ -881,7 +1066,7 @@ export function RealThread({
                 event.message.sender?.display_name ||
                   event.message.sender?.username ||
                   peerNameRef.current,
-                messagePreview(event.message) || "New message",
+                messagePreview(event.message, decryptedRef.current) || "New message",
               );
             }
             break;
@@ -1120,7 +1305,7 @@ export function RealThread({
         ? {
             id: replyTo.id,
             sender_username: replyTo.sender?.username ?? replyTo.sender_username ?? null,
-            body: messagePreview(replyTo),
+            body: messagePreview(replyTo, decrypted),
             kind: replyTo.kind,
           }
         : null,
@@ -1135,11 +1320,15 @@ export function RealThread({
     socketRef.current?.sendTyping(false);
     setSending(true);
     try {
+      const fields = await bodyFields(text);
       const res = await realSend(id, {
-        body: text,
+        ...fields,
         client_id: clientId,
         ...(replyId ? { reply_to_id: replyId } : {}),
       });
+      if (res.message.enc) {
+        setDecrypted((prev) => ({ ...prev, [res.message.id]: text }));
+      }
       handleSendResult(res);
     } catch (err) {
       setMessages((prev) => prev.filter((m) => m.id !== optimistic.id));
@@ -1176,6 +1365,8 @@ export function RealThread({
     try {
       for (let i = 0; i < files.length; i++) {
         const up = await realUploadMedia(files[i]);
+        const captionFields =
+          i === 0 && caption ? await bodyFields(caption) : {};
         const res = await realSend(id, {
           kind: "image",
           media_key: up.key,
@@ -1183,9 +1374,12 @@ export function RealThread({
           media_mime: up.content_type,
           media_size: up.size,
           client_id: newClientId(),
-          ...(i === 0 && caption ? { body: caption } : {}),
+          ...captionFields,
           ...(i === 0 && replyTo ? { reply_to_id: replyTo.id } : {}),
         });
+        if (res.message.enc && caption) {
+          setDecrypted((prev) => ({ ...prev, [res.message.id]: caption }));
+        }
         handleSendResult(res);
       }
       setReplyTo(null);
@@ -1222,6 +1416,101 @@ export function RealThread({
       setUploading(false);
     }
   };
+
+  const sendGif = async (url: string) => {
+    setError("");
+    try {
+      const res = await realSend(id, {
+        kind: "gif",
+        media_url: url,
+        client_id: newClientId(),
+        ...(replyTo ? { reply_to_id: replyTo.id } : {}),
+      });
+      handleSendResult(res);
+      setReplyTo(null);
+    } catch (err) {
+      setError(errorText(err, "GIF could not be sent."));
+    } finally {
+      composerRef.current?.focus({ preventScroll: true });
+    }
+  };
+
+  const saveGifMessage = async (msg: RealMessage) => {
+    const url = msg.media_url || realMediaUrl(msg);
+    if (!url) return;
+    try {
+      await saveGif(url);
+      showNotice("GIF saved");
+    } catch (err) {
+      setError(errorText(err, "GIF could not be saved."));
+    }
+  };
+
+  const finishVoice = async (cancel: boolean) => {
+    const recorder = recorderRef.current;
+    window.clearInterval(voiceTimerRef.current);
+    setVoiceSeconds(null);
+    if (!recorder) return;
+    recorderRef.current = null;
+    const recording = await recorder.stop(cancel);
+    if (!recording) return;
+    if (recording.durationSeconds < 1) {
+      showNotice("Voice message was too short.");
+      return;
+    }
+    setVoiceSending(true);
+    setError("");
+    try {
+      const up = await realUploadMedia(recording.file);
+      const res = await realSend(id, {
+        kind: "voice",
+        media_key: up.key,
+        media_name: up.name,
+        media_mime: up.content_type,
+        media_size: up.size,
+        duration: recording.durationSeconds,
+        client_id: newClientId(),
+        ...(replyTo ? { reply_to_id: replyTo.id } : {}),
+      });
+      handleSendResult(res);
+      setReplyTo(null);
+    } catch (err) {
+      setError(errorText(err, "Voice message could not be sent."));
+    } finally {
+      setVoiceSending(false);
+    }
+  };
+
+  const startVoice = async () => {
+    if (recorderRef.current) return;
+    const recorder = new VoiceRecorder();
+    try {
+      await recorder.start();
+    } catch (err) {
+      // Permission denied / unsupported: honest notice, no fake UI.
+      setError(err instanceof Error ? err.message : "Voice recording failed.");
+      return;
+    }
+    recorderRef.current = recorder;
+    setPanel("none");
+    setVoiceSeconds(0);
+    window.clearInterval(voiceTimerRef.current);
+    voiceTimerRef.current = window.setInterval(() => {
+      const elapsed = recorder.elapsedSeconds();
+      setVoiceSeconds(Math.floor(elapsed));
+      if (elapsed >= MAX_VOICE_SECONDS) void finishVoice(false);
+    }, 250);
+  };
+
+  // Never leave the mic live when leaving the thread.
+  useEffect(
+    () => () => {
+      window.clearInterval(voiceTimerRef.current);
+      void recorderRef.current?.stop(true);
+      recorderRef.current = null;
+    },
+    [],
+  );
 
   const react = async (msg: RealMessage, emoji: string) => {
     setContextMenu(null);
@@ -1353,8 +1642,8 @@ export function RealThread({
   const searchMatches = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     if (!q) return [];
-    return visibleMessages.filter((m) => (m.body ?? "").toLowerCase().includes(q));
-  }, [visibleMessages, searchQuery]);
+    return visibleMessages.filter((m) => (displayBody(m) ?? "").toLowerCase().includes(q));
+  }, [visibleMessages, searchQuery, displayBody]);
 
   const jumpSearch = (dir: 1 | -1) => {
     if (searchMatches.length === 0) return;
@@ -1394,26 +1683,40 @@ export function RealThread({
         },
       },
     ];
-    if (msg.body) {
+    const plain = displayBody(msg);
+    if (plain && plain !== UNDECRYPTABLE) {
       actions.push({
         key: "copy",
         label: "Copy",
         icon: menuIcons.copy,
         onClick: () => {
           void navigator.clipboard
-            ?.writeText(msg.body ?? "")
+            ?.writeText(plain)
             .then(() => showNotice("Copied"))
             .catch(() => showNotice("Copy is not available here"));
         },
       });
     }
-    actions.push(
-      {
+    if (msg.kind === "gif" || msg.media_mime === "image/gif") {
+      actions.push({
+        key: "save-gif",
+        label: "Save GIF",
+        icon: menuIcons.pin,
+        onClick: () => void saveGifMessage(msg),
+      });
+    }
+    // Encrypted messages cannot be forwarded (the ciphertext is
+    // bound to this conversation's key) or edited (the edit
+    // endpoint has no enc/iv contract yet) — omit, don't fake.
+    if (!msg.enc) {
+      actions.push({
         key: "forward",
         label: "Forward",
         icon: menuIcons.forward,
         onClick: () => void openForward(msg),
-      },
+      });
+    }
+    actions.push(
       {
         key: "pin",
         label: pinned?.id === msg.id ? "Unpin" : "Pin",
@@ -1421,7 +1724,7 @@ export function RealThread({
         onClick: () => void togglePin(msg),
       },
     );
-    if (mine && msg.kind === "text") {
+    if (mine && msg.kind === "text" && !msg.enc) {
       actions.push({
         key: "edit",
         label: "Edit",
@@ -1429,7 +1732,7 @@ export function RealThread({
         onClick: () => {
           setEditing(msg);
           setReplyTo(null);
-          setBody(msg.body ?? "");
+          setBody(displayBody(msg) ?? "");
           composerRef.current?.focus();
         },
       });
@@ -1457,15 +1760,15 @@ export function RealThread({
   // Shared media / links / reposts for the profile sheet, derived
   // from the messages already loaded in this conversation.
   const sharedMedia: ChatSharedMedia[] = visibleMessages
-    .filter((m) => m.kind === "image" && realMediaUrl(m))
+    .filter((m) => (m.kind === "image" || m.kind === "gif") && (realMediaUrl(m) || resolveGifUrl(m.media_url)))
     .map((m) => ({
       id: m.id,
-      url: realMediaUrl(m) as string,
-      label: m.body || m.media_name || "Photo",
+      url: (resolveGifUrl(m.media_url) || realMediaUrl(m)) as string,
+      label: displayBody(m) || m.media_name || (m.kind === "gif" ? "GIF" : "Photo"),
     }))
     .reverse();
   const sharedLinks: ChatSharedLink[] = visibleMessages.flatMap((m) =>
-    extractLinks(m.body).map((url, i) => ({
+    extractLinks(displayBody(m)).map((url, i) => ({
       id: `${m.id}-${i}`,
       url,
       label: `Shared by ${
@@ -1476,10 +1779,10 @@ export function RealThread({
     })),
   ).reverse();
   const sharedReposts: ChatSharedRepost[] = visibleMessages
-    .filter((m) => m.forwarded_from_id)
+    .filter((m) => m.forwarded_from_id || m.kind === "post_share")
     .map((m) => ({
       id: m.id,
-      label: messagePreview(m) || "Shared post",
+      label: messagePreview(m, decrypted) || "Shared post",
       sublabel: `Forwarded by ${
         m.sender_id === realUser?.id
           ? "you"
@@ -1558,6 +1861,60 @@ export function RealThread({
           </span>
         </div>
       );
+    } else if (m.kind === "post_share" && (m.post_id || m.post?.id)) {
+      const post = m.post;
+      const caption = displayBody(m) || post?.caption || null;
+      content = (
+        <div>
+          <PostShareCard
+            postId={(m.post_id || post?.id) as string}
+            caption={caption === UNDECRYPTABLE ? null : caption}
+            mediaUrl={
+              post?.media_url
+                ? realAvatarUrl(post.media_url)
+                : post?.media_key
+                  ? realMediaUrl({ media_key: post.media_key })
+                  : mediaUrl
+            }
+            authorUsername={post?.author?.username}
+            authorName={post?.author?.display_name}
+            authorAvatarUrl={realAvatarUrl(post?.author?.avatar_url)}
+            timeRow={timeRow}
+          />
+          {displayBody(m) === UNDECRYPTABLE && (
+            <p className="mt-1 text-xs italic text-vk-text-alt dark:text-vk-dark-muted">
+              🔒 {UNDECRYPTABLE}
+            </p>
+          )}
+        </div>
+      );
+    } else if (m.kind === "voice" && mediaUrl) {
+      content = (
+        <VoiceBubble
+          src={mediaUrl}
+          durationSeconds={m.duration}
+          mine={mine}
+          timeRow={timeRow}
+        />
+      );
+    } else if (m.kind === "gif" && (resolveGifUrl(m.media_url) || mediaUrl)) {
+      const gifSrc = (resolveGifUrl(m.media_url) || mediaUrl) as string;
+      content = (
+        <div className="relative overflow-hidden rounded-[20px] shadow-sm">
+          <img
+            src={gifSrc}
+            alt={gifLabel(m.media_url)}
+            loading="lazy"
+            className="max-h-72 w-64 max-w-full object-cover"
+          />
+          <span className="absolute bottom-2 left-2 rounded-full bg-black/55 px-2 py-0.5 text-[11px] font-bold text-white">
+            GIF
+          </span>
+          <span className="absolute bottom-2 right-2 rounded-full bg-black/45 px-2 py-0.5 text-white [&_span]:text-white">
+            {timeRow}
+          </span>
+        </div>
+      );
     } else if (m.kind === "image" && mediaUrl) {
       content = (
         <div className={`overflow-hidden rounded-[20px] shadow-sm ${mine ? "rounded-br-md bg-vk-violet text-white" : "rounded-bl-md bg-white text-vk-text dark:bg-vk-dark-alt dark:text-vk-dark-text"}`}>
@@ -1567,17 +1924,17 @@ export function RealThread({
             aria-label="Open photo full screen"
             className="relative block w-full"
           >
-            <img src={mediaUrl} alt={m.body || m.media_name || "Photo"} className="max-h-80 w-full min-w-52 object-cover" loading="lazy" />
-            {!m.body && (
+            <img src={mediaUrl} alt={displayBody(m) || m.media_name || "Photo"} className="max-h-80 w-full min-w-52 object-cover" loading="lazy" />
+            {!displayBody(m) && (
               <span className="absolute bottom-2 right-2 rounded-full bg-black/45 px-2 py-0.5 text-white [&_span]:text-white">
                 {timeRow}
               </span>
             )}
           </button>
-          {m.body && (
+          {displayBody(m) && (
             <div className="px-3.5 py-2">
               <p className="whitespace-pre-wrap break-words text-[15px] leading-6">
-                <LinkifiedText text={m.body ?? ""} mine={mine} />
+                <LinkifiedText text={displayBody(m) ?? ""} mine={mine} />
               </p>
               <p className="mt-0.5 flex justify-end">{timeRow}</p>
             </div>
@@ -1651,13 +2008,31 @@ export function RealThread({
                     ? "Photo"
                     : m.reply_to.kind === "file"
                       ? "File"
-                      : m.reply_to.body}
+                      : m.reply_to.kind === "gif"
+                        ? "GIF"
+                        : m.reply_to.kind === "voice"
+                          ? "Voice message"
+                          : m.reply_to.kind === "post_share"
+                            ? "Shared post"
+                            : m.reply_to.enc
+                              ? (decrypted[m.reply_to.id] ?? "🔒 Encrypted message")
+                              : m.reply_to.body}
               </span>
             </button>
           )}
-          <p className="whitespace-pre-wrap break-words text-[15px] leading-6">
-                <LinkifiedText text={m.body ?? ""} mine={mine} />
-              </p>
+          {m.enc && displayBody(m) === UNDECRYPTABLE ? (
+            <p className="text-[15px] italic leading-6 opacity-80">
+              🔒 {UNDECRYPTABLE}
+            </p>
+          ) : m.enc && !displayBody(m) ? (
+            <p className="text-[15px] italic leading-6 opacity-80">
+              🔒 Encrypted message
+            </p>
+          ) : (
+            <p className="whitespace-pre-wrap break-words text-[15px] leading-6">
+              <LinkifiedText text={displayBody(m) ?? ""} mine={mine} />
+            </p>
+          )}
           <p className="mt-1 flex justify-end">{timeRow}</p>
         </div>
       );
@@ -1788,7 +2163,7 @@ export function RealThread({
           CENTRED (tapping it opens the profile sheet), call+menu
           pill right. The pill always shows the peer: query params
           first, then conversation info, then the list fallback. */}
-      <div className="relative z-10 flex shrink-0 items-center justify-between gap-2 px-3 pb-1 pt-[max(0.5rem,env(safe-area-inset-top))]">
+      <div className="relative z-40 flex shrink-0 items-center justify-between gap-2 px-3 pb-1 pt-[max(0.5rem,env(safe-area-inset-top))]">
         <Link
           href="/messages"
           aria-label="Back to messages"
@@ -1829,9 +2204,16 @@ export function RealThread({
                 </span>
               )}
               {muted && <IconMute className="h-4 w-4 shrink-0 text-vk-text-alt2" aria-label="Muted" />}
+              {encState === "on" && (
+                <IconLockSmall className="h-4 w-4 shrink-0 text-vk-violet dark:text-vk-cyan-light" aria-label="End-to-end encrypted" />
+              )}
+              {encState === "off" && (
+                <IconLockOff className="h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" aria-label="Not end-to-end encrypted yet" />
+              )}
             </span>
             <span className="block max-w-[9rem] truncate text-xs font-medium text-vk-text-alt dark:text-vk-dark-muted sm:max-w-[14rem]" role="status">
               {status}
+              {encState === "off" ? " · not end-to-end encrypted yet" : ""}
               {!socketOnline && !loading ? " · reconnecting…" : ""}
             </span>
           </span>
@@ -1862,10 +2244,10 @@ export function RealThread({
               <button
                 type="button"
                 aria-label="Close menu"
-                className="fixed inset-0 z-20 cursor-default"
+                className="fixed inset-0 z-40 cursor-default"
                 onClick={() => setMenuOpen(false)}
               />
-              <div role="menu" className="dx-menu absolute right-0 top-12 z-30 w-64">
+              <div role="menu" className="dx-menu absolute right-0 top-12 z-50 w-64">
                 {menuItem("Chat details", () => setProfileOpen(true))}
                 {menuItem(muted ? "Unmute" : "Mute", () => void toggleMute())}
                 {menuItem("Search", () => setSearchOpen(true))}
@@ -1890,7 +2272,7 @@ export function RealThread({
             const el = e.currentTarget;
             nearBottomRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 120;
           }}
-          className={`relative h-full overflow-y-auto overscroll-contain px-3 pb-4 sm:px-4 ${pinned || searchOpen ? "pt-[4.75rem]" : "pt-3"}`}
+          className={`relative h-full overflow-y-auto overscroll-contain px-3 pb-4 sm:px-4 ${pinned && searchOpen ? "pt-[7rem]" : pinned ? "pt-14" : searchOpen ? "pt-[4.75rem]" : "pt-3"}`}
           aria-label="Messages"
         >
           {loading ? (
@@ -1911,9 +2293,11 @@ export function RealThread({
               <h2 className="mt-3 text-lg font-bold text-vk-text dark:text-vk-dark-text">{title}</h2>
               <p className="text-sm text-vk-text-alt dark:text-vk-dark-muted">{status}</p>
               <p className="mt-2 text-sm leading-6 text-vk-text-alt dark:text-vk-dark-muted">
-                This is the beginning of your real conversation. Messages are
-                stored on the Dixlen test server and delivered live. They are
-                not end-to-end encrypted.
+{encState === "on"
+                  ? "This is the beginning of your real conversation. Messages here are end-to-end encrypted: only your two devices can read them."
+                  : encState === "group"
+                    ? "This is the beginning of your real conversation. Groups and channels are not end-to-end encrypted; messages are stored on the Dixlen server for all members."
+                    : "This is the beginning of your real conversation. It is not end-to-end encrypted yet, so messages are stored on the Dixlen test server. Encryption turns on automatically once both of you have keys."}
               </p>
             </div>
           ) : (
@@ -1949,34 +2333,14 @@ export function RealThread({
           </div>
 
       {pinned && (
-        <div className="dx-pop flex shadow-lg items-center gap-1 rounded-2xl bg-vk-highlight py-1 pl-4 pr-1.5 dark:bg-vk-dark-alt">
-          <button
-            type="button"
-            onClick={() => {
-              if (visibleMessages.some((m) => m.id === pinned.id)) jumpToMessage(pinned.id);
-              else showNotice("The pinned message is further up. Load older messages to reach it.");
-            }}
-            className="flex min-w-0 flex-1 items-center gap-3 py-1.5 text-left"
-          >
-            <span className="h-9 w-1 shrink-0 rounded-full bg-vk-violet" aria-hidden="true" />
-            <span className="min-w-0 flex-1">
-              <span className="flex items-center gap-1.5 text-[13px] font-bold text-vk-violet dark:text-vk-cyan-light">
-                <IconThumbtack className="h-3.5 w-3.5" /> Pinned message
-              </span>
-              <span className="block truncate text-sm text-vk-text-alt dark:text-vk-dark-muted">
-                {messagePreview(pinned)}
-              </span>
-            </span>
-          </button>
-          <button
-            type="button"
-            onClick={() => void togglePin(pinned)}
-            aria-label="Unpin message"
-            className="dx-press flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-vk-text-alt hover:bg-vk-hover dark:text-vk-dark-muted dark:hover:bg-vk-dark-border"
-          >
-            <IconX className="h-5 w-5" />
-          </button>
-        </div>
+        <PinnedBar
+          preview={messagePreview(pinned, decrypted)}
+          onJump={() => {
+            if (visibleMessages.some((m) => m.id === pinned.id)) jumpToMessage(pinned.id);
+            else showNotice("The pinned message is further up. Load older messages to reach it.");
+          }}
+          onUnpin={() => void togglePin(pinned)}
+        />
       )}
 
       {searchOpen && (
@@ -2078,7 +2442,7 @@ export function RealThread({
                     : `Reply to ${replyTo!.sender?.display_name || replyTo!.sender?.username || replyTo!.sender_username || title}`}
                 </span>
                 <span className="block truncate text-sm text-vk-text-alt dark:text-vk-dark-muted">
-                  {messagePreview(editing ?? replyTo)}
+                  {messagePreview(editing ?? replyTo, decrypted)}
                 </span>
               </span>
               <button
@@ -2128,11 +2492,19 @@ export function RealThread({
                   }}
                 />
               ) : (
-                <StickerPanel onPick={(stickerId) => void sendSticker(stickerId)} />
+                <StickerPanel onPick={(stickerId) => void sendSticker(stickerId)} onPickGif={(url) => void sendGif(url)} />
               )}
             </div>
           )}
 
+          {voiceSeconds !== null ? (
+            <VoiceRecordingBar
+              seconds={voiceSeconds}
+              sending={voiceSending}
+              onCancel={() => void finishVoice(true)}
+              onSend={() => void finishVoice(false)}
+            />
+          ) : (
           <IgComposer
             value={body}
             onChange={updateBody}
@@ -2147,9 +2519,10 @@ export function RealThread({
             }
             stickersOpen={panel !== "none"}
             onAttach={() => setAttachOpen(true)}
-            onMic={() => showNotice("Voice messages are not connected yet.")}
-            micLabel="Voice messages are not connected yet"
+            onMic={() => void startVoice()}
+            micLabel="Record a voice message"
           />
+          )}
           <p className="mt-1.5 hidden px-2 text-xs text-vk-text-alt2 dark:text-vk-dark-muted2 sm:block">
             Enter to send. Shift+Enter for a new line.
           </p>
@@ -2224,6 +2597,10 @@ export function RealThread({
               }
             : undefined
         }
+        encryption={{
+          state: encState,
+          safetyNumber: dmKey?.safetyNumber ?? null,
+        }}
         media={sharedMedia}
         links={sharedLinks}
         reposts={sharedReposts}

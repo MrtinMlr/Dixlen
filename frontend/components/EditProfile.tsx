@@ -156,8 +156,8 @@ export function EditProfile({
 
         {!realUser ? (
           <p className="mx-1 rounded-[10px] bg-vk-highlight px-4 py-3 text-sm leading-6 text-vk-text dark:bg-vk-dark-alt dark:text-vk-dark-text">
-            Profile editing needs a real account. You are in the demo right
-            now, so there is no real profile to edit.
+            Profile editing needs an account. Log in to edit your
+            profile.
           </p>
         ) : (
           <div className="px-1 pb-1">

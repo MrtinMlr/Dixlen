@@ -50,7 +50,29 @@ export interface RealUser {
 }
 
 export type RealConversationKind = "dm" | "group" | "channel";
-export type RealMessageKind = "text" | "sticker" | "image" | "file";
+export type RealMessageKind =
+  | "text"
+  | "sticker"
+  | "image"
+  | "file"
+  | "gif"
+  | "voice"
+  | "post_share";
+
+/** Embedded post summary on kind:"post_share" messages. */
+export interface RealPostSummary {
+  id: string;
+  caption?: string | null;
+  media_key?: string | null;
+  media_url?: string | null;
+  media_type?: string | null;
+  author?: {
+    id?: string;
+    username: string;
+    display_name?: string | null;
+    avatar_url?: string | null;
+  } | null;
+}
 
 export interface RealReaction {
   emoji: string;
@@ -72,6 +94,8 @@ export interface RealReplyPreview {
   sender_username: string | null;
   body: string | null;
   kind: RealMessageKind;
+  enc?: number | null;
+  iv?: string | null;
 }
 
 export interface RealMessage {
@@ -92,6 +116,14 @@ export interface RealMessage {
   edited_at: number | null;
   deleted_at: number | null;
   created_at: number;
+  /** 1 when body is AES-GCM ciphertext (see lib/chat-crypto.ts). */
+  enc?: number | null;
+  iv?: string | null;
+  /** kind:"post_share" target + embedded summary. */
+  post_id?: string | null;
+  post?: RealPostSummary | null;
+  /** kind:"voice" length in seconds. */
+  duration?: number | null;
   sender?: RealSender | null;
   sender_username?: string | null;
   reply_to?: RealReplyPreview | null;
@@ -108,6 +140,8 @@ export interface RealConversation {
   unread: number;
   last_body: string | null;
   last_kind: RealMessageKind | null;
+  /** 1 when the last message body is E2E ciphertext. */
+  last_enc?: number | null;
   last_at: number | null;
   pinned_message: RealMessage | null;
   other_id: string | null;
@@ -376,6 +410,15 @@ export interface RealSendPayload {
   media_name?: string;
   media_mime?: string;
   media_size?: number;
+  /** E2E: body is base64 ciphertext, iv base64 (lib/chat-crypto). */
+  enc?: 1;
+  iv?: string;
+  /** kind:"post_share" target post. */
+  post_id?: string;
+  /** kind:"gif" source url (or dixlen-gif:<id> for built-ins). */
+  media_url?: string;
+  /** kind:"voice" length in seconds. */
+  duration?: number;
 }
 
 export interface RealSendResult {
@@ -590,6 +633,79 @@ export function newClientId(): string {
   } catch {
     return `c-${Date.now()}-${Math.random().toString(36).slice(2, 12)}`;
   }
+}
+
+// --- E2E keys, saved GIFs, post shares -------------------------------
+
+/** Upload this device's ECDH public JWK (lib/chat-crypto.ts). */
+export async function putPublicKey(publicKey: JsonWebKey): Promise<void> {
+  await request("/me/public-key", {
+    method: "PUT",
+    body: { public_key: publicKey },
+  });
+}
+
+/** Peer's public JWK, or null when they have not uploaded one yet. */
+export async function getPeerPublicKey(
+  username: string,
+): Promise<(JsonWebKey & { x: string; y: string }) | null> {
+  const res = await request<{
+    public_key: (JsonWebKey & { x: string; y: string }) | null;
+  }>(`/users/${encodeURIComponent(username.trim().toLowerCase())}/public-key`);
+  return res.public_key ?? null;
+}
+
+export interface SavedGif {
+  url: string;
+  created_at?: number;
+}
+
+export async function listSavedGifs(): Promise<SavedGif[]> {
+  const res = await request<{ gifs?: Array<SavedGif | string> }>("/me/gifs");
+  return (res.gifs ?? []).map((g) =>
+    typeof g === "string" ? { url: g } : g,
+  );
+}
+
+export async function saveGif(url: string): Promise<void> {
+  await request("/me/gifs", { method: "POST", body: { url } });
+}
+
+export async function deleteSavedGif(url: string): Promise<void> {
+  await request(`/me/gifs?url=${encodeURIComponent(url)}`, {
+    method: "DELETE",
+    body: { url },
+  });
+}
+
+/**
+ * Share a post into a conversation as a kind:"post_share" card
+ * (rendered IG-style in the thread, tap opens /reels?id=<post_id>).
+ * The reels/feed share sheets call this instead of sending a text
+ * link. `enc` lets the chat layer pass an encrypted caption; the
+ * post_id itself is server-visible so the backend can embed the
+ * post summary.
+ */
+export async function sendPostShare(
+  conversationId: string,
+  postId: string,
+  options: {
+    caption?: string;
+    enc?: { body: string; enc: 1; iv: string };
+    replyToId?: string;
+  } = {},
+): Promise<RealSendResult> {
+  return realSend(conversationId, {
+    kind: "post_share",
+    post_id: postId,
+    client_id: newClientId(),
+    ...(options.enc
+      ? options.enc
+      : options.caption
+        ? { body: options.caption }
+        : {}),
+    ...(options.replyToId ? { reply_to_id: options.replyToId } : {}),
+  });
 }
 
 // --- WebSocket --------------------------------------------------------

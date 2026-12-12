@@ -20,13 +20,9 @@ import {
 import { shareProfileUrl } from "../../lib/profile-link";
 import ProfileClient from "../u/[username]/ProfileClient";
 
-// Your own profile, at a fixed route. The bottom nav used to link to
-// /u/<username>, which the static export only prerenders for demo
-// usernames — a real account's profile 404'd on GitHub Pages
-// (Martin, 2026-12-12). /profile always exists: demo mode renders
-// the demo profile for that name, real mode renders the backend user
-// with their real avatar, bio and published posts. /u/[username]
-// stays for other people.
+// Your own profile, at a fixed route (the static export cannot
+// prerender a page per real username). Renders the backend user
+// with their real avatar, bio and published posts.
 
 export default function OwnProfilePage() {
   const { user, realUser } = useAuth();

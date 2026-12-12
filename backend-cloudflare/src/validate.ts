@@ -29,3 +29,66 @@ export function validTitle(title: unknown): title is string {
 export function validEmoji(emoji: unknown): emoji is string {
   return typeof emoji === "string" && emoji.length >= 1 && emoji.length <= 32 && !/\s/.test(emoji);
 }
+
+// E2E public key: an EC P-256 JWK as exported by WebCrypto
+// (crypto.subtle.exportKey("jwk", publicKey)). x/y are the
+// base64url-encoded 32-byte coordinates (43 chars unpadded).
+export interface PublicKeyJwk {
+  kty: "EC";
+  crv: "P-256";
+  x: string;
+  y: string;
+}
+
+export function validPublicKeyJwk(value: unknown): PublicKeyJwk | null {
+  let jwk: unknown = value;
+  if (typeof jwk === "string") {
+    try { jwk = JSON.parse(jwk); } catch { return null; }
+  }
+  if (typeof jwk !== "object" || jwk === null) return null;
+  const { kty, crv, x, y } = jwk as Record<string, unknown>;
+  const coord = (v: unknown): v is string =>
+    typeof v === "string" && /^[A-Za-z0-9_-]{40,48}={0,2}$/.test(v);
+  if (kty !== "EC" || crv !== "P-256" || !coord(x) || !coord(y)) return null;
+  // Store only the key material; ext/key_ops from the export are
+  // client-side usage hints, not part of the directory entry.
+  return { kty, crv, x, y };
+}
+
+// Encrypted message body: base64/base64url ciphertext, opaque to
+// the server. Capped well above any 4000-char plaintext (which
+// encrypts to ~5.4k base64 chars) but bounded against abuse.
+export const MAX_CIPHERTEXT_CHARS = 64 * 1024;
+
+export function validCiphertext(body: unknown): body is string {
+  return typeof body === "string" && body.length >= 1 &&
+    body.length <= MAX_CIPHERTEXT_CHARS && /^[A-Za-z0-9+/=_-]+$/.test(body);
+}
+
+export function validIv(iv: unknown): iv is string {
+  return typeof iv === "string" && iv.length >= 8 && iv.length <= 64 &&
+    /^[A-Za-z0-9+/=_-]+$/.test(iv);
+}
+
+// Saved GIFs and gif messages reference either an https URL or a
+// built-in GIF as dixlen-gif:<id> (the frontend GIF pack).
+export function validGifRef(url: unknown): url is string {
+  return typeof url === "string" && /^dixlen-gif:[A-Za-z0-9._-]{1,128}$/.test(url);
+}
+
+export function validGifUrl(url: unknown): url is string {
+  if (validGifRef(url)) return true;
+  if (typeof url !== "string" || url.length < 1 || url.length > 2048) return false;
+  try {
+    const parsed = new URL(url);
+    return parsed.protocol === "https:" && parsed.hostname.includes(".") &&
+      !parsed.username && !parsed.password;
+  } catch {
+    return false;
+  }
+}
+
+export function validDurationMs(value: unknown): value is number {
+  return typeof value === "number" && Number.isFinite(value) &&
+    Math.round(value) >= 1 && Math.round(value) <= 60 * 60 * 1000;
+}

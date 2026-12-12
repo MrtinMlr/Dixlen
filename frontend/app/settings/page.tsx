@@ -36,7 +36,6 @@ import {
 } from "../../components/icons";
 import { api, ApiError } from "../../lib/api";
 import { useAuth } from "../../lib/auth";
-import { IS_DEMO } from "../../lib/demo";
 import {
   getStoredRealProfile,
   listUserPosts,
@@ -69,16 +68,13 @@ function loadPrefs(): Prefs {
   }
 }
 
-// Muted/archived chats live in the chat prefs blob (demo layer).
-// Read/write that same key directly so Settings reflects Messages.
+// Muted/archived chats live in the chat prefs blob. Read/write that
+// same key directly so Settings reflects Messages. Defaults are
+// empty: no sample chats are ever listed.
 function loadChatLists(): { muted: string[]; archived: string[] } {
   try {
     const raw = localStorage.getItem(CHAT_PREFS_KEY);
-    if (!raw) {
-      return IS_DEMO
-        ? { muted: ["group-living-in-japan", "channel-dixlen"], archived: [] }
-        : { muted: [], archived: [] };
-    }
+    if (!raw) return { muted: [], archived: [] };
     const parsed = JSON.parse(raw) as { muted?: string[]; archived?: string[] };
     return {
       muted: Array.isArray(parsed.muted) ? parsed.muted : [],
@@ -271,9 +267,7 @@ export default function SettingsPage() {
           {
             id: "edit-profile",
             label: "Edit profile",
-            sub: realUser
-              ? "Photo, display name and bio"
-              : "Name, bio and profile details (demo)",
+            sub: "Photo, display name and bio",
             icon: <IconEdit className={iconCls} />,
             keywords: "edit profile photo avatar name bio",
             onClick: realUser
@@ -584,10 +578,7 @@ export default function SettingsPage() {
             {realUser ? (
               <p>{activity || "Counting what you have published…"}</p>
             ) : (
-              <p>
-                Log in with a real account to see your activity. Sample
-                content marked Demo is not a record of a real account.
-              </p>
+              <p>Log in to see your activity.</p>
             )}
             <div className="flex flex-wrap gap-x-5">
               <Link href="/profile" className="inline-flex min-h-11 items-center font-semibold text-vk-violet hover:underline">
@@ -752,8 +743,8 @@ export default function SettingsPage() {
             <p>
               Dixlen, a small community being built in the open.
               {realUser
-                ? " You are signed in with a real account; messages and publishing are real."
-                : " You are in the demo; sign in with a real account for real messages and publishing."}
+                ? " You are signed in; messages and publishing are real."
+                : " Sign in for messages and publishing."}
             </p>
             <div className="flex flex-wrap gap-x-5">
               <Link href="/privacy" className="inline-flex min-h-11 items-center font-semibold text-vk-violet hover:underline">
@@ -818,7 +809,6 @@ export default function SettingsPage() {
             </span>
             <span className="block truncate text-[13px] text-vk-text-alt dark:text-vk-dark-muted">
               @{user.username}
-              {realUser ? " · Real account" : " · Demo"}
             </span>
           </span>
           <IconChevronRight className="h-5 w-5 shrink-0 text-vk-text-alt2 dark:text-vk-dark-muted2" />

@@ -1,25 +1,21 @@
-import ProductClient from "./ProductClient";
-import { IS_DEMO } from "../../../lib/demo";
-import { DEMO_PRODUCTS } from "../../../lib/demo-data";
+// Product pages have no backend yet. Old product links land on
+// the honest empty state instead of sample products.
+import { NotOpenYet } from "../../../components/NotOpenYet";
 
-// Product pages are per-product runtime pages in the live app; in the
-// demo they are prerendered from the mock catalog. Unknown slugs 404 on
-// the static host; in the normal build they render on demand. The
-// "__demo__" fallback below exists because Cache Components requires
-// generateStaticParams to return at least one result.
 export const instant = false;
 
+// Static export: Cache Components requires at least one result.
 export function generateStaticParams() {
-  return IS_DEMO
-    ? DEMO_PRODUCTS.map((p) => ({ id: p.slug }))
-    : [{ id: "__demo__" }];
+  return [{ id: "__none__" }];
 }
 
-export default async function ProductPage({
-  params,
-}: {
-  params: Promise<{ id: string }>;
-}) {
-  const { id } = await params;
-  return <ProductClient slug={decodeURIComponent(id)} />;
+export default function ProductPage() {
+  return (
+    <NotOpenYet
+      title="Marketplace is not connected yet"
+      text="Creators cannot sell on Dixlen yet, so there are no products to view. When the marketplace opens, real listings will show up here."
+      actionHref="/marketplace"
+      actionLabel="About the marketplace"
+    />
+  );
 }

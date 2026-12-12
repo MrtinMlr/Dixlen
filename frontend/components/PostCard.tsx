@@ -3,32 +3,20 @@
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { useCallback, useEffect, useRef, useState } from "react";
-import {
-  api,
-  ApiError,
-  displayNameOf,
-  timeAgo,
-  type CommentView,
-  type PostView,
-} from "../lib/api";
+import { displayNameOf, timeAgo, type PostView } from "../lib/api";
 import { useAuth } from "../lib/auth";
-import { assetUrl } from "../lib/asset";
-import { IS_DEMO } from "../lib/demo";
-import {
-  demoGroupById,
-  getCarouselImages,
-  isFavoriteAuthor,
-  toggleFavoriteAuthor,
-  whyForPost,
-} from "../lib/demo-feed";
+import { AiBadge, BotAvatar } from "../lib/bot-avatar";
+import { botForUsername } from "../lib/bots";
 import {
   collectionsContaining,
   collectionsFor,
   createCollection,
+  isFavoriteAuthor,
   isPostSaved,
   removePostFromCollection,
   savePostToCollection,
-} from "../lib/demo-identity";
+  toggleFavoriteAuthor,
+} from "../lib/local-social";
 import {
   toggleLike,
   toggleRepost,
@@ -361,18 +349,13 @@ export function PostCard({
   /** When set, Like/Repost toggle on the real backend for this post. */
   realPost?: RealPost;
 }) {
-  const { token, user: me, realUser } = useAuth();
+  const { user: me, realUser } = useAuth();
   const router = useRouter();
   const pathname = usePathname();
   const loginHref = `/?next=${encodeURIComponent(pathname)}`;
   const [post, setPost] = useState(initialPost);
   const [commentsOpen, setCommentsOpen] = useState(defaultCommentsOpen);
-  const [comments, setComments] = useState<CommentView[] | null>(null);
-  const [commentsLoading, setCommentsLoading] = useState(false);
-  const [commentBody, setCommentBody] = useState("");
-  const [replyTo, setReplyTo] = useState<CommentView | null>(null);
-  const [commentError, setCommentError] = useState("");
-  const [commenting, setCommenting] = useState(false);
+  const [comments, setComments] = useState<unknown[] | null>(null);
   const [imageFailed, setImageFailed] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
   const [menuView, setMenuView] = useState<MenuView>("main");
@@ -432,53 +415,27 @@ export function PostCard({
   }, [menuOpen, pickerOpen]);
 
   const loadComments = useCallback(async () => {
-    if (realPost) {
-      setComments([]);
-      return;
-    }
-    setCommentsLoading(true);
-    try {
-      const detail = await api.post(post.id, token);
-      setComments(detail.comments);
-      setPost(detail.post);
-    } catch {
-      setComments([]);
-    } finally {
-      setCommentsLoading(false);
-    }
-  }, [post.id, token, realPost]);
+    // The real backend has no comments endpoint yet. Show the honest
+    // not-connected note instead of sample comments.
+    setComments([]);
+  }, []);
 
   useEffect(() => {
     if (commentsOpen && comments === null) void loadComments();
   }, [commentsOpen, comments, loadComments]);
 
-  // Optimistic: the reaction shows immediately and rolls back if
-  // the request fails.
+  // Only Like exists on the real backend; other reactions say so
+  // instead of pretending to save.
   const onReact = async (reaction: string) => {
     if (!me) {
       router.push(loginHref);
       return;
     }
-    if (post.my_reaction === reaction) return;
-    const previous = post;
-    setPost((p) => {
-      const counts = { ...p.reaction_counts };
-      if (p.my_reaction) {
-        counts[p.my_reaction] = Math.max(0, (counts[p.my_reaction] ?? 0) - 1);
-      }
-      counts[reaction] = (counts[reaction] ?? 0) + 1;
-      return { ...p, my_reaction: reaction, reaction_counts: counts };
-    });
-    try {
-      const res = await api.react(token ?? "", post.id, reaction);
-      setPost((p) => ({
-        ...p,
-        my_reaction: res.my_reaction,
-        reaction_counts: res.reaction_counts,
-      }));
-    } catch {
-      setPost(previous);
+    if (reaction === "like" && realPost) {
+      void onRealLike();
+      return;
     }
+    setActionError("That reaction is not connected yet. Like works.");
   };
 
   const onLikeButton = () => {
@@ -486,17 +443,15 @@ export function PostCard({
       router.push(loginHref);
       return;
     }
-    if (realPost) {
+    if (realPost && !post.my_reaction) {
       void onRealLike();
       return;
     }
-    // No reaction yet: one tap likes. Already reacted: open the
-    // picker to change it, instead of silently switching to Like.
-    if (!post.my_reaction) {
-      void onReact("like");
-    } else {
+    if (realPost && post.my_reaction === "like") {
       setPickerOpen((v) => !v);
+      return;
     }
+    setActionError("Likes are not connected for this post yet.");
   };
 
   const onRealLike = async () => {
@@ -538,7 +493,12 @@ export function PostCard({
     setReposted(!prevReposted);
     setRepostCount(Math.max(0, prevCount + (prevReposted ? -1 : 1)));
     setActionError("");
-    if (!realPost) return; // demo post: local toggle, labelled content
+    if (!realPost) {
+      setReposted(prevReposted);
+      setRepostCount(prevCount);
+      setActionError("Reposts are not connected for this post yet.");
+      return;
+    }
     if (!realUser) {
       setReposted(prevReposted);
       setRepostCount(prevCount);
@@ -558,31 +518,6 @@ export function PostCard({
       );
     } finally {
       setRepostBusy(false);
-    }
-  };
-
-  const onComment = async () => {
-    const text = commentBody.trim();
-    if (!me || !text || commenting) return;
-    setCommentError("");
-    setCommenting(true);
-    try {
-      const created = await api.comment(token ?? "", post.id, {
-        body: text,
-        parent_id: replyTo ? replyTo.id : undefined,
-      });
-      setComments((prev) => [...(prev ?? []), created]);
-      setPost((p) => ({ ...p, comments_count: p.comments_count + 1 }));
-      setCommentBody("");
-      setReplyTo(null);
-    } catch (err) {
-      setCommentError(
-        err instanceof ApiError
-          ? `${err.message} Your comment is still here.`
-          : "Could not comment. Your comment is still here.",
-      );
-    } finally {
-      setCommenting(false);
     }
   };
 
@@ -607,20 +542,15 @@ export function PostCard({
       window.setTimeout(() => setLinkCopied(false), 2000);
     });
 
-  const topLevel = (comments ?? []).filter((c) => !c.parent_id);
-  const repliesOf = (parentId: string) =>
-    (comments ?? []).filter((c) => c.parent_id === parentId);
   const total = totalReactions(post.reaction_counts);
   const myReaction = REACTIONS.find((r) => r.key === post.my_reaction);
   const shares = post.shares_count ?? 0;
-  const postGroup = post.group_id ? demoGroupById(post.group_id) : undefined;
   const audienceLabel =
     post.visibility === "friends"
       ? "Friends only"
       : post.visibility === "close_friends"
         ? "Close Friends only"
         : null;
-  const carouselExtras = getCarouselImages(post.id);
   const showBody = post.body && !(post.poll && post.body === post.poll.question);
   const myCollections = me ? collectionsFor(me.username) : [];
   const savedHere = me ? collectionsContaining(me.username, post.id) : [];
@@ -680,13 +610,17 @@ export function PostCard({
           className="shrink-0 rounded-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-vk-violet"
           aria-label={`${author.name}'s profile`}
         >
-          <Avatar
-            username={post.author.username}
-            displayName={post.author.display_name}
-            avatarUrl={post.author.avatar_url}
-            size="sm"
-            ring={false}
-          />
+          {realPost?.author.is_bot || botForUsername(post.author.username) ? (
+            <BotAvatar username={post.author.username} size={44} />
+          ) : (
+            <Avatar
+              username={post.author.username}
+              displayName={post.author.display_name}
+              avatarUrl={post.author.avatar_url}
+              size="sm"
+              ring={false}
+            />
+          )}
         </Link>
         <div className="min-w-0 flex-1">
           <p className="flex flex-wrap items-center gap-x-1.5 text-[15px] leading-5">
@@ -696,6 +630,8 @@ export function PostCard({
             >
               {author.name}
             </Link>
+            {(realPost?.author.is_bot ||
+              botForUsername(post.author.username)) && <AiBadge />}
             {post.author.verified && (
               <IconVerified className="h-4 w-4 shrink-0" aria-label="Verified" />
             )}
@@ -705,17 +641,6 @@ export function PostCard({
             <span className="max-w-[160px] truncate">@{post.author.username}</span>
             <span aria-hidden="true">·</span>
             <span>{timeAgo(post.created_at)}</span>
-            {postGroup && (
-              <>
-                <span aria-hidden="true">·</span>
-                <Link
-                  href={`/groups/${postGroup.slug}`}
-                  className="max-w-[160px] truncate font-semibold text-vk-violet hover:underline"
-                >
-                  {postGroup.name}
-                </Link>
-              </>
-            )}
             {audienceLabel && (
               <>
                 <span aria-hidden="true">·</span>
@@ -979,9 +904,8 @@ export function PostCard({
                     Thanks for telling us
                   </p>
                   <p className="mt-1 text-sm leading-6 text-vk-text-alt dark:text-vk-dark-muted">
-                    {IS_DEMO
-                      ? "This is a demo, so nothing was sent and nothing changed."
-                      : "This is not available yet, so nothing was sent and nothing changed."}
+                    This is not available yet, so nothing was sent and
+                    nothing changed.
                   </p>
                   <button
                     type="button"
@@ -1001,9 +925,11 @@ export function PostCard({
         <div className="mt-3 flex items-start gap-2 rounded-xl bg-vk-highlight px-3 py-2 dark:bg-vk-dark-alt">
           <IconInfo className="mt-2.5 h-4 w-4 shrink-0 text-vk-text-alt dark:text-vk-dark-muted" />
           <p className="min-w-0 flex-1 py-2 text-sm leading-6 text-vk-text dark:text-vk-dark-text">
-            {whyForPost(post)} Home ranks posts by your Favorites, people you
-            follow, and recent activity. Following is newest first, with no
-            suggestions.
+            {isFavoriteAuthor(post.author.username)
+              ? `${author.name} is in your Favorites, so their posts come first in Home.`
+              : "This is one of the latest real posts on Dixlen."}{" "}
+            Home is newest first with Favorites boosted; Following is
+            newest first, with no suggestions.
           </p>
           <button
             type="button"
@@ -1056,28 +982,6 @@ export function PostCard({
             onError={() => setImageFailed(true)}
           />
         </Link>
-      )}
-
-      {carouselExtras.length > 0 && (
-        <div className="mt-2 flex gap-2 overflow-x-auto pb-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
-          {carouselExtras.map((url, i) => (
-            <Link
-              key={`${post.id}-extra-${i}`}
-              href={reelsHref}
-              aria-label={`Open photo ${i + 2} in Reels`}
-              className="shrink-0"
-            >
-              <img
-                src={assetUrl(url)}
-                alt={`Photo ${i + 2} of ${carouselExtras.length + 1}`}
-                className="h-40 w-auto max-w-[85%] rounded-lg object-cover"
-                onError={(e) => {
-                  (e.target as HTMLImageElement).style.display = "none";
-                }}
-              />
-            </Link>
-          ))}
-        </div>
       )}
 
       {/* Actions: Like, Comment, Repost, Share, Save. */}
@@ -1202,178 +1106,13 @@ export function PostCard({
         </p>
       )}
 
-      {commentsOpen && realPost && (
+      {commentsOpen && (
         <p className="mt-2 border-t border-vk-divider pt-3 text-sm text-vk-text-alt dark:border-vk-dark-border dark:text-vk-dark-muted">
-          Comments on real posts are not connected yet.
+          No comments yet. Comments are not connected yet.
         </p>
       )}
 
-      {commentsOpen && !realPost && (
-        <div className="mt-2 border-t border-vk-divider pt-3 dark:border-vk-dark-border">
-          {commentsLoading && (
-            <div className="space-y-3 py-1" aria-busy="true">
-              <p className="sr-only" role="status">
-                Loading comments
-              </p>
-              {[0, 1].map((i) => (
-                <div key={i} className="flex animate-pulse items-start gap-2.5" aria-hidden="true">
-                  <span className="h-9 w-9 shrink-0 rounded-full bg-vk-highlight dark:bg-vk-dark-alt" />
-                  <span className="min-w-0 flex-1 space-y-2 rounded-xl bg-vk-highlight px-3 py-3 dark:bg-vk-dark-alt">
-                    <span className="block h-3 w-28 max-w-full rounded bg-vk-border dark:bg-vk-dark-border" />
-                    <span className="block h-3 w-3/4 rounded bg-vk-border dark:bg-vk-dark-border" />
-                  </span>
-                </div>
-              ))}
-            </div>
-          )}
-          {!commentsLoading && topLevel.length === 0 && (
-            <p className="py-1 text-sm text-vk-text-alt dark:text-vk-dark-muted">
-              No comments yet. Be the first to say something.
-            </p>
-          )}
-          {topLevel.map((c) => (
-            <CommentItem
-              key={c.id}
-              comment={c}
-              replies={repliesOf(c.id)}
-              signedIn={!!me}
-              onReply={(parent) => setReplyTo(parent)}
-            />
-          ))}
-
-          {me ? (
-            <div className="mt-3">
-              {replyTo && (
-                <p className="mb-1 flex flex-wrap items-center gap-1 text-[13px] text-vk-text-alt dark:text-vk-dark-muted">
-                  Replying to
-                  <span className="font-semibold text-vk-violet">
-                    @{replyTo.author.username}
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => setReplyTo(null)}
-                    className="flex min-h-11 items-center px-2 font-semibold text-vk-text-alt2 underline dark:text-vk-dark-muted2"
-                  >
-                    Cancel
-                  </button>
-                </p>
-              )}
-              <div className="flex gap-2">
-                <input
-                  value={commentBody}
-                  onChange={(e) => setCommentBody(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === "Enter" && !e.shiftKey) {
-                      e.preventDefault();
-                      void onComment();
-                    }
-                  }}
-                  maxLength={2000}
-                  placeholder="Write a comment"
-                  aria-label="Write a comment"
-                  className="dx-input min-w-0 flex-1"
-                />
-                <button
-                  type="button"
-                  onClick={() => void onComment()}
-                  disabled={!commentBody.trim() || commenting}
-                  className="dx-btn dx-btn-primary shrink-0"
-                >
-                  {commenting ? "Posting..." : "Reply"}
-                </button>
-              </div>
-              {commentError && (
-                <p role="alert" className="mt-1.5 text-sm font-semibold text-vk-error">
-                  {commentError}
-                </p>
-              )}
-            </div>
-          ) : (
-            <p className="mt-3 text-sm text-vk-text-alt dark:text-vk-dark-muted">
-              <Link
-                href={loginHref}
-                className="font-semibold text-vk-violet hover:underline"
-              >
-                Sign in
-              </Link>{" "}
-              to join the conversation.
-            </p>
-          )}
-        </div>
-      )}
     </article>
   );
 }
 
-function CommentItem({
-  comment,
-  replies,
-  signedIn,
-  onReply,
-}: {
-  comment: CommentView;
-  replies: CommentView[];
-  signedIn: boolean;
-  onReply: (parent: CommentView) => void;
-}) {
-  const author = displayNameOf(comment.author);
-  return (
-    <div className="py-1.5">
-      <div className="flex items-start gap-2.5">
-        <Link
-          href={profileHref(comment.author.username)}
-          className="shrink-0 rounded-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-vk-violet"
-          aria-label={`${author.name}'s profile`}
-        >
-          <Avatar
-            username={comment.author.username}
-            displayName={comment.author.display_name}
-            avatarUrl={comment.author.avatar_url}
-            size="sm"
-            ring={false}
-          />
-        </Link>
-        <div className="min-w-0 flex-1 rounded-2xl rounded-tl-md bg-vk-highlight px-3 py-2 dark:bg-vk-dark-alt">
-          <p className="flex flex-wrap items-baseline gap-x-2">
-            <Link
-              href={profileHref(comment.author.username)}
-              className="max-w-full truncate text-sm font-bold text-vk-text hover:underline dark:text-vk-dark-text"
-            >
-              {author.name}
-            </Link>
-            <span className="text-xs text-vk-text-alt2 dark:text-vk-dark-muted2">
-              {timeAgo(comment.created_at)}
-            </span>
-          </p>
-          <p className="mt-0.5 whitespace-pre-wrap break-words text-sm leading-6 text-vk-text dark:text-vk-dark-text">
-            {comment.body}
-          </p>
-        </div>
-      </div>
-      {signedIn && (
-        <div className="ml-[54px]">
-          <button
-            type="button"
-            onClick={() => onReply(comment)}
-            className="-ml-2 flex min-h-11 items-center rounded-full px-2 text-[13px] font-semibold text-vk-text-alt transition-colors hover:bg-vk-highlight hover:text-vk-text dark:text-vk-dark-muted dark:hover:bg-vk-dark-alt dark:hover:text-vk-dark-text"
-          >
-            Reply
-          </button>
-        </div>
-      )}
-      {replies.length > 0 && (
-        <div className="ml-5 border-l border-vk-divider pl-3 dark:border-vk-dark-border sm:ml-8">
-          {replies.map((r) => (
-            <CommentItem
-              key={r.id}
-              comment={r}
-              replies={[]}
-              signedIn={signedIn}
-              onReply={onReply}
-            />
-          ))}
-        </div>
-      )}
-    </div>
-  );
-}

@@ -3,14 +3,12 @@
 // New Message sheet (Telegram pattern): New Group / New Channel,
 // Suggested AI chats, and contacts sorted by last seen, with search
 // across contacts + people. Full-screen on mobile, centered panel on
-// desktop. Real-account only for anything that creates a conversation;
-// in demo mode the sheet opens with an honest note, the AI rows
-// labelled as needing a real account, and the demo people list —
-// nothing is ever faked as created.
+// desktop. Real-account only: signed out, the sheet shows an honest
+// note and the AI rows labelled as needing an account. No sample
+// people are ever listed.
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { assetUrl } from "../lib/asset";
-import { DEMO_USERS } from "../lib/demo-data";
 import {
   SocialApiError,
   createChannel,
@@ -579,13 +577,6 @@ export function NewMessageSheet({
   // People results that aren't already shown as contacts.
   const contactUsernames = new Set(sortedContacts.map((c) => c.username));
   const visiblePeople = people.filter((u) => !contactUsernames.has(u.username));
-  const demoPeople = DEMO_USERS.filter((u) => u.username !== "marina").filter(
-    (u) =>
-      !q ||
-      u.username.toLowerCase().includes(q) ||
-      (u.display_name ?? "").toLowerCase().includes(q),
-  );
-
   if (!open) return null;
 
   return (
@@ -667,9 +658,8 @@ export function NewMessageSheet({
             <div className="min-h-0 flex-1 overflow-y-auto px-4 pb-6">
               {!real && (
                 <p className="mt-3 rounded-2xl bg-vk-violet-soft px-4 py-3 text-sm leading-relaxed text-vk-text dark:bg-vk-dark-alt dark:text-vk-dark-text">
-                  Groups, channels and AI chats need a real account —
-                  log in to create them. The people below are demo
-                  profiles.
+                  Groups, channels and AI chats need an account —
+                  log in to create them.
                 </p>
               )}
 
@@ -753,33 +743,14 @@ export function NewMessageSheet({
                 ))}
               </div>
 
-              {/* Contacts / demo people */}
-              <p className={sectionLabelClass}>{real ? "Contacts" : "Demo people"}</p>
+              {/* Contacts */}
+              <p className={sectionLabelClass}>Contacts</p>
               <div className={cardClass}>
-                {!real &&
-                  demoPeople.map((u, i) => (
-                    <div
-                      key={u.id}
-                      className={`${rowClass} cursor-default`}
-                      style={{ animationDelay: `${Math.min(i, 8) * 30}ms` }}
-                    >
-                      <PersonAvatar user={u} />
-                      <span className="min-w-0 flex-1">
-                        <span className="block truncate text-[15px] font-medium text-vk-text dark:text-vk-dark-text">
-                          {u.display_name}
-                        </span>
-                        <span className="block truncate text-[13px] text-vk-text-alt2 dark:text-vk-dark-muted2">
-                          @{u.username} · demo profile
-                        </span>
-                      </span>
-                    </div>
-                  ))}
-                {!real && demoPeople.length === 0 && (
+                {!real && (
                   <p className="px-4 py-3 text-sm text-vk-text-alt2 dark:text-vk-dark-muted2">
-                    No demo people match “{query.trim()}”.
+                    Log in to message real people.
                   </p>
                 )}
-
                 {real && contactsState === "loading" && (
                   <div className="space-y-3 px-4 py-4" aria-label="Loading contacts">
                     {[0, 1, 2].map((i) => (

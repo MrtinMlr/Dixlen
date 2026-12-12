@@ -2,8 +2,8 @@
 
 import Link from "next/link";
 
-// Shared Telegram-style chat pieces used by both the real thread
-// (RealChat.tsx) and the Marina demo thread ([id]/ThreadClient.tsx):
+// Shared Telegram-style chat pieces used by the real thread
+// (RealChat.tsx):
 // wallpapers, ticks, the long-press context menu with its reaction
 // row, the attach sheet (Gallery/File/Location/Contact), the forward
 // picker, confirm dialogs and swipe-to-reply. Data and persistence
@@ -38,6 +38,7 @@ import {
   IconX,
 } from "../../components/icons";
 import { EMOJI_LIST, REACTION_EMOJIS } from "../../components/StickerPanel";
+import { formatVoiceDuration } from "../../lib/chat-voice";
 
 // --- Inline icons not in components/icons.tsx (24px, stroke 1.8) -----
 
@@ -169,6 +170,50 @@ export function Ticks({ read, className = "" }: { read: boolean; className?: str
   );
 }
 
+/**
+ * Pinned-message bar: Telegram-slim single line (~40px) — pin icon,
+ * "Pinned message" label and a truncated one-line preview on one row,
+ * close X at the end. Rendered by each thread inside its absolute
+ * overlay stack, so it floats over the messages and never shrinks
+ * the thread. Tapping the row jumps to the pinned message.
+ */
+export function PinnedBar({
+  preview,
+  onJump,
+  onUnpin,
+}: {
+  preview: string;
+  onJump: () => void;
+  onUnpin: () => void;
+}) {
+  return (
+    <div className="dx-pop flex h-10 items-center gap-1 rounded-xl bg-vk-highlight pl-3 pr-1 shadow-lg dark:bg-vk-dark-alt">
+      <button
+        type="button"
+        onClick={onJump}
+        className="flex h-full min-w-0 flex-1 items-center gap-2 text-left"
+      >
+        <span className="h-5 w-[3px] shrink-0 rounded-full bg-vk-violet" aria-hidden="true" />
+        <IconThumbtack className="h-3.5 w-3.5 shrink-0 text-vk-violet dark:text-vk-cyan-light" />
+        <span className="shrink-0 text-[13px] font-bold leading-none text-vk-violet dark:text-vk-cyan-light">
+          Pinned message
+        </span>
+        <span className="min-w-0 flex-1 truncate text-[13px] leading-none text-vk-text-alt dark:text-vk-dark-muted">
+          {preview}
+        </span>
+      </button>
+      <button
+        type="button"
+        onClick={onUnpin}
+        aria-label="Unpin message"
+        className="dx-press flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-vk-text-alt hover:bg-vk-hover dark:text-vk-dark-muted dark:hover:bg-vk-dark-border"
+      >
+        <IconX className="h-4 w-4" />
+      </button>
+    </div>
+  );
+}
+
 // --- Wallpaper ---------------------------------------------------------
 // Four built-in tints/patterns, device-local. Index 0 is the existing
 // dx-chat-wallpaper; the rest layer a subtle pattern over a tint that
@@ -275,11 +320,10 @@ export function useThreadViewportStyle(): CSSProperties | undefined {
 
 // --- Instagram composer --------------------------------------------------
 // One pill, no separate circle button beside it: camera circle inside
-// on the left, the Message input, then mic / image / sticker / plus
-// inside the pill. As soon as there is text the right icons collapse
-// into Instagram's text "Send" button. Shared by the real thread and
-// the demo thread; each thread wires the callbacks to its own send
-// path (real upload vs device-local).
+// on the left, the Message input, then mic / sticker / plus inside
+// the pill (gallery lives in the attach sheet, IG-style). As soon as there is text the right icons collapse
+// into Instagram's text "Send" button. The thread wires the
+// callbacks to its own send path.
 //
 // Keyboard: Send / mic / sticker cancel pointerdown+mousedown so the
 // textarea never blurs and the on-screen keyboard stays up after
@@ -324,7 +368,6 @@ export function IgComposer({
   micLabel: string;
 }) {
   const cameraInput = useRef<HTMLInputElement>(null);
-  const galleryInput = useRef<HTMLInputElement>(null);
   const hasText = value.trim().length > 0;
   const iconBtn =
     "dx-press flex h-10 w-9 shrink-0 items-center justify-center rounded-full text-vk-text hover:bg-vk-highlight dark:text-vk-dark-text dark:hover:bg-vk-dark-alt";
@@ -379,14 +422,6 @@ export function IgComposer({
           </button>
           <button
             type="button"
-            onClick={() => galleryInput.current?.click()}
-            aria-label="Send a photo from gallery"
-            className={iconBtn}
-          >
-            <IconImage className="h-6 w-6" />
-          </button>
-          <button
-            type="button"
             onClick={onToggleStickers}
             {...keepFocus}
             aria-label="Emoji and stickers"
@@ -405,19 +440,6 @@ export function IgComposer({
         type="file"
         accept="image/*"
         capture="environment"
-        className="hidden"
-        aria-hidden="true"
-        tabIndex={-1}
-        onChange={(e) => {
-          pick(e.target.files);
-          e.target.value = "";
-        }}
-      />
-      <input
-        ref={galleryInput}
-        type="file"
-        accept="image/*"
-        multiple
         className="hidden"
         aria-hidden="true"
         tabIndex={-1}
@@ -1160,4 +1182,237 @@ export function LinkifiedText({
   if (parts.length === 0) return <>{text}</>;
   if (last < text.length) parts.push(text.slice(last));
   return <>{parts}</>;
+}
+
+// --- Voice messages & shared-post cards --------------------------------
+
+export const IconPlay = inlineIcon(<path d="M8 5.5v13l11-6.5Z" fill="currentColor" stroke="none" />);
+export const IconPause = inlineIcon(
+  <>
+    <path d="M8 5.5v13M16 5.5v13" strokeWidth="2.6" />
+  </>,
+);
+export const IconLockSmall = inlineIcon(
+  <>
+    <rect x="5.5" y="10.5" width="13" height="9.5" rx="2.5" />
+    <path d="M8.5 10.5V8a3.5 3.5 0 0 1 7 0v2.5" />
+  </>,
+);
+export const IconLockOff = inlineIcon(
+  <>
+    <rect x="5.5" y="10.5" width="13" height="9.5" rx="2.5" />
+    <path d="M8.5 10.5V8a3.5 3.5 0 0 1 6.8-1.2" />
+    <path d="M4 4l16 16" />
+  </>,
+);
+
+/** Play/pause + progress + duration bubble for kind:"voice". */
+export function VoiceBubble({
+  src,
+  durationSeconds,
+  mine,
+  timeRow,
+}: {
+  src: string;
+  durationSeconds: number | null | undefined;
+  mine: boolean;
+  timeRow?: ReactNode;
+}) {
+  const audioRef = useRef<HTMLAudioElement>(null);
+  const [playing, setPlaying] = useState(false);
+  const [progress, setProgress] = useState(0);
+  const [knownDuration, setKnownDuration] = useState(durationSeconds ?? 0);
+  const total = knownDuration || durationSeconds || 0;
+  const shown = playing || progress > 0 ? progress * total : total;
+  const toggle = () => {
+    const audio = audioRef.current;
+    if (!audio) return;
+    if (audio.paused) void audio.play().catch(() => setPlaying(false));
+    else audio.pause();
+  };
+  return (
+    <div
+      className={`flex min-w-56 items-center gap-3 rounded-[20px] px-3.5 py-3 shadow-sm ${
+        mine
+          ? "rounded-br-md bg-vk-violet text-white"
+          : "rounded-bl-md bg-white text-vk-text dark:bg-vk-dark-alt dark:text-vk-dark-text"
+      }`}
+    >
+      <button
+        type="button"
+        onClick={toggle}
+        aria-label={playing ? "Pause voice message" : "Play voice message"}
+        className={`dx-press flex h-11 w-11 shrink-0 items-center justify-center rounded-full ${
+          mine ? "bg-white/20 text-white" : "bg-vk-violet text-white"
+        }`}
+      >
+        {playing ? <IconPause className="h-5 w-5" /> : <IconPlay className="ml-0.5 h-5 w-5" />}
+      </button>
+      <span className="min-w-0 flex-1">
+        <span
+          className={`block h-1.5 overflow-hidden rounded-full ${mine ? "bg-white/30" : "bg-vk-highlight dark:bg-vk-dark-card"}`}
+          role="progressbar"
+          aria-label="Voice message progress"
+          aria-valuemin={0}
+          aria-valuemax={100}
+          aria-valuenow={Math.round(progress * 100)}
+        >
+          <span
+            className={`block h-full rounded-full ${mine ? "bg-white" : "bg-vk-violet"}`}
+            style={{ width: `${Math.round(progress * 100)}%` }}
+          />
+        </span>
+        <span
+          className={`mt-1.5 flex items-center justify-between text-xs font-medium ${
+            mine ? "text-white/85" : "text-vk-text-alt dark:text-vk-dark-muted"
+          }`}
+        >
+          <span>{formatVoiceDuration(shown)}</span>
+          {timeRow}
+        </span>
+      </span>
+      <audio
+        ref={audioRef}
+        src={src}
+        preload="metadata"
+        onPlay={() => setPlaying(true)}
+        onPause={() => setPlaying(false)}
+        onEnded={() => {
+          setPlaying(false);
+          setProgress(0);
+        }}
+        onLoadedMetadata={(e) => {
+          const d = e.currentTarget.duration;
+          if (Number.isFinite(d) && d > 0) setKnownDuration(d);
+        }}
+        onTimeUpdate={(e) => {
+          const audio = e.currentTarget;
+          if (audio.duration > 0) setProgress(audio.currentTime / audio.duration);
+        }}
+        className="hidden"
+      />
+    </div>
+  );
+}
+
+/** Recording bar that replaces the composer while the mic is live. */
+export function VoiceRecordingBar({
+  seconds,
+  sending,
+  onCancel,
+  onSend,
+}: {
+  seconds: number;
+  sending: boolean;
+  onCancel: () => void;
+  onSend: () => void;
+}) {
+  return (
+    <div
+      className="dx-pop flex items-center gap-2 rounded-[28px] border border-vk-border bg-white py-1 pl-3 pr-1.5 shadow-sm dark:border-vk-dark-border dark:bg-vk-dark-card"
+      role="status"
+      aria-label={`Recording voice message, ${formatVoiceDuration(seconds)}`}
+    >
+      <span className="dx-typing-dot h-3 w-3 shrink-0 rounded-full bg-vk-red" aria-hidden="true" />
+      <span className="min-w-12 text-[15px] font-semibold tabular-nums text-vk-text dark:text-vk-dark-text">
+        {formatVoiceDuration(seconds)}
+      </span>
+      <span className="min-w-0 flex-1 truncate text-sm text-vk-text-alt dark:text-vk-dark-muted">
+        Recording…
+      </span>
+      <button
+        type="button"
+        onClick={onCancel}
+        disabled={sending}
+        className="dx-press flex h-10 items-center rounded-full px-3 text-[15px] font-semibold text-vk-red disabled:opacity-50"
+      >
+        Cancel
+      </button>
+      <button
+        type="button"
+        onClick={onSend}
+        disabled={sending}
+        aria-label="Send voice message"
+        className="dx-press flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-vk-violet text-white disabled:opacity-50"
+      >
+        <IconSend className="h-5 w-5" />
+      </button>
+    </div>
+  );
+}
+
+/**
+ * IG-style shared-post card for kind:"post_share": 9:16-ish
+ * thumbnail, author overlay, play icon, tap opens the reel.
+ */
+export function PostShareCard({
+  postId,
+  caption,
+  mediaUrl,
+  authorUsername,
+  authorName,
+  authorAvatarUrl,
+  timeRow,
+}: {
+  postId: string;
+  caption?: string | null;
+  mediaUrl?: string | null;
+  authorUsername?: string | null;
+  authorName?: string | null;
+  authorAvatarUrl?: string | null;
+  timeRow?: ReactNode;
+}) {
+  return (
+    <Link
+      href={`/reels?id=${encodeURIComponent(postId)}`}
+      aria-label={`Shared post${authorUsername ? ` by @${authorUsername}` : ""}. Open in Reels`}
+      className="dx-press relative block w-52 overflow-hidden rounded-[20px] bg-neutral-900 shadow-sm"
+    >
+      <span className="relative block aspect-[9/13] w-full">
+        {mediaUrl ? (
+          <img
+            src={mediaUrl}
+            alt=""
+            aria-hidden="true"
+            loading="lazy"
+            className="absolute inset-0 h-full w-full object-cover"
+          />
+        ) : (
+          <span
+            className="absolute inset-0 flex items-center justify-center px-4 text-center text-sm font-semibold text-white/85"
+            style={{ background: "linear-gradient(160deg,#615dfa,#312e81)" }}
+          >
+            {caption || "Shared post"}
+          </span>
+        )}
+        <span className="absolute inset-0 bg-gradient-to-t from-black/70 via-transparent to-black/35" aria-hidden="true" />
+        <span className="absolute left-2.5 top-2.5 flex max-w-[calc(100%-1.25rem)] items-center gap-2">
+          {authorAvatarUrl ? (
+            <img
+              src={authorAvatarUrl}
+              alt=""
+              aria-hidden="true"
+              className="h-8 w-8 shrink-0 rounded-full object-cover ring-2 ring-white/70"
+            />
+          ) : (
+            <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-vk-violet text-xs font-bold text-white ring-2 ring-white/70" aria-hidden="true">
+              {(authorName || authorUsername || "?").charAt(0).toUpperCase()}
+            </span>
+          )}
+          <span className="min-w-0 truncate text-sm font-bold text-white">
+            {authorUsername ? `@${authorUsername}` : authorName || "Dixlen"}
+          </span>
+        </span>
+        <span className="absolute left-1/2 top-1/2 flex h-14 w-14 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full bg-black/45 text-white backdrop-blur-sm" aria-hidden="true">
+          <IconPlay className="ml-1 h-7 w-7" />
+        </span>
+        <span className="absolute inset-x-3 bottom-2.5 flex items-end justify-between gap-2">
+          <span className="line-clamp-2 min-w-0 flex-1 text-[13px] font-medium leading-5 text-white">
+            {caption || ""}
+          </span>
+          {timeRow && <span className="shrink-0 text-white [&_span]:text-white">{timeRow}</span>}
+        </span>
+      </span>
+    </Link>
+  );
 }

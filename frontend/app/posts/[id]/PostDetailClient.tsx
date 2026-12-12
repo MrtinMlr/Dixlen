@@ -2,16 +2,16 @@
 
 import Link from "next/link";
 import { useEffect, useState } from "react";
+import { realToPostView } from "../../../components/FeedClient";
 import { PostCard } from "../../../components/PostCard";
-import { api, ApiError, type PostView } from "../../../lib/api";
-import { useAuth } from "../../../lib/auth";
+import { listRealPosts, type RealPost } from "../../../lib/posts-api";
 
-// Post detail: the same PostCard as the feed, in the same 640px
-// reading column, with comments open. One post, one way back, and
-// a retry when loading fails instead of a dead end.
+// Post detail: the real post from the backend, in the same card as
+// the feed. There is no get-post-by-id endpoint yet, so the post is
+// looked up in the recent posts list; anything not found there gets
+// an honest not-found state instead of a sample post.
 export default function PostDetailClient({ id }: { id: string }) {
-  const { token } = useAuth();
-  const [post, setPost] = useState<PostView | null>(null);
+  const [post, setPost] = useState<RealPost | null>(null);
   const [loading, setLoading] = useState(true);
   const [notFound, setNotFound] = useState(false);
   const [error, setError] = useState("");
@@ -22,18 +22,17 @@ export default function PostDetailClient({ id }: { id: string }) {
     setLoading(true);
     setNotFound(false);
     setError("");
-    api
-      .post(id, token)
-      .then((res) => {
-        if (!cancelled) setPost(res.post);
-      })
-      .catch((err) => {
+    listRealPosts({ limit: 60 })
+      .then((posts) => {
         if (cancelled) return;
-        if (err instanceof ApiError && err.status === 404) setNotFound(true);
-        else
-          setError(
-            err instanceof ApiError ? err.message : "Could not load the post.",
-          );
+        const found = posts.find((p) => p.id === id) ?? null;
+        setPost(found);
+        setNotFound(!found);
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setError("Could not reach the server. Check your connection and try again.");
+        }
       })
       .finally(() => {
         if (!cancelled) setLoading(false);
@@ -41,7 +40,7 @@ export default function PostDetailClient({ id }: { id: string }) {
     return () => {
       cancelled = true;
     };
-  }, [id, token, attempt]);
+  }, [id, attempt]);
 
   return (
     <div className="mx-auto w-full max-w-[640px]">
@@ -104,7 +103,9 @@ export default function PostDetailClient({ id }: { id: string }) {
         </div>
       )}
 
-      {!loading && post && <PostCard post={post} defaultCommentsOpen />}
+      {!loading && post && (
+        <PostCard post={realToPostView(post)} realPost={post} defaultCommentsOpen />
+      )}
     </div>
   );
 }

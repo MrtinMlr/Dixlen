@@ -400,7 +400,14 @@ export function disappearingLabel(seconds: number | null | undefined): string {
 
 // --- Profile sheet -----------------------------------------------------------
 
-type SheetView = "main" | "theme" | "disappearing" | "privacy" | "nicknames" | "report";
+type SheetView = "main" | "theme" | "disappearing" | "privacy" | "nicknames" | "report" | "encryption";
+
+/** Encryption state for the profile sheet (real thread supplies it). */
+export interface ChatEncryptionInfo {
+  /** on = both keys exist, new DM text is E2E; off = peer has no key yet; group = groups/channels; checking = still resolving. */
+  state: "on" | "off" | "group" | "checking";
+  safetyNumber?: string | null;
+}
 
 const REPORT_REASONS = [
   "Spam",
@@ -438,6 +445,7 @@ export interface ChatProfileSheetProps {
   onToggleBlock?: () => Promise<boolean>;
   onReport?: (reason: string) => Promise<void>;
   onCreateGroup?: () => void;
+  encryption?: ChatEncryptionInfo | null;
   media: ChatSharedMedia[];
   links: ChatSharedLink[];
   reposts: ChatSharedRepost[];
@@ -469,6 +477,7 @@ export function ChatProfileSheet(props: ChatProfileSheetProps) {
     onToggleBlock,
     onReport,
     onCreateGroup,
+    encryption,
     media,
     links,
     reposts,
@@ -689,6 +698,29 @@ export function ChatProfileSheet(props: ChatProfileSheetProps) {
               <IconChevronRight className="h-5 w-5 shrink-0 text-vk-text-alt2" />
             </button>
 
+            {encryption && (
+              <button type="button" onClick={() => setView("encryption")} className={rowBtn}>
+                <span className={rowIcon}>
+                  <IconLock className="h-5 w-5" />
+                </span>
+                <span className="min-w-0 flex-1">
+                  <span className="block text-[15px] font-medium text-vk-text dark:text-vk-dark-text">
+                    Encryption
+                  </span>
+                  <span className="block truncate text-[13px] text-vk-text-alt dark:text-vk-dark-muted">
+                    {encryption.state === "on"
+                      ? "End-to-end encrypted"
+                      : encryption.state === "group"
+                        ? "Not end-to-end encrypted"
+                        : encryption.state === "checking"
+                          ? "Checking…"
+                          : "Not end-to-end encrypted yet"}
+                  </span>
+                </span>
+                <IconChevronRight className="h-5 w-5 shrink-0 text-vk-text-alt2" />
+              </button>
+            )}
+
             {isDm && (
               <button type="button" onClick={() => setView("privacy")} className={rowBtn}>
                 <span className={rowIcon}>
@@ -856,6 +888,69 @@ export function ChatProfileSheet(props: ChatProfileSheetProps) {
                 </ul>
               ))}
           </div>
+        </div>
+      )}
+
+      {view === "encryption" && encryption && (
+        <div>
+          {backRow}
+          {header("Encryption")}
+          <div className="mt-3 space-y-3 text-[15px] leading-6 text-vk-text dark:text-vk-dark-text">
+            {encryption.state === "on" ? (
+              <>
+                <p>
+                  Messages in this chat are{" "}
+                  <strong>end-to-end encrypted</strong>. Text and
+                  captions are encrypted on your device and can only
+                  be read on your and {username ? `@${username}'s` : "the other person's"} devices.
+                </p>
+                {encryption.safetyNumber && (
+                  <div className="rounded-[16px] bg-vk-highlight px-4 py-3 dark:bg-vk-dark-alt">
+                    <p className="text-[13px] font-semibold text-vk-text-alt dark:text-vk-dark-muted">
+                      Safety number
+                    </p>
+                    <p className="mt-1 break-words font-mono text-sm leading-6">
+                      {encryption.safetyNumber}
+                    </p>
+                    <p className="mt-1 text-[13px] leading-5 text-vk-text-alt dark:text-vk-dark-muted">
+                      Compare this with {username ? `@${username}` : "the other person"} in
+                      person or over a trusted channel. If it matches,
+                      nobody is in the middle.
+                    </p>
+                  </div>
+                )}
+              </>
+            ) : encryption.state === "group" ? (
+              <p>
+                Groups and channels are{" "}
+                <strong>not end-to-end encrypted</strong>. Messages
+                are stored on the Dixlen server so every member can
+                read them. Only one-to-one chats are end-to-end
+                encrypted.
+              </p>
+            ) : encryption.state === "checking" ? (
+              <p>Checking encryption for this chat…</p>
+            ) : (
+              <p>
+                This chat is{" "}
+                <strong>not end-to-end encrypted yet</strong>
+                {username ? ` because @${username} has no encryption key on the server yet (they may be on an older version of Dixlen)` : ""}.
+                Messages are sent as plain text for now so the chat
+                keeps working. As soon as both of you have keys, new
+                messages encrypt automatically.
+              </p>
+            )}
+            <p className="text-sm leading-6 text-vk-text-alt dark:text-vk-dark-muted">
+              Honest limits: photos, files, voice messages, GIFs,
+              stickers and shared posts are uploaded to the Dixlen
+              server and are server-readable; only their captions
+              are encrypted. Your encryption key lives on this
+              device only, so on a new device (or after clearing
+              site data) older encrypted messages cannot be read
+              here.
+            </p>
+          </div>
+          {feedback}
         </div>
       )}
 

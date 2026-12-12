@@ -18,8 +18,9 @@
 import { DurableObject } from "cloudflare:workers";
 import { hashPassword, signJwt, verifyJwt, verifyPassword, type JwtPayload } from "./auth";
 import {
-  validBio, validClientId, validDisplayName, validEmoji, validMessageBody,
-  validPassword, validTitle, validUsername,
+  validBio, validCiphertext, validClientId, validDisplayName, validDurationMs,
+  validEmoji, validGifRef, validGifUrl, validIv, validMessageBody, validPassword,
+  validPublicKeyJwk, validTitle, validUsername,
 } from "./validate";
 
 export interface Env {
@@ -51,6 +52,9 @@ interface UserRow {
   bio: string;
   avatar_key: string | null;
   is_bot: number;
+  // E2E public key as stored JWK JSON text (migration 0006);
+  // optional because not every select fetches it.
+  public_key?: string | null;
   created_at: number;
 }
 
@@ -82,6 +86,13 @@ interface MessageRow {
   edited_at: number | null;
   deleted_at: number | null;
   expires_at: number | null;
+  // v4: enc=1 means body is base64 ciphertext and iv its IV
+  // (both opaque to the server); post_id for kind=post_share;
+  // duration_ms for kind=voice.
+  enc: number;
+  iv: string | null;
+  post_id: string | null;
+  duration_ms: number | null;
   created_at: number;
   // Joined sender / reply-preview fields (see MESSAGE_SELECT).
   sender_username?: string;
@@ -94,6 +105,19 @@ interface MessageRow {
   reply_deleted_at?: number | null;
   reply_created_at?: number | null;
   reply_sender_username?: string | null;
+  reply_enc?: number | null;
+  reply_iv?: string | null;
+  // Joined shared-post summary fields (kind=post_share).
+  shared_post_id?: string | null;
+  shared_post_kind?: string | null;
+  shared_post_caption?: string | null;
+  shared_post_media_key?: string | null;
+  shared_post_media_type?: string | null;
+  shared_post_created_at?: number | null;
+  shared_author_id?: string | null;
+  shared_author_username?: string | null;
+  shared_author_display_name?: string | null;
+  shared_author_avatar_key?: string | null;
 }
 
 interface ReactionSummary {
@@ -148,6 +172,13 @@ function mediaUrl(origin: string, key: string | null): string | null {
   return key ? `${origin}/media/${key}` : null;
 }
 
+// Stored public_key is JWK JSON text; the API serves the parsed
+// object (or null when the user has not published a key yet).
+function parsePublicKey(text: string | null | undefined): unknown {
+  if (!text) return null;
+  try { return JSON.parse(text); } catch { return null; }
+}
+
 function publicUser(row: UserRow, origin: string) {
   return {
     id: row.id,
@@ -157,6 +188,7 @@ function publicUser(row: UserRow, origin: string) {
     avatar_key: row.avatar_key ?? null,
     avatar_url: mediaUrl(origin, row.avatar_key ?? null),
     is_bot: row.is_bot === 1,
+    public_key: parsePublicKey(row.public_key),
     created_at: row.created_at,
     joined_at: row.created_at,
   };
@@ -169,6 +201,7 @@ interface PostJoined extends PostRow {
   author_display_name: string;
   author_avatar_key: string | null;
   author_is_bot: number;
+  author_public_key: string | null;
   author_bio: string;
   author_created_at: number;
   repost_count: number;
@@ -181,7 +214,7 @@ interface PostJoined extends PostRow {
 function postSelect(extra = ""): string {
   return `SELECT p.*, u.username AS author_username,
                  u.display_name AS author_display_name,
-                 u.avatar_key AS author_avatar_key, u.is_bot AS author_is_bot,
+                 u.avatar_key AS author_avatar_key, u.is_bot AS author_is_bot, u.public_key AS author_public_key,
                  u.bio AS author_bio, u.created_at AS author_created_at,
                  (SELECT COUNT(*) FROM reposts r WHERE r.post_id = p.id) AS repost_count,
                  EXISTS(SELECT 1 FROM reposts r2 WHERE r2.post_id = p.id AND r2.user_id = ?) AS reposted_by_me,
@@ -196,6 +229,7 @@ function serializeJoinedPost(post: PostJoined, origin: string) {
     id: post.author_id, username: post.author_username,
     display_name: post.author_display_name, bio: post.author_bio,
     avatar_key: post.author_avatar_key, is_bot: post.author_is_bot,
+    public_key: post.author_public_key,
     created_at: post.author_created_at,
   }, origin);
 }
@@ -305,25 +339,86 @@ const MESSAGE_SELECT = `
          u.avatar_key AS sender_avatar_key, u.is_bot AS sender_is_bot,
          r.sender_id AS reply_sender_id, r.body AS reply_body, r.kind AS reply_kind,
          r.deleted_at AS reply_deleted_at, r.created_at AS reply_created_at,
-         ru.username AS reply_sender_username
+         r.enc AS reply_enc, r.iv AS reply_iv, ru.username AS reply_sender_username,
+         sp.id AS shared_post_id, sp.kind AS shared_post_kind,
+         sp.caption AS shared_post_caption, sp.media_key AS shared_post_media_key,
+         sp.media_type AS shared_post_media_type, sp.created_at AS shared_post_created_at,
+         spu.id AS shared_author_id, spu.username AS shared_author_username,
+         spu.display_name AS shared_author_display_name,
+         spu.avatar_key AS shared_author_avatar_key
   FROM messages m
   JOIN users u ON u.id = m.sender_id
   LEFT JOIN messages r ON r.id = m.reply_to_id
-  LEFT JOIN users ru ON ru.id = r.sender_id`;
+  LEFT JOIN users ru ON ru.id = r.sender_id
+  LEFT JOIN posts sp ON sp.id = m.post_id
+  LEFT JOIN users spu ON spu.id = sp.author_id`;
 
 function excerpt(body: string | null | undefined): string {
   const text = body ?? "";
   return text.length > 120 ? `${text.slice(0, 120)}…` : text;
 }
 
+// One-line preview text for list/pin/reply surfaces. Encrypted
+// bodies are ciphertext: never excerpt them, say so instead.
+function previewBody(fields: {
+  deleted_at?: number | null; enc?: number | null; kind?: string | null;
+  body?: string | null; shared_kind?: string | null;
+}, excerptPlain = false): string {
+  if (fields.deleted_at) return "";
+  if (fields.enc === 1) return "Encrypted message";
+  if (fields.kind === "post_share") {
+    return fields.shared_kind === "reel" ? "Shared a reel" : "Shared a post";
+  }
+  if (fields.kind === "voice") return "Voice message";
+  if (fields.kind === "gif") return "GIF";
+  // List/contacts last_body historically carries the full plain
+  // body; pin/reply previews excerpt it. Keep both behaviours.
+  return excerptPlain ? excerpt(fields.body) : (fields.body ?? "");
+}
+
 function serializeMessage(row: MessageRow, origin: string, reactions: ReactionSummary[] = []) {
   const {
     sender_username, sender_display_name, sender_avatar_key, sender_is_bot,
     reply_sender_id, reply_body, reply_kind, reply_deleted_at, reply_created_at,
-    reply_sender_username, ...rest
+    reply_sender_username, reply_enc, reply_iv,
+    shared_post_id, shared_post_kind, shared_post_caption, shared_post_media_key,
+    shared_post_media_type, shared_post_created_at, shared_author_id,
+    shared_author_username, shared_author_display_name, shared_author_avatar_key,
+    ...rest
   } = row;
   return {
     ...rest,
+    enc: row.enc ?? 0,
+    iv: row.iv ?? null,
+    post_id: row.post_id ?? null,
+    duration_ms: row.duration_ms ?? null,
+    // Frontend contract name for the same value (milliseconds),
+    // plus seconds for display code that thinks in seconds.
+    duration: row.duration_ms ?? null,
+    duration_seconds: row.duration_ms ? row.duration_ms / 1000 : null,
+    // Embedded summary for kind=post_share; null when the shared
+    // post has since been deleted (post_id then reads null too).
+    post: shared_post_id
+      ? {
+          id: shared_post_id,
+          kind: shared_post_kind ?? null,
+          caption: shared_post_caption ?? "",
+          media_key: shared_post_media_key ?? null,
+          media_url: mediaUrl(origin, shared_post_media_key ?? null),
+          media_type: shared_post_media_type ?? null,
+          created_at: shared_post_created_at ?? null,
+          author_id: shared_author_id ?? null,
+          author_username: shared_author_username ?? null,
+          author_display_name: shared_author_display_name ?? null,
+          author_avatar_url: mediaUrl(origin, shared_author_avatar_key ?? null),
+          author: {
+            id: shared_author_id ?? null,
+            username: shared_author_username ?? null,
+            display_name: shared_author_display_name ?? null,
+            avatar_url: mediaUrl(origin, shared_author_avatar_key ?? null),
+          },
+        }
+      : null,
     media_url: row.media_url ?? mediaUrl(origin, row.media_key),
     sender_username: sender_username ?? null,
     sender: {
@@ -338,8 +433,16 @@ function serializeMessage(row: MessageRow, origin: string, reactions: ReactionSu
           id: row.reply_to_id,
           sender_id: reply_sender_id ?? null,
           sender_username: reply_sender_username ?? null,
-          body: reply_deleted_at ? "" : excerpt(reply_body),
+          body: previewBody({
+            deleted_at: reply_deleted_at, enc: reply_enc,
+            kind: reply_kind, body: reply_body,
+          }, true),
           kind: reply_kind ?? null,
+          enc: reply_enc ?? 0,
+          // For an encrypted original, body above stays the safe
+          // preview text and the client decrypts from these two.
+          iv: reply_enc === 1 ? (reply_iv ?? null) : null,
+          ciphertext: reply_enc === 1 && !reply_deleted_at ? (reply_body ?? null) : null,
           deleted_at: reply_deleted_at ?? null,
           created_at: reply_created_at ?? null,
         }
@@ -355,8 +458,18 @@ function messagePreview(row: MessageRow) {
     id: row.id,
     sender_id: row.sender_id,
     sender_username: row.sender_username ?? null,
-    body: row.deleted_at ? "" : excerpt(row.body),
+    body: previewBody({
+      deleted_at: row.deleted_at, enc: row.enc, kind: row.kind,
+      body: row.body, shared_kind: row.shared_post_kind,
+    }, true),
     kind: row.kind,
+    enc: row.enc ?? 0,
+    post_id: row.post_id ?? null,
+    duration_ms: row.duration_ms ?? null,
+    // Frontend contract name for the same value (milliseconds),
+    // plus seconds for display code that thinks in seconds.
+    duration: row.duration_ms ?? null,
+    duration_seconds: row.duration_ms ? row.duration_ms / 1000 : null,
     created_at: row.created_at,
     deleted_at: row.deleted_at,
   };
@@ -442,7 +555,7 @@ async function resolveUsernames(
   if (wanted.length === 0) return { users: [], missing: [] };
   const placeholders = wanted.map(() => "?").join(",");
   const { results } = await env.DB.prepare(
-    `SELECT id, username, display_name, bio, avatar_key, is_bot, created_at FROM users WHERE username IN (${placeholders})`,
+    `SELECT id, username, display_name, bio, avatar_key, is_bot, public_key, created_at FROM users WHERE username IN (${placeholders})`,
   ).bind(...wanted).all<UserRow>();
   const found = new Set(results.map((u) => u.username));
   return {
@@ -612,7 +725,7 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
     }
     if (path === "/health") {
       return json(request, env, {
-        ok: true, api_version: 3, media_storage: env.MEDIA ? "r2" : "d1",
+        ok: true, api_version: 4, media_storage: env.MEDIA ? "r2" : "d1",
         max_media_bytes: MAX_MEDIA_BYTES,
       });
     }
@@ -640,7 +753,8 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
       const hashed = await hashPassword(body.password);
       const user: UserRow = {
         id: crypto.randomUUID(), username, display_name: displayName,
-        bio: "", avatar_key: null, is_bot: 0, created_at: Date.now(),
+        bio: "", avatar_key: null, is_bot: 0, public_key: null,
+        created_at: Date.now(),
       };
       try {
         await env.DB.prepare(
@@ -658,7 +772,7 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
       if (!body) return error(request, env, 400, "bad_json", "Invalid JSON body.");
       const username = typeof body.username === "string" ? body.username.toLowerCase() : "";
       const row = await env.DB.prepare(
-        `SELECT id, username, display_name, bio, avatar_key, is_bot, created_at,
+        `SELECT id, username, display_name, bio, avatar_key, is_bot, public_key, created_at,
                 password_hash, password_salt, password_iterations
          FROM users WHERE username = ?`,
       ).bind(username).first<UserRow & {
@@ -686,7 +800,7 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
       const maybeAuth = await authenticate(request, env);
       const meOpt = maybeAuth?.sub ?? "";
       const row = await env.DB.prepare(
-        "SELECT id, username, display_name, bio, avatar_key, is_bot, created_at FROM users WHERE username = ?",
+        "SELECT id, username, display_name, bio, avatar_key, is_bot, public_key, created_at FROM users WHERE username = ?",
       ).bind(username).first<UserRow>();
       if (!row) return error(request, env, 404, "not_found", "No such user.");
       const limit = Math.min(Math.max(parseInt(url.searchParams.get("limit") ?? "30", 10) || 30, 1), 100);
@@ -724,7 +838,7 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
     const me = auth.sub;
 
     const myRow = async (): Promise<UserRow | null> => env.DB.prepare(
-      "SELECT id, username, display_name, bio, avatar_key, is_bot, created_at FROM users WHERE id = ?",
+      "SELECT id, username, display_name, bio, avatar_key, is_bot, public_key, created_at FROM users WHERE id = ?",
     ).bind(me).first<UserRow>();
 
     // --- Profile ------------------------------------------------------
@@ -758,6 +872,88 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
       await env.DB.prepare(`UPDATE users SET ${sets.join(", ")} WHERE id = ?`).bind(...binds, me).run();
       const row = await myRow();
       return json(request, env, { user: publicUser(row!, origin) });
+    }
+
+
+    // --- E2E key directory ------------------------------------------
+    // The client generates an EC P-256 keypair locally and publishes
+    // only the public half here as a JWK. The server is a directory,
+    // never a key holder: private keys never leave the device.
+    if (path === "/me/public-key" && method === "PUT") {
+      const body = await readJson(request);
+      if (!body || !("public_key" in body)) {
+        return error(request, env, 400, "bad_public_key", "Send {public_key: <EC P-256 JWK>} or {public_key: null} to clear.");
+      }
+      if (body.public_key === null) {
+        await env.DB.prepare("UPDATE users SET public_key = NULL WHERE id = ?").bind(me).run();
+        return json(request, env, { ok: true, username: auth.username, public_key: null });
+      }
+      const jwk = validPublicKeyJwk(body.public_key);
+      if (!jwk) {
+        return error(request, env, 400, "bad_public_key", "public_key must be an EC P-256 JWK: {kty: 'EC', crv: 'P-256', x, y}.");
+      }
+      await env.DB.prepare("UPDATE users SET public_key = ? WHERE id = ?")
+        .bind(JSON.stringify(jwk), me).run();
+      return json(request, env, { ok: true, username: auth.username, public_key: jwk });
+    }
+
+    const publicKeyMatch = path.match(/^\/users\/([^/]+)\/public-key$/);
+    if (publicKeyMatch && method === "GET") {
+      const username = decodeURIComponent(publicKeyMatch[1]).toLowerCase();
+      const row = await env.DB.prepare(
+        "SELECT username, public_key FROM users WHERE username = ?",
+      ).bind(username).first<{ username: string; public_key: string | null }>();
+      if (!row) return error(request, env, 404, "not_found", "No such user.");
+      return json(request, env, {
+        username: row.username, public_key: parsePublicKey(row.public_key),
+      });
+    }
+
+    // --- Saved GIFs ---------------------------------------------------
+    if (path === "/me/gifs" && method === "GET") {
+      const { results } = await env.DB.prepare(
+        "SELECT gif_url AS url, created_at FROM saved_gifs WHERE user_id = ? ORDER BY created_at DESC, gif_url",
+      ).bind(me).all<{ url: string; created_at: number }>();
+      return json(request, env, { gifs: results });
+    }
+
+    if (path === "/me/gifs" && method === "POST") {
+      const body = await readJson(request);
+      const gifUrl = body?.url ?? body?.gif_url;
+      if (!validGifUrl(gifUrl)) {
+        return error(request, env, 400, "bad_gif_url", "url must be an https URL (at most 2048 characters) or dixlen-gif:<id>.");
+      }
+      const existing = await env.DB.prepare(
+        "SELECT created_at FROM saved_gifs WHERE user_id = ? AND gif_url = ?",
+      ).bind(me, gifUrl).first<{ created_at: number }>();
+      if (existing) {
+        return json(request, env, {
+          ok: true, gif: { url: gifUrl, created_at: existing.created_at },
+        });
+      }
+      const count = await env.DB.prepare(
+        "SELECT COUNT(*) AS n FROM saved_gifs WHERE user_id = ?",
+      ).bind(me).first<{ n: number }>();
+      if ((count?.n ?? 0) >= 500) {
+        return error(request, env, 400, "too_many_gifs", "At most 500 saved GIFs.");
+      }
+      const now = Date.now();
+      await env.DB.prepare(
+        "INSERT OR IGNORE INTO saved_gifs (user_id, gif_url, created_at) VALUES (?, ?, ?)",
+      ).bind(me, gifUrl, now).run();
+      return json(request, env, { ok: true, gif: { url: gifUrl, created_at: now } }, 201);
+    }
+
+    if (path === "/me/gifs" && method === "DELETE") {
+      const body = await readJson(request);
+      const gifUrl = body?.url ?? body?.gif_url ?? url.searchParams.get("url");
+      if (!validGifUrl(gifUrl)) {
+        return error(request, env, 400, "bad_gif_url", "Send {url} (or ?url=) with the https GIF URL or dixlen-gif:<id> to remove.");
+      }
+      const result = await env.DB.prepare(
+        "DELETE FROM saved_gifs WHERE user_id = ? AND gif_url = ?",
+      ).bind(me, gifUrl).run();
+      return json(request, env, { ok: true, url: gifUrl, deleted: result.meta.changes > 0 });
     }
 
     if (path === "/me/avatar" && method === "POST") {
@@ -805,7 +1001,7 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
       const q = (url.searchParams.get("q") ?? "").toLowerCase().replace(/([%_\\])/g, "\\$1");
       if (q.length < 1) return json(request, env, { users: [] });
       const { results } = await env.DB.prepare(
-        `SELECT id, username, display_name, bio, avatar_key, is_bot, created_at,
+        `SELECT id, username, display_name, bio, avatar_key, is_bot, public_key, created_at,
                 (SELECT COUNT(*) FROM posts WHERE author_id = users.id AND kind IN ('post', 'reel')) AS post_count
          FROM users
          WHERE username LIKE ? ESCAPE '\\' AND id != ?
@@ -827,7 +1023,7 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
       // Global search keeps AI bots discoverable, but test-pattern
       // throwaways (and their posts) never surface here either.
       const { results: userRows } = await env.DB.prepare(
-        `SELECT id, username, display_name, bio, avatar_key, is_bot, created_at,
+        `SELECT id, username, display_name, bio, avatar_key, is_bot, public_key, created_at,
                 (SELECT COUNT(*) FROM posts WHERE author_id = users.id AND kind IN ('post', 'reel')) AS post_count
          FROM users
          WHERE (username LIKE ? ESCAPE '\\' OR LOWER(display_name) LIKE ? ESCAPE '\\') AND id != ?
@@ -851,7 +1047,7 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
     if (userActionMatch && method === "POST") {
       const username = decodeURIComponent(userActionMatch[1]).toLowerCase();
       const target = await env.DB.prepare(
-        "SELECT id, username, display_name, bio, avatar_key, is_bot, created_at FROM users WHERE username = ?",
+        "SELECT id, username, display_name, bio, avatar_key, is_bot, public_key, created_at FROM users WHERE username = ?",
       ).bind(username).first<UserRow>();
       if (!target) return error(request, env, 404, "not_found", "No such user.");
       if (target.id === me) {
@@ -887,12 +1083,16 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
     if (path === "/contacts" && method === "GET") {
       await purgeExpired(env);
       const { results } = await env.DB.prepare(
-        `SELECT u.id, u.username, u.display_name, u.bio, u.avatar_key, u.is_bot, u.created_at,
+        `SELECT u.id, u.username, u.display_name, u.bio, u.avatar_key, u.is_bot, u.public_key, u.created_at,
                 c.id AS conversation_id, c.created_at AS conversation_created_at,
                 COALESCE(pref.muted, 0) AS muted,
                 (SELECT MAX(m.created_at) FROM messages m WHERE m.conversation_id = c.id) AS last_message_at,
                 (SELECT MAX(m.created_at) FROM messages m WHERE m.conversation_id = c.id AND m.sender_id = u.id) AS last_active_at,
-                (SELECT m.body FROM messages m WHERE m.conversation_id = c.id ORDER BY m.created_at DESC, m.id DESC LIMIT 1) AS last_body
+                (SELECT m.body FROM messages m WHERE m.conversation_id = c.id ORDER BY m.created_at DESC, m.id DESC LIMIT 1) AS last_body,
+                (SELECT m.kind FROM messages m WHERE m.conversation_id = c.id ORDER BY m.created_at DESC, m.id DESC LIMIT 1) AS last_kind,
+                (SELECT m.enc FROM messages m WHERE m.conversation_id = c.id ORDER BY m.created_at DESC, m.id DESC LIMIT 1) AS last_enc,
+                (SELECT m.deleted_at FROM messages m WHERE m.conversation_id = c.id ORDER BY m.created_at DESC, m.id DESC LIMIT 1) AS last_deleted_at,
+                (SELECT sp.kind FROM messages m LEFT JOIN posts sp ON sp.id = m.post_id WHERE m.conversation_id = c.id ORDER BY m.created_at DESC, m.id DESC LIMIT 1) AS last_shared_kind
          FROM participants p
          JOIN conversations c ON c.id = p.conversation_id AND c.kind = 'dm'
          JOIN participants p2 ON p2.conversation_id = c.id AND p2.user_id != p.user_id
@@ -902,7 +1102,10 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
          ORDER BY COALESCE(last_message_at, c.created_at) DESC`,
       ).bind(me).all<UserRow & {
         conversation_id: string; muted: number;
-        last_message_at: number | null; last_active_at: number | null; last_body: string | null;
+        last_message_at: number | null; last_active_at: number | null;
+        last_body: string | null; last_kind: string | null;
+        last_enc: number | null; last_deleted_at: number | null;
+        last_shared_kind: string | null;
       }>();
       return json(request, env, {
         contacts: results.map((r) => ({
@@ -911,7 +1114,13 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
           muted: r.muted === 1,
           last_message_at: r.last_message_at,
           last_active_at: r.last_active_at,
-          last_body: r.last_body,
+          last_body: r.last_body === null ? null : previewBody({
+            deleted_at: r.last_deleted_at, enc: r.last_enc,
+            kind: r.last_kind, body: r.last_body,
+            shared_kind: r.last_shared_kind,
+          }),
+          last_kind: r.last_kind,
+          last_enc: r.last_enc ?? 0,
         })),
       });
     }
@@ -1122,6 +1331,8 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
       await env.DB.batch([
         env.DB.prepare("DELETE FROM reposts WHERE post_id = ?").bind(post.id),
         env.DB.prepare("DELETE FROM post_likes WHERE post_id = ?").bind(post.id),
+        // Shares of a deleted post keep their row, summary reads null.
+        env.DB.prepare("UPDATE messages SET post_id = NULL WHERE post_id = ?").bind(post.id),
         env.DB.prepare("DELETE FROM posts WHERE id = ?").bind(post.id),
       ]);
       return json(request, env, { ok: true, id: post.id });
@@ -1132,7 +1343,7 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
       const body = await readJson(request);
       const username = typeof body?.username === "string" ? body.username.toLowerCase() : "";
       const other = await env.DB.prepare(
-        "SELECT id, username, display_name, bio, avatar_key, is_bot, created_at FROM users WHERE username = ?",
+        "SELECT id, username, display_name, bio, avatar_key, is_bot, public_key, created_at FROM users WHERE username = ?",
       ).bind(username).first<UserRow>();
       if (!other) return error(request, env, 404, "not_found", "No such user.");
       if (other.id === me) return error(request, env, 400, "self_dm", "You cannot DM yourself.");
@@ -1219,7 +1430,7 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
                 (SELECT COUNT(*) FROM participants pp WHERE pp.conversation_id = c.id) AS member_count,
                 u.id AS other_id, u.username AS other_username,
                 u.display_name AS other_display_name, u.avatar_key AS other_avatar_key,
-                u.is_bot AS other_is_bot,
+                u.is_bot AS other_is_bot, u.public_key AS other_public_key,
                 (SELECT m.body FROM messages m WHERE m.conversation_id = c.id
                    AND m.created_at > COALESCE(pref.cleared_before_at, 0)
                    ORDER BY m.created_at DESC, m.id DESC LIMIT 1) AS last_body,
@@ -1232,6 +1443,19 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
                 (SELECT m.deleted_at FROM messages m WHERE m.conversation_id = c.id
                    AND m.created_at > COALESCE(pref.cleared_before_at, 0)
                    ORDER BY m.created_at DESC, m.id DESC LIMIT 1) AS last_deleted_at,
+                (SELECT m.enc FROM messages m WHERE m.conversation_id = c.id
+                   AND m.created_at > COALESCE(pref.cleared_before_at, 0)
+                   ORDER BY m.created_at DESC, m.id DESC LIMIT 1) AS last_enc,
+                (SELECT m.post_id FROM messages m WHERE m.conversation_id = c.id
+                   AND m.created_at > COALESCE(pref.cleared_before_at, 0)
+                   ORDER BY m.created_at DESC, m.id DESC LIMIT 1) AS last_post_id,
+                (SELECT m.duration_ms FROM messages m WHERE m.conversation_id = c.id
+                   AND m.created_at > COALESCE(pref.cleared_before_at, 0)
+                   ORDER BY m.created_at DESC, m.id DESC LIMIT 1) AS last_duration_ms,
+                (SELECT sp.kind FROM messages m LEFT JOIN posts sp ON sp.id = m.post_id
+                   WHERE m.conversation_id = c.id
+                   AND m.created_at > COALESCE(pref.cleared_before_at, 0)
+                   ORDER BY m.created_at DESC, m.id DESC LIMIT 1) AS last_shared_kind,
                 (SELECT MAX(m.created_at) FROM messages m WHERE m.conversation_id = c.id
                    AND m.created_at > COALESCE(pref.cleared_before_at, 0)) AS last_at,
                 (SELECT COUNT(*) FROM messages m WHERE m.conversation_id = c.id
@@ -1240,7 +1464,9 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
                    AND m.created_at > COALESCE(pref.cleared_before_at, 0)) AS unread,
                 pm.sender_id AS pinned_sender_id, pm.body AS pinned_body,
                 pm.kind AS pinned_kind, pm.created_at AS pinned_created_at,
-                pm.deleted_at AS pinned_deleted_at, pu.username AS pinned_sender_username
+                pm.deleted_at AS pinned_deleted_at, pu.username AS pinned_sender_username,
+                pm.enc AS pinned_enc, pm.post_id AS pinned_post_id,
+                pm.duration_ms AS pinned_duration_ms, psp.kind AS pinned_shared_kind
          FROM participants p
          JOIN conversations c ON c.id = p.conversation_id
          LEFT JOIN conversation_prefs pref ON pref.user_id = p.user_id AND pref.conversation_id = c.id
@@ -1248,6 +1474,7 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
          LEFT JOIN users u ON u.id = p2.user_id
          LEFT JOIN messages pm ON pm.id = c.pinned_message_id
          LEFT JOIN users pu ON pu.id = pm.sender_id
+         LEFT JOIN posts psp ON psp.id = pm.post_id
          WHERE p.user_id = ?
          ORDER BY COALESCE(last_at, c.created_at) DESC`,
       ).bind(me, me).all<Record<string, unknown>>();
@@ -1273,22 +1500,45 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
         .map((r) => {
           const {
             pinned_sender_id, pinned_body, pinned_kind, pinned_created_at,
-            pinned_deleted_at, pinned_sender_username, other_avatar_key,
+            pinned_deleted_at, pinned_sender_username, pinned_enc,
+            pinned_post_id, pinned_duration_ms, pinned_shared_kind,
+            other_avatar_key, other_public_key, last_shared_kind,
             muted, other_is_bot, ...rest
           } = r;
           return {
             ...rest,
+            // last_body is a preview, never raw ciphertext.
+            last_body: r.last_body === null || r.last_body === undefined
+              ? null
+              : previewBody({
+                  deleted_at: r.last_deleted_at as number | null,
+                  enc: r.last_enc as number | null,
+                  kind: r.last_kind as string | null,
+                  body: r.last_body as string,
+                  shared_kind: last_shared_kind as string | null,
+                }),
+            last_enc: (r.last_enc as number | null) ?? 0,
             nicknames: nicknamesByConv.get(r.conversation_id as string) ?? {},
             muted: muted === 1,
             other_avatar_url: mediaUrl(origin, (other_avatar_key as string | null) ?? null),
             other_is_bot: other_is_bot === 1,
+            other_public_key: parsePublicKey(other_public_key as string | null),
             pinned_message: r.pinned_message_id
               ? {
                   id: r.pinned_message_id,
                   sender_id: pinned_sender_id ?? null,
                   sender_username: pinned_sender_username ?? null,
-                  body: pinned_deleted_at ? "" : excerpt(pinned_body as string | null),
+                  body: previewBody({
+                    deleted_at: pinned_deleted_at as number | null,
+                    enc: pinned_enc as number | null,
+                    kind: pinned_kind as string | null,
+                    body: pinned_body as string | null,
+                    shared_kind: pinned_shared_kind as string | null,
+                  }, true),
                   kind: pinned_kind ?? null,
+                  enc: (pinned_enc as number | null) ?? 0,
+                  post_id: pinned_post_id ?? null,
+                  duration_ms: pinned_duration_ms ?? null,
                   created_at: pinned_created_at ?? null,
                   deleted_at: pinned_deleted_at ?? null,
                 }
@@ -1345,7 +1595,7 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
 
       if (sub === "/participants" && method === "GET") {
         const { results } = await env.DB.prepare(
-          `SELECT u.id, u.username, u.display_name, u.bio, u.avatar_key, u.is_bot, u.created_at, p.role,
+          `SELECT u.id, u.username, u.display_name, u.bio, u.avatar_key, u.is_bot, u.public_key, u.created_at, p.role,
                   n.nickname AS nickname
            FROM participants p JOIN users u ON u.id = p.user_id
            LEFT JOIN conversation_nicknames n
@@ -1439,7 +1689,7 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
         let dmOther: UserRow | null = null;
         if (conv.kind === "dm") {
           dmOther = await env.DB.prepare(
-            `SELECT u.id, u.username, u.display_name, u.bio, u.avatar_key, u.is_bot, u.created_at
+            `SELECT u.id, u.username, u.display_name, u.bio, u.avatar_key, u.is_bot, u.public_key, u.created_at
              FROM participants p JOIN users u ON u.id = p.user_id
              WHERE p.conversation_id = ? AND p.user_id != ?`,
           ).bind(conversationId, me).first<UserRow>();
@@ -1457,14 +1707,38 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
         const body = await readJson(request);
         if (!body) return error(request, env, 400, "bad_json", "Invalid JSON body.");
         const kind = body.kind === undefined ? "text" : body.kind;
-        if (kind !== "text" && kind !== "sticker" && kind !== "image" && kind !== "file") {
-          return error(request, env, 400, "bad_kind", "kind must be text, sticker, image or file.");
+        if (kind !== "text" && kind !== "sticker" && kind !== "image" &&
+            kind !== "file" && kind !== "post_share" && kind !== "voice" &&
+            kind !== "gif") {
+          return error(request, env, 400, "bad_kind", "kind must be text, sticker, image, file, post_share, voice or gif.");
         }
-        const text = typeof body.body === "string" ? body.body.trim() : "";
-        if (kind === "text" && !validMessageBody(body.body)) {
+        // Encrypted text: body is base64 ciphertext, iv its IV.
+        // Stored exactly as sent; plaintext length/content rules do
+        // not apply (only the ciphertext size cap in validCiphertext).
+        const enc = body.enc === 1 || body.enc === true ? 1 : 0;
+        if (body.enc !== undefined && body.enc !== 0 && body.enc !== false && enc !== 1) {
+          return error(request, env, 400, "bad_enc", "enc must be 1 (encrypted) or omitted/0.");
+        }
+        let iv: string | null = null;
+        if (enc === 1) {
+          if (kind !== "text") {
+            return error(request, env, 400, "bad_enc", "Only text messages can be encrypted (enc=1).");
+          }
+          if (!validCiphertext(body.body)) {
+            return error(request, env, 400, "bad_body", "Encrypted body must be base64 ciphertext of at most 64k characters.");
+          }
+          if (!validIv(body.iv)) {
+            return error(request, env, 400, "bad_iv", "iv (base64/base64url, 8-64 chars) is required for encrypted messages.");
+          }
+          iv = body.iv;
+        }
+        const text = enc === 1
+          ? (body.body as string)
+          : typeof body.body === "string" ? body.body.trim() : "";
+        if (enc === 0 && kind === "text" && !validMessageBody(body.body)) {
           return error(request, env, 400, "bad_body", "Message must be 1-4000 characters.");
         }
-        if (text.length > 4000) return error(request, env, 400, "bad_body", "Message must be at most 4000 characters.");
+        if (enc === 0 && text.length > 4000) return error(request, env, 400, "bad_body", "Message must be at most 4000 characters.");
         const stickerId = typeof body.sticker_id === "string" && body.sticker_id ? body.sticker_id : null;
         if (kind === "sticker" && (!stickerId || stickerId.length > 128)) {
           return error(request, env, 400, "bad_sticker", "sticker_id (1-128 chars) is required for stickers.");
@@ -1479,8 +1753,50 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
             mediaUrlField = null;
           }
         }
-        if ((kind === "image" || kind === "file") && !mediaKey && !mediaUrlField) {
-          return error(request, env, 400, "media_required", "media_key (from POST /media) is required for image/file messages.");
+        if ((kind === "image" || kind === "file" || kind === "voice" || kind === "gif") && !mediaKey && !mediaUrlField) {
+          return error(request, env, 400, "media_required", "media_key (from POST /media) is required for image/file/voice/gif messages.");
+        }
+        // GIF: built-in pack travels as media_url dixlen-gif:<id>,
+        // external GIFs as an https media_url (or an uploaded key).
+        if (kind === "gif" && mediaUrlField &&
+            !validGifRef(mediaUrlField) && !validGifUrl(mediaUrlField)) {
+          return error(request, env, 400, "bad_gif_url", "gif media_url must be dixlen-gif:<id> or an https URL.");
+        }
+        // Voice note: uploaded audio (POST /media) + its length.
+        // The audio bytes themselves are server-readable media,
+        // like image/file; only DM text gets E2E ciphertext.
+        let durationMs: number | null = null;
+        if (kind === "voice") {
+          // duration_ms is canonical; duration is the frontend
+          // contract alias for the same milliseconds value. A
+          // fractional duration is read as seconds (2.34 -> 2340).
+          let rawDuration = body.duration_ms;
+          if (rawDuration === undefined && typeof body.duration === "number") {
+            rawDuration = Number.isInteger(body.duration)
+              ? body.duration : body.duration * 1000;
+          }
+          if (!validDurationMs(rawDuration)) {
+            return error(request, env, 400, "bad_duration", "duration_ms (or duration, 1 to 3600000 ms) is required for voice messages.");
+          }
+          durationMs = Math.round(rawDuration);
+          if (typeof body.media_mime === "string" && body.media_mime &&
+              !body.media_mime.startsWith("audio/")) {
+            return error(request, env, 400, "bad_media_mime", "Voice media_mime must be an audio type.");
+          }
+        }
+        // Post share: reference an existing post/reel/story; the
+        // summary is embedded at serialization time.
+        let postId: string | null = null;
+        if (kind === "post_share") {
+          if (typeof body.post_id !== "string" || !body.post_id) {
+            return error(request, env, 400, "bad_post_id", "post_id is required for post_share messages.");
+          }
+          const shared = await env.DB.prepare("SELECT id FROM posts WHERE id = ?")
+            .bind(body.post_id).first<{ id: string }>();
+          if (!shared) {
+            return error(request, env, 404, "post_not_found", "No such post.");
+          }
+          postId = shared.id;
         }
         const replyToId = typeof body.reply_to_id === "string" && body.reply_to_id ? body.reply_to_id : null;
         if (replyToId) {
@@ -1501,15 +1817,15 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
           await env.DB.prepare(
             `INSERT INTO messages (id, conversation_id, sender_id, body, kind, reply_to_id,
                sticker_id, media_key, media_url, media_name, media_mime, media_size,
-               client_id, expires_at, created_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+               client_id, expires_at, enc, iv, post_id, duration_ms, created_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
           ).bind(
             messageId, conversationId, me, text, kind, replyToId, stickerId,
             mediaKey, mediaUrlField,
             typeof body.media_name === "string" ? body.media_name.slice(0, 255) : null,
             typeof body.media_mime === "string" ? body.media_mime.slice(0, 127) : null,
             typeof body.media_size === "number" && Number.isFinite(body.media_size) ? Math.round(body.media_size) : null,
-            clientId, expiresAt, now,
+            clientId, expiresAt, enc, iv, postId, durationMs, now,
           ).run();
         } catch {
           // Idempotent retry: same sender + client_id already stored.
@@ -1549,7 +1865,9 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
         if (action === "" && method === "PATCH") {
           if (row.sender_id !== me) return error(request, env, 403, "not_yours", "You can only edit your own messages.");
           if (row.deleted_at) return error(request, env, 400, "message_deleted", "Deleted messages cannot be edited.");
-          if (row.kind === "sticker") return error(request, env, 400, "not_editable", "Stickers cannot be edited.");
+          if (row.enc === 1 || row.kind === "sticker" || row.kind === "post_share" || row.kind === "voice" || row.kind === "gif") {
+            return error(request, env, 400, "not_editable", "Encrypted, sticker, post_share, voice and gif messages cannot be edited.");
+          }
           const body = await readJson(request);
           const text = typeof body?.body === "string" ? body.body.trim() : null;
           if (text === null || text.length > 4000 || (row.kind === "text" && text.length === 0)) {
@@ -1570,7 +1888,8 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
             const now = Date.now();
             await env.DB.prepare(
               `UPDATE messages SET deleted_at = ?, body = '', sticker_id = NULL,
-                 media_key = NULL, media_url = NULL, media_name = NULL
+                 media_key = NULL, media_url = NULL, media_name = NULL,
+                 enc = 0, iv = NULL, post_id = NULL, duration_ms = NULL
                WHERE id = ?`,
             ).bind(now, messageId).run();
           }
@@ -1615,6 +1934,9 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
 
         if (action === "/forward" && method === "POST") {
           if (row.deleted_at) return error(request, env, 400, "message_deleted", "Cannot forward a deleted message.");
+          if (row.enc === 1) {
+            return error(request, env, 400, "encrypted_not_forwardable", "Encrypted messages cannot be forwarded; re-encrypt for the new recipient.");
+          }
           const body = await readJson(request);
           const targetId = typeof body?.to_conversation_id === "string" ? body.to_conversation_id : "";
           const target = await getConversation(env, targetId);
@@ -1629,13 +1951,14 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
           await env.DB.prepare(
             `INSERT INTO messages (id, conversation_id, sender_id, body, kind, forwarded_from_id,
                sticker_id, media_key, media_url, media_name, media_mime, media_size,
-               client_id, expires_at, created_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+               client_id, expires_at, post_id, duration_ms, created_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
           ).bind(
             newId, targetId, me, row.body, row.kind, row.id, row.sticker_id,
             row.media_key, row.media_url, row.media_name, row.media_mime, row.media_size,
             `fwd-${crypto.randomUUID()}`,
             target.disappearing_seconds > 0 ? fwdNow + target.disappearing_seconds * 1000 : null,
+            row.post_id ?? null, row.duration_ms ?? null,
             fwdNow,
           ).run();
           await upsertPref(env, me, targetId, { deleted_at: null });

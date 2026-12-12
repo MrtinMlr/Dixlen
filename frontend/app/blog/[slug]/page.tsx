@@ -1,25 +1,19 @@
-import BlogPostClient from "./BlogPostClient";
-import { IS_DEMO } from "../../../lib/demo";
-import { DEMO_BLOG_POSTS } from "../../../lib/demo-data";
+// Blog posts have no backend yet. Old post links land on the
+// honest empty state instead of sample articles.
+import { NotOpenYet } from "../../../components/NotOpenYet";
 
-// Blog posts are per-slug runtime pages in the live app; in the demo
-// they are prerendered from the mock articles. Unknown slugs 404 on the
-// static host; in the normal build they render on demand. The "__demo__"
-// fallback below exists because Cache Components requires
-// generateStaticParams to return at least one result.
 export const instant = false;
 
+// Static export: Cache Components requires at least one result.
 export function generateStaticParams() {
-  return IS_DEMO
-    ? DEMO_BLOG_POSTS.map((b) => ({ slug: b.slug }))
-    : [{ slug: "__demo__" }];
+  return [{ slug: "__none__" }];
 }
 
-export default async function BlogPostPage({
-  params,
-}: {
-  params: Promise<{ slug: string }>;
-}) {
-  const { slug } = await params;
-  return <BlogPostClient slug={decodeURIComponent(slug)} />;
+export default function BlogPostPage() {
+  return (
+    <NotOpenYet
+      title="Blog is not connected yet"
+      text="Long-form posts are not available on Dixlen yet. For now, everything people share is in the feed."
+    />
+  );
 }

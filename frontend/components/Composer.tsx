@@ -3,15 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import { api, ApiError, type PostView } from "../lib/api";
 import { useAuth } from "../lib/auth";
-import { IS_DEMO } from "../lib/demo";
-import { DEMO_GROUPS } from "../lib/demo-data";
-import {
-  addDraft,
-  addUserStory,
-  removeDraft,
-  setCarouselImages,
-  useDrafts,
-} from "../lib/demo-feed";
+import type { GroupView } from "../lib/api";
 import { Avatar } from "./Avatar";
 import {
   IconCalendar,
@@ -40,10 +32,10 @@ import {
 // the in-progress text is kept in sessionStorage and only cleared
 // after a successful post or an explicit Discard.
 //
-// What actually works in the demo (unchanged): text, photo and poll
-// post through api.createPost; poll and video extras attach to the
-// returned post client-side. Story lands in the Stories row for the
-// session. Live and Event save honest drafts; nothing is published.
+// Real accounts publish through the Create sheet (the + button);
+// this full composer is the legacy API path. Live and Event save
+// honest local drafts; nothing is published. No sample groups or
+// people appear in the audience picker.
 
 const MAX_BODY = 1000;
 const MAX_PHOTOS = 10;
@@ -177,12 +169,8 @@ export function Composer({
   const [audience, setAudience] = useState<Audience>(groupId ? "group" : "everyone");
   const [audienceOpen, setAudienceOpen] = useState(false);
   const [moreOpen, setMoreOpen] = useState(false);
-  const [myGroups, setMyGroups] = useState(
-    IS_DEMO ? DEMO_GROUPS.filter((g) => g.is_member) : [],
-  );
-  const [groupChoice, setGroupChoice] = useState<string>(
-    groupId ?? (IS_DEMO ? DEMO_GROUPS.find((g) => g.is_member)?.id ?? "" : ""),
-  );
+  const [myGroups, setMyGroups] = useState<GroupView[]>([]);
+  const [groupChoice, setGroupChoice] = useState<string>(groupId ?? "");
   const [body, setBody] = useState("");
   const [photoUrls, setPhotoUrls] = useState<string[]>([""]);
   const [videoTitle, setVideoTitle] = useState("");
@@ -199,7 +187,16 @@ export function Composer({
   const [error, setError] = useState("");
   const [posting, setPosting] = useState(false);
   const [notice, setNotice] = useState("");
-  const drafts = useDrafts();
+  const [drafts, setDrafts] = useState<
+    { id: string; kind: "live" | "event"; title: string; detail: string }[]
+  >([]);
+  const addDraft = (kind: "live" | "event", title: string, detail: string) =>
+    setDrafts((prev) => [
+      { id: `draft-${Date.now()}`, kind, title, detail },
+      ...prev,
+    ]);
+  const removeDraft = (id: string) =>
+    setDrafts((prev) => prev.filter((d) => d.id !== id));
   const audienceRef = useRef<HTMLDivElement>(null);
   const moreRef = useRef<HTMLDivElement>(null);
 
@@ -305,9 +302,9 @@ export function Composer({
     eventPlace,
   ]);
 
-  // Non-demo: the groups I'm a member of, for the audience picker.
+  // The groups I'm a member of, for the audience picker.
   useEffect(() => {
-    if (IS_DEMO || !token) return;
+    if (!token) return;
     let cancelled = false;
     api
       .groups(token, { limit: 50 })
@@ -356,7 +353,7 @@ export function Composer({
   if (!user) return null;
   if (!token) {
     // Real account: publishing goes through the Create sheet (real
-    // backend), not this demo composer.
+    // backend).
     if (!realUser) return null;
     return (
       <button
@@ -450,9 +447,8 @@ export function Composer({
             : undefined,
         group_id: audience === "group" && groupChoice ? groupChoice : groupId,
       });
-      if (format === "photo" && cleanPhotoUrls.length > 1) {
-        setCarouselImages(post.id, cleanPhotoUrls.slice(1));
-      }
+      // Extra photo links beyond the cover are not stored by the
+      // API yet; only the first photo publishes.
       if (format === "video") {
         post.media = {
           kind: "video",
@@ -493,11 +489,11 @@ export function Composer({
       setError("Paste an image link for your story first.");
       return;
     }
-    addUserStory(user.username, storyImage.trim(), storyCaption.trim());
-    setStoryImage("");
-    setStoryCaption("");
+    // Real stories publish through the Create sheet (+ button),
+    // which uploads the media to the backend.
     setError("");
-    setNotice("Story added. It shows at the top of the feed for 24 hours.");
+    setNotice("Use the + button to publish a real story.");
+    window.dispatchEvent(new Event("dixlen:create"));
   };
 
   const submitDraft = () => {

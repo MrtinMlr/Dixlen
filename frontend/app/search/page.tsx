@@ -1,271 +1,38 @@
 "use client";
 
 // Search / Explore (Martin, 2026-12-12, Instagram pattern): the
-// Explore grid is the default browse surface. Tapping or focusing
-// the search pill opens the search view — pill autofocused, Recent
-// searches (localStorage, per-item remove, See all, Clear all), and
-// typing runs a live search: real users + posts from the backend
-// /search first, demo results after, labelled Demo. Tapping a user
-// goes to /@username; tapping any post/reel tile or result opens it
-// in the Reels viewer at that item (/reels?id=…). Back returns to
-// the grid. Successful searches are saved
-// to recents.
+// Explore grid is the latest real posts/reels from the backend.
+// Tapping the search pill opens search: Recent searches
+// (localStorage), then live real users + posts from /search (AI
+// bots labelled AI). No sample tiles, products, streams or people.
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
-import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { Avatar } from "../../components/Avatar";
 import { RealPostTile } from "../../components/ProfileTabs";
 import { RECENT_SEARCHES_KEY } from "../../components/SearchBar";
-import {
-  api,
-  fmtK,
-  groupMembersCount,
-  type GroupView,
-  type PostView,
-  type ProfileView,
-} from "../../lib/api";
+import { fmtK } from "../../lib/api";
 import { useAuth } from "../../lib/auth";
-import { assetUrl } from "../../lib/asset";
 import { AiBadge, BotAvatar } from "../../lib/bot-avatar";
 import { botForUsername } from "../../lib/bots";
-import { IS_DEMO } from "../../lib/demo";
-import { DEMO_POSTS, DEMO_PRODUCTS, DEMO_STREAMS, demoAuthor } from "../../lib/demo-data";
-import { money } from "../../components/DemoSections";
+import {
+  collectionsFor,
+  createCollection,
+  isPostSaved,
+  removePostFromCollection,
+  savePostToCollection,
+} from "../../lib/local-social";
 import {
   IconChevronLeft,
   IconClock,
   IconIgBookmark,
-  IconIgEye,
-  IconIgHeart,
   IconIgPlay,
   IconIgSearch,
   IconX,
 } from "../../components/icons";
-import { DEMO_REELS } from "../../lib/demo-reels";
-import {
-  listRealPosts,
-  type RealPost,
-} from "../../lib/posts-api";
+import { listRealPosts, type RealPost } from "../../lib/posts-api";
 import { profileHref } from "../../lib/profile-link";
 import { searchAll, type SocialUser } from "../../lib/social-api";
-
-type ExploreTile = {
-  id: string;
-  kind: "photo" | "reel" | "video" | "stream" | "product";
-  href: string;
-  title: string;
-  image?: string;
-  // Eye + count only where the demo data really carries a view
-  // count (live stream viewers). Reel tiles show heart + likes,
-  // which is what the data has; no view counts are invented.
-  views?: number;
-  likes?: number;
-  price?: number;
-  tall?: boolean;
-};
-
-// The Explore grid: reels, photo posts, live streams, products and
-// member photos interleaved in a fixed mixed order, with an
-// occasional two-row tall tile like Instagram Explore. Demo-only;
-// the normal app has no demo world, so the grid is empty there.
-function buildExploreTiles(): ExploreTile[] {
-  const tiles: ExploreTile[] = [];
-  const photoPosts = DEMO_POSTS.filter((p) => p.image_url);
-  const videoPost = DEMO_POSTS.find((p) => p.media?.kind === "video");
-  const live = DEMO_STREAMS.filter((s) => s.live);
-  const avatarUsers = ["neko", "sarah", "dex", "tim", "bearded", "goo", "alice", "bob", "nick"];
-
-  const pushReel = (i: number, tall = false) => {
-    const r = DEMO_REELS[i];
-    if (!r) return;
-    tiles.push({
-      id: `tile-${r.id}`,
-      kind: "reel",
-      image: assetUrl(r.image),
-      href: `/reels?id=${encodeURIComponent(r.id)}`,
-      title: `Reel by @${r.author.username}: ${r.headline}`,
-      likes: r.likes,
-      tall,
-    });
-  };
-  const pushPhotoPost = (i: number, tall = false) => {
-    const post = photoPosts[i];
-    if (!post?.image_url) return;
-    tiles.push({
-      id: `tile-${post.id}`,
-      kind: "photo",
-      image: post.image_url,
-      href: `/reels?id=${encodeURIComponent(post.id)}`,
-      title: `Post by @${post.author.username}`,
-      tall,
-    });
-  };
-  const pushProduct = (i: number) => {
-    const prod = DEMO_PRODUCTS[i];
-    if (!prod) return;
-    tiles.push({
-      id: `tile-prod-${prod.id}`,
-      kind: "product",
-      image: demoAuthor(prod.seller_username).avatar_url ?? undefined,
-      href: `/marketplace/${prod.slug}`,
-      title: prod.name,
-      price: prod.price,
-    });
-  };
-  const pushStream = (i: number, tall = false) => {
-    const stream = live[i];
-    if (!stream) return;
-    tiles.push({
-      id: `tile-stream-${stream.id}`,
-      kind: "stream",
-      image: demoAuthor(stream.username).avatar_url ?? undefined,
-      href: profileHref(stream.username),
-      title: `${demoAuthor(stream.username).display_name}'s stream: ${stream.title}`,
-      views: stream.viewers,
-      tall,
-    });
-  };
-  const pushAvatar = (i: number) => {
-    const username = avatarUsers[i];
-    if (!username) return;
-    const author = demoAuthor(username);
-    tiles.push({
-      id: `tile-${username}`,
-      kind: "photo",
-      image: author.avatar_url ?? undefined,
-      href: profileHref(username),
-      title: `${author.display_name}'s photo`,
-    });
-  };
-
-  pushReel(0, true);
-  pushPhotoPost(0);
-  pushStream(0);
-  pushAvatar(0);
-  pushReel(1);
-  pushProduct(0);
-  pushAvatar(1);
-  pushPhotoPost(1);
-  if (videoPost) {
-    tiles.push({
-      id: `tile-${videoPost.id}`,
-      kind: "video",
-      image: videoPost.author.avatar_url ?? undefined,
-      href: `/reels?id=${encodeURIComponent(videoPost.id)}`,
-      title: videoPost.media?.title ?? "Video post",
-      tall: true,
-    });
-  }
-  pushReel(2);
-  pushStream(1);
-  pushProduct(1);
-  pushAvatar(2);
-  pushReel(3);
-  pushAvatar(3);
-  pushProduct(2);
-  pushStream(2, true);
-  pushReel(4);
-  pushAvatar(4);
-  pushProduct(3);
-  pushAvatar(5);
-  pushReel(5);
-  pushStream(3);
-  pushProduct(4);
-  pushAvatar(6);
-  tiles.push({
-    id: "tile-cover",
-    kind: "photo",
-    image: assetUrl("/vk/default-cover.png"),
-    href: "/reels",
-    title: "Demo cover art",
-  });
-  pushProduct(5);
-  pushAvatar(7);
-  pushProduct(6);
-  pushAvatar(8);
-  pushProduct(7);
-  pushAvatar(9);
-  return tiles;
-}
-
-const PRE_SAVED = new Set(["tile-reel-marina-cosplay", "tile-prod-prod-3", "tile-neko"]);
-
-function ExploreTileView({
-  tile,
-  saved,
-  onToggleSave,
-  showSaveButton,
-}: {
-  tile: ExploreTile;
-  saved: boolean;
-  onToggleSave: (id: string) => void;
-  showSaveButton?: boolean;
-}) {
-  return (
-    <div
-      className={`relative overflow-hidden bg-vk-highlight dark:bg-vk-dark-alt ${
-        tile.tall ? "row-span-2 h-full" : "aspect-[3/4]"
-      }`}
-    >
-      <Link href={tile.href} aria-label={tile.title} className="absolute inset-0">
-        {tile.image && (
-          <img
-            src={tile.image}
-            alt=""
-            aria-hidden="true"
-            loading="lazy"
-            className="absolute inset-0 h-full w-full object-cover"
-          />
-        )}
-      </Link>
-      {(tile.kind === "reel" || tile.kind === "video") && (
-        <span className="pointer-events-none absolute right-2 top-2 text-white drop-shadow-[0_1px_2px_rgba(0,0,0,0.6)]">
-          <IconIgPlay className="h-5 w-5" />
-        </span>
-      )}
-      {tile.kind === "stream" ? (
-        <span className="dx-live-badge pointer-events-none absolute left-2 top-2">
-          Live
-        </span>
-      ) : (
-        <span className="pointer-events-none absolute left-2 top-2 rounded-md bg-black/55 px-1.5 py-0.5 text-[11px] font-semibold text-white">
-          Demo
-        </span>
-      )}
-      {(tile.views !== undefined || tile.likes !== undefined || tile.price !== undefined) && (
-        <span className="pointer-events-none absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/55 to-transparent px-2 pb-1.5 pt-6 text-xs font-semibold text-white">
-          <span className="flex items-center gap-1 drop-shadow-[0_1px_2px_rgba(0,0,0,0.6)]">
-            {tile.views !== undefined ? (
-              <>
-                <IconIgEye className="h-4 w-4" />
-                {fmtK(tile.views)}
-              </>
-            ) : tile.likes !== undefined ? (
-              <>
-                <IconIgHeart filled className="h-4 w-4" />
-                {fmtK(tile.likes)}
-              </>
-            ) : (
-              money(tile.price ?? 0)
-            )}
-          </span>
-        </span>
-      )}
-      {showSaveButton && (
-        <button
-          type="button"
-          onClick={() => onToggleSave(tile.id)}
-          aria-label={`Remove ${tile.title} from saved`}
-          className="absolute right-0 top-0 flex h-11 w-11 items-center justify-center text-white"
-        >
-          <span className="flex h-8 w-8 items-center justify-center rounded-full bg-black/45">
-            <IconIgBookmark filled={saved} className="h-4 w-4" />
-          </span>
-        </button>
-      )}
-    </div>
-  );
-}
 
 // Edge-to-edge on mobile (cancels the Shell container padding),
 // centered with more columns on desktop. 2px gaps, dense flow so
@@ -304,7 +71,7 @@ function storeRecents(recents: string[]) {
 }
 
 function SearchInner() {
-  const { token } = useAuth();
+  const { user, realUser } = useAuth();
   const router = useRouter();
   const searchParams = useSearchParams();
   const qParam = searchParams.get("q") ?? "";
@@ -319,20 +86,17 @@ function SearchInner() {
   const [showAllRecents, setShowAllRecents] = useState(false);
   const [realUsers, setRealUsers] = useState<SocialUser[]>([]);
   const [realPostResults, setRealPostResults] = useState<RealPost[]>([]);
-  const [demoUsers, setDemoUsers] = useState<ProfileView[]>([]);
-  const [demoPosts, setDemoPosts] = useState<PostView[]>([]);
-  const [demoGroups, setDemoGroups] = useState<GroupView[]>([]);
   const [loading, setLoading] = useState(false);
   const [searchedQuery, setSearchedQuery] = useState("");
   const [showSaved, setShowSaved] = useState(savedParam);
-  const [saved, setSaved] = useState<Set<string>>(PRE_SAVED);
+  const [, setSaveTick] = useState(0);
   const [exploreRealPosts, setExploreRealPosts] = useState<RealPost[]>([]);
   const [exploreError, setExploreError] = useState(false);
+  const [exploreLoading, setExploreLoading] = useState(true);
   const inputRef = useRef<HTMLInputElement>(null);
   const pendingSaveRef = useRef(false);
   const runSeqRef = useRef(0);
 
-  const tiles = useMemo(() => (IS_DEMO ? buildExploreTiles() : []), []);
 
   useEffect(() => {
     setRecents(loadRecents());
@@ -365,14 +129,16 @@ function SearchInner() {
     storeRecents([]);
   };
 
-  // Real published posts lead the Explore grid; demo tiles follow,
-  // badged. Anonymous fetch is attempted; failure keeps the demo grid.
+  // Explore is the latest real posts and reels. Failure shows an
+  // honest error with retry, never sample tiles.
   const loadExplore = useCallback(async () => {
     try {
       setExploreRealPosts(await listRealPosts({ limit: 60 }));
       setExploreError(false);
     } catch {
       setExploreError(true);
+    } finally {
+      setExploreLoading(false);
     }
   }, []);
 
@@ -390,41 +156,27 @@ function SearchInner() {
       if (!q) {
         setRealUsers([]);
         setRealPostResults([]);
-        setDemoUsers([]);
-        setDemoPosts([]);
-        setDemoGroups([]);
         setSearchedQuery("");
         setLoading(false);
         return;
       }
       setLoading(true);
-      const [real, demo] = await Promise.all([
-        searchAll(q).catch(() => ({ users: [], posts: [] })),
-        api
-          .search(token ?? "", q, "all", 10)
-          .catch(() => ({ users: [], posts: [], groups: [] })),
-      ]);
+      const real = await searchAll(q).catch(() => ({
+        users: [],
+        posts: [],
+      }));
       if (seq !== runSeqRef.current) return;
       const users = real.users ?? [];
       const posts = real.posts ?? [];
       setRealUsers(users);
       setRealPostResults(posts);
-      setDemoUsers(demo.users ?? []);
-      setDemoPosts(demo.posts ?? []);
-      setDemoGroups(demo.groups ?? []);
       setSearchedQuery(q);
       setLoading(false);
-      const anyResults =
-        users.length +
-          posts.length +
-          (demo.users?.length ?? 0) +
-          (demo.posts?.length ?? 0) +
-          (demo.groups?.length ?? 0) >
-        0;
+      const anyResults = users.length + posts.length > 0;
       if (pendingSaveRef.current && anyResults) saveRecent(q);
       pendingSaveRef.current = false;
     },
-    [token, saveRecent],
+    [saveRecent],
   );
 
   // Typing = live search, debounced.
@@ -491,20 +243,30 @@ function SearchInner() {
     inputRef.current?.focus();
   };
 
-  const toggleSave = useCallback((id: string) => {
-    setSaved((prev) => {
-      const next = new Set(prev);
-      if (next.has(id)) next.delete(id);
-      else next.add(id);
-      return next;
-    });
-  }, []);
+  const meUsername = realUser?.username ?? user?.username ?? null;
+  const savedPosts = meUsername
+    ? exploreRealPosts.filter((post) => isPostSaved(meUsername, post.id))
+    : [];
+  const toggleSave = useCallback(
+    (id: string) => {
+      if (!meUsername) return;
+      if (isPostSaved(meUsername, id)) {
+        for (const c of collectionsFor(meUsername)) {
+          removePostFromCollection(meUsername, id, c.id);
+        }
+      } else {
+        const target =
+          collectionsFor(meUsername)[0] ??
+          createCollection(meUsername, "Saved posts");
+        savePostToCollection(meUsername, id, target.id);
+      }
+      setSaveTick((v) => v + 1);
+    },
+    [meUsername],
+  );
 
-  const savedTiles = tiles.filter((t) => saved.has(t.id));
   const trimmed = query.trim();
   const hasRealResults = realUsers.length > 0 || realPostResults.length > 0;
-  const hasDemoResults =
-    demoUsers.length > 0 || demoPosts.length > 0 || demoGroups.length > 0;
   const visibleRecents = showAllRecents
     ? recents
     : recents.slice(0, RECENTS_SHOWN);
@@ -516,7 +278,6 @@ function SearchInner() {
     avatarUrl: string | null,
     subtitle: string,
     isBot: boolean,
-    demo: boolean,
   ) => (
     <li key={key}>
       <Link
@@ -541,11 +302,6 @@ function SearchInner() {
               {displayName || username}
             </span>
             {isBot && <AiBadge />}
-            {demo && (
-              <span className="shrink-0 rounded-md bg-vk-highlight px-1.5 py-0.5 text-[11px] font-semibold text-vk-text-alt dark:bg-vk-dark-alt dark:text-vk-dark-muted">
-                Demo
-              </span>
-            )}
           </span>
           <span className="block truncate text-[13px] text-vk-text-alt dark:text-vk-dark-muted">
             {subtitle}
@@ -605,7 +361,7 @@ function SearchInner() {
             </button>
           )}
         </form>
-        {view === "explore" && tiles.length > 0 && (
+        {view === "explore" && (
           <button
             type="button"
             onClick={() => setShowSaved((v) => !v)}
@@ -620,7 +376,7 @@ function SearchInner() {
 
       {view === "explore" &&
         (showSaved ? (
-          savedTiles.length === 0 ? (
+          savedPosts.length === 0 ? (
             <div className="py-12 text-center">
               <p className="text-sm text-vk-text-alt dark:text-vk-dark-muted">
                 Nothing saved yet.
@@ -635,18 +391,24 @@ function SearchInner() {
             </div>
           ) : (
             <ExploreGrid>
-              {savedTiles.map((t) => (
-                <ExploreTileView
-                  key={t.id}
-                  tile={t}
-                  saved={saved.has(t.id)}
-                  onToggleSave={toggleSave}
-                  showSaveButton
-                />
+              {savedPosts.map((post) => (
+                <div key={post.id} className="relative">
+                  <RealPostTile post={post} />
+                  <button
+                    type="button"
+                    onClick={() => toggleSave(post.id)}
+                    aria-label="Remove from saved"
+                    className="absolute right-0 top-0 flex h-11 w-11 items-center justify-center text-white"
+                  >
+                    <span className="flex h-8 w-8 items-center justify-center rounded-full bg-black/45">
+                      <IconIgBookmark filled className="h-4 w-4" />
+                    </span>
+                  </button>
+                </div>
               ))}
             </ExploreGrid>
           )
-        ) : exploreRealPosts.length > 0 || tiles.length > 0 ? (
+        ) : exploreRealPosts.length > 0 ? (
           <section aria-label="Explore">
             {exploreError && (
               <p
@@ -671,27 +433,20 @@ function SearchInner() {
                   tall={i === 0 && post.media_url !== null}
                 />
               ))}
-              {tiles.map((t) => (
-                <ExploreTileView
-                  key={t.id}
-                  tile={t}
-                  saved={saved.has(t.id)}
-                  onToggleSave={toggleSave}
-                />
-              ))}
             </ExploreGrid>
-            {exploreRealPosts.length > 0 && tiles.length > 0 && (
-              <p className="mx-auto mt-3 max-w-2xl px-1 text-[13px] text-vk-text-alt dark:text-vk-dark-muted">
-                Real posts come first. Tiles marked Demo are sample content.
-              </p>
-            )}
           </section>
+        ) : exploreLoading ? (
+          <ExploreGrid>
+            {[0, 1, 2, 3, 4, 5].map((i) => (
+              <span key={i} className="dx-skeleton aspect-[3/4]" aria-hidden="true" />
+            ))}
+          </ExploreGrid>
         ) : (
           <div className="py-12 text-center">
             <p className="text-sm text-vk-text-alt dark:text-vk-dark-muted">
               {exploreError
                 ? "Posts could not be loaded. Check your connection."
-                : "Nothing published yet. Be the first."}
+                : "No posts yet. Nothing has been published on Dixlen yet. Be the first."}
             </p>
             <button
               type="button"
@@ -794,7 +549,7 @@ function SearchInner() {
             </div>
           )}
 
-          {!loading && searchedQuery === trimmed && !hasRealResults && !hasDemoResults && (
+          {!loading && searchedQuery === trimmed && !hasRealResults && (
             <div className="py-14 text-center">
               <h2 className="text-base font-semibold text-vk-text dark:text-vk-dark-text">
                 No results for &ldquo;{trimmed}&rdquo;
@@ -826,7 +581,6 @@ function SearchInner() {
                               : ""
                     }`,
                     u.is_bot,
-                    false,
                   ),
                 )}
               </ul>
@@ -872,75 +626,6 @@ function SearchInner() {
             </section>
           )}
 
-          {!loading && hasDemoResults && (
-            <section aria-label="Demo results" className="mt-4">
-              <h2 className="px-2 pb-1 text-sm font-bold uppercase tracking-wide text-vk-text-alt dark:text-vk-dark-muted">
-                Demo
-              </h2>
-              <ul>
-                {demoUsers.map((u) =>
-                  userRow(
-                    `demo-user-${u.id}`,
-                    u.username,
-                    u.display_name,
-                    u.avatar_url,
-                    `@${u.username} · ${fmtK(u.followers_count)} followers`,
-                    false,
-                    true,
-                  ),
-                )}
-                {demoGroups.map((g) => (
-                  <li key={`demo-group-${g.id}`}>
-                    <Link
-                      href={`/groups/${g.slug}`}
-                      onClick={() => saveRecent(trimmed)}
-                      className="flex min-h-14 items-center gap-3 rounded-xl px-2 py-2 transition-colors hover:bg-vk-highlight dark:hover:bg-vk-dark-alt"
-                    >
-                      <span
-                        aria-hidden="true"
-                        className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-vk-violet-soft text-base font-bold text-vk-violet dark:bg-vk-dark-alt dark:text-vk-cyan-light"
-                      >
-                        {g.name.charAt(0)}
-                      </span>
-                      <span className="min-w-0 flex-1">
-                        <span className="block truncate text-[15px] font-semibold text-vk-text dark:text-vk-dark-text">
-                          {g.name}
-                        </span>
-                        <span className="block truncate text-[13px] text-vk-text-alt dark:text-vk-dark-muted">
-                          Group · {groupMembersCount(g)} members
-                        </span>
-                      </span>
-                    </Link>
-                  </li>
-                ))}
-                {demoPosts.map((post) => (
-                  <li key={`demo-post-${post.id}`}>
-                    <Link
-                      href={`/reels?id=${encodeURIComponent(post.id)}`}
-                      onClick={() => saveRecent(trimmed)}
-                      className="flex min-h-14 items-center gap-3 rounded-xl px-2 py-2 transition-colors hover:bg-vk-highlight dark:hover:bg-vk-dark-alt"
-                    >
-                      <Avatar
-                        username={post.author.username}
-                        displayName={post.author.display_name}
-                        avatarUrl={post.author.avatar_url}
-                        size="sm"
-                        ring={false}
-                      />
-                      <span className="min-w-0 flex-1">
-                        <span className="block truncate text-[15px] font-semibold text-vk-text dark:text-vk-dark-text">
-                          {post.body || `Post by @${post.author.username}`}
-                        </span>
-                        <span className="block truncate text-[13px] text-vk-text-alt dark:text-vk-dark-muted">
-                          Post · @{post.author.username}
-                        </span>
-                      </span>
-                    </Link>
-                  </li>
-                ))}
-              </ul>
-            </section>
-          )}
         </div>
       )}
 

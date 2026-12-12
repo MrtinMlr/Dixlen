@@ -33,8 +33,8 @@ import {
 } from "../../components/icons";
 import { assetUrl } from "../../lib/asset";
 import { useAuth } from "../../lib/auth";
-import { DEMO_POSTS, DEMO_USERS } from "../../lib/demo-data";
-import { DEMO_REELS, type DemoReel, type ReelComment } from "../../lib/demo-reels";
+import { AiBadge, BotAvatar } from "../../lib/bot-avatar";
+import { botForUsername } from "../../lib/bots";
 import {
   deleteRealPost,
   listRealPosts,
@@ -54,16 +54,48 @@ import {
   isTestUsername,
   listContacts,
   searchUsers,
+  toggleFollowUser,
   type SocialUser,
 } from "../../lib/social-api";
 import { profileHref } from "../../lib/profile-link";
 
-// A reel in the stage: demo reels keep their sample data and wear a
-// Demo label; real reels come from GET /posts?kind=reel and their
-// like/repost counts are stored excluding my own action, matching
-// the stage's "+1 when active" display math.
-interface ReelItem extends DemoReel {
-  demo: boolean;
+// A reel in the stage: real reels only, from GET /posts?kind=reel
+// (a deep-linked real photo post opens here too). Like/repost counts
+// are stored excluding my own action, matching the stage's
+// "+1 when active" display math. No sample reels exist any more.
+interface ReelComment {
+  id: string;
+  author: {
+    id: string;
+    username: string;
+    display_name: string | null;
+    avatar_url: string | null;
+  };
+  text: string;
+  time: string;
+  likes: number;
+  replies: number;
+}
+
+interface ReelItem {
+  id: string;
+  author: {
+    id: string;
+    username: string;
+    display_name: string | null;
+    avatar_url: string | null;
+    is_bot?: boolean;
+  };
+  headline: string;
+  caption: string;
+  image: string;
+  duration: number;
+  likes: number;
+  reposts: number;
+  shares: number;
+  saves: number;
+  friend: boolean;
+  comments: ReelComment[];
   mediaUrl?: string | null;
   mediaType?: string | null;
 }
@@ -76,6 +108,7 @@ function realToReel(post: RealPost): ReelItem {
       username: post.author.username,
       display_name: post.author.display_name,
       avatar_url: post.author.avatar_url,
+      is_bot: Boolean(post.author.is_bot),
     },
     headline: "",
     caption: post.caption,
@@ -90,32 +123,8 @@ function realToReel(post: RealPost): ReelItem {
     saves: 0,
     friend: false,
     comments: [],
-    demo: false,
     mediaUrl: post.media_url,
     mediaType: post.media_type,
-  };
-}
-
-// A demo photo/text post opened from a grid or the feed: construct
-// a viewer entry for it instead of ignoring the tap (Martin,
-// 2026-12-12). Counts come from the post's real demo reactions.
-function demoPostToReel(post: (typeof DEMO_POSTS)[number]): ReelItem {
-  return {
-    id: post.id,
-    author: post.author,
-    headline: "",
-    caption: post.body,
-    image: post.image_url ?? post.author.avatar_url ?? "",
-    duration: 30,
-    likes: Object.values(post.reaction_counts).reduce((a, b) => a + b, 0),
-    reposts: 0,
-    shares: post.shares_count ?? 0,
-    saves: 0,
-    friend: false,
-    comments: [],
-    demo: true,
-    mediaUrl: null,
-    mediaType: null,
   };
 }
 
@@ -151,59 +160,46 @@ export default function ReelsPage() {
 }
 
 function ReelsInner() {
-  // Deep link: /reels?id=<postId> opens the viewer at that item —
-  // a real reel, a real photo post, a demo reel or a demo post.
+  // Deep link: /reels?id=<postId> opens the viewer at that real
+  // post/reel. Unknown ids fall back to the reels list with a notice.
   const targetId = useSearchParams().get("id");
   const { user, realUser } = useAuth();
   const [friendsOnly, setFriendsOnly] = useState(false);
   const [realReels, setRealReels] = useState<ReelItem[]>([]);
-  // The deep-linked item when it is not already a reel in the list
-  // (real photo post, demo post): constructed and shown first.
-  const [deepItem, setDeepItem] = useState<ReelItem | null>(() => {
-    if (!targetId) return null;
-    const demoPost = DEMO_POSTS.find((post) => post.id === targetId);
-    return demoPost ? demoPostToReel(demoPost) : null;
-  });
+  const [reelsLoading, setReelsLoading] = useState(true);
+  const [reelsError, setReelsError] = useState("");
+  const [contacts, setContacts] = useState<SocialUser[]>([]);
+  const [deepItem, setDeepItem] = useState<ReelItem | null>(null);
   const [deepState, setDeepState] = useState<
     "none" | "pending" | "found" | "missing"
-  >(() => {
-    if (!targetId) return "none";
-    if (
-      DEMO_REELS.some((r) => r.id === targetId) ||
-      DEMO_POSTS.some((post) => post.id === targetId)
-    )
-      return "found";
-    return "pending";
-  });
+  >(() => (targetId ? "pending" : "none"));
   const reels = useMemo<ReelItem[]>(() => {
-    if (friendsOnly)
-      return DEMO_REELS.filter((r) => r.friend).map((r) => ({
-        ...r,
-        demo: true,
-      }));
-    const base: ReelItem[] = [
-      ...realReels,
-      ...DEMO_REELS.map((r) => ({ ...r, demo: true })),
-    ];
-    if (!targetId) return base;
+    const contactNames = new Set(contacts.map((c) => c.username));
+    const base: ReelItem[] = friendsOnly
+      ? realReels.filter(
+          (r) =>
+            contactNames.has(r.author.username) ||
+            r.author.username === user?.username,
+        )
+      : realReels;
+    if (!targetId || friendsOnly) return base;
     if (deepItem)
       return [deepItem, ...base.filter((r) => r.id !== deepItem.id)];
-    // Demo/real reel already in the list: move it to the front so
-    // the viewer opens on it, the rest of the feed follows.
     const index = base.findIndex((r) => r.id === targetId);
     if (index <= 0) return base;
     return [base[index], ...base.filter((_, i) => i !== index)];
-  }, [friendsOnly, realReels, targetId, deepItem]);
+  }, [friendsOnly, realReels, targetId, deepItem, contacts, user?.username]);
 
-  // Real reels first (Martin, 2026-12-12). Anonymous fetch is
-  // attempted for signed-out/demo visitors; any failure falls back
-  // to the labelled demo reels exactly as before.
+  // Real reels only. Failure is an honest error state with retry;
+  // an empty backend is an honest empty state.
   useEffect(() => {
     let cancelled = false;
     const load = () => {
       listRealPosts({ kind: "reel", limit: 30 })
         .then((posts) => {
           if (cancelled) return;
+          setReelsLoading(false);
+          setReelsError("");
           const mapped = posts.map(realToReel);
           setRealReels(mapped);
           // Server truth per post id: replace this batch's entries
@@ -228,8 +224,14 @@ function ReelsInner() {
             return next;
           });
         })
-        .catch(() => {
-          /* demo reels only */
+        .catch((err) => {
+          if (cancelled) return;
+          setReelsLoading(false);
+          setReelsError(
+            err instanceof RealApiError
+              ? err.message
+              : "Reels could not be loaded. Check your connection.",
+          );
         });
     };
     load();
@@ -240,6 +242,27 @@ function ReelsInner() {
       window.removeEventListener("dixlen:post-published", onPublished);
     };
   }, []);
+  // Friends = people you already message (real contacts).
+  useEffect(() => {
+    if (!realUser) return;
+    let cancelled = false;
+    listContacts()
+      .then((rows) => {
+        if (!cancelled)
+          setContacts(
+            rows.filter(
+              (u) => !u.is_bot && !isTestUsername(u.username),
+            ),
+          );
+      })
+      .catch(() => {
+        /* Friends stays empty */
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [realUser]);
+
   // Resolve a real deep link: there is no get-one-post endpoint, so
   // look the id up in the latest posts (any kind — photo posts open
   // in the viewer too). Not found / offline: fall back to the
@@ -287,8 +310,10 @@ function ReelsInner() {
   const [saved, setSaved] = useState<Set<string>>(new Set());
   const [reposted, setReposted] = useState<Set<string>>(new Set());
   const [following, setFollowing] = useState<Set<string>>(new Set());
-  const [comments, setComments] = useState<Record<string, ReelComment[]>>(() =>
-    Object.fromEntries(DEMO_REELS.map((r) => [r.id, r.comments])),
+  // Comments have no backend endpoint yet; only comments typed in
+  // this session (by the signed-in user) ever appear.
+  const [comments, setComments] = useState<Record<string, ReelComment[]>>(
+    {},
   );
   const scrollerRef = useRef<HTMLDivElement>(null);
   const sectionRefs = useRef<(HTMLElement | null)[]>([]);
@@ -340,7 +365,6 @@ function ReelsInner() {
   // real view per session for real posts (server skips the author).
   const viewedRef = useRef<Set<string>>(new Set());
   const activeReelId = reel?.id;
-  const activeReelDemo = reel?.demo;
   useEffect(() => {
     if (!activeReelId) return;
     setPausedIds((prev) => {
@@ -349,13 +373,13 @@ function ReelsInner() {
       next.delete(activeReelId);
       return next;
     });
-    if (!activeReelDemo && realUser && !viewedRef.current.has(activeReelId)) {
+    if (realUser && !viewedRef.current.has(activeReelId)) {
       viewedRef.current.add(activeReelId);
       recordPostView(activeReelId).catch(() => {
         viewedRef.current.delete(activeReelId);
       });
     }
-  }, [activeReelId, activeReelDemo, realUser]);
+  }, [activeReelId, realUser]);
 
   const goTo = useCallback(
     (index: number) => {
@@ -450,7 +474,7 @@ function ReelsInner() {
       setLiked((prev) => toggleIn(prev, target.id));
       if (fromDoubleTap)
         setBurst((b) => ({ id: target.id, n: (b?.n ?? 0) + 1 }));
-      if (!target.demo && realUser && !(fromDoubleTap && !willLike)) {
+      if (realUser && !(fromDoubleTap && !willLike)) {
         toggleLike(target.id)
           .then((res) => {
             setLiked((prev) => {
@@ -501,10 +525,6 @@ function ReelsInner() {
     (target: ReelItem) => {
       const wasReposted = reposted.has(target.id);
       setReposted((prev) => toggleIn(prev, target.id));
-      if (target.demo) {
-        showNotice(wasReposted ? "Repost removed" : "Reposted");
-        return;
-      }
       if (!realUser) {
         setReposted((prev) => toggleIn(prev, target.id));
         showNotice("Log in to repost");
@@ -600,7 +620,63 @@ function ReelsInner() {
       </div>
     );
   }
-  if (!reel) return null;
+  if (!reel) {
+    return (
+      <div className="relative flex h-[calc(100dvh-4rem-env(safe-area-inset-bottom))] flex-col items-center justify-center bg-black px-6 text-center text-white lg:h-dvh">
+        <h1 className="sr-only">Reels</h1>
+        {reelsLoading ? (
+          <p className="text-sm font-medium text-white/70" role="status">
+            Loading reels…
+          </p>
+        ) : reelsError ? (
+          <>
+            <h2 className="text-lg font-bold">Reels could not load</h2>
+            <p className="mt-2 max-w-sm text-sm leading-6 text-white/70">
+              {reelsError}
+            </p>
+            <button
+              type="button"
+              onClick={() => window.location.reload()}
+              className="dx-btn dx-btn-primary mt-5 min-h-11 px-5"
+            >
+              Try again
+            </button>
+          </>
+        ) : (
+          <>
+            <h2 className="text-lg font-bold">
+              {friendsOnly ? "No reels from friends yet" : "No reels yet"}
+            </h2>
+            <p className="mt-2 max-w-sm text-sm leading-6 text-white/70">
+              {friendsOnly
+                ? "Reels by people you message will show up here."
+                : "Nobody has published a reel yet. Be the first."}
+            </p>
+            <div className="mt-5 flex gap-3">
+              <button
+                type="button"
+                onClick={() =>
+                  window.dispatchEvent(new Event("dixlen:create"))
+                }
+                className="dx-btn dx-btn-primary min-h-11 px-5"
+              >
+                Create a reel
+              </button>
+              {friendsOnly && (
+                <button
+                  type="button"
+                  onClick={() => setFriendsOnly(false)}
+                  className="dx-btn min-h-11 bg-white/10 px-5 text-white"
+                >
+                  All reels
+                </button>
+              )}
+            </div>
+          </>
+        )}
+      </div>
+    );
+  }
 
   return (
     <div className="relative bg-black text-white">
@@ -641,12 +717,27 @@ function ReelsInner() {
               showNotice(saved.has(item.id) ? "Removed from saved" : "Saved");
             }}
             onMore={() => setSheet("more")}
-            onFollow={() =>
-              setFollowing((prev) => toggleIn(prev, item.author.username))
-            }
-            onDemoAuthor={() =>
-              showNotice("Demo creator: sample content, no real profile")
-            }
+            onFollow={() => {
+              const username = item.author.username;
+              setFollowing((prev) => toggleIn(prev, username));
+              toggleFollowUser(username)
+                .then((res) =>
+                  setFollowing((prev) => {
+                    const next = new Set(prev);
+                    if (res.following) next.add(username);
+                    else next.delete(username);
+                    return next;
+                  }),
+                )
+                .catch((err) => {
+                  setFollowing((prev) => toggleIn(prev, username));
+                  showNotice(
+                    err instanceof Error
+                      ? err.message
+                      : "Could not follow. Try again.",
+                  );
+                });
+            }}
           />
         ))}
       </div>
@@ -682,16 +773,27 @@ function ReelsInner() {
             }`}
           >
             Friends
-            <span className="flex -space-x-2.5" aria-hidden="true">
-              {DEMO_USERS.slice(1, 4).map((u) => (
-                <img
-                  key={u.id}
-                  src={u.avatar_url ?? ""}
-                  alt=""
-                  className="h-6 w-6 rounded-full border-2 border-black/30 object-cover"
-                />
-              ))}
-            </span>
+            {contacts.length > 0 && (
+              <span className="flex -space-x-2.5" aria-hidden="true">
+                {contacts.slice(0, 3).map((u) =>
+                  u.avatar_url ? (
+                    <img
+                      key={u.id}
+                      src={u.avatar_url}
+                      alt=""
+                      className="h-6 w-6 rounded-full border-2 border-black/30 object-cover"
+                    />
+                  ) : (
+                    <span
+                      key={u.id}
+                      className="flex h-6 w-6 items-center justify-center rounded-full border-2 border-black/30 bg-vk-violet text-[10px] font-bold text-white"
+                    >
+                      {u.username.charAt(0).toUpperCase()}
+                    </span>
+                  ),
+                )}
+              </span>
+            )}
           </button>
         </div>
         <span className="h-11 w-11" aria-hidden="true" />
@@ -747,7 +849,7 @@ function ReelsInner() {
           )}
           {sheet === "more" && (
             <MoreSheet
-              canDelete={!reel.demo && user?.username === reel.author.username}
+              canDelete={user?.username === reel.author.username}
               onDelete={() => void deleteReel(reel)}
               onPlayback={() => setSheet("playback")}
               onWhy={() => setSheet("why")}
@@ -777,9 +879,8 @@ function ReelsInner() {
             <div className="px-6 pb-8 pt-2">
               <h2 className="text-lg font-bold">Why you&apos;re seeing this post</h2>
               <p className="mt-3 text-[15px] leading-6 text-white/75">
-                Real reels from Dixlen accounts come first. Reels
-                marked Demo are sample content. Nothing here is
-                personalised yet.
+                These are the latest real reels on Dixlen, newest
+                first. Nothing here is personalised yet.
               </p>
             </div>
           )}
@@ -869,7 +970,6 @@ function ReelStage(props: {
   onSave: () => void;
   onMore: () => void;
   onFollow: () => void;
-  onDemoAuthor: () => void;
 }) {
   const { reel } = props;
   return (
@@ -898,7 +998,7 @@ function ReelStage(props: {
               alt=""
               aria-hidden="true"
               draggable={false}
-              className={`${reel.demo ? "dx-kenburns " : ""}h-full w-full object-cover`}
+              className="h-full w-full object-cover"
               style={{
                 animationPlayState: props.playing ? "running" : "paused",
               }}
@@ -909,11 +1009,6 @@ function ReelStage(props: {
             </span>
           )}
           <span className="absolute inset-0 bg-black/25" aria-hidden="true" />
-          {reel.demo && (
-            <span className="absolute left-4 top-[calc(4.5rem+env(safe-area-inset-top))] rounded-md bg-black/55 px-1.5 py-0.5 text-[11px] font-semibold text-white">
-              Demo
-            </span>
-          )}
           {reel.headline && (
             <span className="absolute inset-x-8 top-[16%] text-center text-[28px] font-extrabold leading-tight text-white drop-shadow-[0_2px_10px_rgba(0,0,0,0.55)]">
               {reel.headline}
@@ -985,56 +1080,37 @@ function ReelStage(props: {
         {/* Author + caption */}
         <div className="absolute bottom-7 left-4 right-20 z-10">
           <div className="flex items-center gap-2.5">
-            {reel.demo ? (
-              <button
-                type="button"
-                onClick={props.onDemoAuthor}
-                aria-label={`${reel.author.username}, demo creator`}
-                className="flex min-w-0 items-center gap-2.5 text-left"
+            <>
+              <Link
+                href={profileHref(reel.author.username)}
+                aria-label={`${reel.author.username} profile`}
+                className="shrink-0"
               >
-                {reel.author.avatar_url ? (
+                {reel.author.is_bot || botForUsername(reel.author.username) ? (
+                  <BotAvatar username={reel.author.username} size={40} />
+                ) : reel.author.avatar_url ? (
                   <img
                     src={assetUrl(reel.author.avatar_url)}
                     alt=""
-                    className="h-10 w-10 shrink-0 rounded-full border border-white/40 object-cover"
+                    className="h-10 w-10 rounded-full border border-white/40 object-cover"
                   />
                 ) : (
-                  <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full border border-white/40 bg-vk-violet text-sm font-bold text-white">
+                  <span className="flex h-10 w-10 items-center justify-center rounded-full border border-white/40 bg-vk-violet text-sm font-bold text-white">
                     {reel.author.username.charAt(0).toUpperCase()}
                   </span>
                 )}
-                <span className="truncate text-[15px] font-bold drop-shadow-[0_1px_6px_rgba(0,0,0,0.7)]">
-                  {reel.author.username}
-                </span>
-              </button>
-            ) : (
-              <>
-                <Link
-                  href={profileHref(reel.author.username)}
-                  aria-label={`${reel.author.username} profile`}
-                  className="shrink-0"
-                >
-                  {reel.author.avatar_url ? (
-                    <img
-                      src={assetUrl(reel.author.avatar_url)}
-                      alt=""
-                      className="h-10 w-10 rounded-full border border-white/40 object-cover"
-                    />
-                  ) : (
-                    <span className="flex h-10 w-10 items-center justify-center rounded-full border border-white/40 bg-vk-violet text-sm font-bold text-white">
-                      {reel.author.username.charAt(0).toUpperCase()}
-                    </span>
-                  )}
-                </Link>
-                <Link
-                  href={profileHref(reel.author.username)}
-                  className="truncate text-[15px] font-bold drop-shadow-[0_1px_6px_rgba(0,0,0,0.7)]"
-                >
-                  {reel.author.username}
-                </Link>
-              </>
-            )}
-            {!props.isOwn && !reel.demo && (
+              </Link>
+              <Link
+                href={profileHref(reel.author.username)}
+                className="truncate text-[15px] font-bold drop-shadow-[0_1px_6px_rgba(0,0,0,0.7)]"
+              >
+                {reel.author.username}
+              </Link>
+              {(reel.author.is_bot || botForUsername(reel.author.username)) && (
+                <AiBadge />
+              )}
+            </>
+            {!props.isOwn && (
               <button
                 type="button"
                 onClick={props.onFollow}
@@ -1183,16 +1259,30 @@ function CommentsSheet(props: {
   return (
     <>
       <ul ref={listRef} className="dx-no-scrollbar min-h-0 flex-1 overflow-y-auto px-5 pb-3 pt-2">
+        {props.comments.length === 0 && (
+          <li className="py-10 text-center">
+            <p className="font-bold">No comments yet</p>
+            <p className="mt-1 text-sm text-white/55">
+              Comments are not connected yet, so nothing here is saved.
+            </p>
+          </li>
+        )}
         {props.comments.map((item) => {
           const liked = likedComments.has(item.id);
           return (
             <li key={item.id} className="flex gap-3 py-3">
               <span className="shrink-0" aria-hidden="true">
-                <img
-                  src={item.author.avatar_url ?? ""}
-                  alt=""
-                  className="h-10 w-10 rounded-full object-cover"
-                />
+                {item.author.avatar_url ? (
+                  <img
+                    src={item.author.avatar_url}
+                    alt=""
+                    className="h-10 w-10 rounded-full object-cover"
+                  />
+                ) : (
+                  <span className="flex h-10 w-10 items-center justify-center rounded-full bg-vk-violet text-sm font-bold text-white">
+                    {item.author.username.charAt(0).toUpperCase()}
+                  </span>
+                )}
               </span>
               <div className="min-w-0 flex-1">
                 <p className="text-sm">
@@ -1227,7 +1317,7 @@ function CommentsSheet(props: {
                 )}
                 {expanded.has(item.id) && (
                   <p className="mt-1 text-sm text-white/50">
-                    Replies are sample content in this demo.
+                    Replies are not connected yet.
                   </p>
                 )}
               </div>
@@ -1289,11 +1379,20 @@ function CommentsSheet(props: {
           }}
           className="flex items-center gap-2.5"
         >
-          <img
-            src={props.meAvatar ?? assetUrl("/vk/avatars/13.jpg")}
-            alt=""
-            className="h-10 w-10 shrink-0 rounded-full object-cover"
-          />
+          {props.meAvatar ? (
+            <img
+              src={props.meAvatar}
+              alt=""
+              className="h-10 w-10 shrink-0 rounded-full object-cover"
+            />
+          ) : (
+            <span
+              aria-hidden="true"
+              className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-vk-violet text-sm font-bold text-white"
+            >
+              {props.meUsername.charAt(0).toUpperCase()}
+            </span>
+          )}
           <label className="flex min-h-12 min-w-0 flex-1 items-center gap-2 rounded-full border border-white/25 px-4">
             <span className="sr-only">Add a comment</span>
             <input
@@ -1307,7 +1406,7 @@ function CommentsSheet(props: {
               type="button"
               aria-label="Add GIF"
               onClick={() =>
-                props.onNotice("GIFs are not connected in this demo")
+                props.onNotice("GIFs are not connected yet")
               }
               className="shrink-0 rounded-md border-2 border-white px-1.5 py-0.5 text-[11px] font-extrabold leading-none"
             >
@@ -1342,8 +1441,7 @@ function ShareSheet(props: {
   const [loadError, setLoadError] = useState("");
 
   // Real people only (Martin, 2026-12-12): DM contacts first, then
-  // username search. Test-pattern accounts and bots never list;
-  // demo personas are not share targets at all.
+  // username search. Test-pattern accounts and bots never list.
   useEffect(() => {
     if (!realUser) return;
     let cancelled = false;
@@ -1703,7 +1801,7 @@ function PlaybackSheet(props: {
     },
     {
       label: props.muted ? "Unmute" : "Mute",
-      hint: "Demo reels have no audio yet",
+      hint: "Sound for this reel",
       value: !props.muted,
       onClick: props.onToggleMuted,
       icon: <IconVolume muted={props.muted} className="h-7 w-7" />,

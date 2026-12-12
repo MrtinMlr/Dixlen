@@ -2,20 +2,14 @@
 
 // The four profile tabs Martin ordered (2026-12-12), Instagram-style:
 // Posts, Reels, Reposts, Shop. Icon tab bar with an underline on the
-// active tab, shared by /profile (real mode) and /u/[username]
-// (demo profiles, which is also demo mode's own profile).
-// Data honesty: reels/reposts/shop read the existing demo data in
-// demo mode; real mode gets honest empty states, never demo content
-// dressed as the user's own.
+// active tab. Every panel reads the real backend; Shop has no
+// products endpoint yet, so it is an honest empty state for everyone.
 import Link from "next/link";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { PostCard } from "./PostCard";
-import { money } from "./DemoSections";
 import {
   IconCart,
   IconGrid,
   IconIgEye,
-  IconIgHeart,
   IconIgPlay,
   IconIgRepost,
   IconReels,
@@ -28,10 +22,6 @@ import {
   type RealPostKind,
 } from "../lib/posts-api";
 import { fmtK } from "../lib/api";
-import { assetUrl } from "../lib/asset";
-import { IS_DEMO } from "../lib/demo";
-import { DEMO_POSTS, DEMO_PRODUCTS, demoAuthor } from "../lib/demo-data";
-import { DEMO_REELS } from "../lib/demo-reels";
 
 export type ProfileTabKey = "posts" | "reels" | "reposts" | "shop";
 
@@ -97,97 +87,19 @@ export function ProfileEmpty({
   );
 }
 
-// Portrait media tile, Explore/profile-grid style: image fills the
-// cell, count bottom-left over a soft shadow. No titles on the tile.
-function MediaTile({
-  href,
-  image,
-  label,
-  count,
-  countIcon,
-  footer,
-}: {
-  href: string;
-  image?: string;
-  label: string;
-  count?: number;
-  countIcon?: React.ReactNode;
-  footer?: string;
-}) {
+export function ReelsPanel({ username }: { username: string; real?: boolean }) {
   return (
-    <Link
-      href={href}
-      aria-label={label}
-      className="relative block aspect-[3/4] overflow-hidden bg-vk-highlight focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-vk-violet dark:bg-vk-dark-alt"
-    >
-      {image && (
-        <img
-          src={image}
-          alt=""
-          aria-hidden="true"
-          loading="lazy"
-          className="absolute inset-0 h-full w-full object-cover"
-        />
-      )}
-      {(count !== undefined || footer) && (
-        <span className="pointer-events-none absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/55 to-transparent px-2 pb-1.5 pt-6 text-xs font-semibold text-white">
-          {count !== undefined && (
-            <span className="flex items-center gap-1 drop-shadow-[0_1px_2px_rgba(0,0,0,0.6)]">
-              {countIcon}
-              {fmtK(count)}
-            </span>
-          )}
-          {footer && <span className="block truncate">{footer}</span>}
-        </span>
-      )}
-    </Link>
-  );
-}
-
-export function ReelsPanel({ username, real }: { username: string; real?: boolean }) {
-  if (real) {
-    return (
-      <RealPostsPanel
-        username={username}
-        kind="reel"
-        emptyTitle="No reels yet"
-        emptyBody="Reels you publish with the + button will show up here."
-      />
-    );
-  }
-  const reels = IS_DEMO ? DEMO_REELS.filter((r) => r.author.username === username) : [];
-  if (reels.length === 0) {
-    return (
-      <ProfileEmpty
-        title="No reels yet"
-        body={`@${username} has not posted a reel yet.`}
-        action={
-          <Link href="/reels" className="dx-btn dx-btn-primary mt-5 min-h-11 px-5">
-            Watch reels
-          </Link>
-        }
-      />
-    );
-  }
-  return (
-    <div className="grid grid-cols-3 gap-[2px]">
-      {reels.map((r) => (
-        <MediaTile
-          key={r.id}
-          href={`/reels?id=${encodeURIComponent(r.id)}`}
-          image={assetUrl(r.image)}
-          label={`Reel by @${r.author.username}: ${r.headline}`}
-          count={r.likes}
-          countIcon={<IconIgHeart filled className="h-4 w-4" />}
-        />
-      ))}
-    </div>
+    <RealPostsPanel
+      username={username}
+      kind="reel"
+      emptyTitle="No reels yet"
+      emptyBody={`Reels @${username} publishes will show up here.`}
+    />
   );
 }
 
 export function RepostsPanel({
   username,
-  real,
   posts: provided,
 }: {
   username: string;
@@ -199,7 +111,7 @@ export function RepostsPanel({
   const [error, setError] = useState("");
 
   useEffect(() => {
-    if (!real || provided) return;
+    if (provided) return;
     let cancelled = false;
     getProfileBundle(username)
       .then((bundle) => {
@@ -214,96 +126,43 @@ export function RepostsPanel({
     return () => {
       cancelled = true;
     };
-  }, [username, real, provided]);
+  }, [username, provided]);
 
-  if (real) {
-    const reposts = provided ?? fetched;
-    if (reposts === null) {
-      return (
-        <div className="grid grid-cols-3 gap-[2px]" aria-busy="true" aria-label="Loading reposts">
-          {[0, 1, 2].map((i) => (
-            <span key={i} className="dx-skeleton aspect-[3/4]" />
-          ))}
-        </div>
-      );
-    }
-    if (reposts.length === 0) {
-      return (
-        <ProfileEmpty
-          title="No reposts yet"
-          body={error || `Posts @${username} reposts will show up here.`}
-        />
-      );
-    }
+  const reposts = provided ?? fetched;
+  if (reposts === null) {
     return (
-      <div className="grid grid-cols-3 gap-[2px]">
-        {reposts.map((post) => (
-          <RealPostTile key={post.id} post={post} />
+      <div className="grid grid-cols-3 gap-[2px]" aria-busy="true" aria-label="Loading reposts">
+        {[0, 1, 2].map((i) => (
+          <span key={i} className="dx-skeleton aspect-[3/4]" />
         ))}
       </div>
     );
   }
-
-  // Demo reposts are the existing share-activity posts; there is no
-  // separate repost graph in the demo data, so nothing is invented.
-  const reposts = IS_DEMO
-    ? DEMO_POSTS.filter((p) => p.author.username === username && p.activity_kind === "share")
-    : [];
   if (reposts.length === 0) {
     return (
       <ProfileEmpty
         title="No reposts yet"
-        body={`Posts @${username} reposts will show up here.`}
-      />
-    );
-  }
-  return (
-    <div className="space-y-3 pt-3">
-      {reposts.map((p) => (
-        <div key={p.id}>
-          <p className="flex items-center gap-1.5 px-1 pb-1 text-[13px] font-semibold text-vk-text-alt dark:text-vk-dark-muted">
-            <IconIgRepost className="h-4 w-4" /> Reposted
-            {p.activity_target ? <span className="font-normal">· {p.activity_target}</span> : null}
-          </p>
-          <PostCard post={p} />
-        </div>
-      ))}
-    </div>
-  );
-}
-
-export function ShopPanel({ username, real }: { username: string; real?: boolean }) {
-  const products =
-    !real && IS_DEMO ? DEMO_PRODUCTS.filter((p) => p.seller_username === username) : [];
-  if (products.length === 0) {
-    return (
-      <ProfileEmpty
-        title="Nothing for sale yet"
-        body={
-          real
-            ? "Nothing for sale here yet. Selling from a real account is not connected yet."
-            : `@${username} is not selling anything yet.`
-        }
-        action={
-          <Link href="/marketplace" className="dx-btn dx-btn-primary mt-5 min-h-11 px-5">
-            Browse the marketplace
-          </Link>
-        }
+        body={error || `Posts @${username} reposts will show up here.`}
       />
     );
   }
   return (
     <div className="grid grid-cols-3 gap-[2px]">
-      {products.map((p) => (
-        <MediaTile
-          key={p.id}
-          href={`/marketplace/${p.slug}`}
-          image={demoAuthor(p.seller_username).avatar_url ?? undefined}
-          label={`${p.name}, ${money(p.price)}`}
-          footer={`${money(p.price)} · ${p.name}`}
-        />
+      {reposts.map((post) => (
+        <RealPostTile key={post.id} post={post} />
       ))}
     </div>
+  );
+}
+
+export function ShopPanel({ username }: { username: string; real?: boolean }) {
+  // No products endpoint on the backend yet: honest empty state,
+  // never sample products.
+  return (
+    <ProfileEmpty
+      title="Nothing for sale yet"
+      body={`@${username} is not selling anything yet. Selling on Dixlen is not connected yet.`}
+    />
   );
 }
 
@@ -311,8 +170,7 @@ export function ShopPanel({ username, real }: { username: string; real?: boolean
 // Real published posts: grid tile, detail sheet and per-user panel.
 // Shared by the own profile (Posts/Reels tabs) and Explore, which
 // imports the tile from here. Tapping a tile opens the post in the
-// Reels viewer (/reels?id=…). Real posts always render ahead of
-// demo tiles and never wear a demo badge.
+// Reels viewer (/reels?id=…).
 // ---------------------------------------------------------------------
 
 export function RealPostTile({

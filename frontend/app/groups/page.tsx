@@ -1,154 +1,60 @@
-// Groups directory. One primary action (Create group), search first,
-// then at most two filter controls (category, sort) as native selects
-// instead of a row of ten category chips (Hick's Law). Groups friends
-// are in carry that line on their tile; they are not duplicated in a
-// second section. Joining from a tile goes to the group page first,
-// where the rules are shown and accepted; leaving works from the tile.
+// Groups: real groups and channels are conversations on the
+// backend, so this lists yours (from GET /conversations) and opens
+// them in Messages. There is no public group directory yet, and no
+// sample groups are shown.
 "use client";
 
 import Link from "next/link";
-import { useRouter } from "next/navigation";
-import { useEffect, useMemo, useState } from "react";
-import { GroupTile } from "../../components/GroupTile";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { PageBanner } from "../../components/PageBanner";
-import { IconSearch } from "../../components/icons";
-import { api, ApiError, type GroupView } from "../../lib/api";
-import { useAuth } from "../../lib/auth";
-import { IS_DEMO } from "../../lib/demo";
-import { GROUP_CATEGORIES, friendsInGroup } from "../../lib/demo-groups";
+import { IconSearch, IconUsers } from "../../components/icons";
+import { realListConversations, type RealConversation } from "../../lib/real-api";
+import { hasRealSession } from "../../lib/social-api";
 
-type Sort = "members" | "az" | "new";
-
-const SORTS: { key: Sort; label: string }[] = [
-  { key: "members", label: "Most members" },
-  { key: "az", label: "A to Z" },
-  { key: "new", label: "Newest" },
-];
+function threadHref(id: string): string {
+  return `/messages/thread?id=${encodeURIComponent(id)}`;
+}
 
 export default function GroupsPage() {
-  const { token } = useAuth();
-  const router = useRouter();
-  const [groups, setGroups] = useState<GroupView[]>([]);
+  const [groups, setGroups] = useState<RealConversation[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
-  const [unavailable, setUnavailable] = useState(false);
   const [query, setQuery] = useState("");
-  const [category, setCategory] = useState("All");
-  const [sort, setSort] = useState<Sort>("members");
-  const [joinBusySlug, setJoinBusySlug] = useState<string | null>(null);
+
+  const load = useCallback(async () => {
+    if (!hasRealSession()) {
+      setLoading(false);
+      return;
+    }
+    setLoading(true);
+    setError("");
+    try {
+      const conversations = await realListConversations();
+      setGroups(
+        conversations.filter((c) => c.kind === "group" || c.kind === "channel"),
+      );
+    } catch {
+      setError("Could not load your groups. Check your connection and try again.");
+    } finally {
+      setLoading(false);
+    }
+  }, []);
 
   useEffect(() => {
-    let cancelled = false;
-    api
-      .listGroups(token, { sort: "members" })
-      .then((res) => {
-        if (!cancelled) setGroups(res.groups);
-      })
-      .catch((err) => {
-        if (cancelled) return;
-        if (err instanceof ApiError && err.status === 404) setUnavailable(true);
-        else
-          setError(err instanceof ApiError ? err.message : "Could not load groups.");
-      })
-      .finally(() => {
-        if (!cancelled) setLoading(false);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [token]);
-
-  const categories = useMemo(() => {
-    const fromApi = Array.from(
-      new Set(groups.map((g) => g.tag).filter((t): t is string => Boolean(t))),
-    ).sort();
-    const all = Array.from(new Set([...GROUP_CATEGORIES, ...fromApi])).sort();
-    return ["All", ...all];
-  }, [groups]);
-
-  const friendsLabel = (g: GroupView): string | undefined => {
-    if (!IS_DEMO) return undefined;
-    const names = friendsInGroup(g.slug);
-    if (names.length === 0) return undefined;
-    if (names.length === 1) return `${names[0]} is a member`;
-    if (names.length === 2) return `${names[0]} and ${names[1]} are members`;
-    return `${names[0]}, ${names[1]} and ${names.length - 2} more friends are members`;
-  };
+    void load();
+  }, [load]);
 
   const visible = useMemo(() => {
     const q = query.trim().toLowerCase();
-    let list = groups;
-    if (category !== "All") list = list.filter((g) => g.tag === category);
-    if (q) {
-      list = list.filter(
-        (g) =>
-          g.name.toLowerCase().includes(q) ||
-          (g.description ?? "").toLowerCase().includes(q) ||
-          (g.tag ?? "").toLowerCase().includes(q),
-      );
-    }
-    const sorted = [...list];
-    if (sort === "az") sorted.sort((a, b) => a.name.localeCompare(b.name));
-    else if (sort === "new")
-      sorted.sort((a, b) => b.created_at.localeCompare(a.created_at));
-    else
-      sorted.sort((a, b) => (b.members_count ?? 0) - (a.members_count ?? 0));
-    return sorted;
-  }, [groups, category, sort, query]);
-
-  const toggleJoin = async (group: GroupView) => {
-    if (!token) {
-      router.push("/login");
-      return;
-    }
-    if (joinBusySlug) return;
-    setError("");
-    setJoinBusySlug(group.slug);
-    // Optimistic: the button answers at once, rolls back on failure.
-    setGroups((prev) =>
-      prev.map((g) =>
-        g.slug === group.slug
-          ? {
-              ...g,
-              is_member: !g.is_member,
-              members_count: Math.max(
-                0,
-                g.members_count + (g.is_member ? -1 : 1),
-              ),
-            }
-          : g,
-      ),
-    );
-    try {
-      const res = group.is_member
-        ? await api.leaveGroup(token, group.slug)
-        : await api.joinGroup(token, group.slug);
-      setGroups((prev) =>
-        prev.map((g) =>
-          g.slug === group.slug
-            ? { ...g, is_member: res.is_member, members_count: res.members_count }
-            : g,
-        ),
-      );
-    } catch (err) {
-      setGroups((prev) =>
-        prev.map((g) => (g.slug === group.slug ? group : g)),
-      );
-      setError(
-        err instanceof ApiError ? err.message : "Could not update membership.",
-      );
-    } finally {
-      setJoinBusySlug(null);
-    }
-  };
-
-  const filtering = query.trim() !== "" || category !== "All";
+    if (!q) return groups;
+    return groups.filter((g) => (g.title ?? "").toLowerCase().includes(q));
+  }, [groups, query]);
 
   return (
-    <div>
+    <div className="mx-auto max-w-[760px]">
       <PageBanner
         title="Groups"
-        subtitle="Find a group for one interest, or start your own."
+        subtitle="Your groups and channels. They open in Messages, where the conversation lives."
         action={
           <Link href="/groups/new" className="dx-btn dx-btn-primary">
             Create group
@@ -156,158 +62,109 @@ export default function GroupsPage() {
         }
       />
 
-      <div className="relative">
-        <IconSearch className="pointer-events-none absolute left-3.5 top-1/2 h-5 w-5 -translate-y-1/2 text-vk-text-alt2 dark:text-vk-dark-muted" />
+      <label className="relative block">
+        <span className="sr-only">Search your groups</span>
+        <IconSearch className="pointer-events-none absolute left-3.5 top-1/2 h-5 w-5 -translate-y-1/2 text-vk-text-alt2 dark:text-vk-dark-muted2" />
         <input
-          type="search"
           value={query}
           onChange={(e) => setQuery(e.target.value)}
-          placeholder="Search groups"
-          aria-label="Search groups"
-          className="dx-input rounded-full pl-11"
+          placeholder="Search your groups"
+          className="dx-input pl-11"
         />
-      </div>
+      </label>
 
       {error && (
-        <p
-          role="alert"
-          className="mt-4 rounded-[10px] border border-vk-error/30 bg-red-50 px-4 py-3 text-sm font-semibold text-vk-error dark:bg-red-950/40"
-        >
-          {error}
-        </p>
+        <div className="dx-card mt-4 px-6 py-10 text-center" role="alert">
+          <p className="text-sm font-medium text-vk-text-alt dark:text-vk-dark-muted">
+            {error}
+          </p>
+          <button
+            type="button"
+            onClick={() => void load()}
+            className="dx-btn dx-btn-primary mt-4"
+          >
+            Try again
+          </button>
+        </div>
       )}
 
-      {loading && (
-        <div aria-label="Loading groups" className="mt-4 grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-          {[0, 1, 2].map((i) => (
-            <div key={i} className="dx-card animate-pulse overflow-hidden">
-              <div className="h-20 bg-vk-highlight dark:bg-vk-dark-alt" />
-              <div className="space-y-2 px-4 py-4">
-                <div className="h-4 w-2/3 rounded bg-vk-highlight dark:bg-vk-dark-alt" />
-                <div className="h-3 w-1/2 rounded bg-vk-highlight dark:bg-vk-dark-alt" />
-                <div className="h-11 rounded-full bg-vk-highlight dark:bg-vk-dark-alt" />
+      {!error && loading && (
+        <div className="dx-card mt-4 animate-pulse px-5 py-5" aria-busy="true">
+          <p className="sr-only" role="status">
+            Loading your groups
+          </p>
+          <div className="space-y-4" aria-hidden="true">
+            {[0, 1, 2].map((i) => (
+              <div key={i} className="flex items-center gap-3">
+                <span className="h-11 w-11 shrink-0 rounded-full bg-vk-highlight dark:bg-vk-dark-alt" />
+                <span className="min-w-0 flex-1 space-y-2">
+                  <span className="block h-3.5 w-40 max-w-full rounded bg-vk-highlight dark:bg-vk-dark-alt" />
+                  <span className="block h-3 w-24 max-w-full rounded bg-vk-highlight dark:bg-vk-dark-alt" />
+                </span>
               </div>
-            </div>
-          ))}
-        </div>
-      )}
-
-      {!loading && unavailable && (
-        <div className="dx-card mt-4 px-6 py-10 text-center">
-          <h2 className="text-base font-semibold text-vk-text dark:text-vk-dark-text">
-            Groups are not available yet
-          </h2>
-          <p className="mx-auto mt-2 max-w-md text-sm leading-6 text-vk-text-alt dark:text-vk-dark-muted">
-            The groups service is still being set up. Check back soon.
-          </p>
-        </div>
-      )}
-
-      {!loading && !unavailable && groups.length === 0 && (
-        <div className="dx-card mt-4 px-6 py-10 text-center">
-          <h2 className="text-base font-semibold text-vk-text dark:text-vk-dark-text">
-            No groups yet
-          </h2>
-          <p className="mx-auto mt-2 max-w-md text-sm leading-6 text-vk-text-alt dark:text-vk-dark-muted">
-            Start the first one and invite your people.
-          </p>
-          <Link href="/groups/new" className="dx-btn dx-btn-primary mt-4">
-            Create group
-          </Link>
-        </div>
-      )}
-
-      {!loading && !unavailable && groups.length > 0 && (
-        <section className="mt-5">
-          <div className="flex flex-wrap items-end justify-between gap-3">
-            <h2 className="text-base font-semibold text-vk-text dark:text-vk-dark-text">
-              {category === "All" ? "All groups" : category}
-              <span className="ml-2 text-sm font-normal text-vk-text-alt dark:text-vk-dark-muted">
-                {visible.length} of {groups.length}
-              </span>
-            </h2>
-            <div className="flex flex-wrap gap-3">
-              <label className="text-sm text-vk-text-alt dark:text-vk-dark-muted">
-                <span className="dx-label">Category</span>
-                <select
-                  value={category}
-                  onChange={(e) => setCategory(e.target.value)}
-                  className="dx-input w-auto min-w-36"
-                >
-                  {categories.map((c) => (
-                    <option key={c} value={c}>
-                      {c === "All" ? "All categories" : c}
-                    </option>
-                  ))}
-                </select>
-              </label>
-              <label className="text-sm text-vk-text-alt dark:text-vk-dark-muted">
-                <span className="dx-label">Sort by</span>
-                <select
-                  value={sort}
-                  onChange={(e) => setSort(e.target.value as Sort)}
-                  className="dx-input w-auto min-w-36"
-                >
-                  {SORTS.map((s) => (
-                    <option key={s.key} value={s.key}>
-                      {s.label}
-                    </option>
-                  ))}
-                </select>
-              </label>
-            </div>
+            ))}
           </div>
+        </div>
+      )}
 
-          {visible.length === 0 ? (
-            <div className="dx-card mt-4 px-6 py-10 text-center">
-              <h3 className="text-base font-semibold text-vk-text dark:text-vk-dark-text">
-                No groups match
-              </h3>
-              <p className="mx-auto mt-2 max-w-md text-sm leading-6 text-vk-text-alt dark:text-vk-dark-muted">
-                {query.trim()
-                  ? `Nothing matches "${query.trim()}"${category !== "All" ? ` in ${category}` : ""}.`
-                  : `There are no groups in ${category} yet.`}
-              </p>
-              <button
-                type="button"
-                onClick={() => {
-                  setQuery("");
-                  setCategory("All");
-                }}
-                className="dx-btn dx-btn-secondary mt-4"
-              >
-                Show all groups
-              </button>
-            </div>
+      {!error && !loading && visible.length === 0 && (
+        <div className="dx-card mt-4 px-6 py-12 text-center">
+          <h2 className="text-base font-bold text-vk-text dark:text-vk-dark-text">
+            {query.trim() ? "No groups match that search" : "No groups yet"}
+          </h2>
+          <p className="mx-auto mt-1 max-w-sm text-sm leading-6 text-vk-text-alt dark:text-vk-dark-muted">
+            {query.trim()
+              ? "Try a different name, or clear the search to see all your groups."
+              : "You are not in any group or channel yet. Create one and invite people by username."}
+          </p>
+          {query.trim() ? (
+            <button
+              type="button"
+              onClick={() => setQuery("")}
+              className="dx-btn dx-btn-primary mt-5"
+            >
+              Clear search
+            </button>
           ) : (
-            <div className="mt-4 grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-              {visible.map((g) => (
-                <GroupTile
-                  key={g.id}
-                  group={g}
-                  friendsLabel={friendsLabel(g)}
-                  onToggleJoin={(grp) => void toggleJoin(grp)}
-                  joinBusy={joinBusySlug === g.slug}
-                />
-              ))}
-            </div>
+            <Link href="/groups/new" className="dx-btn dx-btn-primary mt-5">
+              Create a group
+            </Link>
           )}
-          {filtering && visible.length > 0 && (
-            <p className="mt-4 text-center text-sm text-vk-text-alt dark:text-vk-dark-muted">
-              Showing filtered groups.{" "}
-              <button
-                type="button"
-                onClick={() => {
-                  setQuery("");
-                  setCategory("All");
-                }}
-                className="font-semibold text-vk-violet hover:underline"
+        </div>
+      )}
+
+      {!error && !loading && visible.length > 0 && (
+        <ul className="dx-card mt-4 divide-y divide-vk-divider dark:divide-vk-dark-border">
+          {visible.map((group) => (
+            <li key={group.conversation_id}>
+              <Link
+                href={threadHref(group.conversation_id)}
+                className="flex min-h-11 items-center gap-3 px-4 py-3.5 transition-colors hover:bg-vk-highlight/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-vk-violet dark:hover:bg-vk-dark-alt/60 sm:px-5"
               >
-                Clear filters
-              </button>
-            </p>
-          )}
-        </section>
+                <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-vk-violet-soft text-vk-violet dark:bg-vk-violet/15 dark:text-vk-cyan-light">
+                  <IconUsers className="h-5 w-5" />
+                </span>
+                <span className="min-w-0 flex-1">
+                  <span className="block truncate text-[15px] font-bold text-vk-text dark:text-vk-dark-text">
+                    {group.title?.trim() || "Untitled group"}
+                  </span>
+                  <span className="block truncate text-[13px] text-vk-text-alt dark:text-vk-dark-muted">
+                    {group.kind === "channel" ? "Channel" : "Group"}
+                    {group.member_count
+                      ? ` · ${group.member_count} member${group.member_count === 1 ? "" : "s"}`
+                      : ""}
+                    {group.last_body ? ` · ${group.last_body}` : ""}
+                  </span>
+                </span>
+                {group.unread > 0 && (
+                  <span className="flex h-5 min-w-5 shrink-0 items-center justify-center rounded-full bg-vk-red px-1.5 text-[11px] font-bold leading-none text-white">
+                    {group.unread > 99 ? "99+" : group.unread}
+                  </span>
+                )}
+              </Link>
+            </li>
+          ))}
+        </ul>
       )}
     </div>
   );

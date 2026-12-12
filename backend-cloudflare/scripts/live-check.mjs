@@ -363,4 +363,207 @@ for (const mb of [4.5, 9]) {
 r = await api("POST", "/media", { token: a.token, raw: Buffer.alloc(0), headers: { "Content-Type": "image/jpeg" } });
 check("empty upload JSON error + CORS", r.status === 400 && r.data.error.code === "empty_upload" && r.headers.get("access-control-allow-origin") === "https://mrtinmlr.github.io");
 
+
+// --- v4: E2E key directory, encrypted DM text, post share,
+// voice, saved GIFs ---
+r = await api("GET", "/health");
+check("health api_version 4", r.data.api_version === 4, JSON.stringify(r.data));
+r = await api("GET", `/users/${c.username}/public-key`, { token: a.token });
+check("public-key null before publish", r.status === 200 && r.data.username === c.username && r.data.public_key === null, JSON.stringify(r.data));
+r = await api("GET", `/users/${b.username}/public-key`);
+check("public-key requires auth", r.status === 401);
+r = await api("PUT", "/me/public-key", { token: a.token, json: { public_key: { kty: "RSA", crv: "P-256", x: "abc", y: "def" } } });
+check("bad JWK rejected", r.status === 400 && r.data.error.code === "bad_public_key");
+r = await api("GET", "/users/no_such_user_xyz/public-key", { token: a.token });
+check("public-key unknown user 404", r.status === 404);
+
+// Real ECDH P-256 keypairs, exactly as a client would generate.
+const subtle = crypto.subtle;
+const genKey = () => subtle.generateKey({ name: "ECDH", namedCurve: "P-256" }, true, ["deriveKey", "deriveBits"]);
+const aKeys = await genKey();
+const bKeys = await genKey();
+const aJwk = await subtle.exportKey("jwk", aKeys.publicKey);
+const bJwk = await subtle.exportKey("jwk", bKeys.publicKey);
+r = await api("PUT", "/me/public-key", { token: a.token, json: { public_key: aJwk } });
+check("PUT a public-key", r.status === 200 && r.data.public_key.x === aJwk.x && r.data.public_key.kty === "EC" && r.data.public_key.crv === "P-256", JSON.stringify(r.data));
+r = await api("PUT", "/me/public-key", { token: b.token, json: { public_key: bJwk } });
+check("PUT b public-key", r.status === 200 && r.data.public_key.y === bJwk.y);
+r = await api("GET", `/users/${b.username}/public-key`, { token: a.token });
+check("GET b public-key as a", r.data.public_key.x === bJwk.x && r.data.public_key.y === bJwk.y);
+r = await api("GET", "/conversations", { token: a.token });
+check("list other_public_key", r.data.conversations.find((x) => x.conversation_id === dm)?.other_public_key?.x === bJwk.x);
+r = await api("GET", "/contacts", { token: a.token });
+check("contacts public_key", r.data.contacts.find((x) => x.username === b.username)?.public_key?.x === bJwk.x);
+r = await api("PUT", "/me/public-key", { token: c.token, json: { public_key: aJwk } });
+check("PUT c public-key", r.status === 200);
+r = await api("PUT", "/me/public-key", { token: c.token, json: { public_key: null } });
+check("clear public-key", r.status === 200 && r.data.public_key === null);
+r = await api("GET", `/users/${c.username}/public-key`, { token: a.token });
+check("cleared public-key reads null", r.data.public_key === null);
+
+// Derive the shared AES-GCM key from the *published* JWKs, encrypt,
+// and send ciphertext only. The server must never see plaintext.
+const deriveAes = async (priv, jwk) => subtle.deriveKey(
+  { name: "ECDH", public: await subtle.importKey("jwk", jwk, { name: "ECDH", namedCurve: "P-256" }, true, []) },
+  priv, { name: "AES-GCM", length: 256 }, false, ["encrypt", "decrypt"]);
+const aAes = await deriveAes(aKeys.privateKey, bJwk);
+const bAes = await deriveAes(bKeys.privateKey, aJwk);
+const secret = `topsecret-${suffix}-do-not-leak`;
+const ivBytes = crypto.getRandomValues(new Uint8Array(12));
+const cipherBytes = new Uint8Array(await subtle.encrypt(
+  { name: "AES-GCM", iv: ivBytes }, aAes, new TextEncoder().encode(secret)));
+const b64 = (bytes) => Buffer.from(bytes).toString("base64");
+const ciphertext = b64(cipherBytes);
+const ivB64 = b64(ivBytes);
+check("ciphertext is not plaintext", ciphertext !== secret && !ciphertext.includes(secret));
+
+const ws3 = new WebSocket(`${BASE.replace(/^http/, "ws")}${dmPath}/ws?token=${b.token}`);
+const events3 = [];
+await new Promise((resolve, reject) => { ws3.onopen = resolve; ws3.onerror = reject; setTimeout(() => reject(new Error("ws3 timeout")), 8000); });
+ws3.onmessage = (e) => { try { events3.push(JSON.parse(e.data)); } catch {} };
+
+r = await api("POST", `${dmPath}/messages`, { token: a.token, json: { body: ciphertext, enc: 1, iv: ivB64, client_id: `enc1-${suffix}` } });
+check("send encrypted", r.status === 201 && r.data.message.enc === 1 && r.data.message.iv === ivB64 && r.data.message.body === ciphertext && r.data.message.kind === "text", JSON.stringify(r.data).slice(0, 200));
+const encId = r.data.message.id;
+await sleep(700);
+const wsEnc = events3.find((e) => e.type === "message:new" && e.message.id === encId);
+check("ws encrypted payload", !!wsEnc && wsEnc.message.enc === 1 && wsEnc.message.iv === ivB64 && wsEnc.message.body === ciphertext, JSON.stringify(events3.map((e) => e.type)));
+r = await api("GET", `${dmPath}/messages`, { token: b.token });
+const histEnc = r.data.messages.find((m) => m.id === encId);
+check("history stores ciphertext not plaintext", histEnc?.body === ciphertext && histEnc.enc === 1 && histEnc.iv === ivB64 && !JSON.stringify(r.data).includes(secret));
+const plainBytes = await subtle.decrypt(
+  { name: "AES-GCM", iv: Buffer.from(histEnc.iv, "base64") }, bAes,
+  Buffer.from(histEnc.body, "base64"));
+check("recipient decrypts with published key", new TextDecoder().decode(plainBytes) === secret);
+r = await api("GET", "/conversations", { token: b.token });
+const encRow = r.data.conversations.find((x) => x.conversation_id === dm);
+check("list preview hides ciphertext", encRow?.last_body === "Encrypted message" && encRow.last_enc === 1 && encRow.last_kind === "text" && !JSON.stringify(encRow).includes(ciphertext) && !JSON.stringify(encRow).includes(secret), JSON.stringify(encRow).slice(0, 200));
+r = await api("GET", "/contacts", { token: b.token });
+const encContact = r.data.contacts.find((x) => x.username === a.username);
+check("contacts preview hides ciphertext", encContact?.last_body === "Encrypted message" && encContact.last_enc === 1, JSON.stringify(encContact).slice(0, 200));
+r = await api("POST", `${dmPath}/pin`, { token: b.token, json: { message_id: encId } });
+check("pin preview hides ciphertext", r.status === 200 && r.data.pinned_message.body === "Encrypted message" && r.data.pinned_message.enc === 1);
+r = await api("GET", "/conversations", { token: b.token });
+check("list pinned preview hides ciphertext", r.data.conversations.find((x) => x.conversation_id === dm)?.pinned_message?.body === "Encrypted message");
+r = await api("POST", `${dmPath}/pin`, { token: b.token, json: { message_id: null } });
+check("unpin encrypted", r.status === 200 && r.data.pinned_message === null);
+r = await api("POST", `${dmPath}/messages`, { token: b.token, json: { body: "got it", reply_to_id: encId, client_id: `encr-${suffix}` } });
+check("reply preview hides ciphertext + carries enc/iv/ciphertext", r.status === 201 && r.data.message.reply_to?.body === "Encrypted message" && r.data.message.reply_to.enc === 1 && r.data.message.reply_to.iv === ivB64 && r.data.message.reply_to.ciphertext === ciphertext, JSON.stringify(r.data.message?.reply_to));
+r = await api("GET", `/search?q=${encodeURIComponent(secret)}`, { token: b.token });
+check("search cannot find plaintext", !r.text.includes(secret) && !r.text.includes(ciphertext));
+r = await api("GET", `/search?q=${encodeURIComponent(ciphertext.slice(0, 24))}`, { token: b.token });
+check("search cannot match ciphertext", !r.text.includes(ciphertext) && r.data.posts.length === 0);
+r = await api("PATCH", `${dmPath}/messages/${encId}`, { token: a.token, json: { body: "edit" } });
+check("encrypted not editable", r.status === 400 && r.data.error.code === "not_editable");
+r = await api("POST", `${dmPath}/messages/${encId}/forward`, { token: a.token, json: { to_conversation_id: group } });
+check("encrypted not forwardable", r.status === 400 && r.data.error.code === "encrypted_not_forwardable");
+r = await api("POST", `${dmPath}/messages`, { token: a.token, json: { body: ciphertext, enc: 1, client_id: `enc2-${suffix}` } });
+check("encrypted without iv rejected", r.status === 400 && r.data.error.code === "bad_iv");
+r = await api("POST", `${dmPath}/messages`, { token: a.token, json: { body: "not base64!!", enc: 1, iv: ivB64, client_id: `enc3-${suffix}` } });
+check("encrypted non-base64 rejected", r.status === 400 && r.data.error.code === "bad_body");
+
+// Post share (post, then reel for the preview wording)
+r = await api("POST", `${dmPath}/messages`, { token: b.token, json: { kind: "post_share", post_id: post2, client_id: `ps1-${suffix}` } });
+check("post_share send + summary", r.status === 201 && r.data.message.kind === "post_share" && r.data.message.post_id === post2 &&
+  r.data.message.post?.id === post2 && r.data.message.post.kind === "post" &&
+  r.data.message.post.caption.includes(tokenWord) && r.data.message.post.media_url?.endsWith(mediaKey) &&
+  r.data.message.post.author_username === a.username && !!r.data.message.post.author_avatar_url &&
+  r.data.message.post.author.username === a.username, JSON.stringify(r.data.message?.post));
+const shareId = r.data.message.id;
+await sleep(700);
+const wsShare = events3.find((e) => e.type === "message:new" && e.message.id === shareId);
+check("ws post_share payload", !!wsShare && wsShare.message.post_id === post2 && wsShare.message.post?.id === post2);
+ws3.close();
+r = await api("GET", `${dmPath}/messages`, { token: a.token });
+const histShare = r.data.messages.find((m) => m.id === shareId);
+check("history post_share summary", histShare?.post?.id === post2 && histShare.post.author_username === a.username);
+r = await api("GET", "/conversations", { token: a.token });
+const shareRow = r.data.conversations.find((x) => x.conversation_id === dm);
+check("list preview shared post", shareRow?.last_body === "Shared a post" && shareRow.last_kind === "post_share" && shareRow.last_post_id === post2, JSON.stringify(shareRow).slice(0, 200));
+r = await api("POST", "/posts", { token: a.token, json: { kind: "reel", caption: "share me", media_key: mediaKey, media_type: "video/mp4" } });
+const reelId = r.data.post.id;
+r = await api("POST", `${dmPath}/messages`, { token: b.token, json: { kind: "post_share", post_id: reelId, client_id: `ps2-${suffix}` } });
+check("reel_share send", r.status === 201 && r.data.message.post?.kind === "reel");
+r = await api("GET", "/conversations", { token: a.token });
+check("list preview shared reel", r.data.conversations.find((x) => x.conversation_id === dm)?.last_body === "Shared a reel");
+r = await api("POST", `${dmPath}/messages`, { token: b.token, json: { kind: "post_share", post_id: "no-such-post", client_id: `ps3-${suffix}` } });
+check("post_share unknown post 404", r.status === 404 && r.data.error.code === "post_not_found");
+r = await api("POST", `${dmPath}/messages`, { token: b.token, json: { kind: "post_share", client_id: `ps4-${suffix}` } });
+check("post_share without post_id 400", r.status === 400 && r.data.error.code === "bad_post_id");
+
+// Voice note: upload audio, then kind=voice with duration_ms
+r = await api("POST", "/media", { token: a.token, raw: Buffer.from("fake-opus-audio-bytes"), headers: { "Content-Type": "audio/webm", "X-Filename": "voice.webm" } });
+check("voice media upload", r.status === 201 && r.data.key, JSON.stringify(r.data));
+const voiceKey = r.data.key;
+r = await api("POST", `${dmPath}/messages`, { token: a.token, json: { kind: "voice", media_key: voiceKey, media_mime: "audio/webm", media_size: 21, duration_ms: 2345, client_id: `v1-${suffix}` } });
+check("voice send", r.status === 201 && r.data.message.kind === "voice" && r.data.message.duration_ms === 2345 && r.data.message.media_url?.endsWith(voiceKey), JSON.stringify(r.data.message).slice(0, 200));
+const voiceId = r.data.message.id;
+r = await api("GET", `${dmPath}/messages`, { token: b.token });
+const histVoice = r.data.messages.find((m) => m.id === voiceId);
+check("history voice fields", histVoice?.kind === "voice" && histVoice.duration_ms === 2345 && histVoice.media_url?.endsWith(voiceKey));
+r = await api("GET", "/conversations", { token: b.token });
+const voiceRow = r.data.conversations.find((x) => x.conversation_id === dm);
+check("list preview voice", voiceRow?.last_body === "Voice message" && voiceRow.last_kind === "voice" && voiceRow.last_duration_ms === 2345, JSON.stringify(voiceRow).slice(0, 200));
+r = await api("POST", `${dmPath}/messages`, { token: a.token, json: { kind: "voice", media_key: voiceKey, client_id: `v2-${suffix}` } });
+check("voice without duration 400", r.status === 400 && r.data.error.code === "bad_duration");
+r = await api("POST", `${dmPath}/messages`, { token: a.token, json: { kind: "voice", duration_ms: 1000, client_id: `v3-${suffix}` } });
+check("voice without media 400", r.status === 400 && r.data.error.code === "media_required");
+r = await api("POST", `${dmPath}/messages`, { token: a.token, json: { kind: "voice", media_key: voiceKey, media_mime: "image/png", duration_ms: 1000, client_id: `v4-${suffix}` } });
+check("voice non-audio mime 400", r.status === 400 && r.data.error.code === "bad_media_mime");
+
+// Saved GIFs (per user)
+const gifUrl = `https://media.example.com/gifs/${suffix}.gif`;
+r = await api("GET", "/me/gifs", { token: a.token });
+check("gifs empty", r.status === 200 && Array.isArray(r.data.gifs) && r.data.gifs.length === 0);
+r = await api("POST", "/me/gifs", { token: a.token, json: { url: gifUrl } });
+check("gif save 201", r.status === 201 && r.data.gif.url === gifUrl && r.data.gif.created_at > 0, JSON.stringify(r.data));
+r = await api("POST", "/me/gifs", { token: a.token, json: { url: gifUrl } });
+check("gif save duplicate idempotent", r.status === 200 && r.data.gif.url === gifUrl);
+r = await api("GET", "/me/gifs", { token: a.token });
+check("gifs list", r.data.gifs.length === 1 && r.data.gifs[0].url === gifUrl);
+r = await api("GET", "/me/gifs", { token: b.token });
+check("gifs are per-user", r.data.gifs.length === 0);
+r = await api("POST", "/me/gifs", { token: a.token, json: { url: "http://media.example.com/x.gif" } });
+check("gif http rejected", r.status === 400 && r.data.error.code === "bad_gif_url");
+r = await api("POST", "/me/gifs", { token: a.token, json: { url: "not a url" } });
+check("gif garbage rejected", r.status === 400 && r.data.error.code === "bad_gif_url");
+r = await api("DELETE", "/me/gifs", { token: a.token, json: { url: gifUrl } });
+check("gif delete", r.status === 200 && r.data.deleted === true && r.data.url === gifUrl);
+r = await api("GET", "/me/gifs", { token: a.token });
+check("gifs empty after delete", r.data.gifs.length === 0);
+r = await api("DELETE", "/me/gifs", { token: a.token, json: { url: gifUrl } });
+check("gif delete again deleted=false", r.status === 200 && r.data.deleted === false);
+r = await api("POST", "/me/gifs", { token: a.token, json: { url: gifUrl } });
+check("gif re-save", r.status === 201);
+r = await api("DELETE", `/me/gifs?url=${encodeURIComponent(gifUrl)}`, { token: a.token });
+check("gif delete via query", r.status === 200 && r.data.deleted === true);
+// v4.1 frontend contract: gif kind + dixlen-gif: refs, duration alias
+r = await api("POST", "/me/gifs", { token: a.token, json: { url: "dixlen-gif:party" } });
+check("saved built-in gif dixlen-gif:", r.status === 201 && r.data.gif.url === "dixlen-gif:party", JSON.stringify(r.data));
+r = await api("GET", "/me/gifs", { token: a.token });
+check("saved built-in gif listed", r.data.gifs.some((g) => g.url === "dixlen-gif:party"));
+r = await api("POST", "/me/gifs", { token: a.token, json: { url: "dixlen-gif:bad id!" } });
+check("saved gif bad dixlen-gif id rejected", r.status === 400 && r.data.error.code === "bad_gif_url");
+r = await api("DELETE", "/me/gifs", { token: a.token, json: { url: "dixlen-gif:party" } });
+check("saved built-in gif deleted", r.status === 200 && r.data.deleted === true);
+r = await api("POST", `${dmPath}/messages`, { token: a.token, json: { kind: "gif", media_url: "dixlen-gif:party", client_id: `gif1-${suffix}` } });
+check("gif message dixlen-gif:", r.status === 201 && r.data.message.kind === "gif" && r.data.message.media_url === "dixlen-gif:party", JSON.stringify(r.data.message).slice(0, 200));
+const gifMsgId = r.data.message.id;
+r = await api("GET", `${dmPath}/messages`, { token: b.token });
+check("history gif message", r.data.messages.find((m) => m.id === gifMsgId)?.media_url === "dixlen-gif:party");
+r = await api("GET", "/conversations", { token: b.token });
+const gifRow = r.data.conversations.find((x) => x.conversation_id === dm);
+check("list preview gif + last_enc present", gifRow?.last_body === "GIF" && gifRow.last_kind === "gif" && gifRow.last_enc === 0, JSON.stringify(gifRow).slice(0, 200));
+r = await api("POST", `${dmPath}/messages`, { token: a.token, json: { kind: "gif", media_url: "https://media.example.com/x.gif", client_id: `gif2-${suffix}` } });
+check("gif message https media_url", r.status === 201 && r.data.message.media_url === "https://media.example.com/x.gif");
+r = await api("POST", `${dmPath}/messages`, { token: a.token, json: { kind: "gif", media_url: "javascript:alert(1)", client_id: `gif3-${suffix}` } });
+check("gif message bad media_url rejected", r.status === 400 && r.data.error.code === "bad_gif_url");
+r = await api("POST", `${dmPath}/messages`, { token: a.token, json: { kind: "gif", client_id: `gif4-${suffix}` } });
+check("gif message without media rejected", r.status === 400 && r.data.error.code === "media_required");
+r = await api("POST", `${dmPath}/messages`, { token: a.token, json: { kind: "voice", media_key: voiceKey, media_mime: "audio/webm", duration: 3456, client_id: `v5-${suffix}` } });
+check("voice duration alias (ms)", r.status === 201 && r.data.message.duration_ms === 3456 && r.data.message.duration === 3456 && r.data.message.duration_seconds === 3.456, JSON.stringify(r.data.message).slice(0, 200));
+r = await api("POST", `${dmPath}/messages`, { token: a.token, json: { kind: "voice", media_key: voiceKey, duration: 2.5, client_id: `v6-${suffix}` } });
+check("voice fractional duration = seconds", r.status === 201 && r.data.message.duration_ms === 2500 && r.data.message.duration === 2500);
+console.log(`   (v4 enc message ${encId} ciphertext ${ciphertext.slice(0, 24)}... iv ${ivB64})`);
+
 console.log(`\nALL ${passed} CHECKS PASSED against ${BASE} (users t_*_${suffix})`);

@@ -6,27 +6,18 @@ import { useEffect, useState } from "react";
 import { useAuth } from "../lib/auth";
 import { profileHref } from "../lib/profile-link";
 import { assetUrl } from "../lib/asset";
-import { IS_DEMO } from "../lib/demo";
 import { normalizePathname } from "../lib/pathname";
 import { useUnread } from "../lib/useUnread";
 import { CreateSheet } from "./CreateSheet";
 import {
   IconBell,
-  IconCalendar,
-  IconCart,
-  IconCredits,
   IconDots,
-  IconFilm,
-  IconForum,
   IconFriends,
   IconIgChat,
   IconIgHome,
   IconIgSearch,
-  IconList,
-  IconMedal,
   IconMembers,
   IconPlus,
-  IconRank,
   IconReels,
   IconSettings,
   IconUser,
@@ -55,9 +46,12 @@ function Badge({ count }: { count: number }) {
   );
 }
 
-// More is grouped so ten secondary destinations scan as three
-// familiar clusters instead of one long undifferentiated list
-// (Hick: grouping cuts the effective choice count).
+// More is grouped so the secondary destinations scan as familiar
+// clusters instead of one long undifferentiated list (Hick:
+// grouping cuts the effective choice count). Sections with no
+// backend yet (forums, blog, events, streams, marketplace,
+// quests, badges, ranks, credits) are not linked from the nav;
+// their routes still exist and show an honest empty state.
 const MORE_GROUPS: {
   label: string;
   links: { href: string; label: string; icon: React.ReactNode }[];
@@ -71,26 +65,9 @@ const MORE_GROUPS: {
     ],
   },
   {
-    label: "Community",
-    links: [
-      { href: "/forums", label: "Forums", icon: <IconForum className="h-5 w-5" /> },
-      { href: "/events", label: "Events", icon: <IconCalendar className="h-5 w-5" /> },
-      { href: "/streams", label: "Streams", icon: <IconFilm className="h-5 w-5" /> },
-      { href: "/blog", label: "Blog", icon: <IconForum className="h-5 w-5" /> },
-      // Demo only: the marketplace is not open in the real app yet.
-      ...(IS_DEMO
-        ? [{ href: "/marketplace", label: "Marketplace", icon: <IconCart className="h-5 w-5" /> }]
-        : []),
-    ],
-  },
-  {
     label: "You",
     links: [
       { href: "/notifications", label: "Notifications", icon: <IconBell className="h-5 w-5" /> },
-      { href: "/badges", label: "Badges", icon: <IconMedal className="h-5 w-5" /> },
-      { href: "/quests", label: "Quests", icon: <IconList className="h-5 w-5" /> },
-      { href: "/credits", label: "Credits", icon: <IconCredits className="h-5 w-5" /> },
-      { href: "/ranks", label: "Ranks", icon: <IconRank className="h-5 w-5" /> },
       { href: "/settings", label: "Settings", icon: <IconSettings className="h-5 w-5" /> },
     ],
   },
