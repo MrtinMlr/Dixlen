@@ -27,6 +27,52 @@ import { assetUrl } from "../../lib/asset";
 import { useAuth } from "../../lib/auth";
 import { DEMO_USERS } from "../../lib/demo-data";
 import { DEMO_REELS, type DemoReel, type ReelComment } from "../../lib/demo-reels";
+import {
+  listRealPosts,
+  toggleLike,
+  toggleRepost,
+  type RealPost,
+} from "../../lib/posts-api";
+import { profileHref } from "../../lib/profile-link";
+import { RealApiError } from "../../lib/real-api";
+
+// A reel in the stage: demo reels keep their sample data and wear a
+// Demo label; real reels come from GET /posts?kind=reel and their
+// like/repost counts are stored excluding my own action, matching
+// the stage's "+1 when active" display math.
+interface ReelItem extends DemoReel {
+  demo: boolean;
+  mediaUrl?: string | null;
+  mediaType?: string | null;
+}
+
+function realToReel(post: RealPost): ReelItem {
+  return {
+    id: post.id,
+    author: {
+      id: post.author.id,
+      username: post.author.username,
+      display_name: post.author.display_name,
+      avatar_url: post.author.avatar_url,
+    },
+    headline: "",
+    caption: post.caption,
+    image: post.media_url ?? "",
+    duration: 30,
+    likes: Math.max(0, (post.like_count ?? 0) - (post.liked_by_me ? 1 : 0)),
+    reposts: Math.max(
+      0,
+      (post.repost_count ?? 0) - (post.reposted_by_me ? 1 : 0),
+    ),
+    shares: 0,
+    saves: 0,
+    friend: false,
+    comments: [],
+    demo: false,
+    mediaUrl: post.media_url,
+    mediaType: post.media_type,
+  };
+}
 
 type Sheet = "comments" | "more" | "share" | "playback" | "why" | "report" | null;
 
@@ -46,12 +92,58 @@ function toggleIn(set: Set<string>, id: string): Set<string> {
 }
 
 export default function ReelsPage() {
-  const { user } = useAuth();
+  const { user, realUser } = useAuth();
   const [friendsOnly, setFriendsOnly] = useState(false);
-  const reels = useMemo(
-    () => (friendsOnly ? DEMO_REELS.filter((r) => r.friend) : DEMO_REELS),
-    [friendsOnly],
+  const [realReels, setRealReels] = useState<ReelItem[]>([]);
+  const reels = useMemo<ReelItem[]>(
+    () =>
+      friendsOnly
+        ? DEMO_REELS.filter((r) => r.friend).map((r) => ({ ...r, demo: true }))
+        : [
+            ...realReels,
+            ...DEMO_REELS.map((r) => ({ ...r, demo: true })),
+          ],
+    [friendsOnly, realReels],
   );
+
+  // Real reels first (Martin, 2026-12-12). Anonymous fetch is
+  // attempted for signed-out/demo visitors; any failure falls back
+  // to the labelled demo reels exactly as before.
+  useEffect(() => {
+    let cancelled = false;
+    const load = () => {
+      listRealPosts({ kind: "reel", limit: 30 })
+        .then((posts) => {
+          if (cancelled) return;
+          const mapped = posts.map(realToReel);
+          setRealReels(mapped);
+          setLiked((prev) => {
+            const next = new Set(prev);
+            posts.forEach((post) => {
+              if (post.liked_by_me) next.add(post.id);
+            });
+            return next;
+          });
+          setReposted((prev) => {
+            const next = new Set(prev);
+            posts.forEach((post) => {
+              if (post.reposted_by_me) next.add(post.id);
+            });
+            return next;
+          });
+        })
+        .catch(() => {
+          /* demo reels only */
+        });
+    };
+    load();
+    const onPublished = () => load();
+    window.addEventListener("dixlen:post-published", onPublished);
+    return () => {
+      cancelled = true;
+      window.removeEventListener("dixlen:post-published", onPublished);
+    };
+  }, []);
   const [active, setActive] = useState(0);
   const [playing, setPlaying] = useState(true);
   const [muted, setMuted] = useState(true);
@@ -157,17 +249,99 @@ export default function ReelsPage() {
   }, [sheet]);
 
   const likeReel = useCallback(
-    (target: DemoReel, fromDoubleTap = false) => {
+    (target: ReelItem, fromDoubleTap = false) => {
+      let willLike = false;
       setLiked((prev) => {
         if (fromDoubleTap && prev.has(target.id)) return prev;
+        willLike = !prev.has(target.id);
         return toggleIn(prev, target.id);
       });
       if (fromDoubleTap) setBurst((b) => b + 1);
+      if (!target.demo && realUser && !(fromDoubleTap && !willLike)) {
+        toggleLike(target.id)
+          .then((res) => {
+            setLiked((prev) => {
+              const next = new Set(prev);
+              if (res.liked) next.add(target.id);
+              else next.delete(target.id);
+              return next;
+            });
+            setRealReels((prev) =>
+              prev.map((r) =>
+                r.id === target.id
+                  ? {
+                      ...r,
+                      likes: Math.max(
+                        0,
+                        res.like_count - (res.liked ? 1 : 0),
+                      ),
+                    }
+                  : r,
+              ),
+            );
+          })
+          .catch((err) => {
+            setLiked((prev) => toggleIn(prev, target.id));
+            showNotice(
+              err instanceof RealApiError
+                ? err.message
+                : "Could not like this reel",
+            );
+          });
+      }
     },
-    [],
+    [realUser, showNotice],
   );
 
-  const onMediaTap = (target: DemoReel, index: number) => {
+  const repostReel = useCallback(
+    (target: ReelItem) => {
+      const wasReposted = reposted.has(target.id);
+      setReposted((prev) => toggleIn(prev, target.id));
+      if (target.demo) {
+        showNotice(wasReposted ? "Repost removed" : "Reposted");
+        return;
+      }
+      if (!realUser) {
+        setReposted((prev) => toggleIn(prev, target.id));
+        showNotice("Log in to repost");
+        return;
+      }
+      toggleRepost(target.id)
+        .then((res) => {
+          setReposted((prev) => {
+            const next = new Set(prev);
+            if (res.reposted) next.add(target.id);
+            else next.delete(target.id);
+            return next;
+          });
+          setRealReels((prev) =>
+            prev.map((r) =>
+              r.id === target.id
+                ? {
+                    ...r,
+                    reposts: Math.max(
+                      0,
+                      res.repost_count - (res.reposted ? 1 : 0),
+                    ),
+                  }
+                : r,
+            ),
+          );
+          showNotice(res.reposted ? "Reposted" : "Repost removed");
+        })
+        .catch((err) => {
+          setReposted((prev) => toggleIn(prev, target.id));
+          showNotice(
+            err instanceof RealApiError
+              ? err.message
+              : "Could not repost this reel",
+          );
+        });
+    },
+    [realUser, reposted, showNotice],
+  );
+
+  const onMediaTap = (target: ReelItem, index: number) => {
     if (index !== active) return;
     const now = Date.now();
     if (now - lastTapRef.current < 300) {
@@ -199,6 +373,7 @@ export default function ReelsPage() {
             index={index}
             isActive={index === active}
             playing={playing && index === active}
+            muted={muted}
             progress={
               index === active ? Math.min(1, elapsed / item.duration) : 0
             }
@@ -207,6 +382,7 @@ export default function ReelsPage() {
             saved={saved.has(item.id)}
             reposted={reposted.has(item.id)}
             following={following.has(item.author.username)}
+            isOwn={user?.username === item.author.username}
             commentCount={(comments[item.id] ?? []).length}
             friendsOnly={friendsOnly}
             sectionRef={(el) => {
@@ -224,12 +400,7 @@ export default function ReelsPage() {
             }}
             onLike={() => likeReel(item)}
             onComment={() => setSheet("comments")}
-            onRepost={() => {
-              setReposted((prev) => toggleIn(prev, item.id));
-              showNotice(
-                reposted.has(item.id) ? "Repost removed" : "Reposted",
-              );
-            }}
+            onRepost={() => repostReel(item)}
             onShare={() => setSheet("share")}
             onSave={() => {
               setSaved((prev) => toggleIn(prev, item.id));
@@ -263,7 +434,7 @@ export default function ReelsPage() {
               reel={reel}
               comments={comments[reel.id] ?? []}
               meAvatar={user?.avatar_url ?? null}
-              meUsername={user?.username ?? "marina"}
+              meUsername={user?.username ?? "you"}
               onAdd={(text) =>
                 setComments((prev) => ({
                   ...prev,
@@ -272,9 +443,9 @@ export default function ReelsPage() {
                     {
                       id: `local-${Date.now()}`,
                       author: {
-                        id: user?.id ?? "u-marina",
-                        username: user?.username ?? "marina",
-                        display_name: user?.display_name ?? "Marina",
+                        id: user?.id ?? "me",
+                        username: user?.username ?? "you",
+                        display_name: user?.display_name ?? "You",
                         avatar_url: user?.avatar_url ?? null,
                       },
                       text,
@@ -321,9 +492,8 @@ export default function ReelsPage() {
             <div className="px-6 pb-8 pt-2">
               <h2 className="text-lg font-bold">Why you&apos;re seeing this post</h2>
               <p className="mt-3 text-[15px] leading-6 text-white/75">
-                This is a demo feed with sample reels. In the real Dixlen,
-                reels from people and groups you follow come first, then
-                popular reels from your communities. Nothing here is
+                Real reels from Dixlen accounts come first. Reels
+                marked Demo are sample content. Nothing here is
                 personalised yet.
               </p>
             </div>
@@ -362,8 +532,38 @@ export default function ReelsPage() {
   );
 }
 
+function ReelVideo({
+  src,
+  playing,
+  muted,
+}: {
+  src: string;
+  playing: boolean;
+  muted: boolean;
+}) {
+  const ref = useRef<HTMLVideoElement>(null);
+  useEffect(() => {
+    const video = ref.current;
+    if (!video) return;
+    if (playing) void video.play().catch(() => {});
+    else video.pause();
+  }, [playing]);
+  return (
+    <video
+      ref={ref}
+      src={src}
+      muted={muted}
+      loop
+      playsInline
+      preload="metadata"
+      className="h-full w-full object-cover"
+    />
+  );
+}
+
 function ReelStage(props: {
-  reel: DemoReel;
+  reel: ReelItem;
+  muted: boolean;
   index: number;
   isActive: boolean;
   playing: boolean;
@@ -373,6 +573,7 @@ function ReelStage(props: {
   saved: boolean;
   reposted: boolean;
   following: boolean;
+  isOwn: boolean;
   commentCount: number;
   friendsOnly: boolean;
   sectionRef: (el: HTMLElement | null) => void;
@@ -402,20 +603,39 @@ function ReelStage(props: {
           onClick={props.onMediaTap}
           className="absolute inset-0 h-full w-full cursor-pointer"
         >
-          <img
-            src={assetUrl(reel.image)}
-            alt=""
-            aria-hidden="true"
-            draggable={false}
-            className="dx-kenburns h-full w-full object-cover"
-            style={{
-              animationPlayState: props.playing ? "running" : "paused",
-            }}
-          />
+          {reel.mediaType?.startsWith("video/") && reel.mediaUrl ? (
+            <ReelVideo
+              src={reel.mediaUrl}
+              playing={props.playing && props.isActive}
+              muted={props.muted}
+            />
+          ) : reel.image ? (
+            <img
+              src={assetUrl(reel.image)}
+              alt=""
+              aria-hidden="true"
+              draggable={false}
+              className={`${reel.demo ? "dx-kenburns " : ""}h-full w-full object-cover`}
+              style={{
+                animationPlayState: props.playing ? "running" : "paused",
+              }}
+            />
+          ) : (
+            <span className="flex h-full w-full items-center justify-center bg-vk-violet px-8 text-center text-xl font-bold text-white">
+              {reel.caption}
+            </span>
+          )}
           <span className="absolute inset-0 bg-black/25" aria-hidden="true" />
-          <span className="absolute inset-x-8 top-[16%] text-center text-[28px] font-extrabold leading-tight text-white drop-shadow-[0_2px_10px_rgba(0,0,0,0.55)]">
-            {reel.headline}
-          </span>
+          {reel.demo && (
+            <span className="absolute left-4 top-[calc(4.5rem+env(safe-area-inset-top))] rounded-md bg-black/55 px-1.5 py-0.5 text-[11px] font-semibold text-white">
+              Demo
+            </span>
+          )}
+          {reel.headline && (
+            <span className="absolute inset-x-8 top-[16%] text-center text-[28px] font-extrabold leading-tight text-white drop-shadow-[0_2px_10px_rgba(0,0,0,0.55)]">
+              {reel.headline}
+            </span>
+          )}
           {!props.playing && props.isActive && (
             <span className="absolute left-1/2 top-1/2 flex h-20 w-20 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full bg-black/45 text-white">
               <IconPlayCircle className="h-12 w-12" />
@@ -522,23 +742,29 @@ function ReelStage(props: {
         <div className="absolute bottom-7 left-4 right-20 z-10">
           <div className="flex items-center gap-2.5">
             <Link
-              href={`/u/${reel.author.username}`}
+              href={profileHref(reel.author.username)}
               aria-label={`${reel.author.username} profile`}
               className="shrink-0"
             >
-              <img
-                src={reel.author.avatar_url ?? ""}
-                alt=""
-                className="h-10 w-10 rounded-full border border-white/40 object-cover"
-              />
+              {reel.author.avatar_url ? (
+                <img
+                  src={assetUrl(reel.author.avatar_url)}
+                  alt=""
+                  className="h-10 w-10 rounded-full border border-white/40 object-cover"
+                />
+              ) : (
+                <span className="flex h-10 w-10 items-center justify-center rounded-full border border-white/40 bg-vk-violet text-sm font-bold text-white">
+                  {reel.author.username.charAt(0).toUpperCase()}
+                </span>
+              )}
             </Link>
             <Link
-              href={`/u/${reel.author.username}`}
+              href={profileHref(reel.author.username)}
               className="truncate text-[15px] font-bold drop-shadow-[0_1px_6px_rgba(0,0,0,0.7)]"
             >
               {reel.author.username}
             </Link>
-            {reel.author.username !== "marina" && (
+            {!props.isOwn && (
               <button
                 type="button"
                 onClick={props.onFollow}
@@ -601,7 +827,7 @@ function RailAction(props: {
 }
 
 function SheetShell(props: {
-  reel: DemoReel;
+  reel: ReelItem;
   kind: Exclude<Sheet, null>;
   onClose: () => void;
   children: React.ReactNode;
@@ -651,7 +877,7 @@ function SheetShell(props: {
 }
 
 function CommentsSheet(props: {
-  reel: DemoReel;
+  reel: ReelItem;
   comments: ReelComment[];
   meAvatar: string | null;
   meUsername: string;
@@ -691,7 +917,7 @@ function CommentsSheet(props: {
           const liked = likedComments.has(item.id);
           return (
             <li key={item.id} className="flex gap-3 py-3">
-              <Link href={`/u/${item.author.username}`} className="shrink-0">
+              <Link href={profileHref(item.author.username)} className="shrink-0">
                 <img
                   src={item.author.avatar_url ?? ""}
                   alt=""
@@ -833,7 +1059,7 @@ function CommentsSheet(props: {
 }
 
 function ShareSheet(props: {
-  reel: DemoReel;
+  reel: ReelItem;
   onNotice: (text: string) => void;
 }) {
   const [query, setQuery] = useState("");

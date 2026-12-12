@@ -24,11 +24,15 @@ import {
 import {
   deleteRealPost,
   formatPostDate,
+  getProfileBundle,
   isVideoPost,
   listUserPosts,
+  toggleRepost,
   type RealPost,
   type RealPostKind,
 } from "../lib/posts-api";
+import { profileHref } from "../lib/profile-link";
+import { RealApiError } from "../lib/real-api";
 import { useAuth } from "../lib/auth";
 import { fmtK } from "../lib/api";
 import { assetUrl } from "../lib/asset";
@@ -188,22 +192,79 @@ export function ReelsPanel({ username, real }: { username: string; real?: boolea
   );
 }
 
-export function RepostsPanel({ username, real }: { username: string; real?: boolean }) {
+export function RepostsPanel({
+  username,
+  real,
+  posts: provided,
+}: {
+  username: string;
+  real?: boolean;
+  /** Reposts from an already-loaded profile bundle, when available. */
+  posts?: RealPost[];
+}) {
+  const [fetched, setFetched] = useState<RealPost[] | null>(null);
+  const [error, setError] = useState("");
+  const [selected, setSelected] = useState<RealPost | null>(null);
+
+  useEffect(() => {
+    if (!real || provided) return;
+    let cancelled = false;
+    getProfileBundle(username)
+      .then((bundle) => {
+        if (!cancelled) setFetched(bundle.reposts);
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setFetched([]);
+          setError("Could not load reposts. Check your connection.");
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [username, real, provided]);
+
+  if (real) {
+    const reposts = provided ?? fetched;
+    if (reposts === null) {
+      return (
+        <div className="grid grid-cols-3 gap-[2px]" aria-busy="true" aria-label="Loading reposts">
+          {[0, 1, 2].map((i) => (
+            <span key={i} className="dx-skeleton aspect-[3/4]" />
+          ))}
+        </div>
+      );
+    }
+    if (reposts.length === 0) {
+      return (
+        <ProfileEmpty
+          title="No reposts yet"
+          body={error || `Posts @${username} reposts will show up here.`}
+        />
+      );
+    }
+    return (
+      <>
+        <div className="grid grid-cols-3 gap-[2px]">
+          {reposts.map((post) => (
+            <RealPostTile key={post.id} post={post} onOpen={setSelected} />
+          ))}
+        </div>
+        <RealPostDetail post={selected} onClose={() => setSelected(null)} />
+      </>
+    );
+  }
+
   // Demo reposts are the existing share-activity posts; there is no
   // separate repost graph in the demo data, so nothing is invented.
-  const reposts =
-    !real && IS_DEMO
-      ? DEMO_POSTS.filter((p) => p.author.username === username && p.activity_kind === "share")
-      : [];
+  const reposts = IS_DEMO
+    ? DEMO_POSTS.filter((p) => p.author.username === username && p.activity_kind === "share")
+    : [];
   if (reposts.length === 0) {
     return (
       <ProfileEmpty
         title="No reposts yet"
-        body={
-          real
-            ? "Reposting from a real account is not connected yet."
-            : `Posts @${username} reposts will show up here.`
-        }
+        body={`Posts @${username} reposts will show up here.`}
       />
     );
   }
@@ -231,7 +292,7 @@ export function ShopPanel({ username, real }: { username: string; real?: boolean
         title="Nothing for sale yet"
         body={
           real
-            ? "Selling from a real account is not connected yet. The marketplace is still a demo."
+            ? "Nothing for sale here yet. Selling from a real account is not connected yet."
             : `@${username} is not selling anything yet.`
         }
         action={
@@ -347,6 +408,14 @@ export function RealPostDetail({
   const [confirming, setConfirming] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [error, setError] = useState("");
+  const [reposted, setReposted] = useState(false);
+  const [repostCount, setRepostCount] = useState(0);
+  const [repostBusy, setRepostBusy] = useState(false);
+
+  useEffect(() => {
+    setReposted(Boolean(post?.reposted_by_me));
+    setRepostCount(post?.repost_count ?? 0);
+  }, [post]);
 
   useEffect(() => {
     setConfirming(false);
@@ -366,7 +435,34 @@ export function RealPostDetail({
 
   if (!post) return null;
   const own = realUser?.username === post.author.username;
-  const authorHref = own ? "/profile" : `/u/${post.author.username}`;
+  const authorHref = profileHref(post.author.username);
+
+  const onRepost = async () => {
+    if (repostBusy) return;
+    if (!realUser) {
+      setError("Log in to repost.");
+      return;
+    }
+    const prevReposted = reposted;
+    const prevCount = repostCount;
+    setReposted(!prevReposted);
+    setRepostCount(Math.max(0, prevCount + (prevReposted ? -1 : 1)));
+    setRepostBusy(true);
+    setError("");
+    try {
+      const res = await toggleRepost(post.id);
+      setReposted(res.reposted);
+      setRepostCount(res.repost_count);
+    } catch (err) {
+      setReposted(prevReposted);
+      setRepostCount(prevCount);
+      setError(
+        err instanceof RealApiError ? err.message : "Could not repost. Try again.",
+      );
+    } finally {
+      setRepostBusy(false);
+    }
+  };
 
   const remove = async () => {
     setDeleting(true);
@@ -458,6 +554,20 @@ export function RealPostDetail({
           </p>
         )}
 
+        <div className="flex items-center gap-2 px-4 pt-4">
+          <button
+            type="button"
+            onClick={() => void onRepost()}
+            disabled={repostBusy}
+            aria-pressed={reposted}
+            className={`dx-btn min-h-11 flex-1 ${reposted ? "dx-btn-secondary text-emerald-600 dark:text-emerald-400" : "dx-btn-outline"}`}
+          >
+            <IconIgRepost className="h-5 w-5" />
+            {reposted ? "Reposted" : "Repost"}
+            {repostCount > 0 ? ` · ${fmtK(repostCount)}` : ""}
+          </button>
+        </div>
+
         {own && (
           <div className="px-4 pt-4">
             {confirming ? (
@@ -501,18 +611,29 @@ export function RealPostsPanel({
   emptyTitle,
   emptyBody,
   onCount,
+  posts: provided,
+  hideCreateAction = false,
 }: {
   username: string;
   kind: RealPostKind;
   emptyTitle: string;
   emptyBody: string;
   onCount?: (count: number) => void;
+  /** Posts from an already-loaded profile bundle, when available. */
+  posts?: RealPost[];
+  hideCreateAction?: boolean;
 }) {
-  const [posts, setPosts] = useState<RealPost[] | null>(null);
+  const [fetched, setFetched] = useState<RealPost[] | null>(null);
+  const posts = provided ?? fetched;
+  const setPosts = setFetched;
   const [error, setError] = useState("");
   const [selected, setSelected] = useState<RealPost | null>(null);
 
   const load = useCallback(async () => {
+    if (provided) {
+      onCount?.(provided.length);
+      return;
+    }
     setError("");
     try {
       const next = await listUserPosts(username, { kind, limit: 60 });
@@ -524,7 +645,7 @@ export function RealPostsPanel({
     }
     // onCount is a stable-enough callback from the profile page.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [username, kind]);
+  }, [username, kind, provided]);
 
   useEffect(() => {
     void load();
@@ -557,7 +678,7 @@ export function RealPostsPanel({
             >
               Try again
             </button>
-          ) : (
+          ) : hideCreateAction ? undefined : (
             <button
               type="button"
               onClick={() => window.dispatchEvent(new Event("dixlen:create"))}

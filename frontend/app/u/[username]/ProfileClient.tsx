@@ -27,7 +27,7 @@ import {
 import { useAuth } from "../../../lib/auth";
 import { assetUrl } from "../../../lib/asset";
 import { IS_DEMO } from "../../../lib/demo";
-import { DEMO_FOLLOWING, demoProfile } from "../../../lib/demo-data";
+import { DEMO_FOLLOWING, DEMO_USERS, demoProfile } from "../../../lib/demo-data";
 import {
   PINS_MAX,
   groupsForUser,
@@ -38,6 +38,14 @@ import {
   togglePin,
 } from "../../../lib/demo-identity";
 import { levelForPoints, nextRank, rankForPoints } from "../../../lib/rank";
+import { botForUsername } from "../../../lib/bots";
+import {
+  getProfileBundle,
+  type ProfileBundle,
+} from "../../../lib/posts-api";
+import { profileHref, shareProfileUrl } from "../../../lib/profile-link";
+import { RealApiError } from "../../../lib/real-api";
+import RealProfileView from "./RealProfileView";
 import {
   IconCalendar,
   IconDots,
@@ -52,7 +60,104 @@ import {
 // Shop. Groups/About/badges/collections/Close Friends are secondary
 // and open below the tabs from the More menu, never as extra tabs.
 
+// Profile entry (Martin, 2026-12-12): the backend bundle wins —
+// real users and AI bots render from GET /users/:username. Known
+// bots render from the local table if the backend has not shipped
+// their profile yet. Demo personas keep the demo profile below, and
+// only when no real user of that name exists.
 export default function ProfileClient({ username }: { username: string }) {
+  const clean = username.trim().toLowerCase().replace(/^@/, "");
+  const [bundle, setBundle] = useState<ProfileBundle | null>(null);
+  const [state, setState] = useState<"loading" | "real" | "demo" | "error">(
+    "loading",
+  );
+  const [errorText, setErrorText] = useState("");
+  const [retryTick, setRetryTick] = useState(0);
+
+  useEffect(() => {
+    let cancelled = false;
+    setState("loading");
+    getProfileBundle(clean)
+      .then((fresh) => {
+        if (cancelled) return;
+        setBundle(fresh);
+        setState("real");
+      })
+      .catch((err) => {
+        if (cancelled) return;
+        const bot = botForUsername(clean);
+        if (bot) {
+          setBundle({
+            user: {
+              id: `bot-${bot.username}`,
+              username: bot.username,
+              display_name: bot.name,
+              bio: bot.bio,
+              avatar_url: null,
+              is_bot: true,
+              created_at: 0,
+            },
+            posts: [],
+            reels: [],
+            reposts: [],
+          });
+          setState("real");
+          return;
+        }
+        const isDemoPersona = DEMO_USERS.some((u) => u.username === clean);
+        if (isDemoPersona || (err instanceof RealApiError && err.status === 404)) {
+          setState("demo");
+          return;
+        }
+        setErrorText(
+          err instanceof RealApiError
+            ? err.message
+            : "Could not load this profile. Check your connection.",
+        );
+        setState("error");
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [clean, retryTick]);
+
+  if (state === "loading") {
+    return (
+      <div aria-label="Loading profile" aria-busy="true">
+        <div className="dx-card animate-pulse overflow-hidden">
+          <div className="h-28 bg-vk-highlight sm:h-40 dark:bg-vk-dark-alt" />
+          <div className="space-y-2 px-4 py-5 sm:px-6">
+            <div className="h-5 w-40 rounded bg-vk-highlight dark:bg-vk-dark-alt" />
+            <div className="h-4 w-56 rounded bg-vk-highlight dark:bg-vk-dark-alt" />
+          </div>
+        </div>
+      </div>
+    );
+  }
+  if (state === "real" && bundle) return <RealProfileView bundle={bundle} />;
+  if (state === "error") {
+    return (
+      <div className="dx-card mx-auto max-w-2xl px-4 py-16 text-center">
+        <h1 className="text-2xl font-semibold text-vk-text dark:text-vk-dark-text">
+          Could not load @{clean}
+        </h1>
+        <p className="mt-2 font-medium text-vk-text-alt dark:text-vk-dark-muted">
+          {errorText}
+        </p>
+        <button
+          type="button"
+          onClick={() => setRetryTick((v) => v + 1)}
+          className="dx-btn dx-btn-primary mt-6 min-h-11 px-5"
+        >
+          Try again
+        </button>
+      </div>
+    );
+  }
+  return <DemoProfileClient username={clean} />;
+}
+
+function DemoProfileClient({ username }: { username: string }) {
   const { user: me, token, refreshMe } = useAuth();
   const router = useRouter();
   const [profile, setProfile] = useState<ProfileView | null>(null);
@@ -341,7 +446,7 @@ export default function ProfileClient({ username }: { username: string }) {
   const copyProfileLink = async () => {
     setMenuOpen(false);
     try {
-      await navigator.clipboard.writeText(window.location.href);
+      await navigator.clipboard.writeText(shareProfileUrl(profile.username));
       setNotice("Profile link copied.");
     } catch {
       setNotice("Copying is not available in this browser.");
@@ -350,7 +455,7 @@ export default function ProfileClient({ username }: { username: string }) {
 
   const shareProfile = async () => {
     setMenuOpen(false);
-    const url = window.location.href;
+    const url = shareProfileUrl(profile.username);
     try {
       if (navigator.share) {
         await navigator.share({
@@ -969,7 +1074,7 @@ export default function ProfileClient({ username }: { username: string }) {
                     className="flex items-center justify-between gap-3"
                   >
                     <Link
-                      href={`/u/${c.username}`}
+                      href={profileHref(c.username)}
                       className="flex min-h-11 min-w-0 items-center gap-3"
                     >
                       <Avatar

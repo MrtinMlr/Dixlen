@@ -1,0 +1,1255 @@
+"use client";
+
+// Shared chat extras (2026-12-12 orders): the IG-DM-style profile
+// sheet opened from the centred thread header pill, the one-time
+// notification-permission prompt, double-tap heart handling, the
+// visualViewport thread height, and the small fetch helpers for the
+// nickname / disappearing / block / report endpoints (lib/real-api
+// is read-only for this workstream, so these live here). Everything
+// backend-shaped is defensive: fields may be absent until the
+// parallel backend lands, and failures surface as honest messages.
+
+import Link from "next/link";
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type CSSProperties,
+  type PointerEvent as ReactPointerEvent,
+  type ReactNode,
+} from "react";
+import { Avatar } from "../../components/Avatar";
+import {
+  IconBell,
+  IconCheck,
+  IconChevronRight,
+  IconClock,
+  IconDots,
+  IconIgHeart,
+  IconLink,
+  IconLock,
+  IconMute,
+  IconReport,
+  IconSearch,
+  IconUser,
+  IconUsers,
+  IconX,
+} from "../../components/icons";
+import { REAL_API_URL, getRealToken } from "../../lib/real-api";
+import { Sheet, WALLPAPERS, WallpaperLayer } from "./ChatBits";
+
+// --- Backend helpers -----------------------------------------------------
+
+async function chatApi<T>(
+  path: string,
+  method: string,
+  body?: unknown,
+): Promise<T> {
+  const token = getRealToken();
+  let res: Response;
+  try {
+    res = await fetch(`${REAL_API_URL}${path}`, {
+      method,
+      headers: {
+        "Content-Type": "application/json",
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      },
+      body: body !== undefined ? JSON.stringify(body) : undefined,
+    });
+  } catch {
+    throw new Error("Could not reach the Dixlen server. Check your connection.");
+  }
+  const data = (await res.json().catch(() => ({}))) as {
+    error?: { message?: string };
+  } & T;
+  if (!res.ok) {
+    throw new Error(data.error?.message ?? `Request failed (${res.status})`);
+  }
+  return data;
+}
+
+export function setConversationNickname(
+  conversationId: string,
+  username: string,
+  nickname: string,
+): Promise<unknown> {
+  return chatApi(`/conversations/${encodeURIComponent(conversationId)}/nickname`, "PUT", {
+    username,
+    nickname,
+  });
+}
+
+export function setDisappearing(
+  conversationId: string,
+  seconds: number,
+): Promise<{ disappearing_seconds?: number }> {
+  return chatApi(`/conversations/${encodeURIComponent(conversationId)}/disappearing`, "PUT", {
+    seconds,
+  });
+}
+
+export async function toggleBlockUser(username: string): Promise<boolean> {
+  const res = await chatApi<{ blocked?: boolean }>(
+    `/users/${encodeURIComponent(username)}/block`,
+    "POST",
+    {},
+  );
+  return Boolean(res.blocked);
+}
+
+export function reportUser(username: string, reason: string): Promise<unknown> {
+  return chatApi(`/users/${encodeURIComponent(username)}/report`, "POST", { reason });
+}
+
+/** Create a group with the peer preselected (messages-page handoff). */
+export async function createGroupWith(
+  title: string,
+  usernames: string[],
+): Promise<string> {
+  const res = await chatApi<{ conversation_id: string }>("/conversations/group", "POST", {
+    title: title.trim(),
+    usernames: usernames.map((u) => u.trim().toLowerCase().replace(/^@/, "")),
+  });
+  return res.conversation_id;
+}
+
+// --- Group-create handoff --------------------------------------------------
+// NewMessageSheet has no preselect API, so "Create a group chat" in a
+// thread stores the peer here and navigates to /messages?create=group;
+// the messages page picks it up and opens its group flow with the
+// peer already added.
+
+export const GROUP_HANDOFF_KEY = "dixlen-group-handoff";
+
+export function writeGroupHandoff(username: string, displayName?: string | null) {
+  try {
+    window.localStorage.setItem(
+      GROUP_HANDOFF_KEY,
+      JSON.stringify({ username, displayName: displayName ?? null, at: Date.now() }),
+    );
+  } catch {
+    /* the query param still carries the username */
+  }
+}
+
+export function readGroupHandoff(): { username: string; displayName: string | null } | null {
+  try {
+    const raw = window.localStorage.getItem(GROUP_HANDOFF_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as { username?: string; displayName?: string | null };
+    return parsed.username
+      ? { username: parsed.username, displayName: parsed.displayName ?? null }
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+export function clearGroupHandoff() {
+  try {
+    window.localStorage.removeItem(GROUP_HANDOFF_KEY);
+  } catch {
+    /* nothing to clear */
+  }
+}
+
+// --- Notification permission ----------------------------------------------
+
+const NOTIFY_DISMISSED_KEY = "dixlen-notify-prompt-dismissed";
+
+/**
+ * One-time in-app prompt, shown on first entering chat with a real
+ * session. Dismissal or denial is remembered forever (localStorage);
+ * a granted permission never shows it again either.
+ */
+export function NotifyPrompt({ enabled }: { enabled: boolean }) {
+  const [visible, setVisible] = useState(false);
+
+  useEffect(() => {
+    if (!enabled) return;
+    try {
+      if (typeof Notification === "undefined") return;
+      if (Notification.permission !== "default") return;
+      if (window.localStorage.getItem(NOTIFY_DISMISSED_KEY)) return;
+      // eslint-disable-next-line react-hooks/set-state-in-effect -- permission state is browser-only, read on mount
+      setVisible(true);
+    } catch {
+      /* notifications unsupported here */
+    }
+  }, [enabled]);
+
+  if (!visible) return null;
+
+  const dismiss = () => {
+    try {
+      window.localStorage.setItem(NOTIFY_DISMISSED_KEY, "1");
+    } catch {
+      /* still hide for this session */
+    }
+    setVisible(false);
+  };
+
+  const enable = async () => {
+    try {
+      await Notification.requestPermission();
+    } catch {
+      /* browser refused; never nag again */
+    }
+    dismiss();
+  };
+
+  return (
+    <div
+      role="status"
+      className="dx-pop mb-3 mt-2 flex items-center gap-3 rounded-[20px] bg-vk-highlight px-4 py-3 dark:bg-vk-dark-alt"
+    >
+      <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-vk-violet text-white">
+        <IconBell className="h-5 w-5" />
+      </span>
+      <p className="min-w-0 flex-1 text-sm leading-5 text-vk-text dark:text-vk-dark-text">
+        <span className="font-semibold">Get notified about new messages?</span>{" "}
+        <span className="text-vk-text-alt dark:text-vk-dark-muted">
+          Dixlen can show a notification while this tab is in the background.
+        </span>
+      </p>
+      <span className="flex shrink-0 items-center gap-1.5">
+        <button
+          type="button"
+          onClick={dismiss}
+          className="dx-press min-h-11 rounded-full px-3 text-sm font-semibold text-vk-text-alt hover:bg-vk-hover dark:text-vk-dark-muted dark:hover:bg-vk-dark-border"
+        >
+          Not now
+        </button>
+        <button
+          type="button"
+          onClick={() => void enable()}
+          className="dx-press min-h-11 rounded-full bg-vk-violet px-4 text-sm font-semibold text-white"
+        >
+          Enable
+        </button>
+      </span>
+    </div>
+  );
+}
+
+/** Fire a system notification for an incoming message in a hidden tab. */
+export function notifyIncoming(title: string, body: string) {
+  try {
+    if (typeof Notification === "undefined") return;
+    if (Notification.permission !== "granted") return;
+    if (!document.hidden) return;
+    const notification = new Notification(title, { body: body.slice(0, 140) });
+    notification.onclick = () => window.focus();
+  } catch {
+    /* notification construction can throw on some mobile browsers */
+  }
+}
+
+// --- visualViewport thread height -------------------------------------------
+// On mobile the thread fills the visual viewport (minus the shell's
+// 1rem top padding) so the composer sits above the on-screen
+// keyboard on iOS too, where 100dvh does not shrink. Desktop keeps
+// its class-based height (no inline style).
+
+export function useThreadViewportStyle(): CSSProperties | undefined {
+  const [height, setHeight] = useState<number | null>(null);
+
+  useEffect(() => {
+    const vv = window.visualViewport;
+    if (!vv) return;
+    const update = () => {
+      setHeight(window.innerWidth < 1024 ? Math.max(320, vv.height - 16) : null);
+    };
+    update();
+    vv.addEventListener("resize", update);
+    window.addEventListener("resize", update);
+    return () => {
+      vv.removeEventListener("resize", update);
+      window.removeEventListener("resize", update);
+    };
+  }, []);
+
+  return height === null ? undefined : { height: `${height}px` };
+}
+
+// --- Double-tap heart --------------------------------------------------------
+// Touch: two short taps on the same bubble within 320ms. Mouse:
+// double-click. Long-press (450ms) and swipe-to-reply (movement)
+// cancel a tap, so the three gestures do not fight. The heart only
+// ever adds (Instagram behaviour); removing stays on the reaction
+// chip / context menu.
+
+export function useDoubleTapHeart() {
+  const [burstId, setBurstId] = useState<string | null>(null);
+  const [burstKey, setBurstKey] = useState(0);
+  const downRef = useRef<{ x: number; y: number; t: number; type: string } | null>(null);
+  const lastTapRef = useRef<{ id: string; t: number; x: number; y: number } | null>(null);
+  const lastPointerTypeRef = useRef<string>("mouse");
+  const burstTimerRef = useRef(0);
+
+  const burst = useCallback((id: string) => {
+    setBurstId(id);
+    setBurstKey((k) => k + 1);
+    window.clearTimeout(burstTimerRef.current);
+    burstTimerRef.current = window.setTimeout(() => setBurstId(null), 850);
+  }, []);
+
+  const onPointerDown = useCallback((e: ReactPointerEvent) => {
+    lastPointerTypeRef.current = e.pointerType;
+    downRef.current = { x: e.clientX, y: e.clientY, t: Date.now(), type: e.pointerType };
+  }, []);
+
+  const onPointerUp = useCallback(
+    (e: ReactPointerEvent, id: string, onHeart: () => void) => {
+      const down = downRef.current;
+      downRef.current = null;
+      if (!down || down.type === "mouse") return;
+      // Taps on inner controls (photo, reply quote, reaction chip,
+      // download) belong to those controls, not the heart gesture.
+      if ((e.target as HTMLElement).closest("button, a, input, textarea")) return;
+      const moved = Math.hypot(e.clientX - down.x, e.clientY - down.y);
+      if (moved > 12 || Date.now() - down.t > 350) {
+        lastTapRef.current = null;
+        return;
+      }
+      const now = Date.now();
+      const last = lastTapRef.current;
+      if (
+        last &&
+        last.id === id &&
+        now - last.t < 320 &&
+        Math.hypot(e.clientX - last.x, e.clientY - last.y) < 48
+      ) {
+        lastTapRef.current = null;
+        burst(id);
+        onHeart();
+      } else {
+        lastTapRef.current = { id, t: now, x: e.clientX, y: e.clientY };
+      }
+    },
+    [burst],
+  );
+
+  const onDoubleClick = useCallback(
+    (id: string, onHeart: () => void, e?: React.MouseEvent) => {
+      if (e && (e.target as HTMLElement).closest("button, a, input, textarea")) return;
+      // Touch double-taps already fired via pointerup; some browsers
+      // also synthesise dblclick after them — do not heart twice.
+      if (lastPointerTypeRef.current !== "mouse") return;
+      burst(id);
+      onHeart();
+    },
+    [burst],
+  );
+
+  return { burstId, burstKey, onPointerDown, onPointerUp, onDoubleClick };
+}
+
+export function HeartBurst() {
+  return (
+    <span
+      aria-hidden="true"
+      className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center"
+    >
+      <IconIgHeart filled className="dx-heart-burst h-16 w-16 text-vk-red drop-shadow-lg" />
+    </span>
+  );
+}
+
+// --- Shared media / links / reposts -----------------------------------------
+
+export interface ChatSharedMedia {
+  id: string;
+  url: string;
+  label: string;
+}
+export interface ChatSharedLink {
+  id: string;
+  url: string;
+  label: string;
+}
+export interface ChatSharedRepost {
+  id: string;
+  label: string;
+  sublabel?: string;
+}
+
+const LINK_RE = /https?:\/\/[^\s<>"')\]]+/gi;
+
+export function extractLinks(body: string | null | undefined): string[] {
+  if (!body) return [];
+  return Array.from(body.matchAll(LINK_RE)).map((m) => m[0].replace(/[.,!?;:]+$/, ""));
+}
+
+export const DISAPPEARING_OPTIONS: { seconds: number; label: string }[] = [
+  { seconds: 0, label: "Off" },
+  { seconds: 3600, label: "1 hour" },
+  { seconds: 86400, label: "24 hours" },
+  { seconds: 604800, label: "7 days" },
+  { seconds: 2592000, label: "30 days" },
+];
+
+export function disappearingLabel(seconds: number | null | undefined): string {
+  if (!seconds) return "Off";
+  return (
+    DISAPPEARING_OPTIONS.find((o) => o.seconds === seconds)?.label ??
+    `${Math.round(seconds / 3600)} hours`
+  );
+}
+
+// --- Profile sheet -----------------------------------------------------------
+
+type SheetView = "main" | "theme" | "disappearing" | "privacy" | "nicknames" | "report";
+
+const REPORT_REASONS = [
+  "Spam",
+  "Harassment or bullying",
+  "Hate speech",
+  "Sexual content",
+  "Scam or fraud",
+  "Something else",
+];
+
+export interface ChatProfileSheetProps {
+  open: boolean;
+  onClose: () => void;
+  mode: "real" | "demo";
+  /** Display title (nickname when set). */
+  title: string;
+  /** Peer username for DMs; null for groups/channels. */
+  username?: string | null;
+  avatarUrl?: string | null;
+  /** Custom big avatar (group tile, AI logo, stacked members). */
+  avatarNode?: ReactNode;
+  status?: string;
+  muted: boolean;
+  onToggleMute: () => void;
+  onSearch: () => void;
+  onOptions: () => void;
+  profileHref?: string | null;
+  wallpaperIndex: number;
+  onPickWallpaper: (index: number) => void;
+  disappearingSeconds?: number | null;
+  onSetDisappearing?: (seconds: number) => Promise<void>;
+  nickname?: string;
+  onSetNickname?: (nickname: string) => Promise<void>;
+  blocked?: boolean | null;
+  onToggleBlock?: () => Promise<boolean>;
+  onReport?: (reason: string) => Promise<void>;
+  onCreateGroup?: () => void;
+  media: ChatSharedMedia[];
+  links: ChatSharedLink[];
+  reposts: ChatSharedRepost[];
+  onOpenMedia?: (url: string) => void;
+}
+
+export function ChatProfileSheet(props: ChatProfileSheetProps) {
+  const {
+    open,
+    onClose,
+    mode,
+    title,
+    username,
+    avatarUrl,
+    avatarNode,
+    status,
+    muted,
+    onToggleMute,
+    onSearch,
+    onOptions,
+    profileHref,
+    wallpaperIndex,
+    onPickWallpaper,
+    disappearingSeconds,
+    onSetDisappearing,
+    nickname,
+    onSetNickname,
+    blocked,
+    onToggleBlock,
+    onReport,
+    onCreateGroup,
+    media,
+    links,
+    reposts,
+    onOpenMedia,
+  } = props;
+
+  const [view, setView] = useState<SheetView>("main");
+  const [tab, setTab] = useState<"media" | "reposts" | "links">("media");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
+  const [nicknameDraft, setNicknameDraft] = useState("");
+  const [demoDisappearing, setDemoDisappearing] = useState(0);
+  const [confirmBlock, setConfirmBlock] = useState(false);
+  const [blockedState, setBlockedState] = useState<boolean | null>(blocked ?? null);
+
+  useEffect(() => {
+    if (open) {
+      // eslint-disable-next-line react-hooks/set-state-in-effect -- reset sheet state on open
+      setView("main");
+      setTab("media");
+      setError("");
+      setNotice("");
+      setConfirmBlock(false);
+      setNicknameDraft(nickname ?? "");
+      setBlockedState(blocked ?? null);
+    }
+    // Reset only when the sheet opens, not on every prop change.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open ]);
+
+  if (!open) return null;
+
+  const isDm = Boolean(username);
+  const disappearingValue =
+    mode === "real" ? (disappearingSeconds ?? 0) : demoDisappearing;
+
+  const run = async (fn: () => Promise<void>, done: string) => {
+    setBusy(true);
+    setError("");
+    try {
+      await fn();
+      setNotice(done);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "That could not be done.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const actionBtn =
+    "dx-press flex min-w-0 flex-1 flex-col items-center gap-1.5 rounded-[18px] bg-vk-highlight px-2 py-3 text-[13px] font-semibold text-vk-text dark:bg-vk-dark-alt dark:text-vk-dark-text";
+  const rowBtn =
+    "dx-press flex min-h-14 w-full items-center gap-3 rounded-[16px] px-3 text-left hover:bg-vk-highlight dark:hover:bg-vk-dark-alt";
+  const rowIcon =
+    "flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-vk-highlight text-vk-text-alt dark:bg-vk-dark-alt dark:text-vk-dark-muted";
+
+  const header = (label: string) => (
+    <div className="flex items-center justify-between gap-2">
+      <h2 className="min-w-0 truncate text-lg font-bold text-vk-text dark:text-vk-dark-text">
+        {label}
+      </h2>
+      <button
+        type="button"
+        onClick={onClose}
+        aria-label="Close"
+        className="dx-icon-btn -mr-2 shrink-0"
+      >
+        <IconX className="h-5 w-5" />
+      </button>
+    </div>
+  );
+
+  const backRow = (
+    <button
+      type="button"
+      onClick={() => setView("main")}
+      className="dx-press mb-1 flex min-h-11 items-center gap-1 rounded-full pr-3 text-sm font-semibold text-vk-violet dark:text-vk-cyan-light"
+    >
+      <IconChevronRight className="h-4 w-4 rotate-180" /> Back
+    </button>
+  );
+
+  const feedback = (
+    <>
+      {error && (
+        <p role="alert" className="mt-3 rounded-[12px] border border-vk-error/30 bg-red-50 px-3.5 py-2.5 text-sm font-medium text-vk-error dark:bg-red-950/40">
+          {error}
+        </p>
+      )}
+      {notice && (
+        <p role="status" className="dx-pop mt-3 rounded-[12px] bg-vk-violet-soft px-3.5 py-2.5 text-sm font-medium text-vk-violet-dark dark:bg-vk-dark-alt dark:text-vk-cyan-light">
+          {notice}
+        </p>
+      )}
+    </>
+  );
+
+  return (
+    <Sheet label={`${title} details`} onClose={onClose}>
+      {view === "main" && (
+        <div>
+          <div className="flex justify-end">
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label="Close"
+              className="dx-icon-btn -mr-2 -mt-1"
+            >
+              <IconX className="h-5 w-5" />
+            </button>
+          </div>
+          <div className="flex flex-col items-center px-2 text-center">
+            {avatarNode ?? (
+              <Avatar
+                username={username ?? title}
+                displayName={title}
+                avatarUrl={avatarUrl}
+                size="lg"
+                ring={false}
+              />
+            )}
+            <h2 className="mt-3 max-w-full truncate text-xl font-bold text-vk-text dark:text-vk-dark-text">
+              {title}
+            </h2>
+            {username && (
+              <p className="text-sm font-medium text-vk-text-alt dark:text-vk-dark-muted">
+                @{username}
+                {nickname ? ` · nickname “${nickname}”` : ""}
+              </p>
+            )}
+            {status && (
+              <p className="mt-0.5 text-sm text-vk-text-alt2 dark:text-vk-dark-muted2">{status}</p>
+            )}
+            {mode === "demo" && (
+              <p className="mt-1.5 rounded-full bg-vk-highlight px-3 py-1 text-xs font-semibold text-vk-text-alt dark:bg-vk-dark-alt dark:text-vk-dark-muted">
+                Demo chat — changes stay on this device
+              </p>
+            )}
+          </div>
+
+          <div className="mt-4 flex gap-2">
+            {profileHref ? (
+              <Link href={profileHref} onClick={onClose} className={actionBtn}>
+                <IconUser className="h-5 w-5" /> Profile
+              </Link>
+            ) : (
+              <button
+                type="button"
+                onClick={() =>
+                  setNotice(
+                    isDm
+                      ? "No public profile page for this account yet."
+                      : "Groups and channels do not have a profile page.",
+                  )
+                }
+                className={actionBtn}
+              >
+                <IconUser className="h-5 w-5" /> Profile
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => {
+                onClose();
+                onSearch();
+              }}
+              className={actionBtn}
+            >
+              <IconSearch className="h-5 w-5" /> Search
+            </button>
+            <button type="button" onClick={onToggleMute} aria-pressed={muted} className={actionBtn}>
+              <IconMute className="h-5 w-5" /> {muted ? "Unmute" : "Mute"}
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                onClose();
+                onOptions();
+              }}
+              className={actionBtn}
+            >
+              <IconDots className="h-5 w-5" /> Options
+            </button>
+          </div>
+
+          <div className="mt-3">
+            <button type="button" onClick={() => setView("theme")} className={rowBtn}>
+              <span className={rowIcon}>
+                <span
+                  aria-hidden="true"
+                  className="h-5 w-5 rounded-full border border-vk-border dark:border-vk-dark-border"
+                  style={{ background: "linear-gradient(135deg,#615dfa,#a5a1ff)" }}
+                />
+              </span>
+              <span className="min-w-0 flex-1">
+                <span className="block text-[15px] font-medium text-vk-text dark:text-vk-dark-text">Theme</span>
+                <span className="block truncate text-[13px] text-vk-text-alt dark:text-vk-dark-muted">
+                  {WALLPAPERS[wallpaperIndex]?.name ?? "Violet mist"} · this device
+                </span>
+              </span>
+              <IconChevronRight className="h-5 w-5 shrink-0 text-vk-text-alt2" />
+            </button>
+
+            <button type="button" onClick={() => setView("disappearing")} className={rowBtn}>
+              <span className={rowIcon}>
+                <IconClock className="h-5 w-5" />
+              </span>
+              <span className="min-w-0 flex-1">
+                <span className="block text-[15px] font-medium text-vk-text dark:text-vk-dark-text">
+                  Disappearing messages
+                </span>
+                <span className="block truncate text-[13px] text-vk-text-alt dark:text-vk-dark-muted">
+                  {disappearingLabel(disappearingValue)}
+                  {mode === "demo" ? " · demo, not enforced" : ""}
+                </span>
+              </span>
+              <IconChevronRight className="h-5 w-5 shrink-0 text-vk-text-alt2" />
+            </button>
+
+            {isDm && (
+              <button type="button" onClick={() => setView("privacy")} className={rowBtn}>
+                <span className={rowIcon}>
+                  <IconLock className="h-5 w-5" />
+                </span>
+                <span className="min-w-0 flex-1">
+                  <span className="block text-[15px] font-medium text-vk-text dark:text-vk-dark-text">
+                    Privacy &amp; safety
+                  </span>
+                  <span className="block truncate text-[13px] text-vk-text-alt dark:text-vk-dark-muted">
+                    {blockedState ? "Blocked · " : ""}Block or report
+                    {mode === "demo" ? " · demo" : ""}
+                  </span>
+                </span>
+                <IconChevronRight className="h-5 w-5 shrink-0 text-vk-text-alt2" />
+              </button>
+            )}
+
+            {isDm && (
+              <button type="button" onClick={() => setView("nicknames")} className={rowBtn}>
+                <span className={rowIcon}>
+                  <IconUser className="h-5 w-5" />
+                </span>
+                <span className="min-w-0 flex-1">
+                  <span className="block text-[15px] font-medium text-vk-text dark:text-vk-dark-text">
+                    Nicknames
+                  </span>
+                  <span className="block truncate text-[13px] text-vk-text-alt dark:text-vk-dark-muted">
+                    {nickname ? `“${nickname}”` : "Set a nickname for this chat"}
+                    {mode === "demo" ? " · this device" : ""}
+                  </span>
+                </span>
+                <IconChevronRight className="h-5 w-5 shrink-0 text-vk-text-alt2" />
+              </button>
+            )}
+
+            {isDm && onCreateGroup && (
+              <button type="button" onClick={onCreateGroup} className={rowBtn}>
+                <span className={rowIcon}>
+                  <IconUsers className="h-5 w-5" />
+                </span>
+                <span className="min-w-0 flex-1">
+                  <span className="block text-[15px] font-medium text-vk-text dark:text-vk-dark-text">
+                    Create a group chat
+                  </span>
+                  <span className="block truncate text-[13px] text-vk-text-alt dark:text-vk-dark-muted">
+                    Start a group with @{username}
+                  </span>
+                </span>
+                <IconChevronRight className="h-5 w-5 shrink-0 text-vk-text-alt2" />
+              </button>
+            )}
+          </div>
+
+          {feedback}
+
+          <div className="mt-4 border-t border-vk-divider pt-2 dark:border-vk-dark-border">
+            <div className="dx-tabs" role="tablist" aria-label="Shared content">
+              {(
+                [
+                  ["media", "Shared media"],
+                  ["reposts", "Reposts"],
+                  ["links", "Links"],
+                ] as const
+              ).map(([key, label]) => (
+                <button
+                  key={key}
+                  type="button"
+                  role="tab"
+                  aria-selected={tab === key}
+                  onClick={() => setTab(key)}
+                  className="dx-tab"
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+
+            {tab === "media" &&
+              (media.length === 0 ? (
+                <p className="py-8 text-center text-sm text-vk-text-alt dark:text-vk-dark-muted">
+                  No photos shared in this conversation yet.
+                </p>
+              ) : (
+                <div className="grid grid-cols-3 gap-1.5 pt-3">
+                  {media.map((m) => (
+                    <button
+                      key={m.id}
+                      type="button"
+                      onClick={() => onOpenMedia?.(m.url)}
+                      aria-label={`Open ${m.label}`}
+                      className="dx-press overflow-hidden rounded-[14px]"
+                    >
+                      {/* eslint-disable-next-line @next/next/no-img-element -- shared media is remote/blob, unoptimized by design */}
+                      <img
+                        src={m.url}
+                        alt={m.label}
+                        loading="lazy"
+                        className="aspect-square w-full object-cover"
+                      />
+                    </button>
+                  ))}
+                </div>
+              ))}
+
+            {tab === "reposts" &&
+              (reposts.length === 0 ? (
+                <p className="py-8 text-center text-sm leading-6 text-vk-text-alt dark:text-vk-dark-muted">
+                  No shared posts in this conversation yet.
+                </p>
+              ) : (
+                <ul className="pt-2">
+                  {reposts.map((r) => (
+                    <li
+                      key={r.id}
+                      className="flex items-center gap-3 rounded-[14px] px-2 py-2.5"
+                    >
+                      <span className={rowIcon}>
+                        <IconLink className="h-5 w-5" />
+                      </span>
+                      <span className="min-w-0 flex-1">
+                        <span className="block truncate text-[15px] font-medium text-vk-text dark:text-vk-dark-text">
+                          {r.label}
+                        </span>
+                        {r.sublabel && (
+                          <span className="block truncate text-[13px] text-vk-text-alt dark:text-vk-dark-muted">
+                            {r.sublabel}
+                          </span>
+                        )}
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              ))}
+
+            {tab === "links" &&
+              (links.length === 0 ? (
+                <p className="py-8 text-center text-sm text-vk-text-alt dark:text-vk-dark-muted">
+                  No links shared in this conversation yet.
+                </p>
+              ) : (
+                <ul className="pt-2">
+                  {links.map((l) => (
+                    <li key={l.id}>
+                      <a
+                        href={l.url}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="flex min-h-12 items-center gap-3 rounded-[14px] px-2 py-2 hover:bg-vk-highlight dark:hover:bg-vk-dark-alt"
+                      >
+                        <span className={rowIcon}>
+                          <IconLink className="h-5 w-5" />
+                        </span>
+                        <span className="min-w-0 flex-1">
+                          <span className="block truncate text-[15px] font-medium text-vk-violet dark:text-vk-cyan-light">
+                            {l.url}
+                          </span>
+                          <span className="block truncate text-[13px] text-vk-text-alt dark:text-vk-dark-muted">
+                            {l.label}
+                          </span>
+                        </span>
+                      </a>
+                    </li>
+                  ))}
+                </ul>
+              ))}
+          </div>
+        </div>
+      )}
+
+      {view === "theme" && (
+        <div>
+          {backRow}
+          {header("Theme")}
+          <p className="mt-1 text-sm leading-6 text-vk-text-alt dark:text-vk-dark-muted">
+            Chat wallpaper for this device. It does not change what the other
+            person sees.
+          </p>
+          <div className="mt-4 grid grid-cols-2 gap-2.5">
+            {WALLPAPERS.map((wp, i) => (
+              <button
+                key={wp.name}
+                type="button"
+                onClick={() => onPickWallpaper(i)}
+                aria-pressed={wallpaperIndex === i}
+                className={`dx-press relative h-28 overflow-hidden rounded-[18px] text-left ring-2 ${
+                  wallpaperIndex === i ? "ring-vk-violet" : "ring-transparent"
+                }`}
+              >
+                <WallpaperLayer index={i} />
+                <span className="absolute bottom-2 left-2 flex items-center gap-1.5 rounded-full bg-black/50 px-2.5 py-1 text-xs font-semibold text-white">
+                  {wallpaperIndex === i && <IconCheck className="h-3.5 w-3.5" />}
+                  {wp.name}
+                </span>
+              </button>
+            ))}
+          </div>
+          {feedback}
+        </div>
+      )}
+
+      {view === "disappearing" && (
+        <div>
+          {backRow}
+          {header("Disappearing messages")}
+          <p className="mt-1 text-sm leading-6 text-vk-text-alt dark:text-vk-dark-muted">
+            {mode === "real"
+              ? "New messages in this chat will be deleted for everyone after the timer you pick. Messages already sent keep their current setting."
+              : "Demo chat: you can preview the timer here, but nothing is enforced and no message will actually disappear."}
+          </p>
+          <div className="mt-3" role="radiogroup" aria-label="Disappearing timer">
+            {DISAPPEARING_OPTIONS.map((opt) => {
+              const selected = disappearingValue === opt.seconds;
+              return (
+                <button
+                  key={opt.seconds}
+                  type="button"
+                  role="radio"
+                  aria-checked={selected}
+                  disabled={busy}
+                  onClick={() => {
+                    if (mode === "demo" || !onSetDisappearing) {
+                      setDemoDisappearing(opt.seconds);
+                      setNotice(
+                        mode === "demo"
+                          ? `Timer set to ${opt.label} in the demo only. Nothing will be deleted.`
+                          : "Disappearing messages are not connected for this chat yet.",
+                      );
+                      return;
+                    }
+                    void run(
+                      () => onSetDisappearing(opt.seconds),
+                      opt.seconds === 0
+                        ? "Disappearing messages are off."
+                        : `New messages will disappear after ${opt.label}.`,
+                    );
+                  }}
+                  className={rowBtn}
+                >
+                  <span
+                    aria-hidden="true"
+                    className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-full border-2 ${
+                      selected
+                        ? "border-vk-violet bg-vk-violet text-white"
+                        : "border-vk-border text-transparent dark:border-vk-dark-border"
+                    }`}
+                  >
+                    <IconCheck className="h-3.5 w-3.5" />
+                  </span>
+                  <span className="flex-1 text-[15px] font-medium text-vk-text dark:text-vk-dark-text">
+                    {opt.label}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+          {feedback}
+        </div>
+      )}
+
+      {view === "privacy" && (
+        <div>
+          {backRow}
+          {header("Privacy & safety")}
+          <p className="mt-1 text-sm leading-6 text-vk-text-alt dark:text-vk-dark-muted">
+            {mode === "real"
+              ? `Blocking stops @${username} from messaging you. Reporting sends the reason to Dixlen for review; they are not told.`
+              : "Demo chat: block and report are not connected here, so nothing is sent. You can mute or archive this chat instead."}
+          </p>
+          <div className="mt-4 space-y-2">
+            {confirmBlock ? (
+              <div className="rounded-[18px] bg-vk-highlight px-4 py-3.5 dark:bg-vk-dark-alt">
+                <p className="text-sm font-semibold text-vk-text dark:text-vk-dark-text">
+                  {blockedState ? `Unblock @${username}?` : `Block @${username}?`}
+                </p>
+                <p className="mt-0.5 text-sm text-vk-text-alt dark:text-vk-dark-muted">
+                  {blockedState
+                    ? "They will be able to message you again."
+                    : "They will not be able to message you. You can unblock later."}
+                </p>
+                <div className="mt-3 flex gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setConfirmBlock(false)}
+                    className="dx-btn dx-btn-secondary flex-1"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => {
+                      if (mode === "demo" || !onToggleBlock) {
+                        setConfirmBlock(false);
+                        setNotice("Blocking is not connected in this demo. Nothing changed.");
+                        return;
+                      }
+                      void run(async () => {
+                        const next = await onToggleBlock();
+                        setBlockedState(next);
+                        setConfirmBlock(false);
+                      }, blockedState ? `@${username} unblocked.` : `@${username} blocked.`);
+                    }}
+                    className="dx-btn dx-btn-danger flex-1"
+                  >
+                    {busy ? "Working…" : blockedState ? "Unblock" : "Block"}
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <button
+                type="button"
+                onClick={() => setConfirmBlock(true)}
+                className={`${rowBtn} text-vk-red`}
+              >
+                <span className={rowIcon}>
+                  <IconLock className="h-5 w-5" />
+                </span>
+                <span className="flex-1 text-[15px] font-semibold">
+                  {blockedState ? `Unblock @${username}` : `Block @${username}`}
+                </span>
+              </button>
+            )}
+            <button type="button" onClick={() => setView("report")} className={`${rowBtn} text-vk-red`}>
+              <span className={rowIcon}>
+                <IconReport className="h-5 w-5" />
+              </span>
+              <span className="flex-1 text-[15px] font-semibold">Report @{username}</span>
+              <IconChevronRight className="h-5 w-5 shrink-0 text-vk-text-alt2" />
+            </button>
+          </div>
+          {feedback}
+        </div>
+      )}
+
+      {view === "report" && (
+        <div>
+          <button
+            type="button"
+            onClick={() => setView("privacy")}
+            className="dx-press mb-1 flex min-h-11 items-center gap-1 rounded-full pr-3 text-sm font-semibold text-vk-violet dark:text-vk-cyan-light"
+          >
+            <IconChevronRight className="h-4 w-4 rotate-180" /> Back
+          </button>
+          {header(`Report @${username}`)}
+          <p className="mt-1 text-sm leading-6 text-vk-text-alt dark:text-vk-dark-muted">
+            {mode === "real"
+              ? "Pick a reason. The report goes to Dixlen for review; they are not told who reported them."
+              : "Demo chat: reporting is not connected here, so nothing will be sent."}
+          </p>
+          <div className="mt-3">
+            {REPORT_REASONS.map((reason) => (
+              <button
+                key={reason}
+                type="button"
+                disabled={busy}
+                onClick={() => {
+                  if (mode === "demo" || !onReport) {
+                    setNotice("Reporting is not connected in this demo. Nothing was sent.");
+                    return;
+                  }
+                  void run(
+                    () => onReport(reason),
+                    "Report sent. Thank you — Dixlen will review it.",
+                  ).then(() => setView("privacy"));
+                }}
+                className={rowBtn}
+              >
+                <span className="flex-1 text-[15px] font-medium text-vk-text dark:text-vk-dark-text">
+                  {reason}
+                </span>
+                <IconChevronRight className="h-5 w-5 shrink-0 text-vk-text-alt2" />
+              </button>
+            ))}
+          </div>
+          {feedback}
+        </div>
+      )}
+
+      {view === "nicknames" && (
+        <div>
+          {backRow}
+          {header("Nicknames")}
+          <p className="mt-1 text-sm leading-6 text-vk-text-alt dark:text-vk-dark-muted">
+            {mode === "real"
+              ? `A nickname for @${username} in this chat. It replaces their name in the thread header and your chat list. Leave it empty to clear it.`
+              : `A nickname for @${username} in this demo chat, kept on this device only. Leave it empty to clear it.`}
+          </p>
+          <label className="dx-label mt-4" htmlFor="chat-nickname">
+            Nickname
+          </label>
+          <input
+            id="chat-nickname"
+            type="text"
+            value={nicknameDraft}
+            onChange={(e) => setNicknameDraft(e.target.value)}
+            maxLength={40}
+            placeholder={title}
+            autoComplete="off"
+            className="dx-input"
+          />
+          <button
+            type="button"
+            disabled={busy || !onSetNickname}
+            onClick={() => {
+              if (!onSetNickname) return;
+              void run(
+                () => onSetNickname(nicknameDraft.trim()),
+                nicknameDraft.trim()
+                  ? `Nickname set to “${nicknameDraft.trim()}”.`
+                  : "Nickname cleared.",
+              );
+            }}
+            className="dx-btn dx-btn-primary mt-4 w-full"
+          >
+            {busy ? "Saving…" : "Save nickname"}
+          </button>
+          {feedback}
+        </div>
+      )}
+    </Sheet>
+  );
+}
+
+// --- Group-create handoff sheet ----------------------------------------------
+// Landed on from a thread's "Create a group chat": the peer is
+// already added; the user only names the group. Real mode creates it
+// on the backend; demo mode says plainly that nothing is created.
+
+export function useGroupHandoff(): {
+  peer: { username: string; displayName: string | null } | null;
+  clearPeer: () => void;
+} {
+  const [peer, setPeer] = useState<{ username: string; displayName: string | null } | null>(
+    null,
+  );
+  useEffect(() => {
+    try {
+      const params = new URLSearchParams(window.location.search);
+      const stored = readGroupHandoff();
+      const withUser = params.get("with");
+      if (params.get("create") === "group" && (withUser || stored)) {
+        // eslint-disable-next-line react-hooks/set-state-in-effect -- handoff lives in URL/localStorage, read on mount
+        setPeer(
+          stored && (!withUser || stored.username === withUser)
+            ? stored
+            : { username: withUser as string, displayName: null },
+        );
+        clearGroupHandoff();
+        params.delete("create");
+        params.delete("with");
+        const qs = params.toString();
+        window.history.replaceState(
+          null,
+          "",
+          `${window.location.pathname}${qs ? `?${qs}` : ""}`,
+        );
+      }
+    } catch {
+      /* no handoff */
+    }
+  }, []);
+  return { peer, clearPeer: () => setPeer(null) };
+}
+
+export function GroupCreateSheet({
+  peer,
+  mode,
+  onClose,
+  onCreated,
+}: {
+  peer: { username: string; displayName: string | null };
+  mode: "real" | "demo";
+  onClose: () => void;
+  onCreated: (conversationId: string) => void;
+}) {
+  const [title, setTitle] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
+  const peerName = peer.displayName || `@${peer.username}`;
+
+  const create = async () => {
+    if (!title.trim()) {
+      setError("Give the group a name first.");
+      return;
+    }
+    if (mode === "demo") {
+      setNotice(
+        "Demo chat: groups are not created here. With a real account this makes a group with " +
+          peerName +
+          " already added.",
+      );
+      return;
+    }
+    setBusy(true);
+    setError("");
+    try {
+      const id = await createGroupWith(title, [peer.username]);
+      onCreated(id);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not create that group.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <Sheet label="Create a group chat" onClose={onClose}>
+      <div className="flex items-center justify-between gap-2">
+        <h2 className="text-lg font-bold text-vk-text dark:text-vk-dark-text">
+          Create a group chat
+        </h2>
+        <button type="button" onClick={onClose} aria-label="Close" className="dx-icon-btn -mr-2">
+          <IconX className="h-5 w-5" />
+        </button>
+      </div>
+      <p className="mt-1 text-sm leading-6 text-vk-text-alt dark:text-vk-dark-muted">
+        {peerName} is already added. Name the group to create it.
+      </p>
+      <div className="mt-3 flex flex-wrap gap-1.5">
+        <span className="flex items-center gap-2 rounded-full bg-vk-violet-soft py-1 pl-1 pr-3 text-[13px] font-semibold text-vk-violet dark:bg-vk-dark-alt dark:text-vk-cyan-light">
+          <span aria-hidden="true" className="flex h-6 w-6 items-center justify-center rounded-full bg-vk-violet text-[11px] font-bold text-white">{(peer.displayName || peer.username).charAt(0).toUpperCase()}</span>
+          {peerName}
+          <IconCheck className="h-3.5 w-3.5" aria-label="Added" />
+        </span>
+      </div>
+      <label className="dx-label mt-4" htmlFor="group-handoff-title">
+        Group name
+      </label>
+      <input
+        id="group-handoff-title"
+        type="text"
+        value={title}
+        onChange={(e) => setTitle(e.target.value)}
+        onKeyDown={(e) => {
+          if (e.key === "Enter") void create();
+        }}
+        maxLength={80}
+        placeholder="Group name"
+        autoFocus
+        className="dx-input"
+      />
+      {error && (
+        <p role="alert" className="mt-3 rounded-[12px] border border-vk-error/30 bg-red-50 px-3.5 py-2.5 text-sm font-medium text-vk-error dark:bg-red-950/40">
+          {error}
+        </p>
+      )}
+      {notice && (
+        <p role="status" className="dx-pop mt-3 rounded-[12px] bg-vk-violet-soft px-3.5 py-2.5 text-sm font-medium text-vk-violet-dark dark:bg-vk-dark-alt dark:text-vk-cyan-light">
+          {notice}
+        </p>
+      )}
+      <button
+        type="button"
+        disabled={busy || !title.trim()}
+        onClick={() => void create()}
+        className="dx-btn dx-btn-primary mt-4 w-full"
+      >
+        {busy ? "Creating…" : "Create group"}
+      </button>
+    </Sheet>
+  );
+}

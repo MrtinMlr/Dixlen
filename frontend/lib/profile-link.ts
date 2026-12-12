@@ -1,0 +1,87 @@
+// Profile links are /@username everywhere (Martin, 2026-12-12),
+// like youtube.com/@handle. The static GitHub Pages export cannot
+// prerender every real username, so /@name is served by the exported
+// 404 page (app/not-found.tsx), which parses the path with
+// parseProfileRedirect() below and replaces it with the real profile
+// route /u/?username=name. In-app links use profileHref(); the
+// share/copy link uses shareProfileUrl(), which is origin + basePath
+// aware so the same code produces
+// https://mrtinmlr.github.io/Dixlen/@name today and
+// https://dixlen.com/@name later with no change.
+//
+// This file is pure (no imports, no window access except the default
+// argument of shareProfileUrl) so the redirect parsing can be
+// simulated in node without a browser.
+
+const USERNAME_RE = /^[A-Za-z0-9_]{1,30}$/;
+
+/** In-app href for a profile: /@username (Next adds the basePath). */
+export function profileHref(username: string): string {
+  return `/@${encodeURIComponent(username.trim().replace(/^@/, ""))}`;
+}
+
+/**
+ * Absolute share URL for a profile. The basePath is detected from the
+ * current path (/Dixlen/... on GitHub Pages, nothing at a domain
+ * root), never hard-coded, so dixlen.com works unchanged.
+ */
+export function shareProfileUrl(
+  username: string,
+  loc: { origin: string; pathname: string } = window.location,
+): string {
+  const base =
+    loc.pathname === "/Dixlen" || loc.pathname.startsWith("/Dixlen/")
+      ? "/Dixlen"
+      : "";
+  return `${loc.origin}${base}${profileHref(username)}`;
+}
+
+/**
+ * Parse a pathname that should land on a profile and return the
+ * in-app route to replace it with, or null when the path is not a
+ * profile path. Handles, with or without the /Dixlen basePath and
+ * with or without a trailing slash:
+ *   /@name            -> /u/?username=name
+ *   /Dixlen/@name     -> /u/?username=name
+ *   /u/name           -> /u/?username=name   (old links to real users,
+ *                                             which the static export
+ *                                             cannot prerender)
+ * Any existing query string is preserved after the username param.
+ * Anything else (/login, /@name/extra, /@, /groups/x) returns null
+ * and the caller renders the real 404.
+ */
+export function parseProfileRedirect(
+  pathname: string,
+  search = "",
+): string | null {
+  let path = pathname || "/";
+  if (path === "/Dixlen") path = "/";
+  else if (path.startsWith("/Dixlen/")) path = path.slice("/Dixlen".length);
+  if (path.length > 1 && path.endsWith("/")) path = path.slice(0, -1);
+
+  const segments = path.split("/").filter(Boolean);
+  let raw: string | null = null;
+  if (segments.length === 1 && segments[0].startsWith("@")) {
+    raw = segments[0].slice(1);
+  } else if (segments.length === 2 && segments[0] === "u") {
+    raw = segments[1];
+  }
+  if (!raw) return null;
+
+  let username: string;
+  try {
+    username = decodeURIComponent(raw);
+  } catch {
+    return null;
+  }
+  if (!USERNAME_RE.test(username)) return null;
+
+  const params = new URLSearchParams(
+    search.startsWith("?") ? search.slice(1) : search,
+  );
+  params.delete("username");
+  const rest = params.toString();
+  return `/u/?username=${encodeURIComponent(username.toLowerCase())}${
+    rest ? `&${rest}` : ""
+  }`;
+}

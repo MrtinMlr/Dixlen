@@ -50,6 +50,7 @@ interface ConversationRow {
   title: string | null;
   owner_id: string | null;
   pinned_message_id: string | null;
+  disappearing_seconds: number;
   created_at: number;
 }
 
@@ -70,6 +71,7 @@ interface MessageRow {
   client_id: string;
   edited_at: number | null;
   deleted_at: number | null;
+  expires_at: number | null;
   created_at: number;
   // Joined sender / reply-preview fields (see MESSAGE_SELECT).
   sender_username?: string;
@@ -97,8 +99,10 @@ function corsHeaders(request: Request, env: Env): Record<string, string> {
   if (!allowed.includes(origin)) return {};
   return {
     "Access-Control-Allow-Origin": origin,
-    "Access-Control-Allow-Methods": "GET, POST, PATCH, DELETE, OPTIONS",
-    "Access-Control-Allow-Headers": "Authorization, Content-Type, X-Filename",
+    "Access-Control-Allow-Methods": "GET, POST, PUT, PATCH, DELETE, OPTIONS",
+    "Access-Control-Allow-Headers":
+      request.headers.get("Access-Control-Request-Headers") ??
+      "Authorization, Content-Type, X-Filename",
     "Access-Control-Max-Age": "86400",
     Vary: "Origin",
   };
@@ -146,6 +150,143 @@ function publicUser(row: UserRow, origin: string) {
     created_at: row.created_at,
     joined_at: row.created_at,
   };
+}
+
+// --- Posts (with repost state relative to the requester; me="" = anon) ---
+
+interface PostJoined extends PostRow {
+  author_username: string;
+  author_display_name: string;
+  author_avatar_key: string | null;
+  author_is_bot: number;
+  author_bio: string;
+  author_created_at: number;
+  repost_count: number;
+  reposted_by_me: number;
+  like_count: number;
+  liked_by_me: number;
+  reposted_at?: number | null;
+}
+
+function postSelect(extra = ""): string {
+  return `SELECT p.*, u.username AS author_username,
+                 u.display_name AS author_display_name,
+                 u.avatar_key AS author_avatar_key, u.is_bot AS author_is_bot,
+                 u.bio AS author_bio, u.created_at AS author_created_at,
+                 (SELECT COUNT(*) FROM reposts r WHERE r.post_id = p.id) AS repost_count,
+                 EXISTS(SELECT 1 FROM reposts r2 WHERE r2.post_id = p.id AND r2.user_id = ?) AS reposted_by_me,
+                 (SELECT COUNT(*) FROM post_likes l WHERE l.post_id = p.id) AS like_count,
+                 EXISTS(SELECT 1 FROM post_likes l2 WHERE l2.post_id = p.id AND l2.user_id = ?) AS liked_by_me
+                 ${extra}
+          FROM posts p JOIN users u ON u.id = p.author_id`;
+}
+
+function serializeJoinedPost(post: PostJoined, origin: string) {
+  return serializePost(post, {
+    id: post.author_id, username: post.author_username,
+    display_name: post.author_display_name, bio: post.author_bio,
+    avatar_key: post.author_avatar_key, is_bot: post.author_is_bot,
+    created_at: post.author_created_at,
+  }, origin);
+}
+
+// First bind is always the requester id ("" when anonymous) for
+// reposted_by_me; then the WHERE binds; then limit.
+async function fetchPosts(
+  env: Env, origin: string, me: string, where: string, binds: unknown[],
+  limit: number, order = "p.created_at DESC, p.id DESC", extraSelect = "",
+  extraFrom = "",
+) {
+  const { results } = await env.DB.prepare(
+    `${postSelect(extraSelect)} ${extraFrom} ${where ? `WHERE ${where}` : ""}
+     ORDER BY ${order} LIMIT ?`,
+  ).bind(me, me, ...binds, limit).all<PostJoined>();
+  return results.map((post) => serializeJoinedPost(post, origin));
+}
+
+async function userCounts(env: Env, userId: string) {
+  const row = await env.DB.prepare(
+    `SELECT
+       (SELECT COUNT(*) FROM posts WHERE author_id = ? AND kind = 'post') AS posts,
+       (SELECT COUNT(*) FROM posts WHERE author_id = ? AND kind = 'reel') AS reels,
+       (SELECT COUNT(*) FROM posts WHERE author_id = ? AND kind = 'story') AS stories,
+       (SELECT COUNT(*) FROM reposts WHERE user_id = ?) AS reposts,
+       (SELECT COUNT(*) FROM follows WHERE followee_id = ?) AS followers,
+       (SELECT COUNT(*) FROM follows WHERE follower_id = ?) AS following`,
+  ).bind(userId, userId, userId, userId, userId, userId).first<{
+    posts: number; reels: number; stories: number; reposts: number;
+    followers: number; following: number;
+  }>();
+  const posts = row?.posts ?? 0;
+  const reels = row?.reels ?? 0;
+  return {
+    posts, reels, stories: row?.stories ?? 0, reposts: row?.reposts ?? 0,
+    followers: row?.followers ?? 0, following: row?.following ?? 0,
+    post_count: posts + reels, reel_count: reels,
+    repost_count: row?.reposts ?? 0,
+    follower_count: row?.followers ?? 0, following_count: row?.following ?? 0,
+  };
+}
+
+// Full public profile payload: user + counts + tabs. me="" = anon
+// (reposted_by_me false, blocked_by_me false).
+async function profilePayload(
+  env: Env, row: UserRow, origin: string, me: string, limit = 30,
+) {
+  const counts = await userCounts(env, row.id);
+  let blockedByMe = false;
+  if (me && me !== row.id) {
+    const block = await env.DB.prepare(
+      "SELECT 1 AS ok FROM blocks WHERE blocker_id = ? AND blocked_id = ?",
+    ).bind(me, row.id).first();
+    blockedByMe = !!block;
+  }
+  const [posts, reels, reposts] = await Promise.all([
+    fetchPosts(env, origin, me, "p.author_id = ? AND p.kind = 'post'", [row.id], limit),
+    fetchPosts(env, origin, me, "p.author_id = ? AND p.kind = 'reel'", [row.id], limit),
+    fetchPosts(
+      env, origin, me, "rp.user_id = ?", [row.id], limit,
+      "rp.created_at DESC, p.id DESC", ", rp.created_at AS reposted_at",
+      "JOIN reposts rp ON rp.post_id = p.id",
+    ),
+  ]);
+  return {
+    user: {
+      ...publicUser(row, origin),
+      post_count: counts.post_count, reel_count: counts.reel_count,
+      repost_count: counts.repost_count, follower_count: counts.follower_count, following_count: counts.following_count,
+      blocked_by_me: blockedByMe,
+    },
+    counts, posts, reels, reposts,
+  };
+}
+
+// Nicknames I set in this conversation: {username: nickname}.
+// Private to the setter; other participants never see them.
+async function nicknamesFor(
+  env: Env, conversationId: string, setterId: string,
+): Promise<Record<string, string>> {
+  const { results } = await env.DB.prepare(
+    `SELECT u.username AS username, n.nickname AS nickname
+     FROM conversation_nicknames n JOIN users u ON u.id = n.target_id
+     WHERE n.conversation_id = ? AND n.setter_id = ?`,
+  ).bind(conversationId, setterId).all<{ username: string; nickname: string }>();
+  return Object.fromEntries(results.map((r) => [r.username, r.nickname]));
+}
+
+// Hard-delete expired disappearing messages (reactions, pin and
+// reply references first so FKs cannot block the delete).
+async function purgeExpired(env: Env, conversationId?: string): Promise<void> {
+  const now = Date.now();
+  const scope = conversationId ? " AND conversation_id = ?" : "";
+  const binds: unknown[] = conversationId ? [now, conversationId] : [now];
+  const expired = `SELECT id FROM messages WHERE expires_at IS NOT NULL AND expires_at <= ?${scope}`;
+  await env.DB.batch([
+    env.DB.prepare(`DELETE FROM message_reactions WHERE message_id IN (${expired})`).bind(...binds),
+    env.DB.prepare(`UPDATE conversations SET pinned_message_id = NULL WHERE pinned_message_id IN (${expired})`).bind(...binds),
+    env.DB.prepare(`UPDATE messages SET reply_to_id = NULL WHERE reply_to_id IN (${expired})`).bind(...binds),
+    env.DB.prepare(`DELETE FROM messages WHERE expires_at IS NOT NULL AND expires_at <= ?${scope}`).bind(...binds),
+  ]);
 }
 
 const MESSAGE_SELECT = `
@@ -344,9 +485,6 @@ async function storeMedia(
     ).bind(key, ownerId, contentType, bytes.byteLength, name, now).run();
     return "r2";
   }
-  await env.DB.prepare(
-    "INSERT INTO media_objects (key, owner_id, content_type, size, name, storage, created_at) VALUES (?, ?, ?, ?, ?, 'd1', ?)",
-  ).bind(key, ownerId, contentType, bytes.byteLength, name, now).run();
   const view = new Uint8Array(bytes);
   const statements: D1PreparedStatement[] = [];
   for (let offset = 0, idx = 0; offset < view.length || idx === 0; offset += MEDIA_CHUNK_BYTES, idx++) {
@@ -355,8 +493,25 @@ async function storeMedia(
     ).bind(key, idx, view.slice(offset, offset + MEDIA_CHUNK_BYTES)));
     if (offset + MEDIA_CHUNK_BYTES >= view.length) break;
   }
-  for (let i = 0; i < statements.length; i += 10) {
-    await env.DB.batch(statements.slice(i, i + 10));
+  try {
+    await env.DB.prepare(
+      "INSERT INTO media_objects (key, owner_id, content_type, size, name, storage, created_at) VALUES (?, ?, ?, ?, ?, 'd1', ?)",
+    ).bind(key, ownerId, contentType, bytes.byteLength, name, now).run();
+    for (let i = 0; i < statements.length; i += 10) {
+      await env.DB.batch(statements.slice(i, i + 10));
+    }
+  } catch (err) {
+    // Remove the partial object so GET never serves a truncated file
+    // and a retry starts clean. The caller turns this into a JSON
+    // error with CORS headers (a bare 500 without CORS reads as
+    // "could not reach server" in the browser).
+    try {
+      await env.DB.batch([
+        env.DB.prepare("DELETE FROM media_chunks WHERE key = ?").bind(key),
+        env.DB.prepare("DELETE FROM media_objects WHERE key = ?").bind(key),
+      ]);
+    } catch { /* best effort */ }
+    throw err;
   }
   return "d1";
 }
@@ -383,15 +538,21 @@ async function serveMedia(request: Request, env: Env, key: string): Promise<Resp
     }
   }
   if (!object) return error(request, env, 404, "not_found", "No such media.");
-  const { results } = await env.DB.prepare(
-    "SELECT data FROM media_chunks WHERE key = ? ORDER BY idx",
-  ).bind(key).all<{ data: ArrayBuffer }>();
   const bytes = new Uint8Array(object.size);
   let offset = 0;
-  for (const chunk of results) {
-    const part = new Uint8Array(chunk.data);
-    bytes.set(part.subarray(0, Math.min(part.length, object.size - offset)), offset);
-    offset += part.length;
+  for (let start = 0; offset < object.size; start += 8) {
+    const { results } = await env.DB.prepare(
+      "SELECT data FROM media_chunks WHERE key = ? ORDER BY idx LIMIT 8 OFFSET ?",
+    ).bind(key, start).all<{ data: ArrayBuffer }>();
+    if (results.length === 0) break;
+    for (const chunk of results) {
+      const part = new Uint8Array(chunk.data);
+      bytes.set(part.subarray(0, Math.min(part.length, object.size - offset)), offset);
+      offset += part.length;
+    }
+  }
+  if (offset < object.size) {
+    return error(request, env, 502, "media_incomplete", "Stored media is incomplete; please re-upload.");
   }
   headers["Content-Type"] = object.content_type;
   headers["Content-Length"] = String(object.size);
@@ -421,6 +582,16 @@ async function maybeBotReply(
 
 export default {
   async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
+    try {
+      return await handleFetch(request, env, ctx);
+    } catch (err) {
+      console.error("unhandled", err instanceof Error ? err.message : String(err));
+      return error(request, env, 500, "internal", "Server error. Please retry.");
+    }
+  },
+};
+
+async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
     const url = new URL(request.url);
     const path = url.pathname;
     const origin = url.origin;
@@ -430,7 +601,10 @@ export default {
       return new Response(null, { status: 204, headers: corsHeaders(request, env) });
     }
     if (path === "/health") {
-      return json(request, env, { ok: true, media_storage: env.MEDIA ? "r2" : "d1" });
+      return json(request, env, {
+        ok: true, api_version: 3, media_storage: env.MEDIA ? "r2" : "d1",
+        max_media_bytes: MAX_MEDIA_BYTES,
+      });
     }
 
     // Media bytes are public by unguessable key (<img> tags cannot
@@ -490,6 +664,44 @@ export default {
       return json(request, env, { token, user: publicUser(row, origin) });
     }
 
+    // --- Public profiles (anonymous allowed) -------------------------
+    // GET /users/:username (+ /posts, /reposts) is public so profile
+    // pages render logged-out; a valid token personalizes
+    // reposted_by_me / blocked_by_me, an invalid one falls back to
+    // anonymous. /users/search stays auth-only below.
+    const publicUserMatch = path.match(/^\/users\/([^/]+)(\/posts|\/reposts)?$/);
+    if (publicUserMatch && method === "GET" &&
+        decodeURIComponent(publicUserMatch[1]).toLowerCase() !== "search") {
+      const username = decodeURIComponent(publicUserMatch[1]).toLowerCase();
+      const maybeAuth = await authenticate(request, env);
+      const meOpt = maybeAuth?.sub ?? "";
+      const row = await env.DB.prepare(
+        "SELECT id, username, display_name, bio, avatar_key, is_bot, created_at FROM users WHERE username = ?",
+      ).bind(username).first<UserRow>();
+      if (!row) return error(request, env, 404, "not_found", "No such user.");
+      const limit = Math.min(Math.max(parseInt(url.searchParams.get("limit") ?? "30", 10) || 30, 1), 100);
+      const sub = publicUserMatch[2] ?? "";
+      if (sub === "/posts") {
+        const kind = url.searchParams.get("kind");
+        if (kind !== null && kind !== "post" && kind !== "reel" && kind !== "story") {
+          return error(request, env, 400, "bad_kind", "kind must be post, reel or story.");
+        }
+        const posts = kind
+          ? await fetchPosts(env, origin, meOpt, "p.author_id = ? AND p.kind = ?", [row.id, kind], limit)
+          : await fetchPosts(env, origin, meOpt, "p.author_id = ?", [row.id], limit);
+        return json(request, env, { posts });
+      }
+      if (sub === "/reposts") {
+        const reposts = await fetchPosts(
+          env, origin, meOpt, "rp.user_id = ?", [row.id], limit,
+          "rp.created_at DESC, p.id DESC", ", rp.created_at AS reposted_at",
+          "JOIN reposts rp ON rp.post_id = p.id",
+        );
+        return json(request, env, { reposts });
+      }
+      return json(request, env, await profilePayload(env, row, origin, meOpt, limit));
+    }
+
     // --- Everything below requires auth -----------------------------
     // WebSocket upgrade cannot set Authorization headers from the
     // browser, so /ws accepts ?token= instead (test-phase tradeoff;
@@ -509,7 +721,8 @@ export default {
     if (path === "/me" && method === "GET") {
       const row = await myRow();
       if (!row) return error(request, env, 404, "not_found", "User not found.");
-      return json(request, env, { user: publicUser(row, origin) });
+      const limit = Math.min(Math.max(parseInt(url.searchParams.get("limit") ?? "30", 10) || 30, 1), 100);
+      return json(request, env, await profilePayload(env, row, origin, me, limit));
     }
 
     if (path === "/me" && method === "PATCH") {
@@ -562,7 +775,11 @@ export default {
         return error(request, env, 400, "bad_type", "Avatar must be an image.");
       }
       const key = `avatars/${me}/${crypto.randomUUID()}.${extensionFor(filename, contentType)}`;
-      await storeMedia(env, me, key, bytes, contentType, filename);
+      try {
+        await storeMedia(env, me, key, bytes, contentType, filename);
+      } catch {
+        return error(request, env, 502, "storage_failed", "Could not store the upload. Please retry.");
+      }
       await env.DB.prepare("UPDATE users SET avatar_key = ? WHERE id = ?").bind(key, me).run();
       const row = await myRow();
       return json(request, env, {
@@ -574,29 +791,75 @@ export default {
       const q = (url.searchParams.get("q") ?? "").toLowerCase().replace(/([%_\\])/g, "\\$1");
       if (q.length < 1) return json(request, env, { users: [] });
       const { results } = await env.DB.prepare(
-        `SELECT id, username, display_name, bio, avatar_key, is_bot, created_at FROM users
+        `SELECT id, username, display_name, bio, avatar_key, is_bot, created_at,
+                (SELECT COUNT(*) FROM posts WHERE author_id = users.id AND kind IN ('post', 'reel')) AS post_count
+         FROM users
          WHERE username LIKE ? ESCAPE '\\' AND id != ?
          ORDER BY is_bot DESC, username LIMIT 20`,
-      ).bind(`%${q}%`, me).all<UserRow>();
-      return json(request, env, { users: results.map((u) => publicUser(u, origin)) });
+      ).bind(`%${q}%`, me).all<UserRow & { post_count: number }>();
+      return json(request, env, {
+        users: results.map((u) => ({
+          ...publicUser(u, origin), post_count: u.post_count, follower_count: 0,
+        })),
+      });
     }
 
-    const userPostsMatch = path.match(/^\/users\/([^/]+)\/posts$/);
-    const userMatch = path.match(/^\/users\/([^/]+)$/);
-    if ((userMatch || userPostsMatch) && method === "GET") {
-      const username = decodeURIComponent((userPostsMatch ?? userMatch)![1]).toLowerCase();
-      const row = await env.DB.prepare(
+    if (path === "/search" && method === "GET") {
+      const rawQ = (url.searchParams.get("q") ?? "").trim().toLowerCase();
+      if (rawQ.length < 1) return json(request, env, { users: [], posts: [] });
+      const q = rawQ.replace(/([%_\\])/g, "\\$1");
+      const like = `%${q}%`;
+      const { results: userRows } = await env.DB.prepare(
+        `SELECT id, username, display_name, bio, avatar_key, is_bot, created_at,
+                (SELECT COUNT(*) FROM posts WHERE author_id = users.id AND kind IN ('post', 'reel')) AS post_count
+         FROM users
+         WHERE (username LIKE ? ESCAPE '\\' OR LOWER(display_name) LIKE ? ESCAPE '\\') AND id != ?
+         ORDER BY is_bot DESC, username LIMIT 20`,
+      ).bind(like, like, me).all<UserRow & { post_count: number }>();
+      const posts = await fetchPosts(
+        env, origin, me,
+        "(LOWER(p.caption) LIKE ? ESCAPE '\\' OR u.username LIKE ? ESCAPE '\\' OR LOWER(u.display_name) LIKE ? ESCAPE '\\')",
+        [like, like, like], 30,
+      );
+      return json(request, env, {
+        users: userRows.map((u) => ({
+          ...publicUser(u, origin), post_count: u.post_count, follower_count: 0,
+        })),
+        posts,
+      });
+    }
+
+    const userActionMatch = path.match(/^\/users\/([^/]+)\/(block|report)$/);
+    if (userActionMatch && method === "POST") {
+      const username = decodeURIComponent(userActionMatch[1]).toLowerCase();
+      const target = await env.DB.prepare(
         "SELECT id, username, display_name, bio, avatar_key, is_bot, created_at FROM users WHERE username = ?",
       ).bind(username).first<UserRow>();
-      if (!row) return error(request, env, 404, "not_found", "No such user.");
-      if (userMatch) return json(request, env, { user: publicUser(row, origin) });
-      const kind = url.searchParams.get("kind");
-      const limit = Math.min(Math.max(parseInt(url.searchParams.get("limit") ?? "30", 10) || 30, 1), 100);
-      const stmt = kind
-        ? env.DB.prepare("SELECT * FROM posts WHERE author_id = ? AND kind = ? ORDER BY created_at DESC, id DESC LIMIT ?").bind(row.id, kind, limit)
-        : env.DB.prepare("SELECT * FROM posts WHERE author_id = ? ORDER BY created_at DESC, id DESC LIMIT ?").bind(row.id, limit);
-      const { results } = await stmt.all<PostRow>();
-      return json(request, env, { posts: results.map((p) => serializePost(p, row, origin)) });
+      if (!target) return error(request, env, 404, "not_found", "No such user.");
+      if (target.id === me) {
+        return error(request, env, 400, "self_action", "You cannot block or report yourself.");
+      }
+      if (userActionMatch[2] === "block") {
+        const existing = await env.DB.prepare(
+          "SELECT 1 AS ok FROM blocks WHERE blocker_id = ? AND blocked_id = ?",
+        ).bind(me, target.id).first();
+        if (existing) {
+          await env.DB.prepare("DELETE FROM blocks WHERE blocker_id = ? AND blocked_id = ?")
+            .bind(me, target.id).run();
+          return json(request, env, { blocked: false, username: target.username });
+        }
+        await env.DB.prepare(
+          "INSERT INTO blocks (blocker_id, blocked_id, created_at) VALUES (?, ?, ?)",
+        ).bind(me, target.id, Date.now()).run();
+        return json(request, env, { blocked: true, username: target.username });
+      }
+      const body = await readJson(request);
+      const reason = typeof body?.reason === "string" ? body.reason.trim().slice(0, 500) : "";
+      const reportId = crypto.randomUUID();
+      await env.DB.prepare(
+        "INSERT INTO reports (id, reporter_id, reported_id, reason, created_at) VALUES (?, ?, ?, ?, ?)",
+      ).bind(reportId, me, target.id, reason, Date.now()).run();
+      return json(request, env, { ok: true, report_id: reportId, username: target.username });
     }
 
     // --- Contacts -----------------------------------------------------
@@ -604,6 +867,7 @@ export default {
     // honestly just their last sent message to me — presence is
     // room-scoped over WebSocket, there is no global last-seen.
     if (path === "/contacts" && method === "GET") {
+      await purgeExpired(env);
       const { results } = await env.DB.prepare(
         `SELECT u.id, u.username, u.display_name, u.bio, u.avatar_key, u.is_bot, u.created_at,
                 c.id AS conversation_id, c.created_at AS conversation_created_at,
@@ -636,19 +900,40 @@ export default {
 
     // --- Media upload ---------------------------------------------------
     if (path === "/media" && method === "POST") {
-      const contentType = request.headers.get("Content-Type") ?? "application/octet-stream";
-      const filename = request.headers.get("X-Filename");
+      // Raw body + Content-Type + X-Filename, or multipart file field
+      // (file/media/upload) — both are accepted so either client works.
+      let contentType = request.headers.get("Content-Type") ?? "application/octet-stream";
+      let filename = request.headers.get("X-Filename");
+      const isMultipart = contentType.startsWith("multipart/form-data");
       const declared = parseInt(request.headers.get("Content-Length") ?? "", 10);
-      if (Number.isFinite(declared) && declared > MAX_MEDIA_BYTES) {
+      const declaredCap = MAX_MEDIA_BYTES + (isMultipart ? 2 * 1024 * 1024 : 0);
+      if (Number.isFinite(declared) && declared > declaredCap) {
         return error(request, env, 413, "too_large", "Media must be at most 25 MB.");
       }
-      const bytes = await request.arrayBuffer();
+      let bytes: ArrayBuffer;
+      if (isMultipart) {
+        const form = await request.formData().catch(() => null);
+        const file = (form?.get("file") ?? form?.get("media") ?? form?.get("upload")) as File | string | null;
+        if (!file || typeof file === "string") {
+          return error(request, env, 400, "bad_upload", "Multipart field 'file' is required.");
+        }
+        bytes = await file.arrayBuffer();
+        contentType = file.type || "application/octet-stream";
+        filename = file.name || filename;
+      } else {
+        bytes = await request.arrayBuffer();
+      }
       if (bytes.byteLength === 0) return error(request, env, 400, "empty_upload", "Empty upload.");
       if (bytes.byteLength > MAX_MEDIA_BYTES) {
         return error(request, env, 413, "too_large", "Media must be at most 25 MB.");
       }
       const key = `users/${me}/${crypto.randomUUID()}.${extensionFor(filename, contentType)}`;
-      const storage = await storeMedia(env, me, key, bytes, contentType, filename);
+      let storage: "r2" | "d1";
+      try {
+        storage = await storeMedia(env, me, key, bytes, contentType, filename);
+      } catch {
+        return error(request, env, 502, "storage_failed", "Could not store the upload. Please retry.");
+      }
       return json(request, env, {
         key, url: mediaUrl(origin, key), size: bytes.byteLength,
         content_type: contentType, name: filename, storage,
@@ -700,24 +985,93 @@ export default {
       const binds: unknown[] = [];
       if (kind) { clauses.push("p.kind = ?"); binds.push(kind); }
       if (Number.isFinite(before)) { clauses.push("p.created_at < ?"); binds.push(before); }
-      const { results } = await env.DB.prepare(
-        `SELECT p.*, u.username AS author_username, u.display_name AS author_display_name,
-                u.avatar_key AS author_avatar_key, u.is_bot AS author_is_bot, u.bio AS author_bio,
-                u.created_at AS author_created_at
-         FROM posts p JOIN users u ON u.id = p.author_id
-         ${clauses.length ? `WHERE ${clauses.join(" AND ")}` : ""}
-         ORDER BY p.created_at DESC, p.id DESC LIMIT ?`,
-      ).bind(...binds, limit).all<PostRow & {
-        author_username: string; author_display_name: string;
-        author_avatar_key: string | null; author_is_bot: number;
-        author_bio: string; author_created_at: number;
-      }>();
+      const posts = await fetchPosts(env, origin, me, clauses.join(" AND "), binds, limit);
+      return json(request, env, { posts });
+    }
+
+    const repostMatch = path.match(/^\/posts\/([^/]+)\/repost$/);
+    if (repostMatch && method === "POST") {
+      const postId = decodeURIComponent(repostMatch[1]);
+      const post = await env.DB.prepare("SELECT id FROM posts WHERE id = ?")
+        .bind(postId).first<{ id: string }>();
+      if (!post) return error(request, env, 404, "not_found", "No such post.");
+      const existing = await env.DB.prepare(
+        "SELECT 1 AS ok FROM reposts WHERE user_id = ? AND post_id = ?",
+      ).bind(me, postId).first();
+      let reposted: boolean;
+      if (existing) {
+        await env.DB.prepare("DELETE FROM reposts WHERE user_id = ? AND post_id = ?")
+          .bind(me, postId).run();
+        reposted = false;
+      } else {
+        await env.DB.prepare(
+          "INSERT INTO reposts (user_id, post_id, created_at) VALUES (?, ?, ?)",
+        ).bind(me, postId, Date.now()).run();
+        reposted = true;
+      }
+      const count = await env.DB.prepare(
+        "SELECT COUNT(*) AS n FROM reposts WHERE post_id = ?",
+      ).bind(postId).first<{ n: number }>();
+      const [full] = await fetchPosts(env, origin, me, "p.id = ?", [postId], 1);
       return json(request, env, {
-        posts: results.map((p) => serializePost(p, {
-          id: p.author_id, username: p.author_username, display_name: p.author_display_name,
-          bio: p.author_bio, avatar_key: p.author_avatar_key, is_bot: p.author_is_bot,
-          created_at: p.author_created_at,
-        }, origin)),
+        post_id: postId, reposted, repost_count: count?.n ?? 0, post: full ?? null,
+      });
+    }
+
+
+    const likeMatch = path.match(/^\/posts\/([^/]+)\/like$/);
+    if (likeMatch && method === "POST") {
+      const postId = decodeURIComponent(likeMatch[1]);
+      const post = await env.DB.prepare("SELECT id FROM posts WHERE id = ?")
+        .bind(postId).first<{ id: string }>();
+      if (!post) return error(request, env, 404, "not_found", "No such post.");
+      const existing = await env.DB.prepare(
+        "SELECT 1 AS ok FROM post_likes WHERE user_id = ? AND post_id = ?",
+      ).bind(me, postId).first();
+      let liked: boolean;
+      if (existing) {
+        await env.DB.prepare("DELETE FROM post_likes WHERE user_id = ? AND post_id = ?")
+          .bind(me, postId).run();
+        liked = false;
+      } else {
+        await env.DB.prepare(
+          "INSERT INTO post_likes (user_id, post_id, created_at) VALUES (?, ?, ?)",
+        ).bind(me, postId, Date.now()).run();
+        liked = true;
+      }
+      const count = await env.DB.prepare(
+        "SELECT COUNT(*) AS n FROM post_likes WHERE post_id = ?",
+      ).bind(postId).first<{ n: number }>();
+      return json(request, env, { post_id: postId, liked, like_count: count?.n ?? 0 });
+    }
+
+    const followMatch = path.match(/^\/users\/([^/]+)\/follow$/);
+    if (followMatch && method === "POST") {
+      const uname = decodeURIComponent(followMatch[1]).toLowerCase();
+      const target = await env.DB.prepare("SELECT id FROM users WHERE username = ?")
+        .bind(uname).first<{ id: string }>();
+      if (!target) return error(request, env, 404, "not_found", "No such user.");
+      if (target.id === me) return error(request, env, 400, "self_follow", "You cannot follow yourself.");
+      const existing = await env.DB.prepare(
+        "SELECT 1 AS ok FROM follows WHERE follower_id = ? AND followee_id = ?",
+      ).bind(me, target.id).first();
+      let following: boolean;
+      if (existing) {
+        await env.DB.prepare("DELETE FROM follows WHERE follower_id = ? AND followee_id = ?")
+          .bind(me, target.id).run();
+        following = false;
+      } else {
+        await env.DB.prepare(
+          "INSERT INTO follows (follower_id, followee_id, created_at) VALUES (?, ?, ?)",
+        ).bind(me, target.id, Date.now()).run();
+        following = true;
+      }
+      const count = await env.DB.prepare(
+        "SELECT COUNT(*) AS n FROM follows WHERE followee_id = ?",
+      ).bind(target.id).first<{ n: number }>();
+      return json(request, env, {
+        username: uname, following, follower_count: count?.n ?? 0,
+        followers_count: count?.n ?? 0,
       });
     }
 
@@ -727,7 +1081,11 @@ export default {
         .bind(decodeURIComponent(postMatch[1])).first<PostRow>();
       if (!post) return error(request, env, 404, "not_found", "No such post.");
       if (post.author_id !== me) return error(request, env, 403, "not_yours", "Only the author can delete this post.");
-      await env.DB.prepare("DELETE FROM posts WHERE id = ?").bind(post.id).run();
+      await env.DB.batch([
+        env.DB.prepare("DELETE FROM reposts WHERE post_id = ?").bind(post.id),
+        env.DB.prepare("DELETE FROM post_likes WHERE post_id = ?").bind(post.id),
+        env.DB.prepare("DELETE FROM posts WHERE id = ?").bind(post.id),
+      ]);
       return json(request, env, { ok: true, id: post.id });
     }
 
@@ -740,6 +1098,12 @@ export default {
       ).bind(username).first<UserRow>();
       if (!other) return error(request, env, 404, "not_found", "No such user.");
       if (other.id === me) return error(request, env, 400, "self_dm", "You cannot DM yourself.");
+      const blockedByOther = await env.DB.prepare(
+        "SELECT 1 AS ok FROM blocks WHERE blocker_id = ? AND blocked_id = ?",
+      ).bind(other.id, me).first();
+      if (blockedByOther) {
+        return error(request, env, 403, "blocked", "You cannot message this user.");
+      }
       // Deterministic id makes get-or-create idempotent without a race.
       const [a, b] = [me, other.id].sort();
       const conversationId = `dm:${a}:${b}`;
@@ -751,7 +1115,12 @@ export default {
       ]);
       // Explicitly opening the DM un-hides it if I deleted the chat.
       await upsertPref(env, me, conversationId, { deleted_at: null });
-      return json(request, env, { conversation_id: conversationId, kind: "dm", user: publicUser(other, origin) });
+      const existingConv = await getConversation(env, conversationId);
+      return json(request, env, {
+        conversation_id: conversationId, kind: "dm", user: publicUser(other, origin),
+        disappearing_seconds: existingConv?.disappearing_seconds ?? 0,
+        nicknames: await nicknamesFor(env, conversationId, me),
+      });
     }
 
     if ((path === "/conversations/group" || path === "/conversations/channel") && method === "POST") {
@@ -790,6 +1159,7 @@ export default {
           conversation_id: conversationId, kind, title, owner_id: me,
           role: "owner", member_count: resolved.users.length + 1,
           pinned_message_id: null, pinned_message: null, muted: false,
+          disappearing_seconds: 0, nicknames: {},
           unread: 0, last_body: null, last_at: null, created_at: now,
         },
         participants: [
@@ -800,8 +1170,10 @@ export default {
     }
 
     if (path === "/conversations" && method === "GET") {
+      await purgeExpired(env);
       const { results } = await env.DB.prepare(
         `SELECT c.id AS conversation_id, c.kind, c.title, c.owner_id,
+                c.disappearing_seconds,
                 c.created_at AS conversation_created_at, c.pinned_message_id,
                 p.role AS role, p.last_read_at,
                 COALESCE(pref.muted, 0) AS muted, pref.cleared_before_at,
@@ -841,6 +1213,17 @@ export default {
          WHERE p.user_id = ?
          ORDER BY COALESCE(last_at, c.created_at) DESC`,
       ).bind(me, me).all<Record<string, unknown>>();
+      const { results: nicknameRows } = await env.DB.prepare(
+        `SELECT n.conversation_id AS conversation_id, u.username AS username,
+                n.nickname AS nickname
+         FROM conversation_nicknames n JOIN users u ON u.id = n.target_id
+         WHERE n.setter_id = ?`,
+      ).bind(me).all<{ conversation_id: string; username: string; nickname: string }>();
+      const nicknamesByConv = new Map<string, Record<string, string>>();
+      for (const n of nicknameRows) {
+        if (!nicknamesByConv.has(n.conversation_id)) nicknamesByConv.set(n.conversation_id, {});
+        nicknamesByConv.get(n.conversation_id)![n.username] = n.nickname;
+      }
       const conversations = results
         .filter((r) => {
           // Deleted chat stays hidden until a newer message arrives.
@@ -857,6 +1240,7 @@ export default {
           } = r;
           return {
             ...rest,
+            nicknames: nicknamesByConv.get(r.conversation_id as string) ?? {},
             muted: muted === 1,
             other_avatar_url: mediaUrl(origin, (other_avatar_key as string | null) ?? null),
             other_is_bot: other_is_bot === 1,
@@ -885,6 +1269,12 @@ export default {
       if (!conv) return error(request, env, 404, "not_found", "No such conversation.");
       const role = await getRole(env, conversationId, me);
       if (!role) return error(request, env, 403, "forbidden", "You are not in this conversation.");
+      await purgeExpired(env, conversationId);
+      if (conv.pinned_message_id) {
+        const stillThere = await env.DB.prepare("SELECT id FROM messages WHERE id = ?")
+          .bind(conv.pinned_message_id).first();
+        if (!stillThere) conv.pinned_message_id = null;
+      }
 
       const pinnedPreview = async () => {
         if (!conv.pinned_message_id) return null;
@@ -903,6 +1293,8 @@ export default {
           owner_id: conv.owner_id, role, member_count: counts?.n ?? 0,
           pinned_message_id: conv.pinned_message_id,
           pinned_message: await pinnedPreview(),
+          disappearing_seconds: conv.disappearing_seconds ?? 0,
+          nicknames: await nicknamesFor(env, conversationId, me),
           muted: pref?.muted === 1,
           cleared_before_at: pref?.cleared_before_at ?? null,
           created_at: conv.created_at,
@@ -915,13 +1307,19 @@ export default {
 
       if (sub === "/participants" && method === "GET") {
         const { results } = await env.DB.prepare(
-          `SELECT u.id, u.username, u.display_name, u.bio, u.avatar_key, u.is_bot, u.created_at, p.role
+          `SELECT u.id, u.username, u.display_name, u.bio, u.avatar_key, u.is_bot, u.created_at, p.role,
+                  n.nickname AS nickname
            FROM participants p JOIN users u ON u.id = p.user_id
+           LEFT JOIN conversation_nicknames n
+             ON n.conversation_id = p.conversation_id AND n.setter_id = ? AND n.target_id = u.id
            WHERE p.conversation_id = ?
            ORDER BY CASE p.role WHEN 'owner' THEN 0 WHEN 'admin' THEN 1 ELSE 2 END, u.username`,
-        ).bind(conversationId).all<UserRow & { role: string }>();
+        ).bind(me, conversationId).all<UserRow & { role: string; nickname: string | null }>();
         return json(request, env, {
-          participants: results.map((u) => ({ ...publicUser(u, origin), role: u.role })),
+          participants: results.map((u) => ({
+            ...publicUser(u, origin), role: u.role, nickname: u.nickname ?? null,
+          })),
+          nicknames: await nicknamesFor(env, conversationId, me),
         });
       }
 
@@ -991,6 +1389,7 @@ export default {
         return json(request, env, {
           messages: rows.map((r) => serializeMessage(r, origin, reactions.get(r.id) ?? [])),
           pinned_message: await pinnedPreview(),
+          nicknames: await nicknamesFor(env, conversationId, me),
           conversation: await conversationMeta(),
         });
       }
@@ -998,6 +1397,24 @@ export default {
       if (sub === "/messages" && method === "POST") {
         if (!canPost(conv, role)) {
           return error(request, env, 403, "channel_read_only", "Only the channel owner/admins can post here.");
+        }
+        let dmOther: UserRow | null = null;
+        if (conv.kind === "dm") {
+          dmOther = await env.DB.prepare(
+            `SELECT u.id, u.username, u.display_name, u.bio, u.avatar_key, u.is_bot, u.created_at
+             FROM participants p JOIN users u ON u.id = p.user_id
+             WHERE p.conversation_id = ? AND p.user_id != ?`,
+          ).bind(conversationId, me).first<UserRow>();
+          if (dmOther) {
+            const block = await env.DB.prepare(
+              `SELECT 1 AS ok FROM blocks
+               WHERE (blocker_id = ? AND blocked_id = ?)
+                  OR (blocker_id = ? AND blocked_id = ?)`,
+            ).bind(me, dmOther.id, dmOther.id, me).first();
+            if (block) {
+              return error(request, env, 403, "blocked", "You cannot message this user.");
+            }
+          }
         }
         const body = await readJson(request);
         if (!body) return error(request, env, 400, "bad_json", "Invalid JSON body.");
@@ -1041,18 +1458,20 @@ export default {
         const messageId = crypto.randomUUID();
         const now = Date.now();
         try {
+          const expiresAt = conv.disappearing_seconds > 0
+            ? now + conv.disappearing_seconds * 1000 : null;
           await env.DB.prepare(
             `INSERT INTO messages (id, conversation_id, sender_id, body, kind, reply_to_id,
                sticker_id, media_key, media_url, media_name, media_mime, media_size,
-               client_id, created_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+               client_id, expires_at, created_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
           ).bind(
             messageId, conversationId, me, text, kind, replyToId, stickerId,
             mediaKey, mediaUrlField,
             typeof body.media_name === "string" ? body.media_name.slice(0, 255) : null,
             typeof body.media_mime === "string" ? body.media_mime.slice(0, 127) : null,
             typeof body.media_size === "number" && Number.isFinite(body.media_size) ? Math.round(body.media_size) : null,
-            clientId, now,
+            clientId, expiresAt, now,
           ).run();
         } catch {
           // Idempotent retry: same sender + client_id already stored.
@@ -1074,15 +1493,8 @@ export default {
 
         // Bot DM: no fake reply — honest offline note + WS event.
         let botNote: Awaited<ReturnType<typeof maybeBotReply>> | null = null;
-        if (conv.kind === "dm") {
-          const other = await env.DB.prepare(
-            `SELECT u.id, u.username, u.display_name, u.bio, u.avatar_key, u.is_bot, u.created_at
-             FROM participants p JOIN users u ON u.id = p.user_id
-             WHERE p.conversation_id = ? AND p.user_id != ?`,
-          ).bind(conversationId, me).first<UserRow>();
-          if (other?.is_bot === 1) {
-            botNote = await maybeBotReply(env, conversationId, other);
-          }
+        if (dmOther?.is_bot === 1) {
+          botNote = await maybeBotReply(env, conversationId, dmOther);
         }
         return json(request, env, { message, ...(botNote ?? {}) }, 201);
       }
@@ -1175,15 +1587,18 @@ export default {
             return error(request, env, 403, "channel_read_only", "Only the channel owner/admins can post there.");
           }
           const newId = crypto.randomUUID();
+          const fwdNow = Date.now();
           await env.DB.prepare(
             `INSERT INTO messages (id, conversation_id, sender_id, body, kind, forwarded_from_id,
                sticker_id, media_key, media_url, media_name, media_mime, media_size,
-               client_id, created_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+               client_id, expires_at, created_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
           ).bind(
             newId, targetId, me, row.body, row.kind, row.id, row.sticker_id,
             row.media_key, row.media_url, row.media_name, row.media_mime, row.media_size,
-            `fwd-${crypto.randomUUID()}`, Date.now(),
+            `fwd-${crypto.randomUUID()}`,
+            target.disappearing_seconds > 0 ? fwdNow + target.disappearing_seconds * 1000 : null,
+            fwdNow,
           ).run();
           await upsertPref(env, me, targetId, { deleted_at: null });
           const stored = await getMessage(env, newId);
@@ -1191,6 +1606,64 @@ export default {
           await broadcast(env, targetId, { type: "message:new", message });
           return json(request, env, { message, conversation_id: targetId }, 201);
         }
+      }
+
+      if (sub === "/nickname" && method === "PUT") {
+        const body = await readJson(request);
+        const username = typeof body?.username === "string" ? body.username.toLowerCase() : "";
+        const nickname = typeof body?.nickname === "string" ? body.nickname.trim() : null;
+        if (!username || nickname === null || nickname.length > 50) {
+          return error(request, env, 400, "bad_nickname", "Send {username, nickname} with nickname at most 50 chars (empty clears).");
+        }
+        const target = await env.DB.prepare(
+          "SELECT id, username FROM users WHERE username = ?",
+        ).bind(username).first<{ id: string; username: string }>();
+        if (!target) return error(request, env, 404, "not_found", "No such user.");
+        const targetRole = await getRole(env, conversationId, target.id);
+        if (!targetRole) {
+          return error(request, env, 400, "not_participant", "That user is not in this conversation.");
+        }
+        if (nickname === "") {
+          await env.DB.prepare(
+            "DELETE FROM conversation_nicknames WHERE conversation_id = ? AND setter_id = ? AND target_id = ?",
+          ).bind(conversationId, me, target.id).run();
+        } else {
+          await env.DB.prepare(
+            `INSERT INTO conversation_nicknames (conversation_id, setter_id, target_id, nickname, updated_at)
+             VALUES (?, ?, ?, ?, ?)
+             ON CONFLICT(conversation_id, setter_id, target_id)
+             DO UPDATE SET nickname = excluded.nickname, updated_at = excluded.updated_at`,
+          ).bind(conversationId, me, target.id, nickname, Date.now()).run();
+        }
+        return json(request, env, {
+          ok: true, username: target.username,
+          nickname: nickname === "" ? null : nickname,
+          nicknames: await nicknamesFor(env, conversationId, me),
+        });
+      }
+
+      if (sub === "/disappearing" && method === "PUT") {
+        if (conv.kind === "channel" && role !== "owner") {
+          return error(request, env, 403, "forbidden", "Only the channel owner can change disappearing messages.");
+        }
+        const body = await readJson(request);
+        const seconds = body?.seconds;
+        // 1s exists for testing the expiry path end to end.
+        const allowed = [0, 1, 3600, 86400, 604800, 2592000];
+        if (typeof seconds !== "number" || !allowed.includes(seconds)) {
+          return error(request, env, 400, "bad_seconds", "seconds must be one of 0, 3600, 86400, 604800, 2592000.");
+        }
+        await env.DB.prepare("UPDATE conversations SET disappearing_seconds = ? WHERE id = ?")
+          .bind(seconds, conversationId).run();
+        conv.disappearing_seconds = seconds;
+        await broadcast(env, conversationId, {
+          type: "disappearing:update", conversation_id: conversationId,
+          disappearing_seconds: seconds, actor_id: me, username: auth.username,
+        });
+        return json(request, env, {
+          ok: true, conversation_id: conversationId,
+          disappearing_seconds: seconds, conversation: await conversationMeta(),
+        });
       }
 
       if (sub === "/pin" && method === "POST") {
@@ -1258,8 +1731,7 @@ export default {
     }
 
     return error(request, env, 404, "not_found", "No such route.");
-  },
-};
+}
 
 interface PostRow {
   id: string;
@@ -1271,7 +1743,14 @@ interface PostRow {
   created_at: number;
 }
 
-function serializePost(post: PostRow, author: UserRow, origin: string) {
+function serializePost(
+  post: PostRow & {
+    repost_count?: number; reposted_by_me?: number | boolean;
+    like_count?: number; liked_by_me?: number | boolean;
+    reposted_at?: number | null;
+  },
+  author: UserRow, origin: string,
+) {
   return {
     id: post.id,
     kind: post.kind,
@@ -1280,6 +1759,15 @@ function serializePost(post: PostRow, author: UserRow, origin: string) {
     media_url: mediaUrl(origin, post.media_key),
     media_type: post.media_type,
     created_at: post.created_at,
+    author_id: post.author_id,
+    author_username: author.username,
+    author_display_name: author.display_name,
+    author_avatar_url: mediaUrl(origin, author.avatar_key ?? null),
+    repost_count: post.repost_count ?? 0,
+    reposted_by_me: post.reposted_by_me === 1 || post.reposted_by_me === true,
+    like_count: post.like_count ?? 0,
+    liked_by_me: post.liked_by_me === 1 || post.liked_by_me === true,
+    ...(post.reposted_at ? { reposted_at: post.reposted_at } : {}),
     author: publicUser(author, origin),
   };
 }

@@ -67,16 +67,10 @@ export function MobileHeader() {
   const { user, logout } = useAuth();
   const { notifications } = useUnread();
   const [menuOpen, setMenuOpen] = useState(false);
-  const [query, setQuery] = useState("");
   const menuButtonRef = useRef<HTMLButtonElement>(null);
 
   useEffect(() => {
     setMenuOpen(false);
-    try {
-      setQuery(new URLSearchParams(window.location.search).get("q") ?? "");
-    } catch {
-      setQuery("");
-    }
   }, [pathname]);
 
   useEffect(() => {
@@ -212,27 +206,33 @@ export function MobileHeader() {
         </button>
       </>
     );
-  } else if (pathname === "/search" || pathname === "/discover") {
+  } else if (pathname === "/search") {
+    // The search page owns the pill (Explore grid + IG search view);
+    // the header stays a quiet wordmark + saved row.
     content = (
       <>
-        <form
-          className="flex h-10 min-w-0 flex-1 items-center gap-2 rounded-full bg-vk-highlight pl-3.5 pr-1.5 focus-within:bg-white focus-within:ring-2 focus-within:ring-vk-violet dark:bg-vk-dark-alt dark:focus-within:bg-vk-dark-card"
-          onSubmit={(e) => {
-            e.preventDefault();
-            const q = query.trim();
-            router.push(q ? `/search?q=${encodeURIComponent(q)}` : "/search");
-          }}
+        <span className="min-w-0 flex-1 truncate px-2 text-[22px] font-bold tracking-tight text-vk-text dark:text-vk-dark-text">
+          Dixlen
+        </span>
+        <Link href="/search?saved=1" aria-label="Saved" className={iconBtn}>
+          <IconIgBookmark className="h-6 w-6" />
+        </Link>
+      </>
+    );
+  } else if (pathname === "/discover") {
+    content = (
+      <>
+        <button
+          type="button"
+          aria-label="Search Dixlen"
+          onClick={() => router.push("/search?focus=1")}
+          className="flex h-10 min-w-0 flex-1 items-center gap-2 rounded-full bg-vk-highlight pl-3.5 pr-1.5 text-left dark:bg-vk-dark-alt"
         >
           <IconIgSearch className="h-5 w-5 shrink-0 text-vk-text-alt2 dark:text-vk-dark-muted" />
-          <input
-            type="search"
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            placeholder="Search"
-            aria-label="Search Dixlen"
-            className="min-w-0 flex-1 bg-transparent text-base text-vk-text outline-none placeholder:text-vk-text-alt2 dark:text-vk-dark-text dark:placeholder:text-vk-dark-muted2 [&::-webkit-search-cancel-button]:hidden"
-          />
-        </form>
+          <span className="truncate text-base text-vk-text-alt2 dark:text-vk-dark-muted2">
+            Search
+          </span>
+        </button>
         <Link href="/search?saved=1" aria-label="Saved" className={iconBtn}>
           <IconIgBookmark className="h-6 w-6" />
         </Link>

@@ -18,6 +18,7 @@ import {
   getStoredRealUser,
   type RealUser,
 } from "./real-api";
+import { formatBytes, prepareUploadFile } from "./image-compress";
 
 /** The backend user with the profile fields real-api's type predates. */
 export interface RealProfile extends RealUser {
@@ -25,6 +26,11 @@ export interface RealProfile extends RealUser {
   avatar_url: string | null;
   avatar_key?: string | null;
   is_bot?: boolean;
+  posts_count?: number;
+  reels_count?: number;
+  reposts_count?: number;
+  followers_count?: number;
+  following_count?: number;
 }
 
 export type RealPostKind = "post" | "reel" | "story";
@@ -36,6 +42,10 @@ export interface RealPost {
   media_key: string | null;
   media_url: string | null;
   media_type: string | null;
+  repost_count?: number;
+  reposted_by_me?: boolean;
+  like_count?: number;
+  liked_by_me?: boolean;
   created_at: number;
   author: {
     id: string;
@@ -103,13 +113,26 @@ function authHeaders(extra: Record<string, string> = {}): Record<string, string>
 }
 
 async function parseError(res: Response): Promise<RealApiError> {
-  const data = (await res.json().catch(() => ({}))) as {
-    error?: { code?: string; message?: string };
-  };
+  const text = await res.text().catch(() => "");
+  let message = "";
+  let code = "";
+  try {
+    const data = JSON.parse(text) as {
+      error?: { code?: string; message?: string } | string;
+      message?: string;
+    };
+    if (typeof data.error === "string") message = data.error;
+    else {
+      message = data.error?.message ?? data.message ?? "";
+      code = data.error?.code ?? "";
+    }
+  } catch {
+    message = text.trim().slice(0, 300);
+  }
   return new RealApiError(
-    data.error?.message ?? `Request failed (${res.status})`,
+    message || `Request failed (${res.status})`,
     res.status,
-    data.error?.code ?? "",
+    code,
   );
 }
 
@@ -165,7 +188,10 @@ function uploadRaw<T>(
       }
     };
     xhr.onload = () => {
-      let data: { error?: { code?: string; message?: string } } & T;
+      let data: {
+        error?: { code?: string; message?: string } | string;
+        message?: string;
+      } & T;
       try {
         data = JSON.parse(xhr.responseText) as typeof data;
       } catch {
@@ -174,11 +200,19 @@ function uploadRaw<T>(
       if (xhr.status >= 200 && xhr.status < 300) {
         resolve(data);
       } else {
+        // Show the server's real message (JSON error.message, a
+        // string error, or a plain-text body), never a generic one.
+        const serverMessage =
+          typeof data.error === "string"
+            ? data.error
+            : (data.error?.message ??
+              data.message ??
+              xhr.responseText.trim().slice(0, 300));
         reject(
           new RealApiError(
-            data.error?.message ?? `Upload failed (${xhr.status})`,
+            serverMessage || `Upload failed (${xhr.status})`,
             xhr.status,
-            data.error?.code ?? "",
+            typeof data.error === "object" ? (data.error?.code ?? "") : "",
           ),
         );
       }
@@ -195,11 +229,50 @@ function uploadRaw<T>(
   });
 }
 
+/**
+ * Upload with the reliability rules (Martin, 2026-12-12): images are
+ * downscaled/compressed first (see lib/image-compress.ts), oversize
+ * video is refused with a clear message before any bytes move, and
+ * one automatic retry happens on a network failure. Server errors
+ * surface with the server's own message.
+ */
+async function uploadPrepared<T>(
+  path: string,
+  file: File,
+  onProgress?: (fraction: number) => void,
+  maxDimension?: number,
+): Promise<T> {
+  const prepared = await prepareUploadFile(file, { maxDimension });
+  if (prepared.type.startsWith("video/") && prepared.size > MAX_MEDIA_BYTES) {
+    throw new RealApiError(
+      `That video is ${formatBytes(prepared.size)}. The limit is ${formatBytes(MAX_MEDIA_BYTES)} — trim it or choose a shorter clip.`,
+      413,
+      "file_too_large",
+    );
+  }
+  if (prepared.size > MAX_MEDIA_BYTES) {
+    throw new RealApiError(
+      `That file is ${formatBytes(prepared.size)} even after compression. The limit is ${formatBytes(MAX_MEDIA_BYTES)}.`,
+      413,
+      "file_too_large",
+    );
+  }
+  try {
+    return await uploadRaw<T>(path, prepared, onProgress);
+  } catch (err) {
+    if (err instanceof RealApiError && err.code === "network") {
+      onProgress?.(0);
+      return uploadRaw<T>(path, prepared, onProgress);
+    }
+    throw err;
+  }
+}
+
 export function uploadMedia(
   file: File,
   onProgress?: (fraction: number) => void,
 ): Promise<UploadedMedia> {
-  return uploadRaw<UploadedMedia>("/media", file, onProgress);
+  return uploadPrepared<UploadedMedia>("/media", file, onProgress);
 }
 
 export async function createRealPost(input: {
@@ -281,10 +354,11 @@ export async function uploadAvatar(
   file: File,
   onProgress?: (fraction: number) => void,
 ): Promise<{ avatar_url: string; user: RealProfile }> {
-  const res = await uploadRaw<{ avatar_url: string; user: RealProfile }>(
+  const res = await uploadPrepared<{ avatar_url: string; user: RealProfile }>(
     "/me/avatar",
     file,
     onProgress,
+    800,
   );
   updateStoredRealUser({
     display_name: res.user.display_name,
@@ -292,6 +366,72 @@ export async function uploadAvatar(
     avatar_url: res.avatar_url,
   });
   return res;
+}
+
+// --- Repost / like ----------------------------------------------------
+// POST /posts/:id/repost toggles and returns {reposted, repost_count}.
+// Like is coded the same defensive way ({liked, like_count}); if the
+// backend has not shipped it, the server's error is what surfaces.
+
+export interface RepostResult {
+  reposted: boolean;
+  repost_count: number;
+}
+
+export async function toggleRepost(postId: string): Promise<RepostResult> {
+  const res = await request<Partial<RepostResult>>(
+    `/posts/${encodeURIComponent(postId)}/repost`,
+    { method: "POST", body: {} },
+  );
+  return {
+    reposted: Boolean(res.reposted),
+    repost_count: typeof res.repost_count === "number" ? res.repost_count : 0,
+  };
+}
+
+export interface LikeResult {
+  liked: boolean;
+  like_count: number;
+}
+
+export async function toggleLike(postId: string): Promise<LikeResult> {
+  const res = await request<Partial<LikeResult> & { liked_by_me?: boolean }>(
+    `/posts/${encodeURIComponent(postId)}/like`,
+    { method: "POST", body: {} },
+  );
+  return {
+    liked: Boolean(res.liked ?? res.liked_by_me),
+    like_count: typeof res.like_count === "number" ? res.like_count : 0,
+  };
+}
+
+// --- Public profile bundle ---------------------------------------------
+// GET /users/:username (anonymous allowed) returns the user with
+// counts plus posts / reels / reposts arrays. Every field is read
+// defensively: older backends return only {user}.
+
+export interface ProfileBundle {
+  user: RealProfile;
+  posts: RealPost[];
+  reels: RealPost[];
+  reposts: RealPost[];
+}
+
+export async function getProfileBundle(
+  username: string,
+): Promise<ProfileBundle> {
+  const res = await request<{
+    user: RealProfile;
+    posts?: RealPost[];
+    reels?: RealPost[];
+    reposts?: RealPost[];
+  }>(`/users/${encodeURIComponent(username.trim().toLowerCase())}`);
+  return {
+    user: res.user,
+    posts: Array.isArray(res.posts) ? res.posts : [],
+    reels: Array.isArray(res.reels) ? res.reels : [],
+    reposts: Array.isArray(res.reposts) ? res.reposts : [],
+  };
 }
 
 export function isVideoPost(post: RealPost): boolean {

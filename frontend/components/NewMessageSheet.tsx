@@ -630,9 +630,9 @@ export function NewMessageSheet({
             <div className="min-h-0 flex-1 overflow-y-auto px-4 pb-6">
               {!real && (
                 <p className="mt-3 rounded-2xl bg-vk-violet-soft px-4 py-3 text-sm leading-relaxed text-vk-text dark:bg-vk-dark-alt dark:text-vk-dark-text">
-                  You are in the demo. Groups, channels and AI chats need a
-                  real account — sign in with a real account to create them.
-                  The people below are demo profiles.
+                  Groups, channels and AI chats need a real account —
+                  log in to create them. The people below are demo
+                  profiles.
                 </p>
               )}
 
@@ -708,8 +708,8 @@ export function NewMessageSheet({
                         {busy === ai.username
                           ? "Opening…"
                           : real
-                            ? "AI chat · replies not connected yet"
-                            : "AI chat · needs a real account"}
+                            ? `@${ai.username} · AI chat · replies not connected yet`
+                            : `@${ai.username} · AI chat · needs a real account`}
                       </span>
                     </span>
                   </button>

@@ -7,15 +7,16 @@ import { useAuth } from "../lib/auth";
 import { assetUrl } from "../lib/asset";
 import { currentTheme, toggleTheme } from "../lib/theme";
 import { useUnread } from "../lib/useUnread";
+import { profileHref } from "../lib/profile-link";
 import {
   IconBell,
+  IconIgSearch,
   IconLogout,
   IconMoon,
   IconSettings,
   IconSun,
   IconUser,
 } from "./icons";
-import { SearchBar } from "./SearchBar";
 
 // Slim top bar — on EVERY app page. This replaces the old solid-violet
 // 80px header that only existed on profile pages: logo + persistent
@@ -93,9 +94,26 @@ export function TopBar() {
           </span>
         </Link>
 
-        {/* Persistent search — the centre of the bar */}
+        {/* Search pill — tapping/focusing opens the IG-style search
+            view on /search (recents + live results), pill autofocused. */}
         <div className="min-w-0 flex-1">
-          <SearchBar className="mx-auto w-full min-w-0 max-w-[480px]" />
+          <button
+            type="button"
+            aria-label="Search Dixlen"
+            onClick={() => {
+              if (pathname === "/search" || pathname === "/search/") {
+                window.dispatchEvent(new Event("dixlen:search-open"));
+              } else {
+                router.push("/search?focus=1");
+              }
+            }}
+            className="mx-auto flex h-11 w-full min-w-0 max-w-[480px] items-center gap-2 rounded-full bg-vk-highlight px-4 text-left transition-colors hover:bg-vk-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-vk-violet dark:bg-vk-dark-alt dark:hover:bg-vk-dark-border"
+          >
+            <IconIgSearch className="h-5 w-5 shrink-0 text-vk-text-alt2 dark:text-vk-dark-muted" />
+            <span className="truncate text-[15px] text-vk-text-alt2 dark:text-vk-dark-muted2">
+              Search
+            </span>
+          </button>
         </div>
 
         {/* Notifications bell */}
@@ -155,7 +173,7 @@ export function TopBar() {
                     </p>
                   </div>
                   <Link
-                    href="/profile"
+                    href={profileHref(user.username)}
                     onClick={() => setMenuOpen(false)}
                     className="flex items-center gap-2.5 px-4 py-2.5 text-sm font-semibold text-vk-text hover:bg-vk-highlight dark:text-vk-dark-text dark:hover:bg-vk-dark-alt"
                   >

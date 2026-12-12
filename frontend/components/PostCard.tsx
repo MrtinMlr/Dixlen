@@ -29,6 +29,13 @@ import {
   removePostFromCollection,
   savePostToCollection,
 } from "../lib/demo-identity";
+import {
+  toggleLike,
+  toggleRepost,
+  type RealPost,
+} from "../lib/posts-api";
+import { profileHref } from "../lib/profile-link";
+import { RealApiError } from "../lib/real-api";
 import { Avatar } from "./Avatar";
 import {
   IconChat,
@@ -36,6 +43,7 @@ import {
   IconCheck,
   IconDots,
   IconIgBookmark,
+  IconIgRepost,
   IconIgPlay,
   IconImage,
   IconInfo,
@@ -337,11 +345,14 @@ type MenuView = "main" | "save" | "confirm" | "done";
 export function PostCard({
   post: initialPost,
   defaultCommentsOpen = false,
+  realPost,
 }: {
   post: PostView;
   defaultCommentsOpen?: boolean;
+  /** When set, Like/Repost toggle on the real backend for this post. */
+  realPost?: RealPost;
 }) {
-  const { token, user: me } = useAuth();
+  const { token, user: me, realUser } = useAuth();
   const router = useRouter();
   const pathname = usePathname();
   const loginHref = `/?next=${encodeURIComponent(pathname)}`;
@@ -361,6 +372,10 @@ export function PostCard({
   const [whyOpen, setWhyOpen] = useState(false);
   const [copied, setCopied] = useState(false);
   const [pickerOpen, setPickerOpen] = useState(false);
+  const [reposted, setReposted] = useState(Boolean(realPost?.reposted_by_me));
+  const [repostCount, setRepostCount] = useState(realPost?.repost_count ?? 0);
+  const [repostBusy, setRepostBusy] = useState(false);
+  const [actionError, setActionError] = useState("");
   const [linkCopied, setLinkCopied] = useState(false);
   const [, setSaveTick] = useState(0);
   const menuRef = useRef<HTMLDivElement>(null);
@@ -374,6 +389,11 @@ export function PostCard({
   useEffect(() => {
     setPost(initialPost);
   }, [initialPost]);
+
+  useEffect(() => {
+    setReposted(Boolean(realPost?.reposted_by_me));
+    setRepostCount(realPost?.repost_count ?? 0);
+  }, [realPost]);
 
   useEffect(() => {
     if (!menuOpen && !pickerOpen) return;
@@ -400,6 +420,10 @@ export function PostCard({
   }, [menuOpen, pickerOpen]);
 
   const loadComments = useCallback(async () => {
+    if (realPost) {
+      setComments([]);
+      return;
+    }
     setCommentsLoading(true);
     try {
       const detail = await api.post(post.id, token);
@@ -410,7 +434,7 @@ export function PostCard({
     } finally {
       setCommentsLoading(false);
     }
-  }, [post.id, token]);
+  }, [post.id, token, realPost]);
 
   useEffect(() => {
     if (commentsOpen && comments === null) void loadComments();
@@ -419,7 +443,7 @@ export function PostCard({
   // Optimistic: the reaction shows immediately and rolls back if
   // the request fails.
   const onReact = async (reaction: string) => {
-    if (!token) {
+    if (!me) {
       router.push(loginHref);
       return;
     }
@@ -434,7 +458,7 @@ export function PostCard({
       return { ...p, my_reaction: reaction, reaction_counts: counts };
     });
     try {
-      const res = await api.react(token, post.id, reaction);
+      const res = await api.react(token ?? "", post.id, reaction);
       setPost((p) => ({
         ...p,
         my_reaction: res.my_reaction,
@@ -446,8 +470,12 @@ export function PostCard({
   };
 
   const onLikeButton = () => {
-    if (!token) {
+    if (!me) {
       router.push(loginHref);
+      return;
+    }
+    if (realPost) {
+      void onRealLike();
       return;
     }
     // No reaction yet: one tap likes. Already reacted: open the
@@ -459,13 +487,75 @@ export function PostCard({
     }
   };
 
+  const onRealLike = async () => {
+    if (!realPost) return;
+    const previous = post;
+    const liked = post.my_reaction === "like";
+    setPost((p) => ({
+      ...p,
+      my_reaction: liked ? null : "like",
+      reaction_counts: {
+        ...p.reaction_counts,
+        like: Math.max(0, (p.reaction_counts.like ?? 0) + (liked ? -1 : 1)),
+      },
+    }));
+    setActionError("");
+    try {
+      const res = await toggleLike(realPost.id);
+      setPost((p) => ({
+        ...p,
+        my_reaction: res.liked ? "like" : null,
+        reaction_counts: { ...p.reaction_counts, like: res.like_count },
+      }));
+    } catch (err) {
+      setPost(previous);
+      setActionError(
+        err instanceof RealApiError ? err.message : "Could not like this post.",
+      );
+    }
+  };
+
+  const onRepost = async () => {
+    if (!me) {
+      router.push(loginHref);
+      return;
+    }
+    if (repostBusy) return;
+    const prevReposted = reposted;
+    const prevCount = repostCount;
+    setReposted(!prevReposted);
+    setRepostCount(Math.max(0, prevCount + (prevReposted ? -1 : 1)));
+    setActionError("");
+    if (!realPost) return; // demo post: local toggle, labelled content
+    if (!realUser) {
+      setReposted(prevReposted);
+      setRepostCount(prevCount);
+      router.push(loginHref);
+      return;
+    }
+    setRepostBusy(true);
+    try {
+      const res = await toggleRepost(realPost.id);
+      setReposted(res.reposted);
+      setRepostCount(res.repost_count);
+    } catch (err) {
+      setReposted(prevReposted);
+      setRepostCount(prevCount);
+      setActionError(
+        err instanceof RealApiError ? err.message : "Could not repost this post.",
+      );
+    } finally {
+      setRepostBusy(false);
+    }
+  };
+
   const onComment = async () => {
     const text = commentBody.trim();
-    if (!token || !text || commenting) return;
+    if (!me || !text || commenting) return;
     setCommentError("");
     setCommenting(true);
     try {
-      const created = await api.comment(token, post.id, {
+      const created = await api.comment(token ?? "", post.id, {
         body: text,
         parent_id: replyTo ? replyTo.id : undefined,
       });
@@ -574,7 +664,7 @@ export function PostCard({
       {/* Header: avatar, name, handle and time, menu at the right. */}
       <div className="flex items-start gap-3">
         <Link
-          href={`/u/${post.author.username}`}
+          href={profileHref(post.author.username)}
           className="shrink-0 rounded-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-vk-violet"
           aria-label={`${author.name}'s profile`}
         >
@@ -589,7 +679,7 @@ export function PostCard({
         <div className="min-w-0 flex-1">
           <p className="flex flex-wrap items-center gap-x-1.5 text-[15px] leading-5">
             <Link
-              href={`/u/${post.author.username}`}
+              href={profileHref(post.author.username)}
               className="max-w-full truncate font-bold text-vk-text hover:underline dark:text-vk-dark-text"
             >
               {author.name}
@@ -646,7 +736,7 @@ export function PostCard({
               {menuView === "main" && (
                 <>
                   <Link
-                    href={`/u/${post.author.username}`}
+                    href={profileHref(post.author.username)}
                     onClick={() => setMenuOpen(false)}
                     role="menuitem"
                     className="dx-menu-item"
@@ -924,7 +1014,19 @@ export function PostCard({
 
       {post.poll && <PollBox poll={post.poll} />}
 
-      {post.image_url && !imageFailed && (
+      {realPost?.media_url && realPost.media_type?.startsWith("video/") && (
+        <div className={BLEED}>
+          <video
+            src={realPost.media_url}
+            controls
+            playsInline
+            preload="metadata"
+            className="block max-h-[560px] w-full bg-black object-contain"
+          />
+        </div>
+      )}
+
+      {post.image_url && !imageFailed && !realPost?.media_type?.startsWith("video/") && (
         <div className={BLEED}>
           <img
             src={post.image_url}
@@ -951,7 +1053,7 @@ export function PostCard({
         </div>
       )}
 
-      {/* Four actions, no more: Like, Comment, Share, Save. */}
+      {/* Actions: Like, Comment, Repost, Share, Save. */}
       <div className="relative mt-2 flex items-center gap-1 border-t border-vk-divider pt-1 dark:border-vk-dark-border">
         <div className="flex min-w-0 flex-1" ref={pickerRef}>
           <button
@@ -1023,6 +1125,24 @@ export function PostCard({
         </button>
         <button
           type="button"
+          onClick={() => void onRepost()}
+          disabled={repostBusy}
+          aria-pressed={reposted}
+          aria-label={reposted ? "Remove repost" : "Repost this post"}
+          className={`${actionBtn} ${
+            reposted
+              ? "text-emerald-600 dark:text-emerald-400"
+              : "text-vk-text-alt dark:text-vk-dark-muted"
+          }`}
+        >
+          <IconIgRepost className="h-5 w-5 shrink-0" />
+          <span className="hidden truncate min-[420px]:inline">
+            {reposted ? "Reposted" : "Repost"}
+          </span>
+          {repostCount > 0 && <span className="tabular-nums">{repostCount}</span>}
+        </button>
+        <button
+          type="button"
           onClick={sharePost}
           aria-label="Copy link to this post"
           className={`${actionBtn} text-vk-text-alt dark:text-vk-dark-muted`}
@@ -1049,7 +1169,19 @@ export function PostCard({
         </button>
       </div>
 
-      {commentsOpen && (
+      {actionError && (
+        <p role="alert" className="mt-1.5 text-sm font-semibold text-vk-error">
+          {actionError}
+        </p>
+      )}
+
+      {commentsOpen && realPost && (
+        <p className="mt-2 border-t border-vk-divider pt-3 text-sm text-vk-text-alt dark:border-vk-dark-border dark:text-vk-dark-muted">
+          Comments on real posts are not connected yet.
+        </p>
+      )}
+
+      {commentsOpen && !realPost && (
         <div className="mt-2 border-t border-vk-divider pt-3 dark:border-vk-dark-border">
           {commentsLoading && (
             <div className="space-y-3 py-1" aria-busy="true">
@@ -1077,12 +1209,12 @@ export function PostCard({
               key={c.id}
               comment={c}
               replies={repliesOf(c.id)}
-              signedIn={!!token}
+              signedIn={!!me}
               onReply={(parent) => setReplyTo(parent)}
             />
           ))}
 
-          {token ? (
+          {me ? (
             <div className="mt-3">
               {replyTo && (
                 <p className="mb-1 flex flex-wrap items-center gap-1 text-[13px] text-vk-text-alt dark:text-vk-dark-muted">
@@ -1162,7 +1294,7 @@ function CommentItem({
     <div className="py-1.5">
       <div className="flex items-start gap-2.5">
         <Link
-          href={`/u/${comment.author.username}`}
+          href={profileHref(comment.author.username)}
           className="shrink-0 rounded-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-vk-violet"
           aria-label={`${author.name}'s profile`}
         >
@@ -1177,7 +1309,7 @@ function CommentItem({
         <div className="min-w-0 flex-1 rounded-2xl rounded-tl-md bg-vk-highlight px-3 py-2 dark:bg-vk-dark-alt">
           <p className="flex flex-wrap items-baseline gap-x-2">
             <Link
-              href={`/u/${comment.author.username}`}
+              href={profileHref(comment.author.username)}
               className="max-w-full truncate text-sm font-bold text-vk-text hover:underline dark:text-vk-dark-text"
             >
               {author.name}

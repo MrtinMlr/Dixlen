@@ -216,18 +216,17 @@ export function useWallpaper() {
       /* default wallpaper */
     }
   }, []);
-  const cycle = () => {
-    setIndex((prev) => {
-      const next = (prev + 1) % WALLPAPERS.length;
-      try {
-        window.localStorage.setItem(WALLPAPER_KEY, String(next));
-      } catch {
-        /* device-local only */
-      }
-      return next;
-    });
+  const setWallpaper = (next: number) => {
+    if (!Number.isInteger(next) || next < 0 || next >= WALLPAPERS.length) return;
+    setIndex(next);
+    try {
+      window.localStorage.setItem(WALLPAPER_KEY, String(next));
+    } catch {
+      /* device-local only */
+    }
   };
-  return { wallpaperIndex: index, wallpaper: WALLPAPERS[index], cycle };
+  const cycle = () => setWallpaper((index + 1) % WALLPAPERS.length);
+  return { wallpaperIndex: index, wallpaper: WALLPAPERS[index], cycle, setWallpaper };
 }
 
 export function WallpaperLayer({ index }: { index: number }) {
@@ -649,7 +648,7 @@ export function AttachSheet({
                   placeholder="Add a caption…"
                   aria-label="Photo caption"
                   maxLength={1000}
-                  className="h-12 min-w-0 flex-1 rounded-full bg-vk-highlight px-4 text-base text-vk-text outline-none placeholder:text-vk-text-alt2 focus:ring-2 focus:ring-vk-violet dark:bg-vk-dark-alt dark:text-vk-dark-text dark:placeholder:text-vk-dark-muted2"
+                  className="h-12 min-w-0 flex-1 rounded-full bg-vk-highlight px-4 text-base text-vk-text outline-none placeholder:text-vk-text-alt2 dark:bg-vk-dark-alt dark:text-vk-dark-text dark:placeholder:text-vk-dark-muted2"
                 />
                 <button
                   type="button"
@@ -819,7 +818,7 @@ export function ForwardPicker({
           <IconX className="h-5 w-5" />
         </button>
       </div>
-      <div className="mt-3 flex h-12 items-center gap-2 rounded-full bg-vk-highlight pl-4 pr-2 focus-within:bg-white focus-within:ring-2 focus-within:ring-vk-violet dark:bg-vk-dark-alt dark:focus-within:bg-vk-dark-card">
+      <div className="mt-3 flex h-12 items-center gap-2 rounded-full bg-vk-highlight pl-4 pr-2 focus-within:bg-white dark:bg-vk-dark-alt dark:focus-within:bg-vk-dark-card">
         <IconSearch className="h-5 w-5 shrink-0 text-vk-text-alt2 dark:text-vk-dark-muted" />
         <input
           type="search"

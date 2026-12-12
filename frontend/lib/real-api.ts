@@ -11,6 +11,8 @@
 // Base URL: NEXT_PUBLIC_API_URL baked at build time (the demo build
 // script sets it), falling back to the deployed workers.dev origin.
 
+import { formatBytes, prepareUploadFile } from "./image-compress";
+
 export const REAL_API_URL = (
   process.env.NEXT_PUBLIC_API_URL ?? "https://dixlen-api.dixlen.workers.dev"
 ).replace(/\/$/, "");
@@ -218,14 +220,25 @@ async function request<T>(
       "network",
     );
   }
-  const data = (await res.json().catch(() => ({}))) as {
-    error?: { code?: string; message?: string };
+  const text = await res.text().catch(() => "");
+  let data = {} as {
+    error?: { code?: string; message?: string } | string;
+    message?: string;
   } & T;
+  try {
+    data = JSON.parse(text) as typeof data;
+  } catch {
+    /* plain-text body: handled below */
+  }
   if (!res.ok) {
+    const serverMessage =
+      typeof data.error === "string"
+        ? data.error
+        : (data.error?.message ?? data.message ?? text.trim().slice(0, 300));
     throw new RealApiError(
-      data.error?.message ?? `Request failed (${res.status})`,
+      serverMessage || `Request failed (${res.status})`,
       res.status,
-      data.error?.code ?? "",
+      typeof data.error === "object" ? (data.error?.code ?? "") : "",
     );
   }
   return data;
@@ -448,36 +461,70 @@ export interface RealMediaUpload {
 }
 
 export async function realUploadMedia(file: File): Promise<RealMediaUpload> {
-  const token = getRealToken();
-  let res: Response;
+  // Same reliability rules as the Create sheet (lib/posts-api.ts):
+  // compress images first, refuse oversize video with a clear
+  // message, retry once on a network failure, and surface the
+  // server's real error message. Chat uploads benefit too.
+  const prepared = await prepareUploadFile(file);
+  const MAX_BYTES = 25 * 1024 * 1024;
+  if (prepared.size > MAX_BYTES) {
+    throw new RealApiError(
+      prepared.type.startsWith("video/")
+        ? `That video is ${formatBytes(prepared.size)}. The limit is ${formatBytes(MAX_BYTES)} — trim it or choose a shorter clip.`
+        : `That file is ${formatBytes(prepared.size)}. The limit is ${formatBytes(MAX_BYTES)}.`,
+      413,
+      "file_too_large",
+    );
+  }
+  const attempt = async (): Promise<RealMediaUpload> => {
+    const token = getRealToken();
+    let res: Response;
+    try {
+      res = await fetch(`${REAL_API_URL}/media`, {
+        method: "POST",
+        headers: {
+          "Content-Type": prepared.type || "application/octet-stream",
+          "X-Filename": encodeURIComponent(prepared.name),
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        },
+        body: prepared,
+      });
+    } catch {
+      throw new RealApiError(
+        "Could not reach the Dixlen server. Check your connection and try again.",
+        0,
+        "network",
+      );
+    }
+    const text = await res.text().catch(() => "");
+    let data = {} as {
+      error?: { code?: string; message?: string } | string;
+      message?: string;
+    } & RealMediaUpload;
+    try {
+      data = JSON.parse(text) as typeof data;
+    } catch {
+      /* plain-text body */
+    }
+    if (!res.ok) {
+      const serverMessage =
+        typeof data.error === "string"
+          ? data.error
+          : (data.error?.message ?? data.message ?? text.trim().slice(0, 300));
+      throw new RealApiError(
+        serverMessage || `Upload failed (${res.status})`,
+        res.status,
+        typeof data.error === "object" ? (data.error?.code ?? "") : "",
+      );
+    }
+    return data;
+  };
   try {
-    res = await fetch(`${REAL_API_URL}/media`, {
-      method: "POST",
-      headers: {
-        "Content-Type": file.type || "application/octet-stream",
-        "X-Filename": encodeURIComponent(file.name),
-        ...(token ? { Authorization: `Bearer ${token}` } : {}),
-      },
-      body: file,
-    });
-  } catch {
-    throw new RealApiError(
-      "Could not reach the Dixlen server. Check your connection and try again.",
-      0,
-      "network",
-    );
+    return await attempt();
+  } catch (err) {
+    if (err instanceof RealApiError && err.code === "network") return attempt();
+    throw err;
   }
-  const data = (await res.json().catch(() => ({}))) as {
-    error?: { code?: string; message?: string };
-  } & RealMediaUpload;
-  if (!res.ok) {
-    throw new RealApiError(
-      data.error?.message ?? `Upload failed (${res.status})`,
-      res.status,
-      data.error?.code ?? "",
-    );
-  }
-  return data;
 }
 
 /** Absolute URL for a message's media (media_url may be relative). */

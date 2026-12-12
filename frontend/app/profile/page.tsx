@@ -14,17 +14,19 @@ import {
 } from "../../components/ProfileTabs";
 import { useAuth } from "../../lib/auth";
 import {
-  getPublicProfile,
+  getProfileBundle,
   getStoredRealProfile,
   type RealProfile,
+  type RealPost,
 } from "../../lib/posts-api";
+import { shareProfileUrl } from "../../lib/profile-link";
 import ProfileClient from "../u/[username]/ProfileClient";
 
 // Your own profile, at a fixed route. The bottom nav used to link to
 // /u/<username>, which the static export only prerenders for demo
 // usernames — a real account's profile 404'd on GitHub Pages
 // (Martin, 2026-12-12). /profile always exists: demo mode renders
-// Marina's full demo profile, real mode renders the backend user
+// the demo profile for that name, real mode renders the backend user
 // with their real avatar, bio and published posts. /u/[username]
 // stays for other people.
 
@@ -45,6 +47,9 @@ function RealProfile() {
   );
   const [postsCount, setPostsCount] = useState<number | null>(null);
   const [reelsCount, setReelsCount] = useState(0);
+  const [reposts, setReposts] = useState<RealPost[] | undefined>(undefined);
+  const [followers, setFollowers] = useState(0);
+  const [following, setFollowing] = useState(0);
 
   const username = realUser?.username ?? "";
 
@@ -53,9 +58,13 @@ function RealProfile() {
   useEffect(() => {
     if (!username) return;
     let cancelled = false;
-    getPublicProfile(username)
-      .then((fresh) => {
-        if (!cancelled) setProfile(fresh);
+    getProfileBundle(username)
+      .then((bundle) => {
+        if (cancelled) return;
+        setProfile(bundle.user);
+        setReposts(bundle.reposts);
+        setFollowers(bundle.user.followers_count ?? 0);
+        setFollowing(bundle.user.following_count ?? 0);
       })
       .catch(() => {
         /* offline: keep the stored profile */
@@ -81,19 +90,22 @@ function RealProfile() {
   });
 
   const share = async () => {
-    const text = `@${realUser.username} on Dixlen`;
+    const url = shareProfileUrl(realUser.username);
     try {
       if (navigator.share) {
-        await navigator.share({ title: "Dixlen", text });
+        await navigator.share({
+          title: `${displayName} on Dixlen`,
+          url,
+        });
         return;
       }
       throw new Error("no share sheet");
     } catch {
       try {
-        await navigator.clipboard.writeText(text);
-        setNotice("Username copied. Send it to a friend so they can find you.");
+        await navigator.clipboard.writeText(url);
+        setNotice(`Profile link copied: ${url}`);
       } catch {
-        setNotice(text);
+        setNotice(url);
       }
     }
   };
@@ -111,8 +123,8 @@ function RealProfile() {
         <dl className="grid min-w-0 flex-1 grid-cols-3 text-center">
           {[
             [totalPosts === null ? "–" : String(totalPosts), "posts"],
-            ["0", "followers"],
-            ["0", "following"],
+            [String(followers), "followers"],
+            [String(following), "following"],
           ].map(([value, label]) => (
             <div key={label} className="min-w-0">
               <dd className="text-[17px] font-bold text-vk-text dark:text-vk-dark-text">
@@ -201,7 +213,9 @@ function RealProfile() {
           onCount={onReelsCount}
         />
       </div>
-      {tab === "reposts" && <RepostsPanel username={realUser.username} real />}
+      {tab === "reposts" && (
+        <RepostsPanel username={realUser.username} real posts={reposts} />
+      )}
       {tab === "shop" && <ShopPanel username={realUser.username} real />}
 
       <EditProfile

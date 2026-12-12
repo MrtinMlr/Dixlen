@@ -7,11 +7,11 @@ Backend on Cloudflare: Workers (API) + D1 (SQLite) + Durable Objects (one WebSoc
 ## وضعیت دیپلوی / Deploy status
 
 - **Live: https://dixlen-api.dixlen.workers.dev**
-- D1 database `dixlen`, id `608fae61-dfcc-4a99-addc-8b055a58e967`. Migrations `0001_init.sql` + `0002_features.sql` applied (2026-12-12, statement-by-statement via API; pre-existing users/conversations/messages preserved).
+- D1 database `dixlen`, id `608fae61-dfcc-4a99-addc-8b055a58e967`. Migrations `0001_init.sql` + `0002_features.sql` + `0003_social.sql` (reposts, nicknames, disappearing, blocks, reports) applied (2026-12-12, statement-by-statement via API; pre-existing users/conversations/messages preserved). `GET /health` reports `api_version: 3`.
 - `JWT_SECRET` is a Worker secret binding; its value exists only in Cloudflare. **Redeploys must omit the JWT_SECRET binding from upload metadata or existing sessions invalidate** (verified 2026-12-12: a token issued before the v2 deploy still worked after it).
 - Deployed through the Cloudflare API with the `custom.cloudflare` connector helper, because wrangler cannot use the stored token. Steps + warnings: `~/workspace/custom-connectors/custom.cloudflare/CONNECTOR.md`.
 - **R2 is not enabled on the account yet** (API: 403 code 10042, "Please enable R2 through the Cloudflare Dashboard"). Media uploads therefore store bytes chunked in D1 behind the same API; `GET /health` reports `media_storage: "d1"`. See "Media / R2" below.
-- Live check: `node scripts/live-check.mjs [baseUrl]` registers throwaway users and exercises the whole surface (59 checks). Passed locally (wrangler dev) and against production on 2026-12-12. Test users (`t_*`, `pre_v2_*`) remain in D1, harmless.
+- Live check: `node scripts/live-check.mjs [baseUrl]` registers throwaway users and exercises the whole surface (107 checks incl. repost/search/nickname/disappearing-expiry/block/anon-profile/4.5MB+9MB byte-verified uploads). Passed locally (wrangler dev) and against production on 2026-12-12; a pre-deploy token still worked after the v3 deploy (secret binding omitted). Test users (`t_*`, `pre_v2_*`, `pre_v3_*`, `probe_*`, `wsd_*`) remain in D1, harmless.
 - Frontend: `NEXT_PUBLIC_API_URL=https://dixlen-api.dixlen.workers.dev`.
 
 ## معماری / Architecture
@@ -25,28 +25,35 @@ Backend on Cloudflare: Workers (API) + D1 (SQLite) + Durable Objects (one WebSoc
 
 ## Endpoints
 
-Auth: `Authorization: Bearer <token>` everywhere except register/login/health and `GET /media/<key>` (public by unguessable key, so `<img>` tags work). WS uses `?token=`. Errors: `{error:{code,message}}`. Timestamps are epoch ms. Conversation ids in URLs must be `encodeURIComponent`-ed (DM ids contain `:`).
+Auth: `Authorization: Bearer <token>` everywhere except register/login/health, `GET /media/<key>` (public by unguessable key, so `<img>` tags work) and public profiles `GET /users/:username` (+ `/posts`, `/reposts`; a valid token personalizes `reposted_by_me`/`blocked_by_me`, no/invalid token = anonymous). WS uses `?token=`. Errors: `{error:{code,message}}` — always JSON with CORS headers, including 413 `too_large`, 502 `storage_failed` and unhandled 500 `internal`. Timestamps are epoch ms. Conversation ids in URLs must be `encodeURIComponent`-ed (DM ids contain `:`). Post objects everywhere carry `author_id`, `author_username`, `author_display_name`, `author_avatar_url`, `author{...}`, `repost_count`, `reposted_by_me`.
 
 | Method | Path | Notes |
 |---|---|---|
 | POST | `/auth/register` | `{username, password, display_name?}` → 201 `{token, user}` |
 | POST | `/auth/login` | `{username, password}` → `{token, user}`; bots always 401 |
-| GET / PATCH | `/me` | PATCH `{display_name?, bio?}` (bio ≤280) |
+| GET / PATCH | `/me` | GET = own profile payload (below); PATCH `{display_name?, bio?}` (bio ≤280) |
 | POST | `/me/avatar` | raw image body or multipart `file`/`avatar`, ≤5 MB → `{avatar_key, avatar_url, user}` |
-| GET | `/users/search?q=` | bots first; user objects include `avatar_url`, `display_name`, `is_bot` |
-| GET | `/users/:username` | public profile `{user}` incl. `bio`, `avatar_url`, `joined_at` |
-| GET | `/users/:username/posts?kind=&limit=` | |
+| GET | `/users/search?q=` | bots first; user objects include `avatar_url`, `display_name`, `is_bot`, `post_count`, `follower_count` (0 — no follow system yet) |
+| GET | `/search?q=` | `{users:[...post_count, follower_count], posts:[...]}` — posts match caption or author username/display name |
+| GET | `/users/:username?limit=` | **public (anon ok)** `{user, counts, posts, reels, reposts}`; user incl. `bio`, `avatar_url`, `joined_at`, `is_bot`, `post_count` (posts+reels), `reel_count`, `repost_count`, `follower_count`, `following_count`, `blocked_by_me`; `counts {posts, reels, stories, reposts, followers, following, ...}`; tabs newest first, reposts are full post objects with `reposted_at` |
+| GET | `/users/:username/posts?kind=&limit=` | public (anon ok) |
+| GET | `/users/:username/reposts?limit=` | public (anon ok) |
+| POST | `/users/:username/block` | toggles → `{blocked, username}`; blocked user gets 403 `blocked` on DM create, and DM send is 403 in either direction while a block exists |
+| POST | `/users/:username/report` | `{reason?}` (≤500) stores a `reports` row → `{ok:true, report_id, username}` |
 | GET | `/contacts` | DM partners by last message desc; `last_active_at` = their last sent message to me (no global presence) |
-| POST | `/media` | raw body + `Content-Type` + `X-Filename`, ≤25 MB → 201 `{key, url, size, content_type, name, storage}` |
+| POST | `/media` | raw body + `Content-Type` + `X-Filename`, **or** multipart `file`/`media`/`upload` field, ≤25 MB → 201 `{key, url, size, content_type, name, storage}`; 413 `too_large`, 400 `empty_upload`/`bad_upload`, 502 `storage_failed` |
 | GET | `/media/<key>` | public, immutable cache headers |
 | POST / GET | `/posts` | POST `{kind: post\|reel\|story, caption?, media_key?, media_type?}`; GET `?kind=&limit=&before=` explore feed, newest first |
-| DELETE | `/posts/:id` | own only |
+| DELETE | `/posts/:id` | own only (also deletes its reposts) |
+| POST | `/posts/:id/repost` | toggles → `{post_id, reposted, repost_count, post}` |
 | POST | `/conversations/dm` | `{username}` → `{conversation_id, kind, user}` (works for bots) |
 | POST | `/conversations/group` / `/channel` | `{title, usernames[]}` → 201 `{conversation_id, conversation, participants}` |
-| GET | `/conversations` | list: kind/title/owner/role/member_count/muted/unread/last_*/pinned_message/other_* (DM) |
-| GET | `/conversations/:id` | conversation meta incl. pinned preview |
+| GET | `/conversations` | list: kind/title/owner/role/member_count/muted/unread/last_*/pinned_message/other_* (DM) + `disappearing_seconds` + `nicknames` (mine) |
+| GET | `/conversations/:id` | conversation meta incl. pinned preview, `disappearing_seconds`, `nicknames` |
+| PUT | `/conversations/:id/nickname` | `{username, nickname}` (≤50, empty clears; target must be a participant) → `{ok, username, nickname, nicknames}`; nicknames are private to the setter and appear in list/info/history/participants (`nickname` per participant) |
+| PUT | `/conversations/:id/disappearing` | `{seconds}` ∈ 0/3600/86400/604800/2592000 (1 = test value); any participant, channel owner only; new messages get `expires_at`, expired are hard-deleted on history/list/read/meta access; broadcasts `disappearing:update` |
 | GET / POST | `/conversations/:id/participants` | POST `{usernames[]}` — group: any member; channel: owner/admin; DM: 400 |
-| GET | `/conversations/:id/messages?before=&limit=` | oldest→newest; `{messages, pinned_message, conversation}`; respects my clear-history |
+| GET | `/conversations/:id/messages?before=&limit=` | oldest→newest; `{messages, pinned_message, nicknames, conversation}`; respects my clear-history; message objects include `expires_at` |
 | POST | `/conversations/:id/messages` | `{body?, kind?, client_id?, reply_to_id?, sticker_id?, media_key?/media_url?, media_name?, media_mime?, media_size?}`; channel members get 403 `channel_read_only`; bot DM adds `system_note` + `bot_offline` |
 | PATCH / DELETE | `/conversations/:id/messages/:mid` | own only; PATCH `{body}` sets `edited_at`; DELETE soft-deletes |
 | POST / DELETE | `/conversations/:id/messages/:mid/reactions` | POST `{emoji}` toggles; DELETE `?emoji=` removes |
@@ -60,7 +67,7 @@ Auth: `Authorization: Bearer <token>` everywhere except register/login/health an
 
 Message object: all columns (`id, conversation_id, sender_id, body, kind, reply_to_id, forwarded_from_id, sticker_id, media_key, media_url, media_name, media_mime, media_size, client_id, edited_at, deleted_at, created_at`) plus `sender {id, username, display_name, avatar_url, is_bot}`, `sender_username`, `reply_to` preview `{id, sender_id, sender_username, body (excerpt), kind, deleted_at, created_at}` or null, and `reactions [{emoji, count, mine, user_ids}]` (`mine` relative to the requester; in WS events relative to `actor_id`).
 
-WebSocket server events: `message:new {message}`, `message:edited {message}`, `message:deleted {conversation_id, message_id, message}`, `reaction:update {conversation_id, message_id, actor_id, reactions}`, `pin:update {conversation_id, pinned_message_id, pinned_message}`, `participants:update {conversation_id, added[], member_count}`, `bot:offline {username, display_name, system_note}`, `typing:start|stop {user_id, username}`, `presence {online: [user_id]}`, `read {user_id, read_at}`, `pong`. Client sends: `typing:start`, `typing:stop`, `ping`.
+WebSocket server events: `message:new {message}`, `message:edited {message}`, `message:deleted {conversation_id, message_id, message}`, `reaction:update {conversation_id, message_id, actor_id, reactions}`, `pin:update {conversation_id, pinned_message_id, pinned_message}`, `disappearing:update {conversation_id, disappearing_seconds, actor_id, username}`, `participants:update {conversation_id, added[], member_count}`, `bot:offline {username, display_name, system_note}`, `typing:start|stop {user_id, username}`, `presence {online: [user_id]}`, `read {user_id, read_at}`, `pong`. Client sends: `typing:start`, `typing:stop`, `ping`.
 
 ## Media / R2
 
@@ -68,6 +75,7 @@ WebSocket server events: `message:new {message}`, `message:edited {message}`, `m
 - The Worker uses R2 automatically when a `MEDIA` binding exists. Until R2 is enabled on the account, bytes are chunked (512 KiB) into D1 `media_chunks` with a `media_objects` registry row (`storage: 'd1'`). `GET /media/<key>` checks R2 first, then D1, so keys uploaded before the switch keep working.
 - To switch: Martin enables R2 in the Cloudflare dashboard (R2 → enable; may ask for a payment method even for the free tier), bucket `dixlen-media` is created (dashboard or API once enabled), then redeploy with an `r2_bucket` binding named `MEDIA` in the upload metadata (and uncomment `r2_buckets` in wrangler.jsonc). No code or frontend change.
 - Limits of the D1 fallback: 25 MB cap enforced, but D1 free tier is 5 GB total and reads/writes count against daily quotas — fine for testing, not for real media traffic. No HTTP Range support yet (video seeking will be limited).
+- Upload reliability (2026-12-12): a friend's photo-reel upload failed client-side with "could not reach server". Not reproducible server-side — pre-fix production accepted 1/3/4.5/6/9 MB uploads (9 MB ≈ 8 s from the VM, byte-verified), so the 512 KiB D1 chunking itself is not the cap. The likely culprits were (a) slow D1 writes (~1 MB/s) over a phone/Iran network to workers.dev exceeding client patience, and (b) any unhandled server error returning a bare 500 **without CORS headers**, which browsers surface as a network failure. Fixes: top-level JSON+CORS error handler, `storage_failed`/`too_large` JSON errors, partial-upload cleanup, multipart accepted alongside raw, CORS preflight echoes requested headers and allows PUT, media GET pages chunks. Post-fix production: 4.5 MB and 9 MB uploads byte-verified in live-check. Remaining honest limit: upload speed is D1-bound until R2 is enabled; the frontend should show progress and not time out early.
 
 ## AI bot contacts
 

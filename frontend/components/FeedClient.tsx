@@ -28,6 +28,11 @@ import {
   toggleFavoriteGroup,
   useFavorites,
 } from "../lib/demo-feed";
+import {
+  listRealPosts,
+  type RealPost,
+} from "../lib/posts-api";
+import { profileHref } from "../lib/profile-link";
 import { Avatar } from "./Avatar";
 import { IconCheck, IconChevronDown, IconGlobe, IconInfo, IconLock } from "./icons";
 import { StoriesRow } from "./Stories";
@@ -159,6 +164,27 @@ function PostSkeleton() {
   );
 }
 
+/** Adapt a real backend post to the PostCard view shape. */
+function realToPostView(post: RealPost): PostView {
+  return {
+    id: post.id,
+    author: {
+      id: post.author.id,
+      username: post.author.username,
+      display_name: post.author.display_name,
+      avatar_url: post.author.avatar_url,
+    },
+    group_id: null,
+    body: post.caption,
+    image_url: post.media_type?.startsWith("video/") ? null : post.media_url,
+    visibility: "public",
+    reaction_counts: post.like_count ? { like: post.like_count } : {},
+    my_reaction: post.liked_by_me ? "like" : null,
+    comments_count: 0,
+    created_at: new Date(post.created_at).toISOString(),
+  };
+}
+
 export function FeedClient({
   initialPosts,
   initialCursor,
@@ -187,6 +213,7 @@ export function FeedClient({
     IS_DEMO ? DEMO_FOLLOWING : [],
   );
   const [suggestedPeople, setSuggestedPeople] = useState<ProfileView[]>([]);
+  const [realPosts, setRealPosts] = useState<RealPost[]>([]);
   const [popularGroups, setPopularGroups] = useState<GroupView[]>([]);
   const refreshedRef = useRef(false);
   const filterRef = useRef<HTMLDivElement>(null);
@@ -212,6 +239,29 @@ export function FeedClient({
     },
     [token],
   );
+
+  // Real posts lead the Home feed; demo-labelled content follows.
+  // Anonymous fetch is attempted too — the endpoint may allow it —
+  // and any failure simply leaves the demo feed as it was.
+  useEffect(() => {
+    let cancelled = false;
+    const load = () => {
+      listRealPosts({ kind: "post", limit: 30 })
+        .then((posts) => {
+          if (!cancelled) setRealPosts(posts);
+        })
+        .catch(() => {
+          /* demo feed only */
+        });
+    };
+    load();
+    const onPublished = () => load();
+    window.addEventListener("dixlen:post-published", onPublished);
+    return () => {
+      cancelled = true;
+      window.removeEventListener("dixlen:post-published", onPublished);
+    };
+  }, []);
 
   useEffect(() => {
     if (!token) return;
@@ -695,6 +745,16 @@ export function FeedClient({
           </div>
         )}
 
+        {feedTab === "home" &&
+          !q &&
+          realPosts.map((post) => (
+            <PostCard
+              key={`real-${post.id}`}
+              post={realToPostView(post)}
+              realPost={post}
+            />
+          ))}
+
         {visiblePosts.map((post) => (
           <PostCard key={post.id} post={post} />
         ))}
@@ -719,7 +779,7 @@ export function FeedClient({
               {suggestedPeople.map((m) => (
                 <li key={m.id}>
                   <Link
-                    href={`/u/${m.username}`}
+                    href={profileHref(m.username)}
                     className="flex min-h-11 items-center gap-3 rounded-xl px-2 py-1.5 transition-colors hover:bg-vk-highlight dark:hover:bg-vk-dark-alt"
                   >
                     <Avatar

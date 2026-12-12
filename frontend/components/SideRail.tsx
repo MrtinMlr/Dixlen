@@ -4,6 +4,7 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useEffect, useState } from "react";
 import { useAuth } from "../lib/auth";
+import { profileHref } from "../lib/profile-link";
 import { assetUrl } from "../lib/asset";
 import { IS_DEMO } from "../lib/demo";
 import { normalizePathname } from "../lib/pathname";
@@ -126,7 +127,10 @@ export function SideRail() {
   const reelsActive = isActive("/reels");
   const isProfileActive =
     pathname === "/profile" ||
-    (!!user && pathname === `/u/${user.username}`);
+    pathname === "/u" ||
+    (!!user &&
+      (pathname === `/u/${user.username}` ||
+        pathname === `/@${user.username}`));
   const moreActive = MORE_LINKS.some((l) => isActive(l.href));
 
   const primary = [
@@ -214,7 +218,7 @@ export function SideRail() {
 
           {user && (
             <RailItem
-              href="/profile"
+              href={profileHref(user.username)}
               label="Profile"
               active={isProfileActive}
             >
@@ -341,7 +345,7 @@ export function SideRail() {
         </IgNavItem>
         {user ? (
           <Link
-            href="/profile"
+            href={profileHref(user.username)}
             aria-label="Profile"
             aria-current={isProfileActive ? "page" : undefined}
             className={`flex h-11 w-16 items-center justify-center rounded-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-vk-violet ${

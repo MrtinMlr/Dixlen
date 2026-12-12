@@ -9,6 +9,7 @@
 // of firing requests that can only 401.
 
 import { REAL_API_URL, getRealToken } from "./real-api";
+import type { RealPost } from "./posts-api";
 
 export interface SocialUser {
   id: string;
@@ -16,6 +17,9 @@ export interface SocialUser {
   display_name: string;
   avatar_url: string | null;
   is_bot: boolean;
+  bio?: string | null;
+  followers_count?: number;
+  posts_count?: number;
 }
 
 export interface Contact extends SocialUser {
@@ -149,4 +153,49 @@ export function createChannel(
   usernames: string[],
 ): Promise<CreatedConversation> {
   return createGroupLike("channel", title, usernames);
+}
+
+// --- Global search ------------------------------------------------------
+// GET /search?q= returns {users, posts}. Coded defensively: a backend
+// without the endpoint yet (404) resolves to empty results so the
+// search page can still show its demo results, labelled.
+
+
+export interface SearchResults {
+  users: SocialUser[];
+  posts: RealPost[];
+}
+
+export async function searchAll(query: string): Promise<SearchResults> {
+  const q = query.trim().replace(/^@/, "");
+  if (!q) return { users: [], posts: [] };
+  try {
+    const res = await request<{ users?: SocialUser[]; posts?: RealPost[] }>(
+      `/search?q=${encodeURIComponent(q)}`,
+    );
+    return {
+      users: Array.isArray(res.users) ? res.users : [],
+      posts: Array.isArray(res.posts) ? res.posts : [],
+    };
+  } catch (err) {
+    if (err instanceof SocialApiError && err.status === 404) {
+      return { users: [], posts: [] };
+    }
+    throw err;
+  }
+}
+
+/** Toggle following a real user. Defensive: surfaces the server error. */
+export async function toggleFollowUser(
+  username: string,
+): Promise<{ following: boolean; followers_count: number }> {
+  const res = await request<{ following?: boolean; followers_count?: number }>(
+    `/users/${encodeURIComponent(username.trim().toLowerCase())}/follow`,
+    { method: "POST", body: {} },
+  );
+  return {
+    following: Boolean(res.following),
+    followers_count:
+      typeof res.followers_count === "number" ? res.followers_count : 0,
+  };
 }

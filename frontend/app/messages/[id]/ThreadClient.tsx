@@ -72,6 +72,18 @@ import {
   type ContextMenuAction,
   type ForwardTarget,
 } from "../ChatBits";
+import {
+  ChatProfileSheet,
+  HeartBurst,
+  NotifyPrompt,
+  extractLinks,
+  useDoubleTapHeart,
+  useThreadViewportStyle,
+  writeGroupHandoff,
+  type ChatSharedLink,
+  type ChatSharedMedia,
+  type ChatSharedRepost,
+} from "../ChatProfile";
 
 // Demo message: the API MessageView plus the local-only kinds the
 // Telegram UI sends (sticker/photo/file never leave this device).
@@ -166,26 +178,6 @@ function ThreadTile({
         <IconUsers className="h-3 w-3" />
       </span>
     </span>
-  );
-}
-
-function MessageAvatar({ sender }: { sender?: AuthorView | null }) {
-  const url = sender?.avatar_url ?? "";
-  if (url.endsWith(".svg")) {
-    return (
-      <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-white">
-        <img src={assetUrl(url)} alt="" aria-hidden="true" className="h-6 w-6 object-contain" />
-      </span>
-    );
-  }
-  return (
-    <Avatar
-      username={sender?.username ?? "user"}
-      displayName={sender?.display_name}
-      avatarUrl={sender?.avatar_url}
-      size="sm"
-      ring={false}
-    />
   );
 }
 
@@ -296,7 +288,7 @@ function ConversationList({ currentId, token }: { currentId: string; token: stri
 }
 
 export default function ThreadClient({ id }: { id: string }) {
-  const { token, user, loading } = useAuth();
+  const { token, user, loading, realUser } = useAuth();
   const router = useRouter();
   const [messages, setMessages] = useState<DemoMsg[]>([]);
   const [pageLoading, setPageLoading] = useState(true);
@@ -326,7 +318,16 @@ export default function ThreadClient({ id }: { id: string }) {
   const [confirmKind, setConfirmKind] = useState<"clear" | "delete" | "deleteMsg" | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<DemoMsg | null>(null);
   const [lightbox, setLightbox] = useState<string | null>(null);
-  const { wallpaperIndex, wallpaper, cycle: cycleWallpaper } = useWallpaper();
+  const [profileOpen, setProfileOpen] = useState(false);
+  const [nickname, setNickname] = useState("");
+  const {
+    wallpaperIndex,
+    wallpaper,
+    cycle: cycleWallpaper,
+    setWallpaper,
+  } = useWallpaper();
+  const threadStyle = useThreadViewportStyle();
+  const doubleTap = useDoubleTapHeart();
   const seenIdsRef = useRef<Set<string> | null>(null);
   const longPressRef = useRef<{ timer: number; x: number; y: number } | null>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -396,6 +397,12 @@ export default function ThreadClient({ id }: { id: string }) {
       /* read marker is device-local only */
     }
     setMenuOpen(false);
+    setProfileOpen(false);
+    try {
+      setNickname(window.localStorage.getItem(`dixlen-demo-nickname-${id}`) ?? "");
+    } catch {
+      setNickname("");
+    }
     setNotice("");
     setReplyTo(null);
     setEditing(null);
@@ -1077,19 +1084,13 @@ export default function ThreadClient({ id }: { id: string }) {
             id={`msg-${m.id}`}
             className={`relative flex items-end gap-2 ${mine ? "justify-end" : "justify-start"} ${groupedWithPrev ? "mt-1" : "mt-3"} ${animate ? `dx-msg-in ${mine ? "" : "dx-msg-in-left"}` : ""}`}
           >
-            {!mine &&
-              meta?.kind !== "channel" &&
-              (lastOfGroup ? (
-                <MessageAvatar sender={m.sender ?? m.author} />
-              ) : (
-                <span className="w-11 shrink-0" aria-hidden="true" />
-              ))}
             <div
               onContextMenu={(e) => {
                 e.preventDefault();
                 setContextMenu({ msg: m, x: e.clientX, y: e.clientY });
               }}
               onPointerDown={(e) => {
+                doubleTap.onPointerDown(e);
                 if (e.pointerType === "mouse") return;
                 const { clientX, clientY } = e;
                 longPressRef.current = {
@@ -1108,10 +1109,12 @@ export default function ThreadClient({ id }: { id: string }) {
                   longPressRef.current = null;
                 }
               }}
-              onPointerUp={() => {
+              onPointerUp={(e) => {
                 if (longPressRef.current) window.clearTimeout(longPressRef.current.timer);
                 longPressRef.current = null;
+                doubleTap.onPointerUp(e, m.id, () => heartMessage(m));
               }}
+              onDoubleClick={(e) => doubleTap.onDoubleClick(m.id, () => heartMessage(m), e)}
               onPointerLeave={() => {
                 if (longPressRef.current) window.clearTimeout(longPressRef.current.timer);
                 longPressRef.current = null;
@@ -1120,6 +1123,7 @@ export default function ThreadClient({ id }: { id: string }) {
               style={{ WebkitTouchCallout: "none" }}
             >
               {content}
+              {doubleTap.burstId === m.id && <HeartBurst key={doubleTap.burstKey} />}
               {myReactions.length > 0 && (
                 <div className={`mt-1 flex flex-wrap gap-1 ${mine ? "justify-end" : "justify-start"}`}>
                   {myReactions.map((emoji) => (
@@ -1167,14 +1171,47 @@ export default function ThreadClient({ id }: { id: string }) {
     </button>
   );
 
-  const title = meta?.title ?? groupDm?.title ?? personName;
+  const title =
+    meta?.title ?? groupDm?.title ?? (nickname.trim() || personName);
+
+  const sharedMedia: ChatSharedMedia[] = shownMessages
+    .filter((m) => m.kind === "image" && m.media_url)
+    .map((m) => ({ id: m.id, url: m.media_url as string, label: m.body || m.media_name || "Photo" }))
+    .reverse();
+  const sharedLinks: ChatSharedLink[] = shownMessages
+    .flatMap((m) =>
+      extractLinks(m.body).map((url, i) => ({
+        id: `${m.id}-${i}`,
+        url,
+        label: `Shared by ${m.sender_id === user.id ? "you" : m.sender?.display_name ?? m.sender?.username ?? title}`,
+      })),
+    )
+    .reverse();
+  const sharedReposts: ChatSharedRepost[] = shownMessages
+    .filter((m) => m.forwarded)
+    .map((m) => ({
+      id: m.id,
+      label: msgPreview(m) || "Shared post",
+      sublabel: `Forwarded by ${m.sender_id === user.id ? "you" : m.sender?.display_name ?? m.sender?.username ?? title}`,
+    }))
+    .reverse();
+
+  const heartMessage = (m: DemoMsg) => {
+    if (!(local.reactions[m.id] ?? []).includes("❤️")) react(m, "❤️");
+  };
 
   return (
-    <div className="-mb-[calc(5.5rem+env(safe-area-inset-bottom))] grid h-[calc(100dvh-5rem-env(safe-area-inset-bottom))] min-w-0 max-w-full grid-cols-[minmax(0,1fr)] lg:-mb-12 lg:h-[calc(100dvh-5rem)] lg:grid-cols-[320px_minmax(0,1fr)] lg:gap-8">
+    <div
+      className="grid h-[calc(100dvh-1rem)] min-w-0 max-w-full grid-cols-[minmax(0,1fr)] lg:-mb-12 lg:h-[calc(100dvh-5rem)] lg:grid-cols-[320px_minmax(0,1fr)] lg:gap-8"
+      style={threadStyle}
+    >
       <ConversationList currentId={id} token={token} />
       <div className="flex min-h-0 min-w-0 flex-1 flex-col">
-        {/* Telegram pill header */}
-        <div className="flex shrink-0 items-center gap-2 pb-2">
+        {/* Telegram pill header: back left, identity pill CENTRED
+            (tapping opens the profile sheet), call+menu right. On
+            desktop the back circle hides, so a spacer keeps the
+            pill centred in the thread column. */}
+        <div className="relative flex h-[52px] shrink-0 items-center justify-between gap-2">
           <Link
             href="/messages"
             aria-label="Back to messages"
@@ -1182,7 +1219,14 @@ export default function ThreadClient({ id }: { id: string }) {
           >
             <IconChevronDown className="h-6 w-6 rotate-90" />
           </Link>
-          <div className="flex min-w-0 flex-1 items-center gap-2.5 rounded-full bg-vk-highlight py-1 pl-1 pr-4 dark:bg-vk-dark-alt">
+          <span className="hidden h-11 w-11 shrink-0 lg:block" aria-hidden="true" />
+          <button
+            type="button"
+            onClick={() => setProfileOpen(true)}
+            aria-label={`${title} details`}
+            aria-haspopup="dialog"
+            className="dx-press absolute left-1/2 flex max-w-[calc(100%-10.75rem)] -translate-x-1/2 items-center gap-2.5 rounded-full bg-vk-highlight py-1 pl-1 pr-4 text-left dark:bg-vk-dark-alt sm:max-w-md"
+          >
             {meta ? (
               <ThreadTile kind={meta.kind} initial={meta.initial} id={meta.id} />
             ) : groupDm ? (
@@ -1208,25 +1252,23 @@ export default function ThreadClient({ id }: { id: string }) {
               </span>
             ) : other ? (
               <span className="relative shrink-0">
-                <Link href={`/u/${other.username}`} aria-label={`View ${personName}'s profile`}>
-                  <Avatar username={other.username} displayName={other.display_name} avatarUrl={other.avatar_url} size="sm" ring={false} />
-                </Link>
+                <Avatar username={other.username} displayName={other.display_name} avatarUrl={other.avatar_url} size="sm" ring={false} />
                 <PresenceDot username={other.username} />
               </span>
             ) : null}
             <span className="min-w-0 flex-1">
-              <span className="flex items-center gap-1.5 truncate text-[15px] font-semibold text-vk-text dark:text-vk-dark-text">
+              <span className="flex max-w-[9rem] items-center gap-1.5 truncate text-[15px] font-semibold text-vk-text dark:text-vk-dark-text sm:max-w-[14rem]">
                 <span className="min-w-0 truncate">{title}</span>
                 {meta?.kind === "ai" && (
                   <span className="shrink-0 text-xs font-normal text-vk-text-alt2 dark:text-vk-dark-muted2">AI chat</span>
                 )}
                 {isMuted && <IconMute className="h-4 w-4 shrink-0 text-vk-text-alt2" aria-label="Muted" />}
               </span>
-              <span className="block truncate text-xs font-medium text-vk-text-alt dark:text-vk-dark-muted" role="status">
+              <span className="block max-w-[9rem] truncate text-xs font-medium text-vk-text-alt dark:text-vk-dark-muted sm:max-w-[14rem]" role="status">
                 {status}
               </span>
             </span>
-          </div>
+          </button>
           <div className="relative flex shrink-0 items-center rounded-full bg-vk-highlight p-0.5 dark:bg-vk-dark-alt">
             {meta?.kind !== "channel" && (
               <button
@@ -1257,6 +1299,7 @@ export default function ThreadClient({ id }: { id: string }) {
                   onClick={() => setMenuOpen(false)}
                 />
                 <div role="menu" className="dx-menu absolute right-0 top-12 z-30 w-64">
+                  {menuItem("Chat details", () => setProfileOpen(true))}
                   {menuItem("Chat info", () => setInfoOpen((v) => !v), { checked: infoOpen })}
                   {menuItem(isMuted ? "Unmute" : "Mute", () => toggleList("muted"), { checked: isMuted })}
                   {menuItem("Search", () => setSearchOpen(true))}
@@ -1292,6 +1335,8 @@ export default function ThreadClient({ id }: { id: string }) {
           </div>
         </div>
 
+        <NotifyPrompt enabled={Boolean(realUser)} />
+
         {pinnedMessage && (
           <div className="dx-pop mb-2 flex shrink-0 items-center gap-1 rounded-2xl bg-vk-highlight py-1 pl-4 pr-1.5 dark:bg-vk-dark-alt">
             <button
@@ -1321,7 +1366,7 @@ export default function ThreadClient({ id }: { id: string }) {
         )}
 
         {searchOpen && (
-          <div className="dx-pop mb-2 flex shrink-0 items-center gap-1 rounded-full bg-vk-highlight py-1 pl-4 pr-1.5 focus-within:bg-white focus-within:ring-2 focus-within:ring-vk-violet dark:bg-vk-dark-alt dark:focus-within:bg-vk-dark-card">
+          <div className="dx-pop mb-2 flex shrink-0 items-center gap-1 rounded-full bg-vk-highlight py-1 pl-4 pr-1.5 focus-within:bg-white dark:bg-vk-dark-alt dark:focus-within:bg-vk-dark-card">
             <IconSearch className="h-5 w-5 shrink-0 text-vk-text-alt2 dark:text-vk-dark-muted" />
             <input
               type="search"
@@ -1560,7 +1605,6 @@ export default function ThreadClient({ id }: { id: string }) {
                 {shownMessages.map((m, i) => renderMessage(m, i))}
                 {typing && (
                   <div className="mt-3 flex items-end gap-2" role="status" aria-label="Typing">
-                    {other && <MessageAvatar sender={other} />}
                     <span className="flex items-center gap-1 rounded-2xl rounded-bl-md bg-white px-4 py-3.5 shadow-sm dark:bg-vk-dark-alt" aria-hidden="true">
                       <span className="h-1.5 w-1.5 dx-typing-dot rounded-full bg-vk-text-alt2" />
                       <span className="h-1.5 w-1.5 dx-typing-dot rounded-full bg-vk-text-alt2 [animation-delay:150ms]" />
@@ -1574,7 +1618,7 @@ export default function ThreadClient({ id }: { id: string }) {
         </div>
 
         {meta?.kind === "channel" ? (
-          <div className="shrink-0 pb-3 pt-3 lg:pb-4">
+          <div className="shrink-0 pb-[calc(0.75rem+env(safe-area-inset-bottom))] pt-3 lg:pb-4">
             <button
               type="button"
               onClick={() => toggleList("muted")}
@@ -1593,7 +1637,7 @@ export default function ThreadClient({ id }: { id: string }) {
               e.preventDefault();
               void send();
             }}
-            className="relative shrink-0 pb-3 pt-3 lg:pb-4"
+            className="relative shrink-0 pb-[calc(0.75rem+env(safe-area-inset-bottom))] pt-3 lg:pb-4"
           >
             {(replyTo || editing) && (
               <div className="dx-pop mb-2 flex items-center gap-3 rounded-2xl bg-vk-highlight px-4 py-2.5 dark:bg-vk-dark-alt">
@@ -1659,7 +1703,7 @@ export default function ThreadClient({ id }: { id: string }) {
             )}
 
             <div className="flex items-end gap-2">
-              <div className="flex min-w-0 flex-1 items-end gap-0.5 rounded-[26px] border border-vk-border bg-white py-1.5 pl-1.5 pr-1.5 focus-within:ring-2 focus-within:ring-vk-violet dark:border-vk-dark-border dark:bg-vk-dark-card">
+              <div className="flex min-w-0 flex-1 items-end gap-0.5 rounded-[26px] border border-vk-border bg-white py-1.5 pl-1.5 pr-1.5 dark:border-vk-dark-border dark:bg-vk-dark-card">
                 <button
                   type="button"
                   onClick={() => setPanel((p) => (p === "none" ? "emoji" : "none"))}
@@ -1727,6 +1771,61 @@ export default function ThreadClient({ id }: { id: string }) {
           </form>
         )}
       </div>
+
+      <ChatProfileSheet
+        open={profileOpen}
+        onClose={() => setProfileOpen(false)}
+        mode="demo"
+        title={title}
+        username={isDm && other ? other.username : null}
+        avatarUrl={other?.avatar_url}
+        avatarNode={
+          meta ? (
+            <span className="inline-flex scale-[2.2] py-6">
+              <ThreadTile kind={meta.kind} initial={meta.initial} id={meta.id} />
+            </span>
+          ) : groupDm ? (
+            <span className="flex h-[100px] w-[100px] items-center justify-center rounded-full bg-vk-violet text-3xl font-bold text-white" aria-hidden="true">
+              {groupDm.title.charAt(0)}
+            </span>
+          ) : undefined
+        }
+        status={status}
+        muted={isMuted}
+        onToggleMute={() => toggleList("muted")}
+        onSearch={() => setSearchOpen(true)}
+        onOptions={() => setMenuOpen(true)}
+        profileHref={isDm && other ? `/u/${other.username}` : null}
+        wallpaperIndex={wallpaperIndex}
+        onPickWallpaper={setWallpaper}
+        nickname={nickname}
+        onSetNickname={async (next) => {
+          setNickname(next);
+          try {
+            if (next) window.localStorage.setItem(`dixlen-demo-nickname-${id}`, next);
+            else window.localStorage.removeItem(`dixlen-demo-nickname-${id}`);
+          } catch {
+            /* device-local only */
+          }
+        }}
+        onCreateGroup={
+          isDm && other
+            ? () => {
+                writeGroupHandoff(other.username, other.display_name);
+                router.push(
+                  `/messages?create=group&with=${encodeURIComponent(other.username)}`,
+                );
+              }
+            : undefined
+        }
+        media={sharedMedia}
+        links={sharedLinks}
+        reposts={sharedReposts}
+        onOpenMedia={(url) => {
+          setProfileOpen(false);
+          setLightbox(url);
+        }}
+      />
 
       <AttachSheet
         open={attachOpen}

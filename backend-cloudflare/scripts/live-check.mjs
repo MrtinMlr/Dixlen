@@ -15,6 +15,7 @@ async function api(method, path, { token, json, raw, headers } = {}) {
   const res = await fetch(BASE + path, {
     method,
     headers: {
+      Origin: "https://mrtinmlr.github.io",
       ...(json !== undefined ? { "Content-Type": "application/json" } : {}),
       ...(token ? { Authorization: `Bearer ${token}` } : {}),
       ...headers,
@@ -196,5 +197,138 @@ r = await api("POST", "/auth/login", { json: { username: a.username, password: "
 check("login still works", r.status === 200 && !!r.data.token);
 r = await api("POST", `${dmPath}/read`, { token: b.token, json: {} });
 check("read", r.status === 200 && r.data.read_at > 0);
+
+// --- v3: reposts, search, nicknames, disappearing, block/report,
+// public profiles, large uploads ---
+const tokenWord = `zebra${suffix}`;
+r = await api("POST", "/posts", { token: a.token, json: { kind: "post", caption: `hello ${tokenWord} world`, media_key: mediaKey } });
+check("v3 post create repost fields", r.status === 201 && r.data.post.repost_count === 0 && r.data.post.reposted_by_me === false && r.data.post.author_username === a.username);
+const post2 = r.data.post.id;
+r = await api("POST", `/posts/${post2}/repost`, { token: b.token, json: {} });
+check("repost toggle on", r.status === 200 && r.data.reposted === true && r.data.repost_count === 1 && r.data.post.reposted_by_me === true, JSON.stringify(r.data));
+r = await api("GET", "/posts?kind=post&limit=50", { token: b.token });
+const feedPost2 = r.data.posts.find((p) => p.id === post2);
+check("feed repost_count/by_me", feedPost2?.repost_count === 1 && feedPost2.reposted_by_me === true && feedPost2.author_display_name === "Alice A" && !!feedPost2.author_avatar_url);
+r = await api("GET", "/posts?kind=reel&limit=50", { token: b.token });
+check("reels feed kind filter + author", r.data.posts.length >= 1 && r.data.posts.every((p) => p.kind === "reel") && r.data.posts.some((p) => p.author_username === a.username));
+r = await api("GET", `/users/${b.username}`, { token: a.token });
+check("profile reposts tab", r.data.reposts?.some((p) => p.id === post2 && p.reposted_at > 0) && r.data.user.repost_count >= 1 && Array.isArray(r.data.posts) && Array.isArray(r.data.reels) && r.data.counts.followers === 0, JSON.stringify(r.data.counts));
+r = await api("GET", `/users/${a.username}`);
+check("anon profile", r.status === 200 && r.data.user.username === a.username && r.data.posts.some((p) => p.id === post2 && p.reposted_by_me === false) && r.data.reels.length >= 1 && r.data.user.post_count >= 2 && r.data.user.blocked_by_me === false, JSON.stringify(r.data.user));
+r = await api("GET", `/users/${a.username}/posts?kind=reel`);
+check("anon user reels", r.status === 200 && r.data.posts.every((p) => p.kind === "reel"));
+r = await api("GET", "/users/claude");
+check("anon bot profile", r.status === 200 && r.data.user.is_bot === true && r.data.user.bio.length > 0 && r.data.counts && Array.isArray(r.data.reposts), JSON.stringify(r.data.user));
+r = await api("GET", "/me", { token: b.token });
+check("/me counts+tabs", r.data.user.username === b.username && r.data.reposts.some((p) => p.id === post2) && r.data.counts.reposts >= 1);
+r = await api("POST", `/posts/${post2}/repost`, { token: b.token, json: {} });
+check("repost toggle off", r.data.reposted === false && r.data.repost_count === 0);
+r = await api("POST", `/posts/${post2}/repost`, { token: b.token, json: {} });
+check("repost toggle back on", r.data.reposted === true && r.data.repost_count === 1);
+
+r = await api("GET", `/search?q=${tokenWord}`, { token: b.token });
+check("search posts by caption", r.data.posts.some((p) => p.id === post2) && Array.isArray(r.data.users), JSON.stringify(r.data).slice(0, 200));
+r = await api("GET", `/search?q=${a.username}`, { token: b.token });
+const searchA = r.data.users.find((u) => u.username === a.username);
+check("search users counts", !!searchA && searchA.post_count >= 2 && searchA.follower_count === 0 && r.data.posts.some((p) => p.author_username === a.username), JSON.stringify(searchA));
+r = await api("GET", `/users/search?q=${a.username}`, { token: b.token });
+check("/users/search still works + counts", r.data.users[0]?.username === a.username && r.data.users[0].post_count >= 2);
+
+// Nicknames (private to setter)
+let pre = await fetch(BASE + dmPath, { method: "OPTIONS", headers: { Origin: "https://mrtinmlr.github.io", "Access-Control-Request-Method": "PUT", "Access-Control-Request-Headers": "authorization,content-type" } });
+check("CORS preflight allows PUT", (pre.headers.get("access-control-allow-methods") ?? "").includes("PUT"), pre.headers.get("access-control-allow-methods"));
+r = await api("PUT", `${dmPath}/nickname`, { token: a.token, json: { username: b.username, nickname: "Bee" } });
+check("nickname set", r.status === 200 && r.data.nicknames[b.username] === "Bee", JSON.stringify(r.data));
+r = await api("GET", dmPath, { token: a.token });
+check("nickname in conversation info", r.data.conversation.nicknames[b.username] === "Bee" && r.data.conversation.disappearing_seconds === 0);
+r = await api("GET", "/conversations", { token: a.token });
+check("nickname in list", r.data.conversations.find((x) => x.conversation_id === dm)?.nicknames[b.username] === "Bee");
+r = await api("GET", `${dmPath}/messages`, { token: a.token });
+check("nickname in history", r.data.nicknames[b.username] === "Bee" && r.data.conversation.nicknames[b.username] === "Bee");
+r = await api("GET", dmPath, { token: b.token });
+check("nickname private to setter", Object.keys(r.data.conversation.nicknames).length === 0);
+r = await api("PUT", `${dmPath}/nickname`, { token: a.token, json: { username: b.username, nickname: "" } });
+check("nickname clear", r.status === 200 && r.data.nickname === null && !(b.username in r.data.nicknames));
+
+// Disappearing messages (1s test value) in a fresh a-c DM
+r = await api("POST", "/conversations/dm", { token: a.token, json: { username: c.username } });
+const dmAC = `/conversations/${encodeURIComponent(r.data.conversation_id)}`;
+r = await api("PUT", `${dmAC}/disappearing`, { token: a.token, json: { seconds: 123 } });
+check("disappearing bad seconds = 400", r.status === 400 && r.data.error.code === "bad_seconds");
+const ws2 = new WebSocket(`${BASE.replace(/^http/, "ws")}${dmAC}/ws?token=${c.token}`);
+const events2 = [];
+await new Promise((resolve, reject) => { ws2.onopen = resolve; ws2.onerror = reject; setTimeout(() => reject(new Error("ws2 timeout")), 8000); });
+ws2.onmessage = (e) => { try { events2.push(JSON.parse(e.data)); } catch {} };
+r = await api("PUT", `${dmAC}/disappearing`, { token: a.token, json: { seconds: 1 } });
+check("disappearing set 1s", r.status === 200 && r.data.disappearing_seconds === 1 && r.data.conversation.disappearing_seconds === 1);
+await sleep(700);
+check("ws disappearing:update", events2.some((e) => e.type === "disappearing:update" && e.disappearing_seconds === 1), JSON.stringify(events2.map((e) => e.type)));
+ws2.close();
+r = await api("POST", `${dmAC}/messages`, { token: a.token, json: { body: "gone soon", client_id: `d1-${suffix}` } });
+check("message expires_at set", r.status === 201 && r.data.message.expires_at > r.data.message.created_at);
+const goneId = r.data.message.id;
+r = await api("GET", `${dmAC}/messages`, { token: c.token });
+check("message visible before expiry", r.data.messages.some((m) => m.id === goneId));
+await sleep(1400);
+r = await api("GET", `${dmAC}/messages`, { token: c.token });
+check("message gone after expiry (history)", !r.data.messages.some((m) => m.id === goneId));
+r = await api("GET", "/conversations", { token: c.token });
+const dmACRow = r.data.conversations.find((x) => x.other_username === a.username);
+check("expired excluded from list", dmACRow && dmACRow.last_body !== "gone soon" && dmACRow.disappearing_seconds === 1, JSON.stringify(dmACRow));
+r = await api("PUT", `${dmAC}/disappearing`, { token: c.token, json: { seconds: 86400 } });
+check("disappearing any participant", r.status === 200 && r.data.disappearing_seconds === 86400);
+r = await api("PUT", `${dmAC}/disappearing`, { token: a.token, json: { seconds: 0 } });
+check("disappearing off", r.status === 200 && r.data.disappearing_seconds === 0);
+r = await api("PUT", `/conversations/${channel}/disappearing`, { token: b.token, json: { seconds: 3600 } });
+check("channel disappearing member = 403", r.status === 403);
+r = await api("PUT", `/conversations/${channel}/disappearing`, { token: a.token, json: { seconds: 3600 } });
+check("channel disappearing owner ok", r.status === 200);
+r = await api("PUT", `/conversations/${channel}/disappearing`, { token: a.token, json: { seconds: 0 } });
+check("channel disappearing reset", r.status === 200);
+
+// Block + report: c blocks a
+r = await api("POST", `/users/${a.username}/block`, { token: c.token, json: {} });
+check("block toggle on", r.status === 200 && r.data.blocked === true);
+r = await api("GET", `/users/${a.username}`, { token: c.token });
+check("blocked_by_me true for blocker", r.data.user.blocked_by_me === true);
+r = await api("GET", `/users/${c.username}`, { token: a.token });
+check("blocked_by_me false for blocked", r.data.user.blocked_by_me === false);
+r = await api("POST", "/conversations/dm", { token: a.token, json: { username: c.username } });
+check("blocked user DM create = 403", r.status === 403 && r.data.error.code === "blocked", JSON.stringify(r.data));
+r = await api("POST", `${dmAC}/messages`, { token: a.token, json: { body: "hello?", client_id: `blk1-${suffix}` } });
+check("blocked user send = 403", r.status === 403 && r.data.error.code === "blocked");
+r = await api("POST", `/users/${a.username}/report`, { token: c.token, json: { reason: "spam test" } });
+check("report stored", r.status === 200 && r.data.ok === true && !!r.data.report_id);
+r = await api("POST", `/users/${a.username}/block`, { token: c.token, json: {} });
+check("block toggle off", r.data.blocked === false);
+r = await api("POST", `${dmAC}/messages`, { token: a.token, json: { body: "unblocked hello", client_id: `blk2-${suffix}` } });
+check("send works after unblock", r.status === 201);
+
+// Large uploads: >4MB and ~9MB, byte-verified
+for (const mb of [4.5, 9]) {
+  const size = Math.floor(mb * 1024 * 1024);
+  const bytes = Buffer.alloc(size);
+  for (let i = 0; i < size; i += 997) bytes[i] = (i / 997) % 251;
+  bytes[size - 1] = 0xab;
+  const t0 = Date.now();
+  r = await api("POST", "/media", { token: a.token, raw: bytes, headers: { "Content-Type": "image/jpeg", "X-Filename": "big.jpg" } });
+  check(`large upload ${mb}MB`, r.status === 201 && r.data.size === size, `${r.status} ${JSON.stringify(r.data).slice(0, 160)}`);
+  const got = Buffer.from(await (await fetch(r.data.url)).arrayBuffer());
+  check(`large upload ${mb}MB byte-verify`, got.length === size && got.equals(bytes), `got ${got.length}`);
+  console.log(`   (${mb}MB upload+download ${Date.now() - t0}ms)`);
+}
+// Multipart upload also accepted
+{
+  const form = new FormData();
+  form.append("file", new Blob([Buffer.from("multipart-bytes")], { type: "image/png" }), "m.png");
+  const res = await fetch(BASE + "/media", { method: "POST", headers: { Authorization: `Bearer ${a.token}`, Origin: "https://mrtinmlr.github.io" }, body: form });
+  const data = await res.json();
+  check("multipart media upload", res.status === 201 && data.content_type === "image/png" && data.name === "m.png", JSON.stringify(data));
+  const got = await (await fetch(data.url)).text();
+  check("multipart bytes", got === "multipart-bytes");
+}
+// Error responses are JSON with CORS
+r = await api("POST", "/media", { token: a.token, raw: Buffer.alloc(0), headers: { "Content-Type": "image/jpeg" } });
+check("empty upload JSON error + CORS", r.status === 400 && r.data.error.code === "empty_upload" && r.headers.get("access-control-allow-origin") === "https://mrtinmlr.github.io");
 
 console.log(`\nALL ${passed} CHECKS PASSED against ${BASE} (users t_*_${suffix})`);

@@ -9,7 +9,6 @@
 import { useEffect, useRef, useState } from "react";
 import { useAuth } from "../lib/auth";
 import {
-  MAX_AVATAR_BYTES,
   MAX_BIO_CHARS,
   getStoredRealProfile,
   patchMe,
@@ -77,12 +76,9 @@ export function EditProfile({
       setError("Your profile photo must be an image.");
       return;
     }
-    if (file.size > MAX_AVATAR_BYTES) {
-      setError(
-        `That image is ${(file.size / 1024 / 1024).toFixed(1)} MB. The limit is 5 MB.`,
-      );
-      return;
-    }
+    // No size rejection here: the upload path downscales and
+    // compresses the photo first (lib/image-compress.ts), so a
+    // large phone photo still succeeds.
     setAvatarFile(file);
     setPreviewUrl(URL.createObjectURL(file));
   };

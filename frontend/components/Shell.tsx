@@ -95,13 +95,25 @@ export function Shell({ children }: { children: React.ReactNode }) {
     <div className="min-h-full">
       <TopBar />
       <MobileHeader />
-      <SideRail />
+      {/* Inside a thread the mobile bottom nav hides (IG/Telegram):
+          the wrapper class lets globals.css drop SideRail's mobile
+          <nav> (its direct child) below lg while the desktop rail
+          and create sheet keep working. */}
+      <div className={isThread ? "dx-thread-shell" : undefined}>
+        <SideRail />
+      </div>
       <main
         className={`w-full min-w-0 max-w-full lg:pl-20 lg:pt-14 xl:pl-60 ${
           isThread ? "pt-0" : "pt-14"
         }`}
       >
-        <div className="mx-auto w-full min-w-0 max-w-[1120px] overflow-x-clip px-4 pb-[calc(5.5rem+env(safe-area-inset-bottom))] pt-4 sm:px-6 lg:pb-12 lg:pt-6">
+        <div
+          className={`mx-auto w-full min-w-0 max-w-[1120px] overflow-x-clip px-4 pt-4 sm:px-6 lg:pb-12 lg:pt-6 ${
+            isThread
+              ? "pb-0"
+              : "pb-[calc(5.5rem+env(safe-area-inset-bottom))]"
+          }`}
+        >
           <div key={pathname} className="dx-page-in min-w-0 max-w-full">
             {children}
           </div>

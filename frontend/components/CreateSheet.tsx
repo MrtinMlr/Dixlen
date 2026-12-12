@@ -7,9 +7,9 @@
 // from the device (or camera), preview, caption, publish through
 // POST /media then POST /posts. Highlights and Live are honestly
 // labelled not connected yet; tapping one shows that note, never a
-// fake flow. Demo mode keeps Marina's demo composer reachable from
-// the Post row and says plainly that real publishing needs a real
-// account, with the sign-in path right there.
+// fake flow. Without a real account every row says plainly that
+// publishing needs one, with the sign-in path right there — there
+// is no demo persona to post as any more.
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
@@ -24,7 +24,6 @@ import {
   type RealPostKind,
 } from "../lib/posts-api";
 import { RealApiError } from "../lib/real-api";
-import { Composer } from "./Composer";
 import {
   IconBroadcast,
   IconCamera,
@@ -41,7 +40,6 @@ import {
 type View =
   | { name: "menu" }
   | { name: "composer"; kind: RealPostKind }
-  | { name: "demo-composer" }
   | { name: "done"; post: RealPost };
 
 const KIND_LABEL: Record<RealPostKind, string> = {
@@ -83,11 +81,9 @@ export function CreateSheet({
   const pick = (kind: RealPostKind) => {
     setNote("");
     if (!realUser) {
-      if (kind === "post") setView({ name: "demo-composer" });
-      else
-        setNote(
-          `${KIND_LABEL[kind]} publishing needs a real account. Sign in with a real account to publish for real.`,
-        );
+      setNote(
+        `${KIND_LABEL[kind]} publishing needs a real account. Log in to publish for real.`,
+      );
       return;
     }
     setView({ name: "composer", kind });
@@ -139,11 +135,9 @@ export function CreateSheet({
   const title =
     view.name === "composer"
       ? `New ${KIND_LABEL[view.kind].toLowerCase()}`
-      : view.name === "demo-composer"
-        ? "Post in the demo"
-        : view.name === "done"
-          ? "Published"
-          : "Create";
+      : view.name === "done"
+        ? "Published"
+        : "Create";
 
   return (
     <div className="fixed inset-0 z-[90]" role="dialog" aria-modal="true" aria-label={title}>
@@ -189,15 +183,15 @@ export function CreateSheet({
             {!realUser && (
               <div className="mx-1 mb-2 rounded-[14px] bg-vk-highlight px-4 py-3 dark:bg-vk-dark-alt">
                 <p className="text-sm leading-6 text-vk-text dark:text-vk-dark-text">
-                  Real publishing needs a real account. You are in the demo
-                  right now, so posts here stay in the demo.
+                  Publishing needs a real account. Log in and your
+                  posts, reels and stories are real.
                 </p>
                 <Link
                   href="/login"
                   onClick={onClose}
                   className="dx-btn dx-btn-primary mt-3 min-h-11 px-5"
                 >
-                  Sign in with a real account
+                  Log in
                 </Link>
               </div>
             )}
@@ -215,11 +209,6 @@ export function CreateSheet({
                     <span className="min-w-0 flex-1">
                       <span className="block text-[15px] font-semibold text-vk-text dark:text-vk-dark-text">
                         {row.label}
-                        {!realUser && row.key === "post" ? (
-                          <span className="ml-2 rounded-full bg-vk-violet-soft px-2 py-0.5 text-xs font-semibold text-vk-violet dark:bg-vk-violet/15 dark:text-vk-cyan-light">
-                            Demo
-                          </span>
-                        ) : null}
                       </span>
                       {row.hint && (
                         <span className="block text-[13px] text-vk-text-alt dark:text-vk-dark-muted">
@@ -240,15 +229,6 @@ export function CreateSheet({
               </p>
             )}
           </div>
-        )}
-
-        {view.name === "demo-composer" && (
-          <Composer
-            onPosted={() => {
-              onClose();
-              router.push("/");
-            }}
-          />
         )}
 
         {view.name === "composer" && (
@@ -333,6 +313,7 @@ function RealComposer({
   const [error, setError] = useState("");
   const [publishing, setPublishing] = useState(false);
   const [progress, setProgress] = useState<number | null>(null);
+  const [preparing, setPreparing] = useState(false);
   const libraryRef = useRef<HTMLInputElement>(null);
   const cameraRef = useRef<HTMLInputElement>(null);
 
@@ -356,12 +337,14 @@ function RealComposer({
       setError("Choose an image or a video file.");
       return;
     }
-    if (chosen.size > MAX_MEDIA_BYTES) {
+    if (chosen.type.startsWith("video/") && chosen.size > MAX_MEDIA_BYTES) {
       setError(
-        `That file is ${(chosen.size / 1024 / 1024).toFixed(1)} MB. The limit is 25 MB.`,
+        `That video is ${(chosen.size / 1024 / 1024).toFixed(1)} MB. The limit is 25 MB — trim it or choose a shorter clip.`,
       );
       return;
     }
+    // Photos of any size are accepted here: they are downscaled and
+    // compressed before upload, so a large phone photo succeeds.
     setFile(chosen);
     setPreviewUrl(URL.createObjectURL(chosen));
   };
@@ -381,8 +364,13 @@ function RealComposer({
       let mediaKey: string | undefined;
       let mediaType: string | undefined;
       if (file) {
+        setPreparing(file.type.startsWith("image/"));
         setProgress(0);
-        const uploaded = await uploadMedia(file, setProgress);
+        const uploaded = await uploadMedia(file, (fraction) => {
+          setPreparing(false);
+          setProgress(fraction);
+        });
+        setPreparing(false);
         mediaKey = uploaded.key;
         mediaType = uploaded.content_type;
         setProgress(null);
@@ -395,6 +383,7 @@ function RealComposer({
       });
       onPublished(post);
     } catch (err) {
+      setPreparing(false);
       setProgress(null);
       setError(
         err instanceof RealApiError
@@ -464,7 +453,7 @@ function RealComposer({
               Choose from device
             </span>
             <span className="text-xs leading-5 text-vk-text-alt dark:text-vk-dark-muted">
-              Image or video, up to 25 MB
+              Photo (any size) or video up to 25 MB
             </span>
           </button>
           <button
@@ -527,7 +516,9 @@ function RealComposer({
             />
           </div>
           <p className="mt-1.5 text-[13px] font-medium text-vk-text-alt dark:text-vk-dark-muted">
-            Uploading… {Math.round(progress * 100)}%
+            {preparing
+              ? "Preparing your photo…"
+              : `Uploading… ${Math.round(progress * 100)}%`}
           </p>
         </div>
       )}
@@ -548,8 +539,10 @@ function RealComposer({
         className="dx-btn dx-btn-primary mt-4 min-h-12 w-full text-[15px]"
       >
         {publishing
-          ? progress !== null
-            ? "Uploading…"
+          ? preparing
+            ? "Preparing photo…"
+            : progress !== null
+              ? "Uploading…"
             : "Publishing…"
           : `Publish ${KIND_LABEL[kind].toLowerCase()}`}
       </button>

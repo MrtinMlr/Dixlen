@@ -172,7 +172,7 @@ export function Composer({
   /** Post into this group (API group_id). Audience is locked to it. */
   groupId?: string;
 }) {
-  const { user, token } = useAuth();
+  const { user, token, realUser } = useAuth();
   const [format, setFormat] = useState<Format>("text");
   const [audience, setAudience] = useState<Audience>(groupId ? "group" : "everyone");
   const [audienceOpen, setAudienceOpen] = useState(false);
@@ -353,7 +353,31 @@ export function Composer({
 
   // Signed-in only: guests are gated out at the Shell and never
   // reach the composer.
-  if (!user || !token) return null;
+  if (!user) return null;
+  if (!token) {
+    // Real account: publishing goes through the Create sheet (real
+    // backend), not this demo composer.
+    if (!realUser) return null;
+    return (
+      <button
+        type="button"
+        onClick={() => window.dispatchEvent(new Event("dixlen:create"))}
+        className="dx-card flex min-h-14 w-full items-center gap-3 px-4 py-3 text-left transition-colors hover:bg-vk-highlight dark:hover:bg-vk-dark-alt"
+      >
+        <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-vk-violet text-xl font-bold text-white">
+          +
+        </span>
+        <span className="min-w-0">
+          <span className="block truncate text-[15px] font-semibold text-vk-text dark:text-vk-dark-text">
+            Create a post, reel or story
+          </span>
+          <span className="block truncate text-[13px] text-vk-text-alt dark:text-vk-dark-muted">
+            Published for real as @{realUser.username}
+          </span>
+        </span>
+      </button>
+    );
+  }
 
   const audienceLockedToGroup = Boolean(groupId);
   const chosenGroup = myGroups.find((g) => g.id === groupChoice);

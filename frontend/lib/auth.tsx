@@ -11,7 +11,6 @@ import {
 } from "react";
 import { api, ApiError, type MeView } from "./api";
 import { IS_DEMO } from "./demo";
-import { DEMO_ME } from "./demo-data";
 import {
   AUTH_MODE_KEY,
   clearRealSession,
@@ -51,8 +50,7 @@ interface AuthState {
   ) => Promise<void>;
   logout: () => void;
   refreshMe: () => Promise<void>;
-  /** Real account on the Cloudflare test backend, when that mode is
-      active. Null in demo mode even if a real session is stored. */
+  /** Real account on the Cloudflare test backend, when signed in. */
   realUser: RealUser | null;
   loginReal: (username: string, password: string) => Promise<void>;
   registerReal: (username: string, password: string) => Promise<void>;
@@ -61,55 +59,23 @@ interface AuthState {
 const AuthContext = createContext<AuthState | null>(null);
 
 export function AuthProvider({ children }: { children: ReactNode }) {
-  // Demo mode: the preview starts signed out, exactly like the real
-  // app — the login page is the entry, and signing in (any credentials)
-  // signs in as Marina, the demo persona. The demo login page offers a
-  // one-tap "Enter the demo" button for that. No token lookup, no /me
-  // round-trip on mount; IS_DEMO is inlined at build time, so the normal
-  // build keeps the exact behaviour below.
-  //
-  // LAZY INIT (demo only): a saved demo token is read synchronously
-  // during render, so the first paint already knows the session — the
-  // mount effect below is only a fallback/refresh and must never clear
-  // it. This matters because child effects run before parent effects:
-  // the Shell guard (child of this provider) fires before the restore
-  // effect here would, and with loading=false + user=null on a fresh
-  // mount it bounces a valid session to /login — on every hard
-  // navigation the bounce repeats forever (the demo login loop).
-  // `loading` therefore starts true in BOTH modes and only flips false
-  // once the restore decision is made; the guard waits while it is
-  // true and never redirects on a first render where auth is unknown.
-  // The initializers return null on the server (no localStorage there),
-  // and while loading is true the shell renders the same branded
-  // loading state on server and client (logo + spinner + one line,
-  // static markup, no client state), so there is no hydration
-  // mismatch from the synchronously restored user.
-  const [user, setUser] = useState<MeView | null>(() => {
-    if (!IS_DEMO) return null;
-    try {
-      if (getAuthMode() === "real") return null;
-      return localStorage.getItem(TOKEN_KEY) ? DEMO_ME : null;
-    } catch {
-      return null;
-    }
-  });
-  const [token, setToken] = useState<string | null>(() => {
-    if (!IS_DEMO) return null;
-    try {
-      return localStorage.getItem(TOKEN_KEY);
-    } catch {
-      return null;
-    }
-  });
+  // No demo account entry (Martin, 2026-12-12): "Enter as Marina" is
+  // gone entirely. The only way in is a real account; signed-out
+  // always lands on the login page. A leftover demo session from
+  // before (dixlen_token + auth mode "demo") is cleared/ignored
+  // gracefully below, and a stored real session is never touched by
+  // that cleanup — if one exists it simply becomes the session.
+  // `loading` starts true so the Shell guard waits for the restore
+  // decision instead of bouncing a valid session to /login.
+  const [user, setUser] = useState<MeView | null>(null);
+  const [token, setToken] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
-  // Real session, restored synchronously like the demo one so the
-  // first paint knows the mode. Active only when the stored mode is
-  // "real" (or unset with a real token present); entering the demo
-  // flips the mode without deleting the real session.
+  // Real session, restored synchronously so the first paint knows
+  // the mode. A legacy "demo" mode flag no longer hides it.
   const [realUser, setRealUser] = useState<RealUser | null>(() => {
     try {
       if (!getRealToken()) return null;
-      return getAuthMode() === "demo" ? null : getStoredRealUser();
+      return getStoredRealUser();
     } catch {
       return null;
     }
@@ -140,18 +106,21 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, [clearSession]);
 
   useEffect(() => {
-    // Demo mode: restore a demo sign-in across reloads — the demo token
-    // in localStorage means Marina is signed in. Fresh visitors have no
-    // token, so they start signed out at the login page. The session is
-    // already restored synchronously by the lazy state initializers
-    // above; this only re-asserts it and — critically — flips loading
-    // false so the Shell guard can decide. It never clears a
-    // synchronously-restored session.
+    // Static-export build: there is no demo session to restore any
+    // more. Clear the legacy one, keep the real session (restored
+    // synchronously above), and flip loading false so the Shell
+    // guard can decide: real user in, everyone else to /login.
     if (IS_DEMO) {
-      const t = getAuthMode() === "real" ? null : localStorage.getItem(TOKEN_KEY);
-      if (t) {
-        setToken(t);
-        setUser(DEMO_ME);
+      // Clear the legacy demo (Marina) session; keep any real one.
+      try {
+        localStorage.removeItem(TOKEN_KEY);
+        writeCookieToken(null);
+        if (getAuthMode() === "demo") {
+          if (getRealToken()) localStorage.setItem(AUTH_MODE_KEY, "real");
+          else localStorage.removeItem(AUTH_MODE_KEY);
+        }
+      } catch {
+        /* storage unavailable; nothing to clear */
       }
       setLoading(false);
       return;
@@ -207,17 +176,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const login = useCallback(
     async (loginName: string, password: string) => {
-      // Demo mode: any credentials sign in as Marina (the preview has no
-      // real accounts). The mock login returns the demo token.
+      // Static-export build: sign-in is the real account backend.
+      // There is no demo persona to fall back to.
       if (IS_DEMO) {
-        const { token: t } = await api.login({ login: loginName, password });
-        localStorage.setItem(TOKEN_KEY, t);
-        writeCookieToken(t);
+        const { user: real } = await realLogin(loginName, password);
         localStorage.setItem(LAST_AUTH_KEY, "email");
-        localStorage.setItem(AUTH_MODE_KEY, "demo");
-        setRealUser(null);
-        setToken(t);
-        setUser(await api.me(t));
+        setRealUser(real);
         return;
       }
       const { token: t } = await api.login({ login: loginName, password });
@@ -235,6 +199,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const register = useCallback(
     async (username: string, email: string, password: string) => {
+      if (IS_DEMO) {
+        const { user: real } = await realRegister(username, password);
+        setRealUser(real);
+        return;
+      }
       await api.register({ username, email, password });
       // Register returns no token — sign in right away for a smooth start.
       await login(username, password);
@@ -257,11 +226,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, [clearSession]);
 
   const value = useMemo<AuthState>(() => {
-    // In real mode the shell still needs a user for the login gate and
-    // the account menu. The backend user has no profile fields yet, so
-    // they are honest zeros/nulls, never invented demo numbers. Feed
-    // and other pages keep showing demo content in this step; only
-    // auth + messages are real, and the login/messages copy says so.
+    // The shell needs a user for the login gate and the account
+    // menu. The backend user has no profile fields yet, so they are
+    // honest zeros/nulls, never invented demo numbers. Demo-labelled
+    // content may still appear in feed/explore for real users.
     const effectiveUser: MeView | null =
       user ??
       (realUser
@@ -270,7 +238,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
             username: realUser.username,
             display_name: realUser.display_name,
             bio: null,
-            avatar_url: null,
+            avatar_url: realUser.avatar_url ?? null,
             cover_url: null,
             location: null,
             website: null,

@@ -24,6 +24,7 @@ import {
 import { assetUrl } from "../../lib/asset";
 import { useAuth } from "../../lib/auth";
 import { RealMessagesList } from "./RealChat";
+import { GroupCreateSheet, useGroupHandoff } from "./ChatProfile";
 import { NewMessageSheet } from "@/components/NewMessageSheet";
 import { IS_DEMO } from "../../lib/demo";
 import {
@@ -238,6 +239,7 @@ function chatTime(iso: string | null): string {
 
 function Row({
   item,
+  displayTitle,
   pinned,
   index,
   onPin,
@@ -245,6 +247,7 @@ function Row({
   onArchive,
 }: {
   item: ChatItem;
+  displayTitle?: string;
   pinned: boolean;
   index: number;
   onPin: () => void;
@@ -319,7 +322,7 @@ function Row({
                   <span className="sr-only">Pinned</span>
                 </>
               )}
-              <span className="min-w-0 truncate">{item.title}</span>
+              <span className="min-w-0 truncate">{displayTitle || item.title}</span>
               {item.groupDm && (
                 <span className="shrink-0 text-xs font-normal text-vk-text-alt2 dark:text-vk-dark-muted2">
                   Group DM
@@ -382,6 +385,26 @@ function Row({
 export default function MessagesPage() {
   const { token, user, loading, realUser } = useAuth();
   const router = useRouter();
+  const { peer: groupPeer, clearPeer: clearGroupPeer } = useGroupHandoff();
+  const [demoNicknames, setDemoNicknames] = useState<Record<string, string>>({});
+
+  // Demo nicknames set in a thread show in the list too.
+  useEffect(() => {
+    try {
+      const map: Record<string, string> = {};
+      for (let i = 0; i < window.localStorage.length; i++) {
+        const key = window.localStorage.key(i);
+        if (key?.startsWith("dixlen-demo-nickname-")) {
+          const value = window.localStorage.getItem(key)?.trim();
+          if (value) map[key.slice("dixlen-demo-nickname-".length)] = value;
+        }
+      }
+      // eslint-disable-next-line react-hooks/set-state-in-effect -- nicknames live in localStorage, read on mount
+      setDemoNicknames(map);
+    } catch {
+      /* nicknames are device-local decoration */
+    }
+  }, []);
   const [conversations, setConversations] = useState<ConversationView[]>([]);
   const [pageLoading, setPageLoading] = useState(true);
   const [error, setError] = useState("");
@@ -737,7 +760,7 @@ export default function MessagesPage() {
 
       <div className="grid min-w-0 max-w-full grid-cols-[minmax(0,1fr)] lg:grid-cols-[380px_minmax(0,1fr)] lg:gap-8">
         <div className="min-w-0">
-      <div className="flex h-12 items-center gap-2 rounded-full bg-vk-highlight pl-4 pr-1.5 transition-shadow focus-within:bg-white focus-within:ring-2 focus-within:ring-vk-violet dark:bg-vk-dark-alt dark:focus-within:bg-vk-dark-card">
+      <div className="flex h-12 items-center gap-2 rounded-full bg-vk-highlight pl-4 pr-1.5 transition-shadow focus-within:bg-white dark:bg-vk-dark-alt dark:focus-within:bg-vk-dark-card">
           <IconSearch className="h-5 w-5 shrink-0 text-vk-text-alt2 dark:text-vk-dark-muted" />
           <input
             type="search"
@@ -808,7 +831,7 @@ export default function MessagesPage() {
                   onChange={(e) =>
                     setSetting(g.key, e.target.value as MessageDelivery)
                   }
-                  className="h-11 rounded-xl border border-vk-border bg-vk-card-alt px-3 text-sm font-semibold text-vk-text outline-none focus:border-vk-violet dark:border-vk-dark-border dark:bg-vk-dark-alt dark:text-vk-dark-text"
+                  className="h-11 rounded-xl border border-vk-border bg-vk-card-alt px-3 text-sm font-semibold text-vk-text outline-none dark:border-vk-dark-border dark:bg-vk-dark-alt dark:text-vk-dark-text"
                 >
                   {(Object.keys(MESSAGE_DELIVERY_LABELS) as MessageDelivery[]).map(
                     (value) => (
@@ -907,7 +930,7 @@ export default function MessagesPage() {
             placeholder="Your note, up to 60 characters"
             aria-label="Your note"
             autoFocus
-            className="h-11 min-w-0 flex-1 rounded-xl border border-vk-border bg-vk-card-alt px-4 text-sm font-medium outline-none placeholder:text-vk-text-alt2 focus:border-vk-violet dark:border-vk-dark-border dark:bg-vk-dark-alt dark:text-vk-dark-text"
+            className="h-11 min-w-0 flex-1 rounded-xl border border-vk-border bg-vk-card-alt px-4 text-sm font-medium outline-none placeholder:text-vk-text-alt2 dark:border-vk-dark-border dark:bg-vk-dark-alt dark:text-vk-dark-text"
           />
           <span className="flex h-11 items-center text-xs font-bold text-vk-text-alt2">
             {noteDraft.length}/{NOTE_MAX_LENGTH}
@@ -961,7 +984,7 @@ export default function MessagesPage() {
             maxLength={30}
             placeholder="Folder name, e.g. AI chats"
             aria-label="Folder name"
-            className="h-11 w-full rounded-xl border border-vk-border bg-vk-card-alt px-4 text-sm font-medium outline-none placeholder:text-vk-text-alt2 focus:border-vk-violet dark:border-vk-dark-border dark:bg-vk-dark-alt dark:text-vk-dark-text"
+            className="h-11 w-full rounded-xl border border-vk-border bg-vk-card-alt px-4 text-sm font-medium outline-none placeholder:text-vk-text-alt2 dark:border-vk-dark-border dark:bg-vk-dark-alt dark:text-vk-dark-text"
           />
           <fieldset className="mt-3">
             <legend className="text-xs font-bold text-vk-text-alt2">
@@ -1140,6 +1163,7 @@ export default function MessagesPage() {
             <Row
               key={item.id}
               item={item}
+              displayTitle={demoNicknames[item.id]}
               index={index}
               pinned={prefs.pinned.includes(item.id)}
               onPin={() =>
@@ -1215,6 +1239,18 @@ export default function MessagesPage() {
       >
         <IconCompose className="h-6 w-6" />
       </button>
+
+      {groupPeer && (
+        <GroupCreateSheet
+          peer={groupPeer}
+          mode="demo"
+          onClose={clearGroupPeer}
+          onCreated={(id) => {
+            clearGroupPeer();
+            router.push(`/messages/thread?id=${encodeURIComponent(id)}&k=group`);
+          }}
+        />
+      )}
 
       <NewMessageSheet
         open={composeOpen}

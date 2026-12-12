@@ -93,6 +93,25 @@ import {
   type ContextMenuAction,
   type ForwardTarget,
 } from "./ChatBits";
+import {
+  ChatProfileSheet,
+  GroupCreateSheet,
+  HeartBurst,
+  NotifyPrompt,
+  extractLinks,
+  notifyIncoming,
+  reportUser,
+  setConversationNickname,
+  setDisappearing,
+  toggleBlockUser,
+  useDoubleTapHeart,
+  useGroupHandoff,
+  useThreadViewportStyle,
+  writeGroupHandoff,
+  type ChatSharedLink,
+  type ChatSharedMedia,
+  type ChatSharedRepost,
+} from "./ChatProfile";
 
 function threadHref(c: {
   conversation_id: string;
@@ -113,9 +132,24 @@ function errorText(err: unknown, fallback: string): string {
   return err instanceof RealApiError ? err.message : fallback;
 }
 
+type NicknameMap = Record<string, string> | null | undefined;
+
+function nicknameOf(
+  nicknames: NicknameMap,
+  username: string | null | undefined,
+): string {
+  if (!nicknames || !username) return "";
+  const value = nicknames[username];
+  return typeof value === "string" ? value.trim() : "";
+}
+
 function conversationTitle(c: RealConversation): string {
   if (c.kind === "group" || c.kind === "channel") return c.title || "Untitled";
-  return c.other_display_name || c.other_username || "Conversation";
+  const nickname = nicknameOf(
+    (c as { nicknames?: NicknameMap }).nicknames,
+    c.other_username,
+  );
+  return nickname || c.other_display_name || c.other_username || "Conversation";
 }
 
 function messagePreview(m: RealMessage | null | undefined): string {
@@ -294,6 +328,7 @@ function RealRow({
 export function RealMessagesList() {
   const { realUser } = useAuth();
   const router = useRouter();
+  const { peer: groupPeer, clearPeer: clearGroupPeer } = useGroupHandoff();
   const [conversations, setConversations] = useState<RealConversation[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
@@ -400,7 +435,9 @@ export function RealMessagesList() {
         Signed in as @{realUser?.username}. These are your real conversations.
       </p>
 
-      <div className="flex h-12 items-center gap-2 rounded-full bg-vk-highlight pl-4 pr-1.5 focus-within:bg-white focus-within:ring-2 focus-within:ring-vk-violet dark:bg-vk-dark-alt dark:focus-within:bg-vk-dark-card">
+      <NotifyPrompt enabled={Boolean(realUser)} />
+
+      <div className="flex h-12 items-center gap-2 rounded-full bg-vk-highlight pl-4 pr-1.5 focus-within:bg-white dark:bg-vk-dark-alt dark:focus-within:bg-vk-dark-card">
         <IconSearch className="h-5 w-5 shrink-0 text-vk-text-alt2 dark:text-vk-dark-muted" />
         <input
           type="search"
@@ -500,6 +537,18 @@ export function RealMessagesList() {
         }}
       />
 
+      {groupPeer && (
+        <GroupCreateSheet
+          peer={groupPeer}
+          mode="real"
+          onClose={clearGroupPeer}
+          onCreated={(id) => {
+            clearGroupPeer();
+            router.push(`/messages/thread?id=${encodeURIComponent(id)}&k=group`);
+          }}
+        />
+      )}
+
       {deleteTarget && (
         <ConfirmDialog
           title="Delete chat?"
@@ -585,7 +634,20 @@ export function RealThread({
   const [other, setOther] = useState<{ username: string; name: string } | null>(
     username ? { username, name: displayName || username } : null,
   );
-  const { wallpaperIndex, wallpaper, cycle: cycleWallpaper } = useWallpaper();
+  const [profileOpen, setProfileOpen] = useState(false);
+  const [nicknames, setNicknames] = useState<Record<string, string>>({});
+  const [disappearingSeconds, setDisappearingSeconds] = useState<number | null>(null);
+  const [blocked, setBlocked] = useState<boolean | null>(null);
+  const {
+    wallpaperIndex,
+    wallpaper,
+    cycle: cycleWallpaper,
+    setWallpaper,
+  } = useWallpaper();
+  const threadStyle = useThreadViewportStyle();
+  const doubleTap = useDoubleTapHeart();
+  // Latest peer name for WS notifications without resubscribing.
+  const peerNameRef = useRef("Dixlen");
 
   const scrollRef = useRef<HTMLDivElement>(null);
   const composerRef = useRef<HTMLTextAreaElement>(null);
@@ -605,9 +667,11 @@ export function RealThread({
   const role = info?.role ?? null;
   const canPost = !isChannel || role === "owner" || role === "admin";
   const isBot = Boolean(info?.other_is_bot);
+  const peerNickname = nicknameOf(nicknames, other?.username);
   const title = isGroup || isChannel
     ? info?.title || titleProp || (isChannel ? "Channel" : "Group")
-    : other?.name ?? "Conversation";
+    : peerNickname || other?.name || "Conversation";
+  peerNameRef.current = title;
   const memberCount = info?.member_count ?? null;
   const otherOnline = onlineIds.some((uid) => uid !== realUser?.id);
 
@@ -659,6 +723,20 @@ export function RealThread({
         }
         const seen = (page.conversation as { other_last_seen?: unknown }).other_last_seen;
         if (typeof seen === "number") setLastSeenAt(seen);
+        const extra = page.conversation as {
+          nicknames?: NicknameMap;
+          disappearing_seconds?: unknown;
+          blocked?: unknown;
+          other_blocked?: unknown;
+        };
+        if (extra.nicknames && typeof extra.nicknames === "object") {
+          setNicknames(extra.nicknames);
+        }
+        if (typeof extra.disappearing_seconds === "number") {
+          setDisappearingSeconds(extra.disappearing_seconds);
+        }
+        if (typeof extra.blocked === "boolean") setBlocked(extra.blocked);
+        else if (typeof extra.other_blocked === "boolean") setBlocked(extra.other_blocked);
       }
     },
     [],
@@ -681,6 +759,18 @@ export function RealThread({
               const found = list.find((c) => c.conversation_id === id);
               if (cancelled || !found) return;
               setMuted(found.muted);
+              const foundExtra = found as {
+                nicknames?: NicknameMap;
+                disappearing_seconds?: unknown;
+                blocked?: unknown;
+              };
+              if (foundExtra.nicknames && typeof foundExtra.nicknames === "object") {
+                setNicknames(foundExtra.nicknames);
+              }
+              if (typeof foundExtra.disappearing_seconds === "number") {
+                setDisappearingSeconds(foundExtra.disappearing_seconds);
+              }
+              if (typeof foundExtra.blocked === "boolean") setBlocked(foundExtra.blocked);
               setInfo((prev) => prev ?? {
                 kind: found.kind,
                 title: found.title,
@@ -757,6 +847,12 @@ export function RealThread({
             if (event.message.sender_id !== realUser?.id) {
               setTypingName(null);
               markRead();
+              notifyIncoming(
+                event.message.sender?.display_name ||
+                  event.message.sender?.username ||
+                  peerNameRef.current,
+                messagePreview(event.message) || "New message",
+              );
             }
             break;
           case "message:edited":
@@ -807,8 +903,38 @@ export function RealThread({
               setOtherReadAt((prev) => Math.max(prev, event.read_at));
             }
             break;
-          default:
+          default: {
+            // Newer backend events (disappearing timer, nicknames,
+            // block state) arrive before lib/real-api types them.
+            const extra = event as unknown as {
+              type?: string;
+              disappearing_seconds?: unknown;
+              seconds?: unknown;
+              nicknames?: NicknameMap;
+              blocked?: unknown;
+            };
+            if (extra.type === "disappearing:update") {
+              const secs =
+                typeof extra.disappearing_seconds === "number"
+                  ? extra.disappearing_seconds
+                  : typeof extra.seconds === "number"
+                    ? extra.seconds
+                    : null;
+              if (secs !== null) setDisappearingSeconds(secs);
+            } else if (
+              extra.type === "nickname:update" &&
+              extra.nicknames &&
+              typeof extra.nicknames === "object"
+            ) {
+              setNicknames(extra.nicknames);
+            } else if (
+              extra.type === "block:update" &&
+              typeof extra.blocked === "boolean"
+            ) {
+              setBlocked(extra.blocked);
+            }
             break;
+          }
         }
       },
     });
@@ -1285,6 +1411,48 @@ export function RealThread({
     return actions;
   };
 
+  // Shared media / links / reposts for the profile sheet, derived
+  // from the messages already loaded in this conversation.
+  const sharedMedia: ChatSharedMedia[] = visibleMessages
+    .filter((m) => m.kind === "image" && realMediaUrl(m))
+    .map((m) => ({
+      id: m.id,
+      url: realMediaUrl(m) as string,
+      label: m.body || m.media_name || "Photo",
+    }))
+    .reverse();
+  const sharedLinks: ChatSharedLink[] = visibleMessages.flatMap((m) =>
+    extractLinks(m.body).map((url, i) => ({
+      id: `${m.id}-${i}`,
+      url,
+      label: `Shared by ${
+        m.sender_id === realUser?.id
+          ? "you"
+          : m.sender?.display_name || m.sender?.username || title
+      }`,
+    })),
+  ).reverse();
+  const sharedReposts: ChatSharedRepost[] = visibleMessages
+    .filter((m) => m.forwarded_from_id)
+    .map((m) => ({
+      id: m.id,
+      label: messagePreview(m) || "Shared post",
+      sublabel: `Forwarded by ${
+        m.sender_id === realUser?.id
+          ? "you"
+          : m.sender?.display_name || m.sender?.username || title
+      }`,
+    }))
+    .reverse();
+
+  // Double-tap heart: adds ❤️ via the existing reaction endpoint;
+  // never removes (that stays on the chip / context menu).
+  const heartMessage = (m: RealMessage) => {
+    if (m.deleted_at || m.id.startsWith("tmp-")) return;
+    const mine = (m.reactions ?? []).some((r) => r.emoji === "❤️" && r.mine);
+    if (!mine) void react(m, "❤️");
+  };
+
   const renderMessage = (m: RealMessage, i: number) => {
     const mine = m.sender_id === realUser?.id && !isChannel;
     const prev = visibleMessages[i - 1];
@@ -1471,25 +1639,13 @@ export function RealThread({
             id={`msg-${m.id}`}
             className={`relative flex items-end gap-2 ${mine ? "justify-end" : "justify-start"} ${groupedWithPrev ? "mt-1" : "mt-3"} ${animate ? `dx-msg-in ${mine ? "" : "dx-msg-in-left"}` : ""}`}
           >
-            {!mine &&
-              !isChannel &&
-              (lastOfGroup ? (
-                <Avatar
-                  username={m.sender?.username || other?.username || "?"}
-                  displayName={senderName}
-                  avatarUrl={m.sender?.avatar_url ?? info?.other_avatar_url}
-                  size="sm"
-                  ring={false}
-                />
-              ) : (
-                <span className="w-11 shrink-0" aria-hidden="true" />
-              ))}
             <div
               onContextMenu={(e) => {
                 e.preventDefault();
                 openContextMenu(m, e.clientX, e.clientY);
               }}
               onPointerDown={(e) => {
+                doubleTap.onPointerDown(e);
                 if (e.pointerType === "mouse") return;
                 const { clientX, clientY } = e;
                 longPressRef.current = {
@@ -1498,6 +1654,7 @@ export function RealThread({
                   timer: window.setTimeout(() => openContextMenu(m, clientX, clientY), 450),
                 };
               }}
+              onDoubleClick={(e) => doubleTap.onDoubleClick(m.id, () => heartMessage(m), e)}
               onPointerMove={(e) => {
                 const lp = longPressRef.current;
                 if (lp && Math.hypot(e.clientX - lp.x, e.clientY - lp.y) > 10) {
@@ -1505,9 +1662,10 @@ export function RealThread({
                   longPressRef.current = null;
                 }
               }}
-              onPointerUp={() => {
+              onPointerUp={(e) => {
                 if (longPressRef.current) window.clearTimeout(longPressRef.current.timer);
                 longPressRef.current = null;
+                doubleTap.onPointerUp(e, m.id, () => heartMessage(m));
               }}
               onPointerLeave={() => {
                 if (longPressRef.current) window.clearTimeout(longPressRef.current.timer);
@@ -1517,6 +1675,7 @@ export function RealThread({
               style={{ WebkitTouchCallout: "none" }}
             >
               {content}
+              {doubleTap.burstId === m.id && <HeartBurst key={doubleTap.burstKey} />}
               {reactions.length > 0 && (
                 <div className={`mt-1 flex flex-wrap gap-1 ${mine ? "justify-end" : "justify-start"}`}>
                   {reactions.map((r) => (
@@ -1568,9 +1727,15 @@ export function RealThread({
   );
 
   return (
-    <div className="-mb-[calc(5.5rem+env(safe-area-inset-bottom))] flex h-[calc(100dvh-5rem-env(safe-area-inset-bottom))] min-w-0 max-w-full flex-col lg:-mb-12 lg:h-[calc(100dvh-5rem)]">
-      {/* Telegram pill header: back circle, identity pill, call+menu pill */}
-      <div className="flex shrink-0 items-center gap-2 pb-2">
+    <div
+      className="flex h-[calc(100dvh-1rem)] min-w-0 max-w-full flex-col lg:-mb-12 lg:h-[calc(100dvh-5rem)]"
+      style={threadStyle}
+    >
+      {/* Telegram pill header: back circle left, identity pill
+          CENTRED (tapping it opens the profile sheet), call+menu
+          pill right. The pill always shows the peer: query params
+          first, then conversation info, then the list fallback. */}
+      <div className="relative flex h-[52px] shrink-0 items-center justify-between gap-2">
         <Link
           href="/messages"
           aria-label="Back to messages"
@@ -1578,7 +1743,13 @@ export function RealThread({
         >
           <IconChevronDown className="h-6 w-6 rotate-90" />
         </Link>
-        <div className="flex min-w-0 flex-1 items-center gap-2.5 rounded-full bg-vk-highlight py-1 pl-1 pr-4 dark:bg-vk-dark-alt">
+        <button
+          type="button"
+          onClick={() => setProfileOpen(true)}
+          aria-label={`${title} details`}
+          aria-haspopup="dialog"
+          className="dx-press absolute left-1/2 flex max-w-[calc(100%-10.75rem)] -translate-x-1/2 items-center gap-2.5 rounded-full bg-vk-highlight py-1 pl-1 pr-4 text-left dark:bg-vk-dark-alt sm:max-w-md"
+        >
           {isGroup || isChannel ? (
             <span className="relative flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-vk-violet text-sm font-bold text-white" aria-hidden="true">
               {title.charAt(0).toUpperCase()}
@@ -1597,7 +1768,7 @@ export function RealThread({
             />
           )}
           <span className="min-w-0 flex-1">
-            <span className="flex items-center gap-1.5 truncate text-[15px] font-semibold text-vk-text dark:text-vk-dark-text">
+            <span className="flex max-w-[9rem] items-center gap-1.5 truncate text-[15px] font-semibold text-vk-text dark:text-vk-dark-text sm:max-w-[14rem]">
               <span className="min-w-0 truncate">{title}</span>
               {isBot && (
                 <span className="shrink-0 rounded-full bg-vk-violet-soft px-1.5 py-0.5 text-[10px] font-bold text-vk-violet dark:bg-vk-dark-card dark:text-vk-cyan-light">
@@ -1606,12 +1777,12 @@ export function RealThread({
               )}
               {muted && <IconMute className="h-4 w-4 shrink-0 text-vk-text-alt2" aria-label="Muted" />}
             </span>
-            <span className="block truncate text-xs font-medium text-vk-text-alt dark:text-vk-dark-muted" role="status">
+            <span className="block max-w-[9rem] truncate text-xs font-medium text-vk-text-alt dark:text-vk-dark-muted sm:max-w-[14rem]" role="status">
               {status}
               {!socketOnline && !loading ? " · reconnecting…" : ""}
             </span>
           </span>
-        </div>
+        </button>
         <div className="relative flex shrink-0 items-center rounded-full bg-vk-highlight p-0.5 dark:bg-vk-dark-alt">
           {!isChannel && (
             <button
@@ -1642,6 +1813,7 @@ export function RealThread({
                 onClick={() => setMenuOpen(false)}
               />
               <div role="menu" className="dx-menu absolute right-0 top-12 z-30 w-64">
+                {menuItem("Chat details", () => setProfileOpen(true))}
                 {menuItem(muted ? "Unmute" : "Mute", () => void toggleMute())}
                 {menuItem("Search", () => setSearchOpen(true))}
                 {menuItem("Change Wallpaper", cycleWallpaper, { hint: wallpaper.name })}
@@ -1653,6 +1825,8 @@ export function RealThread({
           )}
         </div>
       </div>
+
+      <NotifyPrompt enabled={Boolean(realUser)} />
 
       {pinned && (
         <div className="dx-pop mb-2 flex shrink-0 items-center gap-1 rounded-2xl bg-vk-highlight py-1 pl-4 pr-1.5 dark:bg-vk-dark-alt">
@@ -1686,7 +1860,7 @@ export function RealThread({
       )}
 
       {searchOpen && (
-        <div className="dx-pop mb-2 flex shrink-0 items-center gap-1 rounded-full bg-vk-highlight py-1 pl-4 pr-1.5 focus-within:bg-white focus-within:ring-2 focus-within:ring-vk-violet dark:bg-vk-dark-alt dark:focus-within:bg-vk-dark-card">
+        <div className="dx-pop mb-2 flex shrink-0 items-center gap-1 rounded-full bg-vk-highlight py-1 pl-4 pr-1.5 focus-within:bg-white dark:bg-vk-dark-alt dark:focus-within:bg-vk-dark-card">
           <IconSearch className="h-5 w-5 shrink-0 text-vk-text-alt2 dark:text-vk-dark-muted" />
           <input
             type="search"
@@ -1789,7 +1963,6 @@ export function RealThread({
               {visibleMessages.map((m, i) => renderMessage(m, i))}
               {typingName && (
                 <div className="mt-3 flex items-end gap-2" role="status" aria-label={`${typingName} is typing`}>
-                  <Avatar username={typingName} displayName={typingName} size="sm" ring={false} />
                   <span className="flex items-center gap-1 rounded-[20px] rounded-bl-md bg-white px-4 py-3.5 shadow-sm dark:bg-vk-dark-alt" aria-hidden="true">
                     <span className="dx-typing-dot h-1.5 w-1.5 rounded-full bg-vk-text-alt2" />
                     <span className="dx-typing-dot h-1.5 w-1.5 rounded-full bg-vk-text-alt2 [animation-delay:150ms]" />
@@ -1814,7 +1987,7 @@ export function RealThread({
       )}
 
       {!canPost ? (
-        <div className="shrink-0 pt-3">
+        <div className="shrink-0 pb-[calc(0.75rem+env(safe-area-inset-bottom))] pt-3 lg:pb-0">
           <button
             type="button"
             onClick={() => void toggleMute()}
@@ -1829,7 +2002,7 @@ export function RealThread({
         </div>
       ) : (
         <form
-          className="relative shrink-0 pt-3"
+          className="relative shrink-0 pb-[calc(0.75rem+env(safe-area-inset-bottom))] pt-3 lg:pb-0"
           onSubmit={(e) => {
             e.preventDefault();
             void send();
@@ -1899,7 +2072,7 @@ export function RealThread({
           )}
 
           <div className="flex items-end gap-2">
-            <div className="flex min-w-0 flex-1 items-end gap-0.5 rounded-[26px] border border-vk-border bg-white py-1.5 pl-1.5 pr-1.5 focus-within:ring-2 focus-within:ring-vk-violet dark:border-vk-dark-border dark:bg-vk-dark-card">
+            <div className="flex min-w-0 flex-1 items-end gap-0.5 rounded-[26px] border border-vk-border bg-white py-1.5 pl-1.5 pr-1.5 dark:border-vk-dark-border dark:bg-vk-dark-card">
               <button
                 type="button"
                 onClick={() => setPanel((p) => (p === "none" ? "emoji" : "none"))}
@@ -1966,6 +2139,83 @@ export function RealThread({
           </p>
         </form>
       )}
+
+      <ChatProfileSheet
+        open={profileOpen}
+        onClose={() => setProfileOpen(false)}
+        mode="real"
+        title={title}
+        username={isGroup || isChannel ? null : other?.username ?? null}
+        avatarUrl={info?.other_avatar_url}
+        avatarNode={
+          isGroup || isChannel ? (
+            <span className="relative flex h-[100px] w-[100px] items-center justify-center rounded-full bg-vk-violet text-3xl font-bold text-white" aria-hidden="true">
+              {title.charAt(0).toUpperCase()}
+              <span className="absolute -bottom-0.5 -right-0.5 flex h-7 w-7 items-center justify-center rounded-full border-2 border-white bg-vk-violet text-white dark:border-vk-dark-card">
+                {isGroup ? <IconUsers className="h-4 w-4" /> : <IconVolume className="h-4 w-4" />}
+              </span>
+            </span>
+          ) : undefined
+        }
+        status={status}
+        muted={muted}
+        onToggleMute={() => void toggleMute()}
+        onSearch={() => setSearchOpen(true)}
+        onOptions={() => setMenuOpen(true)}
+        profileHref={
+          !isGroup && !isChannel && other ? `/u/${other.username}` : null
+        }
+        wallpaperIndex={wallpaperIndex}
+        onPickWallpaper={setWallpaper}
+        disappearingSeconds={disappearingSeconds}
+        onSetDisappearing={async (seconds) => {
+          const res = await setDisappearing(id, seconds);
+          setDisappearingSeconds(
+            typeof res.disappearing_seconds === "number"
+              ? res.disappearing_seconds
+              : seconds,
+          );
+        }}
+        nickname={peerNickname}
+        onSetNickname={async (nickname) => {
+          if (!other) throw new Error("Peer is still loading. Try again in a moment.");
+          await setConversationNickname(id, other.username, nickname);
+          setNicknames((prev) => {
+            const next = { ...prev };
+            if (nickname) next[other.username] = nickname;
+            else delete next[other.username];
+            return next;
+          });
+        }}
+        blocked={blocked}
+        onToggleBlock={async () => {
+          if (!other) throw new Error("Peer is still loading. Try again in a moment.");
+          const next = await toggleBlockUser(other.username);
+          setBlocked(next);
+          return next;
+        }}
+        onReport={async (reason) => {
+          if (!other) throw new Error("Peer is still loading. Try again in a moment.");
+          await reportUser(other.username, reason);
+        }}
+        onCreateGroup={
+          other && !isGroup && !isChannel
+            ? () => {
+                writeGroupHandoff(other.username, other.name);
+                router.push(
+                  `/messages?create=group&with=${encodeURIComponent(other.username)}`,
+                );
+              }
+            : undefined
+        }
+        media={sharedMedia}
+        links={sharedLinks}
+        reposts={sharedReposts}
+        onOpenMedia={(url) => {
+          setProfileOpen(false);
+          setLightbox(url);
+        }}
+      />
 
       <AttachSheet
         open={attachOpen}
