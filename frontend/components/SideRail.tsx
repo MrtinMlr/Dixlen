@@ -74,10 +74,42 @@ const MORE_GROUPS: {
 ];
 const MORE_LINKS = MORE_GROUPS.flatMap((g) => g.links);
 
+
+// Live badge override: the notifications page announces the exact
+// new unread total ("dixlen:notifications-read" with detail.unread)
+// the moment Mark all read / a tap lands, so the bell clears
+// instantly instead of waiting for useUnread's refetch (which also
+// waits on the conversations request). The override holds only
+// until the server count moves off the value it replaced, then the
+// server count is truth again.
+function useLiveNotifications(serverCount: number): number {
+  const [override, setOverride] = useState<{
+    count: number;
+    base: number;
+  } | null>(null);
+  useEffect(() => {
+    if (override && serverCount !== override.base) setOverride(null);
+  }, [serverCount, override]);
+  useEffect(() => {
+    const onRead = (event: Event) => {
+      const unread = (event as CustomEvent<{ unread?: unknown }>).detail
+        ?.unread;
+      if (typeof unread === "number") {
+        setOverride({ count: Math.max(0, unread), base: serverCount });
+      }
+    };
+    window.addEventListener("dixlen:notifications-read", onRead);
+    return () =>
+      window.removeEventListener("dixlen:notifications-read", onRead);
+  }, [serverCount]);
+  return override?.count ?? serverCount;
+}
+
 export function SideRail() {
   const { user } = useAuth();
   const pathname = normalizePathname(usePathname());
-  const { messages, notifications } = useUnread();
+  const { messages, notifications: serverNotifications } = useUnread();
+  const notifications = useLiveNotifications(serverNotifications);
   const [createOpen, setCreateOpen] = useState(false);
   const [moreOpen, setMoreOpen] = useState(false);
   // /@name links land on /u/?username=name (static export), so the
@@ -147,6 +179,12 @@ export function SideRail() {
       href: "/search",
       label: "Explore",
       active: searchActive,
+      // Already on /search: the link alone changes nothing, so ask
+      // the page to drop the Saved filter / open search (stuck
+      // Saved filter). From elsewhere the plain /search URL resets.
+      onClick: searchActive
+        ? () => window.dispatchEvent(new Event("dixlen:explore-reset"))
+        : undefined,
       icon: <IconIgSearch filled={searchActive} className="h-6 w-6" />,
     },
     {
@@ -192,6 +230,7 @@ export function SideRail() {
               label={item.label}
               active={item.active}
               badge={item.badge}
+              onClick={item.onClick}
             >
               {item.icon}
             </RailItem>
@@ -336,6 +375,12 @@ export function SideRail() {
           label="Search"
           active={searchActive}
           dark={reelsActive}
+          onClick={
+            searchActive
+              ? () =>
+                  window.dispatchEvent(new Event("dixlen:explore-reset"))
+              : undefined
+          }
         >
           <IconIgSearch filled={searchActive} className="h-6 w-6" />
         </IgNavItem>
@@ -396,17 +441,20 @@ function RailItem({
   label,
   active,
   badge,
+  onClick,
   children,
 }: {
   href: string;
   label: string;
   active: boolean;
   badge?: number;
+  onClick?: () => void;
   children: React.ReactNode;
 }) {
   return (
     <Link
       href={href}
+      onClick={onClick}
       aria-current={active ? "page" : undefined}
       className={`flex h-12 w-12 items-center justify-center self-center rounded-xl transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-vk-violet xl:h-12 xl:w-full xl:justify-start xl:px-4 ${
         active
@@ -431,6 +479,7 @@ function IgNavItem({
   active,
   badge,
   dark,
+  onClick,
   children,
 }: {
   href: string;
@@ -438,11 +487,13 @@ function IgNavItem({
   active: boolean;
   badge?: number;
   dark?: boolean;
+  onClick?: () => void;
   children: React.ReactNode;
 }) {
   return (
     <Link
       href={href}
+      onClick={onClick}
       aria-current={active ? "page" : undefined}
       aria-label={badge ? `${label}, ${badge} unread` : label}
       className={`relative flex h-11 w-16 items-center justify-center rounded-full transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-vk-violet ${

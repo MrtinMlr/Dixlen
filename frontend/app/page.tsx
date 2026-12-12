@@ -13,7 +13,6 @@ export const metadata = {
 // export there is no server gate: the Shell guard sends signed-out
 // visitors to /login and FeedClient loads the latest real posts
 // from the backend. No sample content is rendered here any more.
-export const instant = false;
 
 export default async function Home({
   searchParams,

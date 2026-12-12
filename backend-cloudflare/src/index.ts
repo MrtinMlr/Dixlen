@@ -3452,14 +3452,27 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
         }
         publishAt = Math.max(Math.round(parsed), nowMs);
       }
-      let mediaType = typeof body.media_type === "string" ? body.media_type : null;
-      if (mediaKey && !mediaType) {
-        // Best-effort: a failed lookup must not fail the publish;
-        // the post still carries media_key/media_url.
+      // The stored media type is the authority, never the client's
+      // claim (audit-6: a photo was accepted as a reel). Look it up
+      // whenever media is attached and validate kind against it.
+      let mediaType: string | null = null;
+      if (mediaKey) {
         mediaType = await env.DB.prepare("SELECT content_type FROM media_objects WHERE key = ?")
           .bind(mediaKey).first<{ content_type: string }>()
           .then((object) => object?.content_type ?? null)
           .catch(() => null);
+        if (!mediaType) {
+          return error(request, env, 400, "bad_media_key",
+            "media_key must be a key returned by POST /media.");
+        }
+        if (!mediaType.startsWith("image/") && !mediaType.startsWith("video/")) {
+          return error(request, env, 400, "bad_media_type",
+            "Posts, reels and stories need an image or a video.");
+        }
+        if (kind === "reel" && !mediaType.startsWith("video/")) {
+          return error(request, env, 400, "reel_needs_video",
+            "That is a photo, and reels need a video. Publish it as a post instead.");
+        }
       }
       const post: PostRow = {
         id: crypto.randomUUID(), author_id: me, kind, caption,

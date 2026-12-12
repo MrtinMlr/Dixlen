@@ -140,6 +140,13 @@ export default function NewGroupPage() {
           ))}
         </div>
 
+        {/* Privacy label, always English: groups and channels are
+            private, members-only conversations. */}
+        <p className="mt-3 text-[13px] font-medium text-vk-text-alt dark:text-vk-dark-muted">
+          Private {kind}: only people you add can see it. There is no
+          public {kind} directory.
+        </p>
+
         <label className="mt-5 block">
           <span className="text-sm font-bold text-vk-text dark:text-vk-dark-text">
             Name

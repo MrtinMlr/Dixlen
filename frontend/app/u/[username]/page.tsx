@@ -3,7 +3,6 @@ import ProfileClient from "./ProfileClient";
 // Profiles are per-user runtime pages — never statically prerendered.
 // (The shared Header uses usePathname, which blocks prerendering of
 // dynamic routes unless the route opts out like this.)
-export const instant = false;
 
 // Static export: Cache Components requires generateStaticParams to
 // return at least one result. Real profiles are reached through

@@ -148,12 +148,16 @@ export function OwnPostMenu({
   const [editing, setEditing] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  // Delete copy follows the real kind (audit-6 #9): deleting a
+  // reel says "reel", a story says "story", only a post says post.
+  const kindNoun =
+    post.kind === "reel" ? "reel" : post.kind === "story" ? "story" : "post";
   const wrapRef = useRef<HTMLDivElement>(null);
   const buttonRef = useRef<HTMLButtonElement>(null);
 
   useEffect(() => {
     if (!open) return;
-    const onDocClick = (event: MouseEvent) => {
+    const onDocClick = (event: PointerEvent) => {
       if (wrapRef.current && !wrapRef.current.contains(event.target as Node)) {
         setOpen(false);
         setConfirmingDelete(false);
@@ -165,10 +169,10 @@ export function OwnPostMenu({
         setConfirmingDelete(false);
       }
     };
-    document.addEventListener("mousedown", onDocClick);
+    document.addEventListener("pointerdown", onDocClick);
     document.addEventListener("keydown", onKey);
     return () => {
-      document.removeEventListener("mousedown", onDocClick);
+      document.removeEventListener("pointerdown", onDocClick);
       document.removeEventListener("keydown", onKey);
     };
   }, [open]);
@@ -181,9 +185,20 @@ export function OwnPostMenu({
       await deleteRealPost(post.id);
       purgeSavedPost(post.id);
       setOpen(false);
+      setConfirmingDelete(false);
       onDeleted?.(post.id);
     } catch (err) {
-      setError(humanDeleteError(err, "post"));
+      if (err instanceof RealApiError && err.status === 404) {
+        // Already gone on the server: purge the local orphan
+        // (saved copy + parent list entry) instead of leaving a
+        // repost/grid ghost behind (audit-6 #4).
+        purgeSavedPost(post.id);
+        setOpen(false);
+        setConfirmingDelete(false);
+        onDeleted?.(post.id);
+        return;
+      }
+      setError(humanDeleteError(err, kindNoun));
       setBusy(false);
     }
   };
@@ -198,7 +213,7 @@ export function OwnPostMenu({
       <button
         ref={buttonRef}
         type="button"
-        aria-label="Your post options"
+        aria-label={`Your ${kindNoun} options`}
         aria-expanded={open}
         aria-haspopup="menu"
         onClick={(event) => {
@@ -219,7 +234,7 @@ export function OwnPostMenu({
       {open && (
         <div
           role="menu"
-          aria-label="Your post options"
+          aria-label={`Your ${kindNoun} options`}
           className={`dx-menu absolute right-0 z-30 w-56 max-w-[calc(100vw-2rem)] ${
             opensUp ? "bottom-full mb-1" : "top-full mt-1"
           }`}
@@ -228,7 +243,7 @@ export function OwnPostMenu({
           {confirmingDelete ? (
             <div className="px-3 py-2">
               <p className="text-[15px] font-bold text-vk-text dark:text-vk-dark-text">
-                Delete this post?
+                Delete this {kindNoun}?
               </p>
               <p className="mt-1 text-sm leading-6 text-vk-text-alt dark:text-vk-dark-muted">
                 It will be removed for everyone, with its comments,
@@ -278,7 +293,7 @@ export function OwnPostMenu({
                 className="dx-menu-item text-vk-error"
               >
                 <IconDelete className="h-4 w-4 shrink-0" />
-                Delete post
+                Delete {kindNoun}
               </button>
             </>
           )}

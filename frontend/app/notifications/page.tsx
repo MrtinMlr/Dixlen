@@ -35,6 +35,23 @@ import { hasRealSession } from "../../lib/social-api";
 
 const PAGE_SIZE = 30;
 
+// Announce the exact new unread total so every bell/badge in the
+// shell updates live (TopBar, MobileHeader, SideRail listen for
+// detail.unread). notifications-api also fires this event without
+// a count to trigger a refetch; the count here is what makes the
+// badge clear immediately, before that refetch lands.
+function announceUnread(unread: number) {
+  try {
+    window.dispatchEvent(
+      new CustomEvent("dixlen:notifications-read", {
+        detail: { unread: Math.max(0, unread) },
+      }),
+    );
+  } catch {
+    /* non-browser context */
+  }
+}
+
 function actionText(n: RealNotification): string {
   switch (n.type) {
     case "like":
@@ -211,6 +228,7 @@ export default function NotificationsPage() {
       const remaining = await markAllNotificationsRead();
       setItems((prev) => prev.map((n) => ({ ...n, is_read: true })));
       setUnread(remaining);
+      announceUnread(remaining);
     } catch {
       setNotice("Could not mark everything read. Try again.");
     } finally {
@@ -226,10 +244,14 @@ export default function NotificationsPage() {
     setItems((prev) =>
       prev.map((x) => (x.id === n.id ? { ...x, is_read: true } : x)),
     );
-    setUnread((count) => Math.max(0, count - 1));
-    void markNotificationsRead([n.id]).catch(() => {
-      /* badge refresh on next navigation reconciles */
-    });
+    const nextUnread = Math.max(0, unread - 1);
+    setUnread(nextUnread);
+    announceUnread(nextUnread);
+    void markNotificationsRead([n.id])
+      .then((remaining) => announceUnread(remaining))
+      .catch(() => {
+        /* badge refresh on next navigation reconciles */
+      });
   };
 
   return (

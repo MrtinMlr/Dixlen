@@ -61,6 +61,10 @@ function Onboarding() {
   const [suggestionsLoading, setSuggestionsLoading] = useState(true);
   const [following, setFollowing] = useState<Record<string, boolean>>({});
   const [followBusy, setFollowBusy] = useState<Record<string, boolean>>({});
+  // Username whose unfollow is awaiting its inline confirm, if any.
+  const [confirmingUnfollow, setConfirmingUnfollow] = useState<string | null>(
+    null,
+  );
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
 
@@ -88,9 +92,9 @@ function Onboarding() {
     (async () => {
       const [suggested, conversations] = await Promise.all([
         hasRealSession()
-          ? loadSuggestedPeople(realUser?.username ?? user.username, 8).catch(
-              () => [] as SuggestedPerson[],
-            )
+          ? loadSuggestedPeople(realUser?.username ?? user.username, 8, {
+              withFollowState: true,
+            }).catch(() => [] as SuggestedPerson[])
           : Promise.resolve([] as SuggestedPerson[]),
         hasRealSession()
           ? realListConversations().catch(() => [] as RealConversation[])
@@ -99,7 +103,16 @@ function Onboarding() {
       if (cancelled) return;
       // Real people only here: AI chats stay in their labelled spots
       // elsewhere in the app, not in a new member's first follows.
-      setPeople(suggested.filter((p) => !p.isBot));
+      const realPeople = suggested.filter((p) => !p.isBot);
+      setPeople(realPeople);
+      // Seed Following from the server (audit-6): someone already
+      // followed must read "Following" (tap asks to confirm the
+      // unfollow), never "Follow" (which silently unfollowed).
+      setFollowing(
+        Object.fromEntries(
+          realPeople.map((p) => [p.username, Boolean(p.isFollowing)]),
+        ),
+      );
       setGroups(
         conversations.filter((c) => c.kind === "group" || c.kind === "channel"),
       );
@@ -126,7 +139,9 @@ function Onboarding() {
     setFollowBusy((f) => ({ ...f, [username]: true }));
     setError("");
     try {
-      await toggleFollowUser(username);
+      const res = await toggleFollowUser(username);
+      // Server truth wins over the optimistic flip.
+      setFollowing((f) => ({ ...f, [username]: res.following }));
     } catch {
       setFollowing((f) => ({ ...f, [username]: !next }));
       setError(`Could not ${next ? "follow" : "unfollow"} @${username}. Check your connection and try again.`);
@@ -290,19 +305,54 @@ function Onboarding() {
                     @{person.username} · {person.reason}
                   </span>
                 </span>
-                <button
-                  type="button"
-                  disabled={followBusy[person.username]}
-                  aria-pressed={Boolean(following[person.username])}
-                  onClick={() => void toggleFollow(person.username)}
-                  className={
-                    following[person.username]
-                      ? "dx-btn dx-btn-secondary min-h-11 shrink-0 px-4 text-sm"
-                      : "dx-btn dx-btn-primary min-h-11 shrink-0 px-4 text-sm"
-                  }
-                >
-                  {following[person.username] ? "Following" : "Follow"}
-                </button>
+                {confirmingUnfollow === person.username ? (
+                  <span className="flex shrink-0 items-center gap-1.5">
+                    <button
+                      type="button"
+                      disabled={followBusy[person.username]}
+                      aria-busy={Boolean(followBusy[person.username])}
+                      aria-label={`Unfollow @${person.username}`}
+                      onClick={() => {
+                        setConfirmingUnfollow(null);
+                        void toggleFollow(person.username);
+                      }}
+                      className="dx-btn dx-btn-secondary min-h-11 shrink-0 px-3 text-sm text-vk-error"
+                    >
+                      Unfollow?
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setConfirmingUnfollow(null)}
+                      className="dx-btn dx-btn-secondary min-h-11 shrink-0 px-3 text-sm"
+                    >
+                      Keep
+                    </button>
+                  </span>
+                ) : (
+                  <button
+                    type="button"
+                    disabled={followBusy[person.username]}
+                    aria-busy={Boolean(followBusy[person.username])}
+                    aria-pressed={Boolean(following[person.username])}
+                    aria-label={
+                      following[person.username]
+                        ? `Following @${person.username}. Tap to unfollow`
+                        : `Follow @${person.username}`
+                    }
+                    onClick={() =>
+                      following[person.username]
+                        ? setConfirmingUnfollow(person.username)
+                        : void toggleFollow(person.username)
+                    }
+                    className={
+                      following[person.username]
+                        ? "dx-btn dx-btn-secondary min-h-11 shrink-0 px-4 text-sm"
+                        : "dx-btn dx-btn-primary min-h-11 shrink-0 px-4 text-sm"
+                    }
+                  >
+                    {following[person.username] ? "Following" : "Follow"}
+                  </button>
+                )}
               </li>
             ))}
           </ul>

@@ -5,7 +5,6 @@
 // of showing a fake conversation.
 import { NotOpenYet } from "../../../components/NotOpenYet";
 
-export const instant = false;
 
 // Static export: Cache Components requires generateStaticParams to
 // return at least one result; this placeholder can never be a real

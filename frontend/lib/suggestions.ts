@@ -7,7 +7,7 @@
 // the bots and whoever has actually posted.
 
 import { AI_BOTS } from "./bots";
-import { listRealPosts, type RealPost } from "./posts-api";
+import { getProfileBundle, listRealPosts, type RealPost } from "./posts-api";
 import { isTestUsername, listContacts } from "./social-api";
 
 export interface SuggestedPerson {
@@ -17,6 +17,14 @@ export interface SuggestedPerson {
   isBot: boolean;
   /** One quiet reason line, e.g. "Posted recently" / "AI chat". */
   reason: string;
+  /**
+   * Whether I already follow them. Only resolved when the caller
+   * asks (withFollowState) — the profile bundle is the one endpoint
+   * that carries is_following, so it costs one request per person.
+   * Without it a card for someone already followed wrongly reads
+   * "Follow" and tapping it silently unfollows them.
+   */
+  isFollowing?: boolean;
 }
 
 export function suggestedFromPosts(
@@ -63,6 +71,7 @@ export function botSuggestions(exclude: Set<string>): SuggestedPerson[] {
 export async function loadSuggestedPeople(
   meUsername?: string | null,
   limit = 6,
+  options: { withFollowState?: boolean } = {},
 ): Promise<SuggestedPerson[]> {
   const [posts, contacts] = await Promise.all([
     listRealPosts({ limit: 60 }).catch(() => [] as RealPost[]),
@@ -86,5 +95,20 @@ export async function loadSuggestedPeople(
       reason: contact.is_bot ? "AI chat" : "You message each other",
     });
   }
-  return [...people, ...botSuggestions(seen)].slice(0, limit);
+  const picked = [...people, ...botSuggestions(seen)].slice(0, limit);
+  if (!options.withFollowState) return picked;
+  // Seed the real Following state so the button never lies about
+  // someone already followed. A failed lookup leaves isFollowing
+  // undefined (button reads Follow, as before) rather than failing
+  // the whole list.
+  return Promise.all(
+    picked.map(async (person) => {
+      try {
+        const bundle = await getProfileBundle(person.username);
+        return { ...person, isFollowing: Boolean(bundle.user.is_following) };
+      } catch {
+        return person;
+      }
+    }),
+  );
 }

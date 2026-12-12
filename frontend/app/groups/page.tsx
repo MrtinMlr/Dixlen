@@ -221,6 +221,10 @@ export default function GroupsPage() {
                     {group.title?.trim() || "Untitled group"}
                   </span>
                   <span className="block truncate text-[13px] text-vk-text-alt dark:text-vk-dark-muted">
+                    {/* Privacy label, always English: real groups and
+                        channels are members-only conversations (no
+                        public directory), so they read Private. */}
+                    {"Private · "}
                     {group.kind === "channel" ? "Channel" : "Group"}
                     {group.member_count
                       ? ` · ${group.member_count} member${group.member_count === 1 ? "" : "s"}`

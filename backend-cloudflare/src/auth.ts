@@ -9,7 +9,7 @@
 // the final production setting.
 
 export const PBKDF2_ITERATIONS = 100_000;
-const JWT_TTL_SECONDS = 60 * 60 * 24 * 7; // 7 days
+const JWT_TTL_SECONDS = 60 * 60 * 24 * 30; // 30 days (audit-6: 7d read as random logout)
 
 const enc = new TextEncoder();
 const dec = new TextDecoder();
@@ -95,7 +95,7 @@ export async function verifyJwt(token: string, secret: string, nowSeconds = Math
     };
     // Strict claim shape: a session JWT is exactly what signJwt
     // mints — string sub/username, numeric iat/exp, lifetime at
-    // most the 7-day TTL, not issued in the future (60s skew).
+    // most the 30-day TTL, not issued in the future (60s skew).
     // Anything else (incl. purpose-scoped tokens) is rejected even
     // if the signature is valid.
     if (typeof payload.sub !== "string" || !payload.sub) return null;

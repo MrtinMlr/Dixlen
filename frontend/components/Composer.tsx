@@ -460,6 +460,17 @@ export function Composer({
     const text = body.trim();
     if (posting || postingRef.current) return;
     setError("");
+    // Media type must match the format (audit-6): a video link in
+    // the photo format (or a photo link as "video") would publish
+    // with a broken thumbnail/player.
+    if (format === "photo" && photoUrls.some((u) => /\.(mp4|mov|webm|m4v)(\?|#|$)/i.test(u.trim()))) {
+      setError("That link is a video file, not a photo. Use the Video format for video, or paste a photo link.");
+      return;
+    }
+    if (format === "video" && videoUrl.trim() && !/(youtube\.com\/(watch|shorts|embed)|youtu\.be\/)/i.test(videoUrl.trim())) {
+      setError("Video posts need a YouTube link. For a photo, switch to the Photo format.");
+      return;
+    }
     const cleanPhotoUrls = photoUrls.map((u) => u.trim()).filter(Boolean);
     const draftKey = [
       format,

@@ -117,6 +117,15 @@ check("DM to real user found via picker search", r.status === 200 && r.data.user
 r = await api("POST", "/media", { token: a.token, raw: Buffer.from("hello media bytes"), headers: { "Content-Type": "text/plain", "X-Filename": "note.txt" } });
 check("media upload", r.status === 201 && r.data.key.startsWith(`users/${a.id}/`) && r.data.url, JSON.stringify(r.data));
 const mediaKey = r.data.key;
+// Real image/video media for posts/reels/stories: the server now
+// validates kind against the stored type (audit-6), so text/plain
+// can no longer pose as a post photo or a reel.
+r = await api("POST", "/media", { token: a.token, raw: Buffer.from("fake-png-bytes"), headers: { "Content-Type": "image/png", "X-Filename": "photo.png" } });
+check("image media upload", r.status === 201 && r.data.key, JSON.stringify(r.data));
+const imageKey = r.data.key;
+r = await api("POST", "/media", { token: a.token, raw: Buffer.from("fake-mp4-bytes"), headers: { "Content-Type": "video/mp4", "X-Filename": "clip.mp4" } });
+check("video media upload", r.status === 201 && r.data.key, JSON.stringify(r.data));
+const videoKey = r.data.key;
 mediaRes = await fetch(r.data.url);
 check("media GET bytes", mediaRes.status === 200 && (await mediaRes.text()) === "hello media bytes");
 
@@ -218,18 +227,18 @@ r = await api("GET", "/conversations", { token: b.token });
 check("chat reappears on new message", r.data.conversations.some((x) => x.conversation_id === dm && x.last_body === "back again"));
 
 // Posts
-r = await api("POST", "/posts", { token: a.token, json: { kind: "post", caption: "my first post", media_key: mediaKey } });
-check("post create", r.status === 201 && r.data.post.author.username === a.username && r.data.post.media_url?.endsWith(mediaKey) && r.data.post.media_type === "text/plain", JSON.stringify(r.data));
+r = await api("POST", "/posts", { token: a.token, json: { kind: "post", caption: "my first post", media_key: imageKey } });
+check("post create", r.status === 201 && r.data.post.author.username === a.username && r.data.post.media_url?.endsWith(imageKey) && r.data.post.media_type === "image/png", JSON.stringify(r.data));
 const postId = r.data.post.id;
-r = await api("POST", "/posts", { token: a.token, json: { kind: "reel", caption: "reel!", media_key: mediaKey, media_type: "video/mp4" } });
+r = await api("POST", "/posts", { token: a.token, json: { kind: "reel", caption: "reel!", media_key: videoKey, media_type: "video/mp4" } });
 check("reel create", r.status === 201);
 const aReelId = r.data.post.id;
 // Real-looking peer content is what the feed may show; t_* authors
 // are excluded server-side from feed/explore/reels/search.
-r = await api("POST", "/posts", { token: peer.token, json: { kind: "post", caption: `peer feed ${suffix}`, media_key: mediaKey } });
+r = await api("POST", "/posts", { token: peer.token, json: { kind: "post", caption: `peer feed ${suffix}`, media_key: imageKey } });
 check("peer feed post create", r.status === 201);
 const peerFeedPostId = r.data.post.id;
-r = await api("POST", "/posts", { token: peer.token, json: { kind: "reel", caption: "peer reel", media_key: mediaKey, media_type: "video/mp4" } });
+r = await api("POST", "/posts", { token: peer.token, json: { kind: "reel", caption: "peer reel", media_key: videoKey, media_type: "video/mp4" } });
 check("peer reel create", r.status === 201);
 const peerReelId = r.data.post.id;
 r = await api("GET", "/posts?kind=post&limit=50", { token: b.token });
@@ -340,7 +349,7 @@ check("read", r.status === 200 && r.data.read_at > 0);
 // --- v3: reposts, search, nicknames, disappearing, block/report,
 // public profiles, large uploads ---
 const tokenWord = `zebra${suffix}`;
-r = await api("POST", "/posts", { token: a.token, json: { kind: "post", caption: `hello ${tokenWord} world`, media_key: mediaKey } });
+r = await api("POST", "/posts", { token: a.token, json: { kind: "post", caption: `hello ${tokenWord} world`, media_key: imageKey } });
 check("v3 post create repost fields", r.status === 201 && r.data.post.repost_count === 0 && r.data.post.reposted_by_me === false && r.data.post.author_username === a.username);
 const post2 = r.data.post.id;
 r = await api("POST", `/posts/${post2}/repost`, { token: b.token, json: {} });
@@ -589,7 +598,7 @@ check("encrypted non-base64 rejected", r.status === 400 && r.data.error.code ===
 r = await api("POST", `${dmPath}/messages`, { token: b.token, json: { kind: "post_share", post_id: post2, client_id: `ps1-${suffix}` } });
 check("post_share send + summary", r.status === 201 && r.data.message.kind === "post_share" && r.data.message.post_id === post2 &&
   r.data.message.post?.id === post2 && r.data.message.post.kind === "post" &&
-  r.data.message.post.caption.includes(tokenWord) && r.data.message.post.media_url?.endsWith(mediaKey) &&
+  r.data.message.post.caption.includes(tokenWord) && r.data.message.post.media_url?.endsWith(imageKey) &&
   r.data.message.post.author_username === a.username && !!r.data.message.post.author_avatar_url &&
   r.data.message.post.author.username === a.username, JSON.stringify(r.data.message?.post));
 const shareId = r.data.message.id;
@@ -603,7 +612,7 @@ check("history post_share summary", histShare?.post?.id === post2 && histShare.p
 r = await api("GET", "/conversations", { token: a.token });
 const shareRow = r.data.conversations.find((x) => x.conversation_id === dm);
 check("list preview shared post", shareRow?.last_body === "Shared a post" && shareRow.last_kind === "post_share" && shareRow.last_post_id === post2, JSON.stringify(shareRow).slice(0, 200));
-r = await api("POST", "/posts", { token: a.token, json: { kind: "reel", caption: "share me", media_key: mediaKey, media_type: "video/mp4" } });
+r = await api("POST", "/posts", { token: a.token, json: { kind: "reel", caption: "share me", media_key: videoKey, media_type: "video/mp4" } });
 const reelId = r.data.post.id;
 r = await api("POST", `${dmPath}/messages`, { token: b.token, json: { kind: "post_share", post_id: reelId, client_id: `ps2-${suffix}` } });
 check("reel_share send", r.status === 201 && r.data.message.post?.kind === "reel");
@@ -690,10 +699,10 @@ check("voice fractional duration = seconds", r.status === 201 && r.data.message.
 console.log(`   (v4 enc message ${encId} ciphertext ${ciphertext.slice(0, 24)}... iv ${ivB64})`);
 
 // --- Stories (24h), single-post fetch, conversation avatar ---
-r = await api("POST", "/posts", { token: peer.token, json: { kind: "story", caption: `peer story ${tokenWord}`, media_key: mediaKey } });
+r = await api("POST", "/posts", { token: peer.token, json: { kind: "story", caption: `peer story ${tokenWord}`, media_key: imageKey } });
 check("story create", r.status === 201 && r.data.post.kind === "story", JSON.stringify(r.data));
 const peerStoryId = r.data.post.id;
-r = await api("POST", "/posts", { token: a.token, json: { kind: "story", caption: `a story ${tokenWord}`, media_key: mediaKey } });
+r = await api("POST", "/posts", { token: a.token, json: { kind: "story", caption: `a story ${tokenWord}`, media_key: imageKey } });
 check("t_* story create", r.status === 201);
 const aStoryId = r.data.post.id;
 r = await api("GET", "/posts?limit=50", { token: b.token });
@@ -984,7 +993,7 @@ check("channel avatar member = 403", r.status === 403);
 
   // Deleting a story purges it from highlights (cover falls back).
   const mkStory = async (caption) => {
-    const res = await api("POST", "/posts", { token: a.token, json: { kind: "story", caption, media_key: mediaKey } });
+    const res = await api("POST", "/posts", { token: a.token, json: { kind: "story", caption, media_key: imageKey } });
     check(`highlight story ${caption}`, res.status === 201, JSON.stringify(res.data));
     return res.data.post.id;
   };

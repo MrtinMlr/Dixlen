@@ -348,9 +348,24 @@ export function FeedClient({ q }: FeedClientProps) {
 
   useEffect(() => {
     let cancelled = false;
-    loadSuggestedPeople(meUsername, 6)
+    loadSuggestedPeople(meUsername, 6, { withFollowState: true })
       .then((people) => {
-        if (!cancelled) setSuggested(people);
+        if (cancelled) return;
+        setSuggested(people);
+        // Seed Following from the server (audit-6): someone already
+        // followed must read "Following" so a tap opens the unfollow
+        // confirm, never "Follow" (which silently unfollowed). Only
+        // the suggested usernames are reconciled; anyone else in the
+        // set keeps their local state.
+        setFollowed((prev) => {
+          const next = new Set(prev);
+          for (const person of people) {
+            if (person.isFollowing) next.add(person.username);
+            else if (person.isFollowing === false)
+              next.delete(person.username);
+          }
+          return next;
+        });
       })
       .catch(() => {
         /* suggestions stay empty; the feed itself still works */
@@ -388,8 +403,17 @@ export function FeedClient({ q }: FeedClientProps) {
 
   const follow = async (username: string) => {
     if (followBusy) return;
+    const wasFollowing = followed.has(username);
     setFollowBusy(username);
     setFollowError("");
+    // Optimistic flip on tap; reconciled with the server answer
+    // below and reverted exactly if the request fails.
+    setFollowed((prev) => {
+      const next = new Set(prev);
+      if (wasFollowing) next.delete(username);
+      else next.add(username);
+      return next;
+    });
     try {
       const res = await toggleFollowUser(username);
       setFollowed((prev) => {
@@ -399,6 +423,12 @@ export function FeedClient({ q }: FeedClientProps) {
         return next;
       });
     } catch (err) {
+      setFollowed((prev) => {
+        const next = new Set(prev);
+        if (wasFollowing) next.add(username);
+        else next.delete(username);
+        return next;
+      });
       setFollowError(
         err instanceof Error
           ? err.message

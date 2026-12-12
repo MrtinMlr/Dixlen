@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { assetUrl } from "../lib/asset";
-import { IconChat, IconTrophy, IconUsers } from "./icons";
+import { IconChat, IconReels, IconUsers } from "./icons";
 import { PUBLIC_LINKS } from "./PublicPage";
 
 // Auth shell (Martin, 2026-12-12): Instagram-style landing. Mobile is
@@ -23,9 +23,9 @@ const FEATURES = [
     body: "Direct messages and group chat, without the noise of a giant feed.",
   },
   {
-    icon: IconTrophy,
-    title: "Levels and quests",
-    body: "Earn XP for showing up and taking part. Progress you can see.",
+    icon: IconReels,
+    title: "Posts, reels and stories",
+    body: "Share photos and video with your people, and keep the moments that matter in highlights.",
   },
 ];
 

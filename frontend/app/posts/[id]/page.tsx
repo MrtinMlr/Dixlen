@@ -2,7 +2,6 @@ import PostDetailClient from "./PostDetailClient";
 
 // Post detail pages are per-post runtime pages, never statically
 // prerendered with sample posts.
-export const instant = false;
 
 // Static export: Cache Components requires generateStaticParams to
 // return at least one result; this placeholder can never be a real

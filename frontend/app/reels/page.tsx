@@ -30,6 +30,7 @@ import {
   IconUserPlus,
   IconVolume,
   IconWhatsApp,
+  IconX,
   IconXCircle,
 } from "../../components/icons";
 import { assetUrl } from "../../lib/asset";
@@ -39,7 +40,9 @@ import { botForUsername } from "../../lib/bots";
 import {
   changePostReaction,
   deleteRealPost,
+  getProfileBundle,
   getRealPost,
+  humanDeleteError,
   listRealPosts,
   myReactionOf,
   reactionCountsOf,
@@ -47,6 +50,7 @@ import {
   recordPostView,
   toggleRepost,
   visiblePosts,
+  type PostEngagementDetail,
   type ReactionKey,
   type RealPost,
 } from "../../lib/posts-api";
@@ -66,6 +70,7 @@ import {
 import { profileHref, shareReelUrl } from "../../lib/profile-link";
 import {
   isPostSaved,
+  purgeSavedPost,
   toggleSavedPost,
   useCollections,
 } from "../../lib/local-social";
@@ -79,9 +84,12 @@ import { EditCaptionDialog } from "../../components/OwnPostMenu";
 import { PostComments } from "../../components/PostComments";
 
 // A reel in the stage: real reels only, from GET /posts?kind=reel
-// (a deep-linked real photo post opens here too). Like/repost counts
-// are stored excluding my own action, matching the stage's
-// "+1 when active" display math. No sample reels exist any more.
+// (a deep-linked real photo post opens here too). `reposts` is the
+// authoritative server TOTAL including my own repost -- the same
+// number feed and insights show -- displayed as-is. The old
+// "excluding mine, +1 when active" math double-added whenever the
+// reposted set and the item came from different snapshots
+// (audit-6 #6). No sample reels exist any more.
 interface ReelItem {
   id: string;
   author: {
@@ -132,10 +140,7 @@ function realToReel(post: RealPost): ReelItem {
     image: post.media_url ?? "",
     duration: 30,
     likes: Math.max(0, (post.like_count ?? 0) - (post.liked_by_me ? 1 : 0)),
-    reposts: Math.max(
-      0,
-      (post.repost_count ?? 0) - (post.reposted_by_me ? 1 : 0),
-    ),
+    reposts: post.repost_count ?? 0,
     shares: post.share_count ?? 0,
     saves: 0,
     friend: false,
@@ -163,6 +168,16 @@ const compactCount = new Intl.NumberFormat("en-US", {
 function fmt(n: number): string {
   if (n < 1000) return String(n);
   return compactCount.format(n);
+}
+
+/** "1 repost" / "2 reposts" -- never "1 reposts" (audit-6 #11). */
+function countNoun(n: number, noun: string): string {
+  return `${n} ${noun}${n === 1 ? "" : "s"}`;
+}
+
+/** Delete/report copy follows the real kind (audit-6 #9). */
+function nounForKind(kind: RealPost["kind"]): string {
+  return kind === "reel" ? "reel" : kind === "story" ? "story" : "post";
 }
 
 const SOUND_PREF_KEY = "dixlen:reels-sound";
@@ -199,7 +214,7 @@ function ReelsInner() {
     searchParams.get("id") ??
     searchParams.get("post") ??
     searchParams.get("reel");
-  const { user, realUser } = useAuth();
+  const { user, realUser, loading: authLoading } = useAuth();
   const userRef = useRef(user);
   userRef.current = user;
   const realUserRef = useRef(realUser);
@@ -214,6 +229,35 @@ function ReelsInner() {
     "none" | "pending" | "found" | "missing" | "error"
   >(() => (targetId ? "pending" : "none"));
   const [deepAttempt, setDeepAttempt] = useState(0);
+  // Real comments (backend migration 0015): counts ride on the
+  // post objects; this map holds the fresher count after the
+  // comments sheet adds/deletes one.
+  const [commentCounts, setCommentCounts] = useState<Record<string, number>>(
+    {},
+  );
+  // Reaction overrides after an optimistic pick; the item's own
+  // server fields are the starting truth on load.
+  const [myReactions, setMyReactions] = useState<
+    Record<string, ReactionKey | null>
+  >({});
+  const [reactionCounts, setReactionCounts] = useState<
+    Record<string, Record<string, number>>
+  >({});
+  const reactionBusyRef = useRef<Set<string>>(new Set());
+  const repostBusyRef = useRef<Set<string>>(new Set());
+  // Server-confirmed (or optimistic, then reconciled) repost state
+  // with the moment it was set, so a list load that started before
+  // a toggle cannot flip the counter back when it resolves.
+  const repostConfirmedRef = useRef<
+    Map<string, { reposted: boolean; count: number; at: number }>
+  >(new Map());
+  // Last local engagement touch per post (repost/comment/reaction):
+  // loads clear stale overrides only for posts untouched since the
+  // load started.
+  const localEngagementAtRef = useRef<Map<string, number>>(new Map());
+  // Ids deleted this session: a stale in-flight load must never
+  // resurrect their repost orphan (audit-6 #4).
+  const deletedIdsRef = useRef<Set<string>>(new Set());
   const reels = useMemo<ReelItem[]>(() => {
     const contactNames = new Set(contacts.map((c) => c.username));
     const base: ReelItem[] = friendsOnly
@@ -236,16 +280,52 @@ function ReelsInner() {
   useEffect(() => {
     let cancelled = false;
     const load = () => {
+      const startedAt = Date.now();
       listRealPosts({ kind: "reel", limit: 30 })
-        .then((posts) => {
+        .then((rawPosts) => {
           if (cancelled) return;
           setReelsLoading(false);
           setReelsError("");
+          // A post deleted while this load was in flight stays
+          // deleted; its repost orphan never resurrects.
+          const posts = rawPosts.filter(
+            (post) => !deletedIdsRef.current.has(post.id),
+          );
           const mapped = visiblePosts(
             posts,
             realUserRef.current?.username ?? userRef.current?.username,
-          ).map(realToReel);
+          ).map((post) => {
+            const item = realToReel(post);
+            // Stale-merge guard (audit-6 #6): if I toggled this
+            // repost after the load started, the snapshot predates
+            // it -- keep the confirmed total + flag, not the flip.
+            const confirmed = repostConfirmedRef.current.get(post.id);
+            if (confirmed && confirmed.at > startedAt) {
+              item.reposts = confirmed.count;
+            }
+            return item;
+          });
           setRealReels(mapped);
+          // Fresh server snapshot wins over old local overrides
+          // for posts I did not touch while loading; touched posts
+          // keep their (newer) override.
+          const untouched = (id: string) =>
+            (localEngagementAtRef.current.get(id) ?? 0) <= startedAt;
+          const clearOverrides = <T,>(
+            prev: Record<string, T>,
+          ): Record<string, T> => {
+            let next = prev;
+            posts.forEach((post) => {
+              if (untouched(post.id) && post.id in next) {
+                if (next === prev) next = { ...prev };
+                delete next[post.id];
+              }
+            });
+            return next;
+          };
+          setMyReactions(clearOverrides);
+          setReactionCounts(clearOverrides);
+          setCommentCounts(clearOverrides);
           // Server truth per post id: replace this batch's entries
           // wholesale so a like can never leak onto another reel
           // when the list reorders (Martin, 2026-12-12).
@@ -254,7 +334,10 @@ function ReelsInner() {
               [...prev].filter((id) => !posts.some((post) => post.id === id)),
             );
             posts.forEach((post) => {
-              if (myReactionOf(post)) next.add(post.id);
+              const mine = untouched(post.id)
+                ? Boolean(myReactionOf(post))
+                : prev.has(post.id);
+              if (mine) next.add(post.id);
             });
             return next;
           });
@@ -263,7 +346,12 @@ function ReelsInner() {
               [...prev].filter((id) => !posts.some((post) => post.id === id)),
             );
             posts.forEach((post) => {
-              if (post.reposted_by_me) next.add(post.id);
+              const confirmed = repostConfirmedRef.current.get(post.id);
+              const mine =
+                confirmed && confirmed.at > startedAt
+                  ? confirmed.reposted
+                  : post.reposted_by_me;
+              if (mine) next.add(post.id);
             });
             return next;
           });
@@ -333,11 +421,18 @@ function ReelsInner() {
           router.replace(`/posts/${encodeURIComponent(post.id)}`);
           return;
         }
-        setDeepItem(realToReel(post));
+        if (deletedIdsRef.current.has(post.id)) {
+          setDeepState("missing");
+          return;
+        }
+        const item = realToReel(post);
+        const confirmed = repostConfirmedRef.current.get(post.id);
+        if (confirmed) item.reposts = confirmed.count;
+        setDeepItem(item);
         setDeepState("found");
         if (myReactionOf(post))
           setLiked((prev) => new Set(prev).add(post.id));
-        if (post.reposted_by_me)
+        if (confirmed ? confirmed.reposted : post.reposted_by_me)
           setReposted((prev) => new Set(prev).add(post.id));
       })
       .catch(() => {
@@ -433,22 +528,21 @@ function ReelsInner() {
   const meUsername = realUser?.username ?? user?.username ?? null;
   useCollections(meUsername);
   const [reposted, setReposted] = useState<Set<string>>(new Set());
+  // Follow state per author username (audit-6): the post payload
+  // carries no author is_following, so this set is seeded from the
+  // profile bundle (the one endpoint that has it) per distinct
+  // author below. Until an author's state is known their button is
+  // disabled -- a "Follow" tap on someone already followed would
+  // silently unfollow them.
   const [following, setFollowing] = useState<Set<string>>(new Set());
-  // Real comments (backend migration 0015): counts ride on the
-  // post objects; this map holds the fresher count after the
-  // comments sheet adds/deletes one.
-  const [commentCounts, setCommentCounts] = useState<Record<string, number>>(
-    {},
-  );
-  // Reaction overrides after an optimistic pick; the item's own
-  // server fields are the starting truth on load.
-  const [myReactions, setMyReactions] = useState<
-    Record<string, ReactionKey | null>
-  >({});
-  const [reactionCounts, setReactionCounts] = useState<
-    Record<string, Record<string, number>>
-  >({});
-  const reactionBusyRef = useRef<Set<string>>(new Set());
+  const [followKnown, setFollowKnown] = useState<Set<string>>(new Set());
+  const [followBusy, setFollowBusy] = useState<Set<string>>(new Set());
+  const followBusyRef = useRef<Set<string>>(new Set());
+  // Authors whose seed lookup is in flight or done (per account):
+  // a reels reload must not refetch every bundle, and the local
+  // toggle state is the truth once known.
+  const followSeededRef = useRef<Set<string>>(new Set());
+  const followSeededForRef = useRef<string | null>(null);
   const [editingCaption, setEditingCaption] = useState(false);
   const scrollerRef = useRef<HTMLDivElement>(null);
   const sectionRefs = useRef<(HTMLElement | null)[]>([]);
@@ -468,6 +562,48 @@ function ReelsInner() {
   const lastTapRef = useRef(0);
   const tapTimerRef = useRef<number | null>(null);
   const noticeTimerRef = useRef<number | null>(null);
+
+  // Seed each distinct reel author's real Following state from
+  // their profile bundle (is_following). No cancellation on list
+  // changes: an author marked seeded must always reach "known",
+  // or their button would stay disabled; applying a result twice
+  // is idempotent, and the button cannot be tapped (so no local
+  // toggle can race the lookup) until it lands. A failed lookup
+  // still marks the author known -- the button falls back to
+  // "Follow" instead of staying dead -- and unmarks them seeded
+  // so the next reels load retries.
+  useEffect(() => {
+    if (!realUser) return;
+    if (followSeededForRef.current !== realUser.username) {
+      followSeededForRef.current = realUser.username;
+      followSeededRef.current = new Set();
+      setFollowing(new Set());
+      setFollowKnown(new Set());
+    }
+    const authors = new Set<string>();
+    for (const item of realReels) authors.add(item.author.username);
+    if (deepItem) authors.add(deepItem.author.username);
+    authors.delete(realUser.username);
+    for (const username of authors) {
+      if (followSeededRef.current.has(username)) continue;
+      followSeededRef.current.add(username);
+      getProfileBundle(username)
+        .then((bundle) => {
+          setFollowing((prev) => {
+            const next = new Set(prev);
+            if (bundle.user.is_following) next.add(username);
+            else next.delete(username);
+            return next;
+          });
+        })
+        .catch(() => {
+          followSeededRef.current.delete(username);
+        })
+        .finally(() => {
+          setFollowKnown((prev) => new Set(prev).add(username));
+        });
+    }
+  }, [realReels, deepItem, realUser]);
 
   const reel = reels[Math.min(active, reels.length - 1)] ?? reels[0];
   const playing = reel ? !pausedIds.has(reel.id) : true;
@@ -812,6 +948,133 @@ function ReelsInner() {
     [reactionCounts],
   );
 
+  // Purge every local trace of a deleted post/reel so no repost,
+  // saved, reaction or comment orphan survives here (audit-6 #4).
+  const purgeReel = useCallback((id: string) => {
+    deletedIdsRef.current.add(id);
+    purgeSavedPost(id);
+    setRealReels((prev) => prev.filter((r) => r.id !== id));
+    setDeepItem((prev) => (prev?.id === id ? null : prev));
+    const dropFromSet = (prev: Set<string>) => {
+      if (!prev.has(id)) return prev;
+      const next = new Set(prev);
+      next.delete(id);
+      return next;
+    };
+    setReposted(dropFromSet);
+    setLiked(dropFromSet);
+    setPausedIds(dropFromSet);
+    const dropKey = <T,>(prev: Record<string, T>): Record<string, T> => {
+      if (!(id in prev)) return prev;
+      const next = { ...prev };
+      delete next[id];
+      return next;
+    };
+    setMyReactions(dropKey);
+    setReactionCounts(dropKey);
+    setCommentCounts(dropKey);
+    repostConfirmedRef.current.delete(id);
+    localEngagementAtRef.current.delete(id);
+    viewedRef.current.delete(id);
+    setBurst((b) => (b?.id === id ? null : b));
+    // A sheet open on the deleted reel would otherwise rebind to
+    // the next reel and show its comments/share targets.
+    setSheet(null);
+  }, []);
+
+  // Server-confirmed engagement from any surface (feed card,
+  // profile, another copy) reconciles this stage too -- and a
+  // delete purges the orphan at once. Counts are assigned from
+  // the authoritative patch, never added to the optimistic value,
+  // so the engagement echo of my own toggle cannot double-count.
+  useEffect(() => {
+    const onEngagement = (event: Event) => {
+      const detail = (event as CustomEvent<PostEngagementDetail>).detail;
+      if (!detail) return;
+      if (detail.patch === null) {
+        purgeReel(detail.id);
+        return;
+      }
+      const patch = detail.patch;
+      const id = detail.id;
+      if (
+        patch.reposted_by_me !== undefined &&
+        patch.repost_count !== undefined
+      ) {
+        repostConfirmedRef.current.set(id, {
+          reposted: Boolean(patch.reposted_by_me),
+          count: patch.repost_count,
+          at: Date.now(),
+        });
+        setReposted((prev) => {
+          const next = new Set(prev);
+          if (patch.reposted_by_me) next.add(id);
+          else next.delete(id);
+          return next;
+        });
+      }
+      const patchItem = (item: ReelItem): ReelItem => ({
+        ...item,
+        ...(patch.repost_count !== undefined
+          ? { reposts: patch.repost_count }
+          : null),
+        ...(patch.share_count !== undefined
+          ? { shares: patch.share_count }
+          : null),
+        ...(patch.comment_count !== undefined
+          ? { commentCount: patch.comment_count }
+          : null),
+        ...(patch.caption !== undefined ? { caption: patch.caption } : null),
+      });
+      setRealReels((prev) =>
+        prev.some((r) => r.id === id)
+          ? prev.map((r) => (r.id === id ? patchItem(r) : r))
+          : prev,
+      );
+      setDeepItem((prev) => (prev?.id === id ? patchItem(prev) : prev));
+      if (patch.comment_count !== undefined) {
+        setCommentCounts((prev) =>
+          prev[id] === patch.comment_count
+            ? prev
+            : { ...prev, [id]: patch.comment_count as number },
+        );
+      }
+      if (
+        patch.my_reaction !== undefined &&
+        !reactionBusyRef.current.has(id)
+      ) {
+        const mine = myReactionOf(patch);
+        setMyReactions((prev) => ({ ...prev, [id]: mine }));
+        if (
+          patch.reactions ||
+          patch.reaction_counts ||
+          patch.like_count !== undefined
+        ) {
+          setReactionCounts((prev) => ({
+            ...prev,
+            [id]: reactionCountsOf(patch),
+          }));
+        }
+        setLiked((prev) => {
+          const next = new Set(prev);
+          if (mine) next.add(id);
+          else next.delete(id);
+          return next;
+        });
+      }
+    };
+    const onDeleted = (event: Event) => {
+      const id = (event as CustomEvent<{ id?: string }>).detail?.id;
+      if (id) purgeReel(id);
+    };
+    window.addEventListener("dixlen:post-engagement", onEngagement);
+    window.addEventListener("dixlen:post-deleted", onDeleted);
+    return () => {
+      window.removeEventListener("dixlen:post-engagement", onEngagement);
+      window.removeEventListener("dixlen:post-deleted", onDeleted);
+    };
+  }, [purgeReel]);
+
   // Real reactions for every key: optimistic, reconciled with the server
   // response, rolled back exactly on error. Logged-out taps never
   // move the heart.
@@ -841,6 +1104,7 @@ function ReelsInner() {
           (optimisticCounts[nextReaction] ?? 0) + 1;
       }
       reactionBusyRef.current.add(target.id);
+      localEngagementAtRef.current.set(target.id, Date.now());
       setMyReactions((prev) => ({ ...prev, [target.id]: nextReaction }));
       setReactionCounts((prev) => ({
         ...prev,
@@ -932,54 +1196,80 @@ function ReelsInner() {
 
   const repostReel = useCallback(
     (target: ReelItem) => {
-      const wasReposted = reposted.has(target.id);
-      setReposted((prev) => toggleIn(prev, target.id));
       if (!realUser) {
-        setReposted((prev) => toggleIn(prev, target.id));
         showNotice("Log in to repost");
         return;
       }
+      // One toggle in flight per reel: a double-tap used to race
+      // two requests whose responses could land out of order and
+      // flip the counter (audit-6 #6).
+      if (repostBusyRef.current.has(target.id)) return;
+      repostBusyRef.current.add(target.id);
+      const wasReposted = reposted.has(target.id);
+      const delta = wasReposted ? -1 : 1;
+      const applyTotal = (value: number | ((prev: number) => number)) => {
+        const next = (prev: number) =>
+          Math.max(
+            0,
+            typeof value === "function" ? value(prev) : value,
+          );
+        setRealReels((prev) =>
+          prev.map((r) =>
+            r.id === target.id ? { ...r, reposts: next(r.reposts) } : r,
+          ),
+        );
+        setDeepItem((prev) =>
+          prev && prev.id === target.id
+            ? { ...prev, reposts: next(prev.reposts) }
+            : prev,
+        );
+      };
+      // Optimistic: flip the flag and move the TOTAL by one. The
+      // display reads the total as-is, so nothing adds a second +1.
+      localEngagementAtRef.current.set(target.id, Date.now());
+      repostConfirmedRef.current.set(target.id, {
+        reposted: !wasReposted,
+        count: Math.max(0, target.reposts + delta),
+        at: Date.now(),
+      });
+      setReposted((prev) => toggleIn(prev, target.id));
+      applyTotal((prev) => prev + delta);
       toggleRepost(target.id)
         .then((res) => {
+          // Authoritative server total (same number feed/insights
+          // show), assigned -- the engagement echo already set it,
+          // and assigning again cannot double-add.
+          const count = Math.max(res.repost_count, res.reposted ? 1 : 0);
+          repostConfirmedRef.current.set(target.id, {
+            reposted: res.reposted,
+            count,
+            at: Date.now(),
+          });
           setReposted((prev) => {
             const next = new Set(prev);
             if (res.reposted) next.add(target.id);
             else next.delete(target.id);
             return next;
           });
-          setRealReels((prev) =>
-            prev.map((r) =>
-              r.id === target.id
-                ? {
-                    ...r,
-                    reposts: Math.max(
-                      0,
-                      res.repost_count - (res.reposted ? 1 : 0),
-                    ),
-                  }
-                : r,
-            ),
-          );
-          setDeepItem((prev) =>
-            prev && prev.id === target.id
-              ? {
-                  ...prev,
-                  reposts: Math.max(
-                    0,
-                    res.repost_count - (res.reposted ? 1 : 0),
-                  ),
-                }
-              : prev,
-          );
+          applyTotal(count);
           showNotice(res.reposted ? "Reposted" : "Repost removed");
         })
         .catch((err) => {
+          repostConfirmedRef.current.set(target.id, {
+            reposted: wasReposted,
+            count: target.reposts,
+            at: Date.now(),
+          });
           setReposted((prev) => toggleIn(prev, target.id));
+          applyTotal((prev) => prev - delta);
           showNotice(
             err instanceof RealApiError
               ? err.message
-              : "Could not repost this reel",
+              : `Could not repost this ${nounForKind(target.kind)}`,
           );
+        })
+        .finally(() => {
+          repostBusyRef.current.delete(target.id);
         });
     },
     [realUser, reposted, showNotice],
@@ -987,22 +1277,82 @@ function ReelsInner() {
 
   const deleteReel = useCallback(
     async (target: ReelItem) => {
+      const noun = nounForKind(target.kind);
       try {
+        // deleteRealPost already dispatches the engagement purge
+        // (patch: null) + post-deleted with the id; the listener
+        // above purges this stage, and every other surface purges
+        // its repost orphan from the same event. No second bare
+        // event without an id (listeners could not act on it).
         await deleteRealPost(target.id);
-        setRealReels((prev) => prev.filter((r) => r.id !== target.id));
-        setDeepItem((prev) => (prev?.id === target.id ? null : prev));
-        window.dispatchEvent(new Event("dixlen:post-deleted"));
-        setSheet(null);
-        showNotice("Post deleted");
-      } catch (err) {
+        purgeReel(target.id);
         showNotice(
-          err instanceof RealApiError
-            ? err.message
-            : "Could not delete this post",
+          `${noun.charAt(0).toUpperCase()}${noun.slice(1)} deleted`,
         );
+      } catch (err) {
+        if (err instanceof RealApiError && err.status === 404) {
+          // Already gone on the server: purge the local orphan.
+          purgeReel(target.id);
+          showNotice(`That ${noun} is already gone`);
+          return;
+        }
+        showNotice(humanDeleteError(err, noun));
       }
     },
-    [showNotice],
+    [purgeReel, showNotice],
+  );
+
+  // Follow/unfollow an author: optimistic flip, reconciled with
+  // the server answer, reverted exactly on failure. Unfollow only
+  // reaches here after the inline confirm in ReelStage; one toggle
+  // in flight per author so a double-tap cannot race two requests.
+  const followReel = useCallback(
+    (username: string) => {
+      if (!realUser) {
+        showNotice("Log in to follow");
+        return;
+      }
+      if (followBusyRef.current.has(username)) return;
+      const wasFollowing = following.has(username);
+      followBusyRef.current.add(username);
+      setFollowBusy((prev) => new Set(prev).add(username));
+      const apply = (value: boolean) =>
+        setFollowing((prev) => {
+          const next = new Set(prev);
+          if (value) next.add(username);
+          else next.delete(username);
+          return next;
+        });
+      apply(!wasFollowing);
+      toggleFollowUser(username)
+        .then((res) => {
+          apply(res.following);
+          showNotice(
+            res.following
+              ? `Following @${username}`
+              : `Unfollowed @${username}`,
+          );
+        })
+        .catch((err) => {
+          apply(wasFollowing);
+          showNotice(
+            err instanceof Error
+              ? err.message
+              : wasFollowing
+                ? "Could not unfollow. Try again."
+                : "Could not follow. Try again.",
+          );
+        })
+        .finally(() => {
+          followBusyRef.current.delete(username);
+          setFollowBusy((prev) => {
+            const next = new Set(prev);
+            next.delete(username);
+            return next;
+          });
+        });
+    },
+    [realUser, showNotice, following],
   );
 
   const onMediaTap = (target: ReelItem, index: number) => {
@@ -1177,6 +1527,11 @@ function ReelsInner() {
             saved={meUsername ? isPostSaved(meUsername, item.id) : false}
             reposted={reposted.has(item.id)}
             following={following.has(item.author.username)}
+            followKnown={
+              !authLoading &&
+              (!realUser || followKnown.has(item.author.username))
+            }
+            followBusy={followBusy.has(item.author.username)}
             isOwn={
               (realUser?.username ?? user?.username) === item.author.username
             }
@@ -1198,27 +1553,7 @@ function ReelsInner() {
               showNotice(nowSaved ? "Saved" : "Removed from saved");
             }}
             onMore={() => setSheet("more")}
-            onFollow={() => {
-              const username = item.author.username;
-              setFollowing((prev) => toggleIn(prev, username));
-              toggleFollowUser(username)
-                .then((res) =>
-                  setFollowing((prev) => {
-                    const next = new Set(prev);
-                    if (res.following) next.add(username);
-                    else next.delete(username);
-                    return next;
-                  }),
-                )
-                .catch((err) => {
-                  setFollowing((prev) => toggleIn(prev, username));
-                  showNotice(
-                    err instanceof Error
-                      ? err.message
-                      : "Could not follow. Try again.",
-                  );
-                });
-            }}
+            onFollow={() => followReel(item.author.username)}
           />
         ))}
       </div>
@@ -1350,13 +1685,14 @@ function ReelsInner() {
                 postAuthorUsername={reel.author.username}
                 variant="sheet"
                 initialCount={commentCounts[reel.id] ?? reel.commentCount}
-                onCountChange={(count) =>
+                onCountChange={(count) => {
+                  localEngagementAtRef.current.set(reel.id, Date.now());
                   setCommentCounts((prev) =>
                     prev[reel.id] === count
                       ? prev
                       : { ...prev, [reel.id]: count },
-                  )
-                }
+                  );
+                }}
               />
             </>
           )}
@@ -1370,6 +1706,7 @@ function ReelsInner() {
                 reel.author.username
               }
               isVideo={activeIsVideo}
+              noun={nounForKind(reel.kind)}
               onEditCaption={() => {
                 setSheet(null);
                 setEditingCaption(true);
@@ -1401,7 +1738,9 @@ function ReelsInner() {
           )}
           {sheet === "why" && (
             <div className="px-6 pb-8 pt-2">
-              <h2 className="text-lg font-bold">Why you&apos;re seeing this post</h2>
+              <h2 className="text-lg font-bold">
+                Why you&apos;re seeing this {nounForKind(reel.kind)}
+              </h2>
               <p className="mt-3 text-[15px] leading-6 text-white/75">
                 These are the latest real reels on Dixlen, newest
                 first. Nothing here is personalised yet.
@@ -1410,7 +1749,9 @@ function ReelsInner() {
           )}
           {sheet === "report" && (
             <div className="px-6 pb-8 pt-2">
-              <h2 className="text-lg font-bold">Report this reel?</h2>
+              <h2 className="text-lg font-bold">
+                Report this {nounForKind(reel.kind)}?
+              </h2>
               <p className="mt-3 text-[15px] leading-6 text-white/75">
                 Reporting is not connected yet, so confirming will not send
                 anything.
@@ -1623,6 +1964,9 @@ function ReelStage(props: {
   saved: boolean;
   reposted: boolean;
   following: boolean;
+  /** Server follow state for this author has landed (button live). */
+  followKnown: boolean;
+  followBusy: boolean;
   isOwn: boolean;
   commentCount: number;
   sectionRef: (el: HTMLElement | null) => void;
@@ -1638,6 +1982,45 @@ function ReelStage(props: {
   const { reel } = props;
   const isVideo = isVideoItem(reel);
   const [pickerOpen, setPickerOpen] = useState(false);
+  const [captionOpen, setCaptionOpen] = useState(false);
+  // Unfollow needs its inline confirm (audit-6): tapping Following
+  // asks first, never unfollows on the spot. Scrolling away or
+  // landing back on Follow closes the question.
+  const [confirmingUnfollow, setConfirmingUnfollow] = useState(false);
+  useEffect(() => {
+    if (!props.isActive || !props.following)
+      // eslint-disable-next-line react-hooks/set-state-in-effect -- closing a stale confirm when the reel scrolls away
+      setConfirmingUnfollow(false);
+  }, [props.isActive, props.following]);
+  // Long-press pins the picker (touch): it stays until a choice,
+  // an outside tap, Escape, or its close button. Only a
+  // hover-opened picker closes on mouse-leave (desktop).
+  const pickerPinnedRef = useRef(false);
+  const pickerWrapRef = useRef<HTMLDivElement>(null);
+  const closePicker = useCallback(() => {
+    pickerPinnedRef.current = false;
+    setPickerOpen(false);
+  }, []);
+  useEffect(() => {
+    if (!pickerOpen) return;
+    const onPointerDown = (event: PointerEvent) => {
+      if (
+        pickerWrapRef.current &&
+        !pickerWrapRef.current.contains(event.target as Node)
+      ) {
+        closePicker();
+      }
+    };
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape") closePicker();
+    };
+    document.addEventListener("pointerdown", onPointerDown);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("pointerdown", onPointerDown);
+      document.removeEventListener("keydown", onKey);
+    };
+  }, [pickerOpen, closePicker]);
   const myReactionMeta = REEL_REACTIONS.find(
     (r) => r.key === props.myReaction,
   );
@@ -1751,12 +2134,23 @@ function ReelStage(props: {
         <div className="absolute bottom-20 right-2.5 z-10 flex flex-col items-center gap-4">
           <div
             className="relative"
+            ref={pickerWrapRef}
             onMouseEnter={() => {
-              if (window.matchMedia("(hover: hover)").matches) {
+              if (
+                !pickerPinnedRef.current &&
+                window.matchMedia("(hover: hover)").matches
+              ) {
                 setPickerOpen(true);
               }
             }}
-            onMouseLeave={() => setPickerOpen(false)}
+            onMouseLeave={() => {
+              if (
+                !pickerPinnedRef.current &&
+                window.matchMedia("(hover: hover)").matches
+              ) {
+                setPickerOpen(false);
+              }
+            }}
           >
             {pickerOpen && (
               <div
@@ -1773,7 +2167,7 @@ function ReelStage(props: {
                     aria-label={r.label}
                     title={r.label}
                     onClick={() => {
-                      setPickerOpen(false);
+                      closePicker();
                       props.onReact(r.key);
                     }}
                     className={`flex h-11 w-11 items-center justify-center rounded-full text-xl transition-transform hover:scale-110 ${
@@ -1785,6 +2179,15 @@ function ReelStage(props: {
                     {r.emoji}
                   </button>
                 ))}
+                <button
+                  type="button"
+                  aria-label="Close reactions"
+                  title="Close"
+                  onClick={closePicker}
+                  className="flex h-11 w-11 items-center justify-center rounded-full text-white/85 transition-colors hover:bg-white/15"
+                >
+                  <IconX className="h-5 w-5" />
+                </button>
               </div>
             )}
             <RailAction
@@ -1795,7 +2198,11 @@ function ReelStage(props: {
               }
               count={fmt(props.reactionTotal)}
               onClick={props.onLike}
-              onLongPress={() => setPickerOpen(true)}
+              expanded={pickerOpen}
+              onLongPress={() => {
+                pickerPinnedRef.current = true;
+                setPickerOpen(true);
+              }}
             >
               {myReactionMeta && myReactionMeta.key !== "like" ? (
                 <span aria-hidden="true" className="flex h-8 w-8 items-center justify-center text-[28px] leading-none">
@@ -1810,15 +2217,15 @@ function ReelStage(props: {
             </RailAction>
           </div>
           <RailAction
-            label={`Comments, ${fmt(props.commentCount)}`}
+            label={`Comments, ${countNoun(props.commentCount, "comment")}`}
             count={fmt(props.commentCount)}
             onClick={props.onComment}
           >
             <IconIgComment className="h-8 w-8 text-white" />
           </RailAction>
           <RailAction
-            label={`Repost, ${fmt(reel.reposts + (props.reposted ? 1 : 0))}`}
-            count={fmt(reel.reposts + (props.reposted ? 1 : 0))}
+            label={`${props.reposted ? "Remove repost" : "Repost"}, ${countNoun(reel.reposts, "repost")}`}
+            count={fmt(reel.reposts)}
             onClick={props.onRepost}
           >
             <IconIgRepost
@@ -1826,14 +2233,14 @@ function ReelStage(props: {
             />
           </RailAction>
           <RailAction
-            label={`Share, ${fmt(reel.shares)}`}
+            label={`Share, ${countNoun(reel.shares, "share")}`}
             count={fmt(reel.shares)}
             onClick={props.onShare}
           >
             <IconIgChat className="h-8 w-8 text-white" />
           </RailAction>
           <RailAction
-            label={`Save, ${fmt(reel.saves + (props.saved ? 1 : 0))}`}
+            label={`Save, ${countNoun(reel.saves + (props.saved ? 1 : 0), "save")}`}
             count={fmt(reel.saves + (props.saved ? 1 : 0))}
             onClick={props.onSave}
           >
@@ -1877,24 +2284,82 @@ function ReelStage(props: {
                 <AiBadge />
               )}
             </>
-            {!props.isOwn && (
-              <button
-                type="button"
-                onClick={props.onFollow}
-                aria-pressed={props.following}
-                className={`min-h-9 shrink-0 rounded-full border px-4 text-sm font-semibold transition-colors ${
-                  props.following
-                    ? "border-white bg-white text-black"
-                    : "border-white/80 bg-black/20 text-white hover:bg-black/40"
+            {!props.isOwn &&
+              (confirmingUnfollow && props.following ? (
+                <span className="flex shrink-0 items-center gap-1.5">
+                  <button
+                    type="button"
+                    disabled={props.followBusy}
+                    aria-busy={props.followBusy}
+                    aria-label={`Unfollow @${reel.author.username}`}
+                    onClick={() => {
+                      setConfirmingUnfollow(false);
+                      props.onFollow();
+                    }}
+                    className="min-h-9 shrink-0 rounded-full border border-white bg-white px-3 text-sm font-semibold text-red-600 transition-colors disabled:opacity-60"
+                  >
+                    Unfollow?
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setConfirmingUnfollow(false)}
+                    className="min-h-9 shrink-0 rounded-full border border-white/80 bg-black/20 px-3 text-sm font-semibold text-white transition-colors hover:bg-black/40"
+                  >
+                    Keep
+                  </button>
+                </span>
+              ) : (
+                <button
+                  type="button"
+                  disabled={!props.followKnown || props.followBusy}
+                  aria-busy={!props.followKnown || props.followBusy}
+                  onClick={() =>
+                    props.following
+                      ? setConfirmingUnfollow(true)
+                      : props.onFollow()
+                  }
+                  aria-pressed={props.following}
+                  aria-label={
+                    !props.followKnown
+                      ? `Loading follow state for @${reel.author.username}`
+                      : props.following
+                        ? `Following @${reel.author.username}. Tap to unfollow`
+                        : `Follow @${reel.author.username}`
+                  }
+                  className={`min-h-9 shrink-0 rounded-full border px-4 text-sm font-semibold transition-colors disabled:opacity-60 ${
+                    props.following
+                      ? "border-white bg-white text-black"
+                      : "border-white/80 bg-black/20 text-white hover:bg-black/40"
+                  }`}
+                >
+                  {props.following ? "Following" : "Follow"}
+                </button>
+              ))}
+          </div>
+          {reel.caption && (
+            <div className="mt-2.5">
+              <p
+                data-reel-scroll={captionOpen || undefined}
+                className={`whitespace-pre-wrap break-words text-[15px] leading-5 text-white drop-shadow-[0_1px_6px_rgba(0,0,0,0.7)] ${
+                  captionOpen
+                    ? "max-h-40 overflow-y-auto pr-1"
+                    : "line-clamp-2"
                 }`}
               >
-                {props.following ? "Following" : "Follow"}
-              </button>
-            )}
-          </div>
-          <p className="mt-2.5 line-clamp-2 text-[15px] leading-5 text-white drop-shadow-[0_1px_6px_rgba(0,0,0,0.7)]">
-            {reel.caption}
-          </p>
+                {reel.caption}
+              </p>
+              {(reel.caption.length > 90 || reel.caption.includes("\n")) && (
+                <button
+                  type="button"
+                  aria-expanded={captionOpen}
+                  onClick={() => setCaptionOpen((v) => !v)}
+                  className="mt-1 min-h-11 text-sm font-semibold text-white/85 drop-shadow-[0_1px_6px_rgba(0,0,0,0.7)]"
+                >
+                  {captionOpen ? "less" : "more"}
+                </button>
+              )}
+            </div>
+          )}
         </div>
 
         {/* Progress: video only, never over a static card. */}
@@ -1923,10 +2388,12 @@ function RailAction(props: {
   count?: string;
   onClick: () => void;
   onLongPress?: () => void;
+  expanded?: boolean;
   children: React.ReactNode;
 }) {
   const timerRef = useRef<number | null>(null);
   const suppressRef = useRef(false);
+  const startRef = useRef<{ x: number; y: number } | null>(null);
   const cancel = () => {
     if (timerRef.current) {
       window.clearTimeout(timerRef.current);
@@ -1937,6 +2404,8 @@ function RailAction(props: {
     <button
       type="button"
       aria-label={props.label}
+      aria-expanded={props.expanded}
+      aria-haspopup={props.onLongPress ? "menu" : undefined}
       onClick={() => {
         if (suppressRef.current) {
           suppressRef.current = false;
@@ -1944,8 +2413,12 @@ function RailAction(props: {
         }
         props.onClick();
       }}
-      onPointerDown={() => {
+      onPointerDown={(event) => {
         if (!props.onLongPress) return;
+        // Fresh gesture clears a stale suppress flag (long-press
+        // released off-button), so the next tap still likes.
+        suppressRef.current = false;
+        startRef.current = { x: event.clientX, y: event.clientY };
         cancel();
         timerRef.current = window.setTimeout(() => {
           timerRef.current = null;
@@ -1953,13 +2426,25 @@ function RailAction(props: {
           props.onLongPress?.();
         }, 450);
       }}
+      onPointerMove={(event) => {
+        // Swiping to the next reel starting on the heart must not
+        // open the picker mid-scroll.
+        const start = startRef.current;
+        if (
+          start &&
+          (Math.abs(event.clientX - start.x) > 10 ||
+            Math.abs(event.clientY - start.y) > 10)
+        ) {
+          cancel();
+        }
+      }}
       onPointerUp={cancel}
       onPointerLeave={cancel}
       onPointerCancel={cancel}
       onContextMenu={(e) => {
         if (props.onLongPress) e.preventDefault();
       }}
-      className="flex min-h-11 min-w-11 flex-col items-center justify-center gap-1 text-white drop-shadow-[0_1px_6px_rgba(0,0,0,0.65)] transition-transform active:scale-90"
+      className="flex min-h-11 min-w-11 select-none flex-col items-center justify-center gap-1 text-white drop-shadow-[0_1px_6px_rgba(0,0,0,0.65)] transition-transform [-webkit-touch-callout:none] active:scale-90"
     >
       {props.children}
       {props.count && (
@@ -2328,6 +2813,7 @@ function ShareAction(props: {
 function MoreSheet(props: {
   canDelete: boolean;
   isVideo: boolean;
+  noun: string;
   onEditCaption: () => void;
   onDelete: () => void;
   onPlayback: () => void;
@@ -2341,7 +2827,7 @@ function MoreSheet(props: {
     ...(props.isVideo
       ? [{ label: "Playback", icon: <IconPlayCircle className="h-7 w-7" />, onClick: props.onPlayback }]
       : []),
-    { label: "Why you're seeing this post", icon: <IconInfoCircle className="h-7 w-7" />, onClick: props.onWhy },
+    { label: `Why you're seeing this ${props.noun}`, icon: <IconInfoCircle className="h-7 w-7" />, onClick: props.onWhy },
     { label: "Interested", icon: <IconCheckCircle className="h-7 w-7" />, onClick: props.onInterested },
     { label: "Not interested", icon: <IconXCircle className="h-7 w-7" />, onClick: props.onNotInterested },
   ];
@@ -2382,21 +2868,30 @@ function MoreSheet(props: {
       )}
       {props.canDelete &&
         (confirmingDelete ? (
-          <div className="flex gap-3 px-5 pb-2 pt-3">
-            <button
-              type="button"
-              onClick={() => setConfirmingDelete(false)}
-              className="min-h-11 flex-1 rounded-full bg-white/10 px-4 font-semibold"
-            >
-              Keep it
-            </button>
-            <button
-              type="button"
-              onClick={props.onDelete}
-              className="min-h-11 flex-1 rounded-full bg-red-500 px-4 font-semibold text-white"
-            >
-              Delete post
-            </button>
+          <div className="px-5 pb-2 pt-3">
+            <p className="text-[15px] font-bold">
+              Delete this {props.noun}?
+            </p>
+            <p className="mt-1 text-sm leading-6 text-white/65">
+              It will be removed for everyone, with its comments,
+              likes and reposts.
+            </p>
+            <div className="mt-3 flex gap-3">
+              <button
+                type="button"
+                onClick={() => setConfirmingDelete(false)}
+                className="min-h-11 flex-1 rounded-full bg-white/10 px-4 font-semibold"
+              >
+                Keep it
+              </button>
+              <button
+                type="button"
+                onClick={props.onDelete}
+                className="min-h-11 flex-1 rounded-full bg-red-500 px-4 font-semibold text-white"
+              >
+                Delete {props.noun}
+              </button>
+            </div>
           </div>
         ) : (
           <button
@@ -2405,7 +2900,7 @@ function MoreSheet(props: {
             className="flex min-h-16 w-full items-center gap-5 px-5 text-left text-[17px] font-medium text-red-400"
           >
             <IconXCircle className="h-7 w-7" />
-            Delete post
+            Delete {props.noun}
           </button>
         ))}
     </div>

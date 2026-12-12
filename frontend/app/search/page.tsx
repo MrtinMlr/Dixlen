@@ -196,9 +196,18 @@ function SearchInner() {
 
   useEffect(() => {
     let cancelled = false;
-    loadSuggestedPeople(realUser?.username ?? user?.username ?? null, 8)
+    loadSuggestedPeople(realUser?.username ?? user?.username ?? null, 8, {
+      withFollowState: true,
+    })
       .then((people) => {
-        if (!cancelled) setSuggested(people);
+        if (cancelled) return;
+        setSuggested(people);
+        // Seed Following from the server: someone already followed
+        // must read "Following" (tap asks to confirm unfollow),
+        // never "Follow" (which would unfollow on tap).
+        setFollowed(
+          new Set(people.filter((p) => p.isFollowing).map((p) => p.username)),
+        );
       })
       .catch(() => {
         /* suggestions are optional; the grid still works */
@@ -208,19 +217,33 @@ function SearchInner() {
     };
   }, [realUser?.username, user?.username]);
 
-  const followSuggested = async (username: string) => {
+  const followSuggested = async (username: string, next: boolean) => {
     if (followBusy) return;
     setFollowBusy(username);
+    // Optimistic: the button flips to Following (or back to Follow
+    // after a confirmed unfollow) on tap, not seconds later when
+    // the request lands. Reverted if the server disagrees/fails.
+    setFollowed((prev) => {
+      const updated = new Set(prev);
+      if (next) updated.add(username);
+      else updated.delete(username);
+      return updated;
+    });
     try {
       const res = await toggleFollowUser(username);
       setFollowed((prev) => {
-        const next = new Set(prev);
-        if (res.following) next.add(username);
-        else next.delete(username);
-        return next;
+        const updated = new Set(prev);
+        if (res.following) updated.add(username);
+        else updated.delete(username);
+        return updated;
       });
     } catch {
-      /* the button simply stays on Follow */
+      setFollowed((prev) => {
+        const updated = new Set(prev);
+        if (next) updated.delete(username);
+        else updated.add(username);
+        return updated;
+      });
     } finally {
       setFollowBusy(null);
     }
@@ -316,18 +339,53 @@ function SearchInner() {
     return () => window.clearTimeout(timer);
   }, [query, view, runSearch]);
 
-  // Arriving with ?q= or ?focus= opens the search view; ?q= also
-  // counts as a submitted search for recents.
+  // The URL owns the entry state, in BOTH directions: ?q=/?focus=
+  // opens search, ?saved=1 opens Saved, and plain /search (Explore
+  // in the nav, back, a fresh link) resets to Explore. The old
+  // effect only ever set showSaved=true, so once Saved was opened
+  // via ?saved=1 it stayed stuck on every later Explore visit in
+  // the same mount. Manual in-page toggles (bookmark button, pill
+  // focus) do not change the params, so this never fights them.
   useEffect(() => {
+    setShowSaved(savedParam);
     if (qParam) {
       setQuery(qParam);
       setView("search");
       pendingSaveRef.current = true;
     } else if (focusParam) {
+      setQuery("");
+      setSearchedQuery("");
       setView("search");
+    } else {
+      setView("explore");
+      setQuery("");
+      setSearchedQuery("");
+      setRealUsers([]);
+      setRealPostResults([]);
+      setLoading(false);
+      setShowAllRecents(false);
     }
-    if (savedParam) setShowSaved(true);
   }, [qParam, focusParam, savedParam]);
+
+  // Tapping Explore in the nav while already on /search (same URL,
+  // so no param change above) still means "back to Explore": drop
+  // the Saved filter and any open search. SideRail dispatches this.
+  useEffect(() => {
+    const reset = () => {
+      setShowSaved(false);
+      setView("explore");
+      setQuery("");
+      setSearchedQuery("");
+      setRealUsers([]);
+      setRealPostResults([]);
+      setLoading(false);
+      setShowAllRecents(false);
+      if (qParam || focusParam || savedParam) router.replace("/search");
+      inputRef.current?.blur();
+    };
+    window.addEventListener("dixlen:explore-reset", reset);
+    return () => window.removeEventListener("dixlen:explore-reset", reset);
+  }, [qParam, focusParam, savedParam, router]);
 
   // Autofocus the pill when the search view opens.
   useEffect(() => {
@@ -357,7 +415,8 @@ function SearchInner() {
     setRealPostResults([]);
     setLoading(false);
     setShowAllRecents(false);
-    if (qParam || focusParam) router.replace("/search");
+    setShowSaved(false);
+    if (qParam || focusParam || savedParam) router.replace("/search");
     inputRef.current?.blur();
   };
 
@@ -435,6 +494,12 @@ function SearchInner() {
 
   const trimmed = query.trim();
   const hasRealResults = realUsers.length > 0 || realPostResults.length > 0;
+  // Pending from the first keystroke, not from when the debounced
+  // request starts: while the typed query differs from the last
+  // completed one the skeleton shows immediately, so typing never
+  // leaves blank seconds (debounce + network) on screen.
+  const searchPending =
+    trimmed.length > 0 && (loading || searchedQuery !== trimmed);
   const visibleRecents = showAllRecents
     ? recents
     : recents.slice(0, RECENTS_SHOWN);
@@ -601,7 +666,7 @@ function SearchInner() {
                       aria-busy={followBusy === person.username}
                       onClick={() => {
                         setConfirmUnfollow(null);
-                        void followSuggested(person.username);
+                        void followSuggested(person.username, false);
                       }}
                       className="dx-chip min-h-11 w-full justify-center text-vk-error"
                     >
@@ -629,7 +694,7 @@ function SearchInner() {
                     onClick={() =>
                       followed.has(person.username)
                         ? setConfirmUnfollow(person.username)
-                        : void followSuggested(person.username)
+                        : void followSuggested(person.username, true)
                     }
                     className="dx-chip mt-3 min-h-11 w-full justify-center"
                   >
@@ -817,8 +882,8 @@ function SearchInner() {
       )}
 
       {view === "search" && trimmed && (
-        <div className="mx-auto max-w-2xl" aria-busy={loading}>
-          {loading && !hasRealResults && (
+        <div className="mx-auto max-w-2xl" aria-busy={searchPending}>
+          {searchPending && (
             <div className="animate-pulse space-y-4 px-2 pt-4" aria-busy="true" aria-label="Searching">
               <p className="sr-only" role="status">Searching…</p>
               {[0, 1, 2].map((i) => (
@@ -874,7 +939,7 @@ function SearchInner() {
           {hasRealResults && (
             <section
               aria-label="Results"
-              className={loading ? "opacity-60 transition-opacity" : "transition-opacity"}
+              className={searchPending ? "opacity-60 transition-opacity" : "transition-opacity"}
             >
               <ul>
                 {realUsers.map((u) =>
@@ -965,9 +1030,20 @@ export default function SearchPage() {
   return (
     <Suspense
       fallback={
-        <p className="py-10 text-center text-sm text-vk-text-alt dark:text-vk-dark-muted">
-          Loading search…
-        </p>
+        <div className="animate-pulse space-y-4 px-2 pt-4" aria-busy="true">
+          <p className="sr-only" role="status">
+            Loading search
+          </p>
+          {[0, 1, 2].map((i) => (
+            <div key={i} className="flex items-center gap-3" aria-hidden="true">
+              <span className="dx-skeleton h-11 w-11 shrink-0 rounded-full" />
+              <span className="min-w-0 flex-1 space-y-2">
+                <span className="block h-3.5 w-2/5 rounded bg-vk-highlight dark:bg-vk-dark-alt" />
+                <span className="block h-3 w-3/5 rounded bg-vk-highlight dark:bg-vk-dark-alt" />
+              </span>
+            </div>
+          ))}
+        </div>
       }
     >
       <SearchInner />

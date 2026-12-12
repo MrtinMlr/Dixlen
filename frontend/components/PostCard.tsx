@@ -423,6 +423,20 @@ export function PostCard({
   const pickerOpenTimerRef = useRef<number | null>(null);
   const pickerCloseTimerRef = useRef<number | null>(null);
   const suppressClickRef = useRef(false);
+  // A picker opened by long-press / keyboard is pinned: it stays
+  // until a choice, an outside tap, Escape, or its close button.
+  // Only a hover-opened picker closes on mouse-leave (desktop).
+  const pickerPinnedRef = useRef(false);
+  const longPressStartRef = useRef<{ x: number; y: number } | null>(null);
+  // Last server-confirmed repost state from this session (own
+  // toggle or an engagement event). A prop refresh whose snapshot
+  // predates it must not flip the counter back (audit-6 #6).
+  const confirmedRepostRef = useRef<{
+    id: string;
+    reposted: boolean;
+    count: number;
+    at: number;
+  } | null>(null);
 
   const author = displayNameOf(post.author);
   const effectivePostId = realPost?.id ?? post.id;
@@ -437,6 +451,19 @@ export function PostCard({
   const isOwnPost =
     (realUser?.username ?? me?.username) === post.author.username;
   const canManagePost = isOwnPost && Boolean(realUser);
+  // Delete/report copy follows the real kind: a reel is a reel,
+  // never a "post" (audit-6 #9). A video *post* stays a post.
+  const kindNoun =
+    realPost?.kind === "reel"
+      ? "reel"
+      : realPost?.kind === "story"
+        ? "story"
+        : realPost
+          ? "post"
+          : isVideoMedia
+            ? "reel"
+            : "post";
+  const kindNounCap = kindNoun.charAt(0).toUpperCase() + kindNoun.slice(1);
 
   // Keep the card in sync when the feed refreshes the post (the
   // silent signed-in refresh merges in my_reaction and counts),
@@ -475,11 +502,25 @@ export function PostCard({
     // a re-render carrying the same stale object must not undo an
     // optimistic comment/repost count.
     if (!repostBusyRef.current) {
-      if (prev?.reposted_by_me !== realPost.reposted_by_me) {
-        setReposted(Boolean(realPost.reposted_by_me));
-      }
-      if (prev?.repost_count !== realPost.repost_count) {
-        setRepostCount(realPost.repost_count ?? 0);
+      // Stale-merge guard: a refresh snapshot taken before my
+      // confirmed toggle (flag disagrees, confirmed moments ago)
+      // would flip the count away from the server total insights
+      // shows. Same-flag refreshes still adopt (other people's
+      // reposts), and the guard expires so a toggle from another
+      // session is picked up by a later refresh.
+      const confirmed = confirmedRepostRef.current;
+      const staleSnapshot =
+        confirmed !== null &&
+        confirmed.id === realPost.id &&
+        Date.now() - confirmed.at < 30_000 &&
+        Boolean(realPost.reposted_by_me) !== confirmed.reposted;
+      if (!staleSnapshot) {
+        if (prev?.reposted_by_me !== realPost.reposted_by_me) {
+          setReposted(Boolean(realPost.reposted_by_me));
+        }
+        if (prev?.repost_count !== realPost.repost_count) {
+          setRepostCount(realPost.repost_count ?? 0);
+        }
       }
     }
     if (
@@ -497,10 +538,30 @@ export function PostCard({
       const detail = (event as CustomEvent<PostEngagementDetail>).detail;
       if (!detail || detail.id !== effectivePostId) return;
       if (detail.patch === null) {
+        // Deleted anywhere: purge every local trace so no repost /
+        // saved orphan of it survives on this surface (audit-6 #4).
+        purgeSavedPost(effectivePostId);
+        setReposted(false);
+        setRepostCount(0);
+        setPickerOpen(false);
+        pickerPinnedRef.current = false;
+        setMenuOpen(false);
+        setCommentsOpen(false);
         setPostDeleted(true);
         return;
       }
       const patch = detail.patch;
+      if (
+        patch.reposted_by_me !== undefined &&
+        patch.repost_count !== undefined
+      ) {
+        confirmedRepostRef.current = {
+          id: effectivePostId,
+          reposted: Boolean(patch.reposted_by_me),
+          count: patch.repost_count,
+          at: Date.now(),
+        };
+      }
       if (!repostBusyRef.current) {
         if (patch.reposted_by_me !== undefined)
           setReposted(Boolean(patch.reposted_by_me));
@@ -526,31 +587,44 @@ export function PostCard({
         }));
       }
     };
+    const onDeleted = (event: Event) => {
+      const id = (event as CustomEvent<{ id?: string }>).detail?.id;
+      if (id !== effectivePostId) return;
+      purgeSavedPost(effectivePostId);
+      setReposted(false);
+      setRepostCount(0);
+      setPostDeleted(true);
+    };
     window.addEventListener("dixlen:post-engagement", onEngagement);
-    return () =>
+    window.addEventListener("dixlen:post-deleted", onDeleted);
+    return () => {
       window.removeEventListener("dixlen:post-engagement", onEngagement);
+      window.removeEventListener("dixlen:post-deleted", onDeleted);
+    };
   }, [effectivePostId]);
 
   useEffect(() => {
     if (!menuOpen && !pickerOpen) return;
-    const onDocClick = (e: MouseEvent) => {
+    const onDocClick = (e: PointerEvent) => {
       if (menuRef.current && !menuRef.current.contains(e.target as Node)) {
         setMenuOpen(false);
       }
       if (pickerRef.current && !pickerRef.current.contains(e.target as Node)) {
+        pickerPinnedRef.current = false;
         setPickerOpen(false);
       }
     };
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
         setMenuOpen(false);
+        pickerPinnedRef.current = false;
         setPickerOpen(false);
       }
     };
-    document.addEventListener("mousedown", onDocClick);
+    document.addEventListener("pointerdown", onDocClick);
     document.addEventListener("keydown", onKey);
     return () => {
-      document.removeEventListener("mousedown", onDocClick);
+      document.removeEventListener("pointerdown", onDocClick);
       document.removeEventListener("keydown", onKey);
     };
   }, [menuOpen, pickerOpen]);
@@ -624,7 +698,13 @@ export function PostCard({
   // over) and a grace period to close, so moving the mouse up into
   // the picker -- across the bridge below -- never closes it
   // before the click lands.
+  const closePicker = () => {
+    cancelPickerTimers();
+    pickerPinnedRef.current = false;
+    setPickerOpen(false);
+  };
   const pickerMouseEnter = () => {
+    if (pickerPinnedRef.current) return;
     if (!window.matchMedia("(hover: hover)").matches) return;
     if (pickerCloseTimerRef.current) window.clearTimeout(pickerCloseTimerRef.current);
     pickerCloseTimerRef.current = null;
@@ -636,6 +716,11 @@ export function PostCard({
     }
   };
   const pickerMouseLeave = () => {
+    // A pinned (long-press / keyboard) picker never auto-closes:
+    // touch fires emulated mouse-leave on release, which used to
+    // kill the picker before a reaction could be chosen.
+    if (pickerPinnedRef.current) return;
+    if (!window.matchMedia("(hover: hover)").matches) return;
     if (pickerOpenTimerRef.current) window.clearTimeout(pickerOpenTimerRef.current);
     pickerOpenTimerRef.current = null;
     if (pickerCloseTimerRef.current) window.clearTimeout(pickerCloseTimerRef.current);
@@ -646,12 +731,13 @@ export function PostCard({
   };
 
   const onLikeButton = () => {
-    cancelPickerTimers();
-    setPickerOpen(false);
     if (suppressClickRef.current) {
+      // Release click of the long-press that opened the picker:
+      // swallow it and leave the picker open for a choice.
       suppressClickRef.current = false;
       return;
     }
+    closePicker();
     if (!me || !realUser) {
       router.push(loginHref);
       return;
@@ -665,11 +751,18 @@ export function PostCard({
     );
   };
 
-  const openPickerSoon = () => {
+  const openPickerSoon = (event: React.PointerEvent) => {
+    // A fresh gesture clears any stale suppress flag (long-press
+    // released off-button never fired its click), so the next
+    // real tap still likes.
+    suppressClickRef.current = false;
+    longPressStartRef.current = { x: event.clientX, y: event.clientY };
     if (longPressTimerRef.current) return;
     longPressTimerRef.current = window.setTimeout(() => {
       longPressTimerRef.current = null;
       suppressClickRef.current = true;
+      pickerPinnedRef.current = true;
+      cancelPickerTimers();
       setPickerOpen(true);
     }, 450);
   };
@@ -677,6 +770,17 @@ export function PostCard({
     if (longPressTimerRef.current) {
       window.clearTimeout(longPressTimerRef.current);
       longPressTimerRef.current = null;
+    }
+  };
+  const pickerPointerMove = (event: React.PointerEvent) => {
+    // Scrolling the feed starting on Like must not open the picker.
+    const start = longPressStartRef.current;
+    if (!start) return;
+    if (
+      Math.abs(event.clientX - start.x) > 10 ||
+      Math.abs(event.clientY - start.y) > 10
+    ) {
+      cancelPickerSoon();
     }
   };
 
@@ -695,13 +799,24 @@ export function PostCard({
     setRepostBusy(true);
     try {
       const res = await toggleRepost(effectivePostId);
+      // Authoritative server total (the same number insights
+      // shows), assigned -- never optimistic count + server count.
+      const count = Math.max(res.repost_count, res.reposted ? 1 : 0);
+      confirmedRepostRef.current = {
+        id: effectivePostId,
+        reposted: res.reposted,
+        count,
+        at: Date.now(),
+      };
       setReposted(res.reposted);
-      setRepostCount(res.repost_count);
+      setRepostCount(count);
     } catch (err) {
       setReposted(prevReposted);
       setRepostCount(prevCount);
       setActionError(
-        err instanceof RealApiError ? err.message : "Could not repost this post.",
+        err instanceof RealApiError
+          ? err.message
+          : `Could not repost this ${kindNoun}.`,
       );
     } finally {
       repostBusyRef.current = false;
@@ -716,11 +831,22 @@ export function PostCard({
     try {
       await deleteRealPost(effectivePostId);
       purgeSavedPost(effectivePostId);
+      setReposted(false);
+      setRepostCount(0);
       setMenuOpen(false);
       setPostDeleted(true);
     } catch (err) {
       setMenuOpen(false);
-      setActionError(humanDeleteError(err, "post"));
+      if (err instanceof RealApiError && err.status === 404) {
+        // Already gone on the server: purge the local orphan
+        // (saved copy, repost state) instead of leaving a ghost.
+        purgeSavedPost(effectivePostId);
+        setReposted(false);
+        setRepostCount(0);
+        setPostDeleted(true);
+        return;
+      }
+      setActionError(humanDeleteError(err, kindNoun));
       setDeletingPost(false);
     }
   };
@@ -808,7 +934,7 @@ export function PostCard({
       confirm: "Block",
     },
     report: {
-      title: "Report this post?",
+      title: `Report this ${kindNoun}?`,
       body: "A moderator would review it against the community rules. Reporting is not connected yet, so confirming will not send anything.",
       confirm: "Report",
     },
@@ -820,8 +946,11 @@ export function PostCard({
   // appearing counts/labels shifted everything under the card).
   const actionBtn =
     "flex h-11 min-w-0 flex-1 items-center justify-center gap-1 rounded-full px-0 text-[13px] font-semibold transition-colors hover:bg-vk-highlight dark:hover:bg-vk-dark-alt sm:gap-1.5 sm:px-1 sm:text-sm";
+  // Labels only where five of them truly fit; between 420-560px
+  // "Comment" + count overflowed its fifth of the card and was
+  // cut off (audit-6 #11). Icon + count carry it below that.
   const actionLabel =
-    "hidden shrink-0 whitespace-nowrap text-left min-[420px]:inline-block";
+    "hidden min-w-0 truncate whitespace-nowrap text-left min-[560px]:inline-block";
   const actionCount =
     "inline-block min-w-[1ch] shrink-0 text-left tabular-nums";
 
@@ -829,10 +958,10 @@ export function PostCard({
     return (
       <article className="dx-card min-w-0 px-4 py-6 text-center sm:px-5" role="status">
         <p className="text-[15px] font-bold text-vk-text dark:text-vk-dark-text">
-          Post deleted
+          {kindNounCap} deleted
         </p>
         <p className="mt-1 text-sm text-vk-text-alt dark:text-vk-dark-muted">
-          This post is gone for everyone.
+          This {kindNoun} is gone for everyone.
         </p>
       </article>
     );
@@ -899,7 +1028,7 @@ export function PostCard({
               );
               setMenuOpen((v) => !v);
             }}
-            aria-label="Post options"
+            aria-label={`${kindNounCap} options`}
             aria-expanded={menuOpen}
             aria-haspopup="menu"
             className="dx-icon-btn"
@@ -909,7 +1038,7 @@ export function PostCard({
           {menuOpen && (
             <div
               role="menu"
-              aria-label="Post options"
+              aria-label={`${kindNounCap} options`}
               className={`dx-menu absolute right-0 z-50 max-h-[70dvh] w-64 max-w-[calc(100vw-2rem)] overflow-y-auto ${
                 menuOpensUpState ? "bottom-full mb-1" : "top-full mt-1"
               }`}
@@ -937,7 +1066,7 @@ export function PostCard({
                         className="dx-menu-item text-vk-error"
                       >
                         <IconDelete className="h-4 w-4 shrink-0" />
-                        Delete post
+                        Delete {kindNoun}
                       </button>
                       <div
                         className="my-1.5 border-t border-vk-divider dark:border-vk-dark-border"
@@ -982,7 +1111,7 @@ export function PostCard({
                       }}
                       className="dx-menu-item"
                     >
-                      {copied ? "Copied" : "Copy post text"}
+                      {copied ? "Copied" : `Copy ${kindNoun} text`}
                     </button>
                   )}
                   {me && (
@@ -1066,7 +1195,7 @@ export function PostCard({
                         }}
                         className="dx-menu-item text-vk-error"
                       >
-                        Report post
+                        Report {kindNoun}
                       </button>
                     </>
                   )}
@@ -1076,7 +1205,7 @@ export function PostCard({
               {menuView === "delete" && canManagePost && (
                 <div className="px-3 py-2">
                   <p className="text-[15px] font-bold text-vk-text dark:text-vk-dark-text">
-                    Delete this post?
+                    Delete this {kindNoun}?
                   </p>
                   <p className="mt-1 text-sm leading-6 text-vk-text-alt dark:text-vk-dark-muted">
                     It will be removed for everyone, with its
@@ -1319,6 +1448,7 @@ export function PostCard({
             type="button"
             onClick={onLikeButton}
             onPointerDown={openPickerSoon}
+            onPointerMove={pickerPointerMove}
             onPointerUp={cancelPickerSoon}
             onPointerLeave={cancelPickerSoon}
             onPointerCancel={cancelPickerSoon}
@@ -1326,6 +1456,7 @@ export function PostCard({
             onKeyDown={(e) => {
               if (e.key === "ArrowDown" || e.key === "ArrowUp") {
                 e.preventDefault();
+                pickerPinnedRef.current = true;
                 setPickerOpen(true);
               }
             }}
@@ -1335,9 +1466,9 @@ export function PostCard({
             aria-label={
               myReaction
                 ? `Your reaction is ${myReaction.label}, ${total} total. Tap to remove it, hover or long-press to change it`
-                : `Like this post, ${total} so far. Hover or long-press for more reactions`
+                : `Like this ${kindNoun}, ${total} so far. Hover or long-press for more reactions`
             }
-            className={`${actionBtn} ${
+            className={`${actionBtn} select-none [-webkit-touch-callout:none] ${
               myReaction
                 ? "text-vk-violet"
                 : "text-vk-text-alt dark:text-vk-dark-muted"
@@ -1378,7 +1509,7 @@ export function PostCard({
                   title={r.label}
                   aria-label={r.label}
                   onClick={() => {
-                    setPickerOpen(false);
+                    closePicker();
                     void onReact(r.key);
                   }}
                   className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-full text-xl transition-transform hover:scale-110 ${
@@ -1390,6 +1521,15 @@ export function PostCard({
                   {r.emoji}
                 </button>
               ))}
+              <button
+                type="button"
+                aria-label="Close reactions"
+                title="Close"
+                onClick={closePicker}
+                className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full text-vk-text-alt transition-colors hover:bg-vk-highlight dark:text-vk-dark-muted dark:hover:bg-vk-dark-alt"
+              >
+                <IconX className="h-5 w-5" />
+              </button>
             </div>
             </div>
           )}
@@ -1398,6 +1538,7 @@ export function PostCard({
           type="button"
           onClick={() => setCommentsOpen((v) => !v)}
           aria-expanded={commentsOpen}
+          aria-label={`Comments, ${commentCount} comment${commentCount === 1 ? "" : "s"}`}
           className={`${actionBtn} text-vk-text-alt dark:text-vk-dark-muted`}
         >
           <IconChat className="h-5 w-5 shrink-0" />
@@ -1413,7 +1554,7 @@ export function PostCard({
           onClick={() => void onRepost()}
           disabled={repostBusy}
           aria-pressed={reposted}
-          aria-label={`${reposted ? "Remove repost" : "Repost this post"}, ${repostCount} repost${repostCount === 1 ? "" : "s"}`}
+          aria-label={`${reposted ? "Remove repost" : `Repost this ${kindNoun}`}, ${repostCount} repost${repostCount === 1 ? "" : "s"}`}
           className={`${actionBtn} ${
             reposted
               ? "text-emerald-600 dark:text-emerald-400"
@@ -1431,7 +1572,7 @@ export function PostCard({
         <button
           type="button"
           onClick={sharePost}
-          aria-label="Copy link to this post"
+          aria-label={`Copy link to this ${kindNoun}, ${shares} share${shares === 1 ? "" : "s"}`}
           className={`${actionBtn} text-vk-text-alt dark:text-vk-dark-muted`}
         >
           <IconShare className="h-[18px] w-[18px] shrink-0" />
@@ -1444,7 +1585,9 @@ export function PostCard({
           type="button"
           onClick={toggleSave}
           aria-pressed={isSaved}
-          aria-label={isSaved ? "Remove from saved posts" : "Save this post"}
+          aria-label={
+            isSaved ? `Remove from saved ${kindNoun}s` : `Save this ${kindNoun}`
+          }
           className={`${actionBtn} ${
             isSaved ? "text-vk-violet" : "text-vk-text-alt dark:text-vk-dark-muted"
           }`}

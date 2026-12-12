@@ -43,8 +43,58 @@ function ErrorBox({ message }: { message: string }) {
 
 const SUBMIT_CLS = "dx-btn dx-btn-primary min-h-12 w-full text-[15px]";
 
+/**
+ * Validate + normalize the post-login destination. Anything that is
+ * not a plain in-app path lands on the feed; dynamic routes the
+ * static export cannot prerender (/@name, /u/name, /posts/<id>)
+ * are rewritten to their query routes so login never lands on a
+ * "profile/post is not here" 404. /posts with no id (the Shell gate
+ * drops the query) restores the stashed post id from the link the
+ * guest originally opened.
+ */
 function safeNextPath(raw: string | null | undefined, fallback = "/"): string {
-  return raw && raw.startsWith("/") && !raw.startsWith("//") ? raw : fallback;
+  if (!raw || !raw.startsWith("/") || raw.startsWith("//") || raw.includes("\\")) return fallback;
+  let url: URL;
+  try {
+    url = new URL(raw, "https://dixlen.invalid");
+  } catch {
+    return fallback;
+  }
+  const path = url.pathname.length > 1 && url.pathname.endsWith("/")
+    ? url.pathname.slice(0, -1)
+    : url.pathname;
+  if (path === "/login" || path === "/register") return fallback;
+  const profile = path.match(/^\/@([A-Za-z0-9_]{1,30})$/) ?? path.match(/^\/u\/([A-Za-z0-9_]{1,30})$/);
+  if (profile) return `/u/?username=${encodeURIComponent(profile[1].toLowerCase())}`;
+  if (path === "/u") {
+    const username = (url.searchParams.get("username") ?? "").replace(/^@/, "");
+    return /^[A-Za-z0-9_]{1,30}$/.test(username)
+      ? `/u/?username=${encodeURIComponent(username.toLowerCase())}`
+      : fallback;
+  }
+  const post = path.match(/^\/posts\/([^/]+)$/);
+  if (post) {
+    let id = "";
+    try { id = decodeURIComponent(post[1]); } catch { return fallback; }
+    return id && id !== "__none__" && id.length <= 128
+      ? `/posts/?id=${encodeURIComponent(id)}`
+      : fallback;
+  }
+  if (path === "/posts") {
+    const id = url.searchParams.get("id") ?? "";
+    if (id && id !== "__none__") return `/posts/?id=${encodeURIComponent(id)}`;
+    try {
+      const pending = window.sessionStorage.getItem("dixlen:pending-post-id");
+      if (pending) {
+        // Not removed here: this runs on every render, and removing
+        // it would flip the destination back to "/" on re-render.
+        // Cleared on successful login below.
+        return `/posts/?id=${encodeURIComponent(pending)}`;
+      }
+    } catch { /* storage unavailable */ }
+    return fallback;
+  }
+  return raw;
 }
 
 /** After signup (and after the recovery code is saved) new accounts
@@ -537,6 +587,7 @@ export function RealAccountForm({
         return;
       }
       await loginReal(username, password);
+      try { window.sessionStorage.removeItem("dixlen:pending-post-id"); } catch { /* ignore */ }
       router.replace(destination);
     } catch (err) {
       setError(authErrorMessage(err, mode));

@@ -16,7 +16,7 @@ test("jwt sign/verify, tamper and expiry rejected", async () => {
   assert.equal(payload.username, "marina");
   assert.equal(await verifyJwt(token, "other-secret", 1_700_000_100), null);
   assert.equal(await verifyJwt(token + "x", "test-secret", 1_700_000_100), null);
-  assert.equal(await verifyJwt(token, "test-secret", 1_700_000_000 + 8 * 24 * 3600), null);
+  assert.equal(await verifyJwt(token, "test-secret", 1_700_000_000 + 31 * 24 * 3600), null);
 });
 
 test("validation", () => {
@@ -102,7 +102,7 @@ test("jwt strict claims: purpose token and wrong typ rejected", async () => {
   assert.equal(await verifyJwt(
     await craft({ alg: "HS256", typ: "at+jwt" }, base), "test-secret", now), null);
   assert.equal(await verifyJwt(
-    await craft({ alg: "HS256", typ: "JWT" }, { ...base, exp: now + 30 * 24 * 3600 }), "test-secret", now), null);
+    await craft({ alg: "HS256", typ: "JWT" }, { ...base, exp: now + 31 * 24 * 3600 }), "test-secret", now), null);
   assert.equal(await verifyJwt(
     await craft({ alg: "HS256", typ: "JWT" }, { ...base, iat: now + 3600 }), "test-secret", now), null);
 });

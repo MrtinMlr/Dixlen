@@ -395,7 +395,7 @@ function PublishedView({
 }
 
 function RealComposer({
-  kind,
+  kind: initialKind,
   onPublished,
   onPublishingChange,
 }: {
@@ -403,6 +403,11 @@ function RealComposer({
   onPublished: (post: RealPost) => void;
   onPublishingChange: (busy: boolean) => void;
 }) {
+  // A photo picked for a reel converts to a post (with a message),
+  // never publishes as a reel with no video/thumbnail (audit-6).
+  const [kind, setKind] = useState<RealPostKind>(initialKind);
+  const [notice, setNotice] = useState("");
+  const [posterUrl, setPosterUrl] = useState<string | null>(null);
   const [file, setFile] = useState<File | null>(null);
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
   const [caption, setCaption] = useState("");
@@ -439,13 +444,17 @@ function RealComposer({
 
   const needsMedia = kind !== "post";
   const isVideo = Boolean(file?.type.startsWith("video/"));
+  const photoAsReel = kind === "reel" && Boolean(file?.type.startsWith("image/"));
   const canPublish =
     !publishing &&
+    !photoAsReel &&
     caption.length <= MAX_CAPTION_CHARS &&
     (needsMedia ? Boolean(file) : Boolean(file) || caption.trim().length > 0);
 
   const choose = (chosen: File | undefined) => {
     setError("");
+    setNotice("");
+    setPosterUrl(null);
     if (!chosen) return;
     if (!chosen.type.startsWith("image/") && !chosen.type.startsWith("video/")) {
       setError("Choose an image or a video file.");
@@ -459,12 +468,20 @@ function RealComposer({
     }
     // Photos of any size are accepted here: they are downscaled and
     // compressed before upload, so a large phone photo succeeds.
+    // Except as a reel: a reel must be video. Keep the photo and
+    // offer the one-tap convert to a post below instead of
+    // publishing a photo "reel" with no playable media.
+    if (kind === "reel" && chosen.type.startsWith("image/")) {
+      setError("That is a photo, and reels need a video. Publish it as a post instead, or choose a video.");
+    }
     setFile(chosen);
     setPreviewUrl(URL.createObjectURL(chosen));
   };
 
   const clearFile = () => {
     setFile(null);
+    setPosterUrl(null);
+    setError("");
     setPreviewUrl(null);
     if (libraryRef.current) libraryRef.current.value = "";
     if (cameraRef.current) cameraRef.current.value = "";
@@ -472,6 +489,10 @@ function RealComposer({
 
   const publish = async () => {
     if (!canPublish || publishingRef.current) return;
+    if (kind === "reel" && !file?.type.startsWith("video/")) {
+      setError("Reels need a video. Choose a video, or publish this photo as a post.");
+      return;
+    }
     setError("");
     let publishAt: number | undefined;
     if (scheduleOn && kind !== "story") {
@@ -608,7 +629,7 @@ function RealComposer({
       <input
         ref={libraryRef}
         type="file"
-        accept="image/*,video/*"
+        accept={kind === "reel" ? "video/*" : "image/*,video/*"}
         className="sr-only"
         aria-label={`Choose media for your ${KIND_LABEL[kind].toLowerCase()}`}
         onChange={(e) => choose(e.target.files?.[0])}
@@ -616,7 +637,7 @@ function RealComposer({
       <input
         ref={cameraRef}
         type="file"
-        accept="image/*,video/*"
+        accept={kind === "reel" ? "video/*" : "image/*,video/*"}
         capture="environment"
         className="sr-only"
         aria-label="Take a photo or record a video"
@@ -630,6 +651,25 @@ function RealComposer({
               src={previewUrl}
               controls
               playsInline
+              poster={posterUrl ?? undefined}
+              preload="metadata"
+              muted
+              onLoadedMetadata={(e) => {
+                // Thumbnail fallback: paint the first frame as the
+                // poster so the preview is never a black box.
+                const v = e.currentTarget;
+                try { v.currentTime = Math.min(0.1, (v.duration || 1) / 2); } catch { /* keep default */ }
+              }}
+              onSeeked={(e) => {
+                const v = e.currentTarget;
+                try {
+                  const canvas = document.createElement("canvas");
+                  canvas.width = Math.min(v.videoWidth || 360, 360);
+                  canvas.height = Math.round(canvas.width * ((v.videoHeight || 640) / (v.videoWidth || 360)));
+                  canvas.getContext("2d")?.drawImage(v, 0, 0, canvas.width, canvas.height);
+                  setPosterUrl(canvas.toDataURL("image/jpeg", 0.7));
+                } catch { /* poster is decoration */ }
+              }}
               className={`w-full object-contain ${kind === "post" ? "max-h-[46dvh]" : "aspect-[9/16] max-h-[52dvh]"}`}
             />
           ) : (
@@ -661,7 +701,7 @@ function RealComposer({
               Choose from device
             </span>
             <span className="text-xs leading-5 text-vk-text-alt dark:text-vk-dark-muted">
-              Photo (any size) or video up to 25 MB
+              {kind === "reel" ? "Video up to 25 MB" : "Photo (any size) or video up to 25 MB"}
             </span>
           </button>
           <button
@@ -790,13 +830,28 @@ function RealComposer({
         </div>
       )}
 
-      {error && (
-        <p
-          role="alert"
-          className="mt-3 rounded-[10px] border border-vk-error/30 bg-red-50 px-4 py-3 text-sm font-medium text-vk-error dark:bg-red-950/40"
-        >
-          {error}
+      {notice && (
+        <p role="status" className="mt-3 rounded-[10px] border border-vk-border bg-vk-highlight px-4 py-3 text-sm font-medium text-vk-text dark:border-vk-dark-border dark:bg-vk-dark-alt dark:text-vk-dark-text">
+          {notice}
         </p>
+      )}
+      {error && (
+        <div role="alert" className="mt-3 rounded-[10px] border border-vk-error/30 bg-red-50 px-4 py-3 text-sm font-medium text-vk-error dark:bg-red-950/40">
+          <p>{error}</p>
+          {photoAsReel && (
+            <button
+              type="button"
+              onClick={() => {
+                setKind("post");
+                setError("");
+                setNotice("Switched to a post. Your photo and caption are kept.");
+              }}
+              className="dx-btn dx-btn-primary mt-3 min-h-11 w-full"
+            >
+              Publish as a post instead
+            </button>
+          )}
+        </div>
       )}
 
       {/* Sticky footer: Publish stays visible however tall the

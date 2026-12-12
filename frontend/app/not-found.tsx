@@ -16,16 +16,36 @@ import Link from "next/link";
 import { useEffect, useState } from "react";
 import { parseProfileRedirect } from "../lib/profile-link";
 
+/** /posts/<id> -> /posts/?id=<id> (real ids are not prerendered). */
+function parsePostRedirect(pathname: string, search: string): string | null {
+  let path = pathname || "/";
+  if (path.startsWith("/Dixlen/")) path = path.slice("/Dixlen".length);
+  if (path.length > 1 && path.endsWith("/")) path = path.slice(0, -1);
+  const m = path.match(/^\/posts\/([^/]+)$/);
+  if (!m) return null;
+  let id: string;
+  try { id = decodeURIComponent(m[1]); } catch { return null; }
+  if (!id || id === "__none__" || id.length > 128 || /[\s/?#]/.test(id)) return null;
+  const params = new URLSearchParams(search.startsWith("?") ? search.slice(1) : search);
+  params.delete("id");
+  const rest = params.toString();
+  return `/posts/?id=${encodeURIComponent(id)}${rest ? `&${rest}` : ""}`;
+}
+
 export default function NotFound() {
-  const [redirecting, setRedirecting] = useState(false);
+  const [redirecting, setRedirecting] = useState<"profile" | "post" | null>(null);
 
   useEffect(() => {
-    const target = parseProfileRedirect(
+    const postTarget = parsePostRedirect(
+      window.location.pathname,
+      window.location.search,
+    );
+    const target = postTarget ?? parseProfileRedirect(
       window.location.pathname,
       window.location.search,
     );
     if (!target) return;
-    setRedirecting(true);
+    setRedirecting(postTarget ? "post" : "profile");
     const base = window.location.pathname.startsWith("/Dixlen/")
       ? "/Dixlen"
       : "";
@@ -37,11 +57,11 @@ export default function NotFound() {
       <div
         className="flex min-h-[50dvh] flex-col items-center justify-center gap-4 px-4"
         aria-busy="true"
-        aria-label="Opening profile"
+        aria-label={redirecting === "post" ? "Opening post" : "Opening profile"}
       >
         <span className="h-6 w-6 animate-spin rounded-full border-[3px] border-vk-border border-t-vk-violet dark:border-vk-dark-border dark:border-t-vk-violet" />
         <p className="text-sm font-medium text-vk-text-alt dark:text-vk-dark-muted">
-          Opening profile…
+          {redirecting === "post" ? "Opening post…" : "Opening profile…"}
         </p>
       </div>
     );

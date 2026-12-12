@@ -135,7 +135,36 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       if (stored) {
         setRealUser(stored);
         setLoading(false);
-        return;
+        // Background revalidation (audit-6, random logout): a
+        // transient /me failure (network, 5xx, deploy blip) must
+        // NEVER clear the session. Only a definitive 401, confirmed
+        // on a second attempt and still for the same token, ends it.
+        let cancelled = false;
+        let timer = 0;
+        const revalidate = async (attempt: number) => {
+          try {
+            const me = await realMe();
+            if (cancelled || getRealToken() !== realToken) return;
+            storeRealSession(realToken, me);
+            setRealUser(me);
+          } catch (err) {
+            if (cancelled || getRealToken() !== realToken) return;
+            const status = (err as { status?: unknown })?.status;
+            if (status === 401 && attempt >= 1) {
+              clearSession();
+              return;
+            }
+            if (attempt < 2) {
+              timer = window.setTimeout(() => void revalidate(attempt + 1), 4000);
+            }
+            // Otherwise keep the stored session; a later load retries.
+          }
+        };
+        void revalidate(0);
+        return () => {
+          cancelled = true;
+          window.clearTimeout(timer);
+        };
       }
       // Token without a stored user (partially cleared storage, an
       // older build): the session may still be valid, so resolve it

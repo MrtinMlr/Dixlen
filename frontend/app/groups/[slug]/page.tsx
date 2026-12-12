@@ -4,7 +4,6 @@
 // a sample group.
 import { NotOpenYet } from "../../../components/NotOpenYet";
 
-export const instant = false;
 
 // Static export: Cache Components requires at least one result.
 export function generateStaticParams() {

@@ -1,13 +1,14 @@
 "use client";
 
 import { usePathname, useRouter } from "next/navigation";
-import { useEffect } from "react";
+import { useEffect, useRef } from "react";
 import { MobileHeader } from "./MobileHeader";
 import { SideRail } from "./SideRail";
 import { TopBar } from "./TopBar";
 import { useAuth } from "../lib/auth";
 import { assetUrl } from "../lib/asset";
 import { normalizePathname } from "../lib/pathname";
+import { getRealToken } from "../lib/real-api";
 
 // Shared shell (2026-12-06 rebuild): a slim top bar on EVERY app
 // page (logo, persistent search, notifications bell, avatar menu —
@@ -49,9 +50,34 @@ export function Shell({ children }: { children: React.ReactNode }) {
   const bare = isPublic || pathname === "/onboarding";
   const immersive = pathname === "/reels";
 
+  // Random-logout guard: a user who WAS signed in this session (or
+  // whose real token is still stored) must not be bounced to
+  // /login the instant `user` flickers null during an auth
+  // restore/refresh hiccup. Give auth a short grace window to
+  // restore the user; only a still-signed-out state after it (or a
+  // true guest with no token, who redirects immediately) goes to
+  // /login. Explicit sign-out navigates to /login itself, so it
+  // is never delayed by this.
+  const hadUserRef = useRef(false);
+  useEffect(() => {
+    if (user) hadUserRef.current = true;
+  }, [user]);
   useEffect(() => {
     if (isPublic || loading || user) return;
-    router.replace(`/login?next=${encodeURIComponent(pathname)}`);
+    const toLogin = () =>
+      router.replace(`/login?next=${encodeURIComponent(pathname)}`);
+    let hasToken = false;
+    try {
+      hasToken = getRealToken() !== null;
+    } catch {
+      hasToken = false;
+    }
+    if (!hadUserRef.current && !hasToken) {
+      toLogin();
+      return;
+    }
+    const timer = window.setTimeout(toLogin, 3000);
+    return () => window.clearTimeout(timer);
   }, [isPublic, loading, user, pathname, router]);
 
   if (isPublic) {

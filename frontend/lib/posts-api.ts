@@ -570,6 +570,18 @@ export async function createRealPost(input: {
    */
   clientId?: string;
 }): Promise<RealPost> {
+  // A reel is video-only; never send a photo as one (audit-6). The
+  // server enforces this too, from the stored media type.
+  if (input.kind === "reel" && input.mediaType && !input.mediaType.startsWith("video/")) {
+    throw new RealApiError(
+      "That is a photo, and reels need a video. Publish it as a post instead.",
+      400,
+      "reel_needs_video",
+    );
+  }
+  if ((input.kind === "reel" || input.kind === "story") && !input.mediaKey) {
+    throw new RealApiError("Reels and stories need media.", 400, "media_required");
+  }
   const res = await request<{ post: RealPost }>("/posts", {
     method: "POST",
     body: {

@@ -61,11 +61,43 @@ function Badge({ count }: { count: number }) {
   );
 }
 
+
+// Live badge override: the notifications page announces the exact
+// new unread total ("dixlen:notifications-read" with detail.unread)
+// the moment Mark all read / a tap lands, so the bell clears
+// instantly instead of waiting for useUnread's refetch (which also
+// waits on the conversations request). The override holds only
+// until the server count moves off the value it replaced, then the
+// server count is truth again.
+function useLiveNotifications(serverCount: number): number {
+  const [override, setOverride] = useState<{
+    count: number;
+    base: number;
+  } | null>(null);
+  useEffect(() => {
+    if (override && serverCount !== override.base) setOverride(null);
+  }, [serverCount, override]);
+  useEffect(() => {
+    const onRead = (event: Event) => {
+      const unread = (event as CustomEvent<{ unread?: unknown }>).detail
+        ?.unread;
+      if (typeof unread === "number") {
+        setOverride({ count: Math.max(0, unread), base: serverCount });
+      }
+    };
+    window.addEventListener("dixlen:notifications-read", onRead);
+    return () =>
+      window.removeEventListener("dixlen:notifications-read", onRead);
+  }, [serverCount]);
+  return override?.count ?? serverCount;
+}
+
 export function MobileHeader() {
   const pathname = normalizePathname(usePathname());
   const router = useRouter();
   const { user, logout } = useAuth();
-  const { notifications } = useUnread();
+  const { notifications: serverNotifications } = useUnread();
+  const notifications = useLiveNotifications(serverNotifications);
   const [menuOpen, setMenuOpen] = useState(false);
   const menuButtonRef = useRef<HTMLButtonElement>(null);
   // Own profile is usually NOT /profile: nav links use /@username,

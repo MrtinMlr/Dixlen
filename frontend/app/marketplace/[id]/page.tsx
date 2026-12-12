@@ -2,7 +2,6 @@
 // the honest empty state instead of sample products.
 import { NotOpenYet } from "../../../components/NotOpenYet";
 
-export const instant = false;
 
 // Static export: Cache Components requires at least one result.
 export function generateStaticParams() {
