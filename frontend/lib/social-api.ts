@@ -8,8 +8,8 @@
 // callers check hasRealSession() first and show the demo note instead
 // of firing requests that can only 401.
 
-import { REAL_API_URL, getRealToken } from "./real-api";
-import type { RealPost } from "./posts-api";
+import { REAL_API_URL, getRealToken, realAvatarUrl } from "./real-api";
+import { nonStoryPosts, type RealPost } from "./posts-api";
 
 export interface SocialUser {
   id: string;
@@ -38,6 +38,8 @@ export interface Contact extends SocialUser {
 
 export interface CreatedConversation {
   conversation_id: string;
+  /** Group/channel photo, once one is set via PATCH .../avatar. */
+  avatar_url?: string | null;
   participants?: Array<SocialUser & { role?: string }>;
 }
 
@@ -177,7 +179,7 @@ async function createGroupLike(
       "bad_response",
     );
   }
-  return res;
+  return { ...res, avatar_url: realAvatarUrl(res.avatar_url) };
 }
 
 /** Create a group chat. Title 1-80 chars; usernames may be empty. */
@@ -214,12 +216,16 @@ export async function searchAll(query: string): Promise<SearchResults> {
     const res = await request<{ users?: SocialUser[]; posts?: RealPost[] }>(
       `/search?q=${encodeURIComponent(q)}`,
     );
+    const seenUsers = new Set<string>();
     return {
       // Global search keeps bots discoverable; test throwaways go.
-      users: Array.isArray(res.users)
-        ? res.users.filter((u) => !isTestUsername(u.username))
-        : [],
-      posts: Array.isArray(res.posts) ? res.posts : [],
+      users: (Array.isArray(res.users) ? res.users : []).filter((u) => {
+        if (isTestUsername(u.username) || seenUsers.has(u.username)) return false;
+        seenUsers.add(u.username);
+        return true;
+      }),
+      // Stories never appear in search results; dedupe by post id.
+      posts: nonStoryPosts(Array.isArray(res.posts) ? res.posts : []),
     };
   } catch (err) {
     if (err instanceof SocialApiError && err.status === 404) {

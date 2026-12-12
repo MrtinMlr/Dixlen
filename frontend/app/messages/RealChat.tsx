@@ -91,8 +91,10 @@ import {
   IconFileDoc,
   IconLockOff,
   IconLockSmall,
+  LegacyPostShare,
   TelegramComposer,
   LinkifiedText,
+  parseLegacyReelShare,
   MessageContextMenu,
   PinnedBar,
   PostShareCard,
@@ -192,7 +194,9 @@ function messagePreview(
     case "post_share":
       return "Shared post";
     default:
-      return body ?? "";
+      // Legacy text share (pre-post_share reels link): preview as
+      // the card it renders as, not the raw multi-line link text.
+      return parseLegacyReelShare(body) ? "Shared post" : (body ?? "");
   }
 }
 
@@ -212,23 +216,87 @@ function listPreview(c: RealConversation): string {
     case "post_share":
       return "Shared post";
     default:
-      return c.last_body ?? "Say hello";
+      return parseLegacyReelShare(c.last_body)
+        ? "Shared post"
+        : (c.last_body ?? "Say hello");
   }
+}
+
+/** Detail of the dixlen:conversation-avatar window event. */
+function conversationAvatarDetail(event: Event): {
+  conversation_id?: string;
+  avatar_url?: string | null;
+} | undefined {
+  return (
+    event as CustomEvent<{
+      conversation_id?: string;
+      avatar_url?: string | null;
+    }>
+  ).detail;
+}
+
+/**
+ * Group/channel disc: the conversation photo when avatar_url is set,
+ * the initial otherwise, with the kind badge kept on top either way
+ * (badgeClassName null = no badge, e.g. the empty-thread hero).
+ */
+function GroupDisc({
+  title,
+  kind,
+  avatarUrl,
+  className,
+  badgeClassName,
+  iconClassName = "h-3 w-3",
+}: {
+  title: string;
+  kind: string;
+  avatarUrl?: string | null;
+  className: string;
+  badgeClassName: string | null;
+  iconClassName?: string;
+}) {
+  const url = realAvatarUrl(avatarUrl);
+  return (
+    <span
+      className={`relative flex shrink-0 items-center justify-center rounded-full bg-vk-violet font-bold text-white ${className}`}
+      aria-hidden="true"
+    >
+      {url ? (
+        // eslint-disable-next-line @next/next/no-img-element -- backend media URL, static export
+        <img
+          src={url}
+          alt=""
+          className="absolute inset-0 h-full w-full rounded-full object-cover"
+        />
+      ) : (
+        (title || "?").charAt(0).toUpperCase()
+      )}
+      {badgeClassName && (
+        <span
+          className={`absolute -bottom-0.5 -right-0.5 flex items-center justify-center rounded-full border-2 bg-vk-violet text-white ${badgeClassName}`}
+        >
+          {kind === "group" ? (
+            <IconUsers className={iconClassName} />
+          ) : (
+            <IconVolume className={iconClassName} />
+          )}
+        </span>
+      )}
+    </span>
+  );
 }
 
 function KindTile({ c, size = "md" }: { c: RealConversation; size?: "sm" | "md" }) {
   const box = size === "sm" ? "h-11 w-11" : "h-14 w-14";
   if (c.kind === "group" || c.kind === "channel") {
     return (
-      <span
-        className={`relative flex ${box} shrink-0 items-center justify-center rounded-full bg-vk-violet text-base font-bold text-white`}
-        aria-hidden="true"
-      >
-        {(c.title || "?").charAt(0).toUpperCase()}
-        <span className="absolute -bottom-0.5 -right-0.5 flex h-5 w-5 items-center justify-center rounded-full border-2 border-white bg-vk-violet text-white dark:border-vk-dark-card">
-          {c.kind === "group" ? <IconUsers className="h-3 w-3" /> : <IconVolume className="h-3 w-3" />}
-        </span>
-      </span>
+      <GroupDisc
+        title={c.title || "?"}
+        kind={c.kind}
+        avatarUrl={c.avatar_url}
+        className={`${box} text-base`}
+        badgeClassName="h-5 w-5 border-white dark:border-vk-dark-card"
+      />
     );
   }
   return (
@@ -401,10 +469,28 @@ export function RealMessagesList() {
     void load();
     const t = window.setInterval(() => void load(), 15000);
     const onFocus = () => void load();
+    // A group/channel photo changed (profile sheet upload): patch the
+    // row in place; reload only when the event carries no usable id.
+    const onAvatar = (event: Event) => {
+      const detail = conversationAvatarDetail(event);
+      if (!detail?.conversation_id) {
+        void load();
+        return;
+      }
+      setConversations((prev) =>
+        prev.map((c) =>
+          c.conversation_id === detail.conversation_id
+            ? { ...c, avatar_url: realAvatarUrl(detail.avatar_url) }
+            : c,
+        ),
+      );
+    };
     window.addEventListener("focus", onFocus);
+    window.addEventListener("dixlen:conversation-avatar", onAvatar);
     return () => {
       window.clearInterval(t);
       window.removeEventListener("focus", onFocus);
+      window.removeEventListener("dixlen:conversation-avatar", onAvatar);
     };
   }, [load]);
 
@@ -920,6 +1006,8 @@ export function RealThread({
             page.conversation?.other_username ?? prev?.other_username ?? null,
           other_display_name:
             page.conversation?.other_display_name ?? prev?.other_display_name ?? null,
+          avatar_url:
+            page.conversation?.avatar_url ?? prev?.avatar_url ?? null,
           other_avatar_url:
             page.conversation?.other_avatar_url ?? prev?.other_avatar_url ?? null,
           other_is_bot: page.conversation?.other_is_bot ?? prev?.other_is_bot,
@@ -970,7 +1058,13 @@ export function RealThread({
         // This must run on the normal path too: navigating from the
         // list passes ?u=, and gating on !username skipped it exactly
         // then, leaving the header on initials.
-        if (!page.conversation?.other_avatar_url || !page.conversation?.other_username) {
+        if (
+          !page.conversation?.other_avatar_url ||
+          !page.conversation?.other_username ||
+          ((page.conversation?.kind === "group" ||
+            page.conversation?.kind === "channel") &&
+            !page.conversation?.avatar_url)
+        ) {
           realListConversations()
             .then((list) => {
               const found = list.find((c) => c.conversation_id === id);
@@ -997,6 +1091,7 @@ export function RealThread({
                 other_username: prev?.other_username ?? found.other_username,
                 other_display_name:
                   prev?.other_display_name ?? found.other_display_name,
+                avatar_url: prev?.avatar_url ?? found.avatar_url ?? null,
                 other_avatar_url: prev?.other_avatar_url ?? found.other_avatar_url,
                 other_is_bot: prev?.other_is_bot ?? found.other_is_bot,
               }));
@@ -1022,6 +1117,22 @@ export function RealThread({
       cancelled = true;
     };
   }, [id, username, applyPage, markRead]);
+
+  // Group/channel photo changed in the profile sheet: update the
+  // header/sheet disc in place, no reload.
+  useEffect(() => {
+    const onAvatar = (event: Event) => {
+      const detail = conversationAvatarDetail(event);
+      if (detail?.conversation_id !== id) return;
+      setInfo((prev) => ({
+        ...prev,
+        avatar_url: realAvatarUrl(detail.avatar_url),
+      }));
+    };
+    window.addEventListener("dixlen:conversation-avatar", onAvatar);
+    return () =>
+      window.removeEventListener("dixlen:conversation-avatar", onAvatar);
+  }, [id]);
 
   // Device-local hidden messages ("hide for me") + draft.
   useEffect(() => {
@@ -1850,6 +1961,117 @@ export function RealThread({
       </span>
     );
 
+    // Legacy text share: a pre-post_share "Shared a reel by @x …
+    // /reels/?id=<uuid>" text message renders as a PostShareCard.
+    // plainBody is the displayed plaintext (decrypted when enc;
+    // null/UNDECRYPTABLE while locked, which never parses), and
+    // copy/reply keep reading that same raw body untouched.
+    const plainBody = displayBody(m);
+    const legacyShare =
+      m.kind === "text" && plainBody && plainBody !== UNDECRYPTABLE
+        ? parseLegacyReelShare(plainBody)
+        : null;
+
+    // Forwarded label, group sender name and reply quote. Inside a
+    // text bubble they sit on the bubble colour; standalone (above
+    // a share card / its text fallback) they carry their own.
+    const messageMeta = (standalone: boolean): ReactNode => (
+      <>
+        {m.forwarded_from_id && (
+          <p
+            className={`text-xs font-semibold ${
+              standalone
+                ? "mb-1 text-vk-violet dark:text-vk-cyan-light"
+                : mine
+                  ? "text-white/85"
+                  : "text-vk-violet dark:text-vk-cyan-light"
+            }`}
+          >
+            Forwarded message
+          </p>
+        )}
+        {isGroup && !mine && !groupedWithPrev && (
+          <p
+            className={`text-[13px] font-bold ${standalone ? "mb-1 " : ""}${senderColor(m.sender?.username || senderName)}`}
+          >
+            {senderName}
+          </p>
+        )}
+        {m.reply_to && (
+          <button
+            type="button"
+            onClick={() => jumpToMessage(m.reply_to!.id)}
+            className={`mb-1.5 block rounded-xl border-l-[3px] px-2.5 py-1.5 text-left text-[13px] leading-5 ${
+              standalone
+                ? `w-52 max-w-full shadow-sm ${
+                    mine
+                      ? "border-white/70 bg-vk-violet text-white/90"
+                      : "border-vk-violet bg-white text-vk-text-alt dark:bg-vk-dark-alt dark:text-vk-dark-muted"
+                  }`
+                : `w-full ${
+                    mine
+                      ? "border-white/70 bg-white/15 text-white/90"
+                      : "border-vk-violet bg-vk-violet-soft text-vk-text-alt dark:bg-vk-dark-card dark:text-vk-dark-muted"
+                  }`
+            }`}
+          >
+            <span className="block font-bold">{m.reply_to.sender_username || "Message"}</span>
+            <span className="line-clamp-2">
+              {m.reply_to.kind === "sticker"
+                ? "Sticker"
+                : m.reply_to.kind === "image"
+                  ? "Photo"
+                  : m.reply_to.kind === "file"
+                    ? "File"
+                    : m.reply_to.kind === "gif"
+                      ? "GIF"
+                      : m.reply_to.kind === "voice"
+                        ? "Voice message"
+                        : m.reply_to.kind === "post_share" ||
+                            parseLegacyReelShare(
+                              m.reply_to.enc
+                                ? decrypted[m.reply_to.id]
+                                : m.reply_to.body,
+                            )
+                          ? "Shared post"
+                          : m.reply_to.enc
+                            ? (decrypted[m.reply_to.id] ?? "🔒 Encrypted message")
+                            : m.reply_to.body}
+            </span>
+          </button>
+        )}
+      </>
+    );
+
+    const textBubble = (includeMeta: boolean): ReactNode => (
+      <div
+        className={`px-3.5 py-2 shadow-sm ${
+          mine
+            ? `rounded-[18px] bg-vk-violet text-white ${lastOfGroup ? "dx-tail dx-tail-mine rounded-br-[6px]" : ""}`
+            : `rounded-[18px] bg-white text-vk-text dark:bg-vk-dark-alt dark:text-vk-dark-text ${lastOfGroup ? "dx-tail dx-tail-peer rounded-bl-[6px]" : ""}`
+        }`}
+      >
+        {includeMeta && messageMeta(false)}
+        {m.enc && displayBody(m) === UNDECRYPTABLE ? (
+          <p className="text-[15px] italic leading-6 opacity-80">
+            🔒 {UNDECRYPTABLE}
+          </p>
+        ) : m.enc && !displayBody(m) ? (
+          <p className="text-[15px] italic leading-6 opacity-80">
+            🔒 Encrypted message
+          </p>
+        ) : (
+          <p dir="auto" className="whitespace-pre-wrap break-words text-[15px] leading-6">
+            <LinkifiedText text={displayBody(m) ?? ""} mine={mine} />
+            <span className="float-right ml-2 mt-2 translate-y-0.5" dir="ltr">{timeRow}</span>
+          </p>
+        )}
+        {(!displayBody(m) || displayBody(m) === UNDECRYPTABLE) && (
+          <p className="mt-1 flex justify-end">{timeRow}</p>
+        )}
+      </div>
+    );
+
     let content: ReactNode;
     if (m.deleted_at) {
       content = (
@@ -1881,6 +2103,7 @@ export function RealThread({
       const caption = displayBody(m) || post?.caption || null;
       content = (
         <div>
+          {messageMeta(true)}
           <PostShareCard
             postId={(m.post_id || post?.id) as string}
             caption={caption === UNDECRYPTABLE ? null : caption}
@@ -1891,6 +2114,7 @@ export function RealThread({
                   ? realMediaUrl({ media_key: post.media_key })
                   : mediaUrl
             }
+            mediaType={post?.media_type}
             authorUsername={post?.author?.username}
             authorName={post?.author?.display_name}
             authorAvatarUrl={realAvatarUrl(post?.author?.avatar_url)}
@@ -1901,6 +2125,20 @@ export function RealThread({
               🔒 {UNDECRYPTABLE}
             </p>
           )}
+        </div>
+      );
+    } else if (legacyShare) {
+      // Same card as a native share; if the post cannot be fetched
+      // the original linkified text bubble renders instead. Meta
+      // (reply quote etc.) sits above either outcome, once.
+      content = (
+        <div>
+          {messageMeta(true)}
+          <LegacyPostShare
+            share={legacyShare}
+            fallback={textBubble(false)}
+            timeRow={timeRow}
+          />
         </div>
       );
     } else if (m.kind === "voice" && mediaUrl) {
@@ -1987,73 +2225,7 @@ export function RealThread({
         </div>
       );
     } else {
-      content = (
-        <div
-          className={`px-3.5 py-2 shadow-sm ${
-            mine
-              ? `rounded-[18px] bg-vk-violet text-white ${lastOfGroup ? "dx-tail dx-tail-mine rounded-br-[6px]" : ""}`
-              : `rounded-[18px] bg-white text-vk-text dark:bg-vk-dark-alt dark:text-vk-dark-text ${lastOfGroup ? "dx-tail dx-tail-peer rounded-bl-[6px]" : ""}`
-          }`}
-        >
-          {m.forwarded_from_id && (
-            <p className={`text-xs font-semibold ${mine ? "text-white/85" : "text-vk-violet dark:text-vk-cyan-light"}`}>
-              Forwarded message
-            </p>
-          )}
-          {isGroup && !mine && !groupedWithPrev && (
-            <p className={`text-[13px] font-bold ${senderColor(m.sender?.username || senderName)}`}>
-              {senderName}
-            </p>
-          )}
-          {m.reply_to && (
-            <button
-              type="button"
-              onClick={() => jumpToMessage(m.reply_to!.id)}
-              className={`mb-1.5 block w-full rounded-xl border-l-[3px] px-2.5 py-1.5 text-left text-[13px] leading-5 ${
-                mine
-                  ? "border-white/70 bg-white/15 text-white/90"
-                  : "border-vk-violet bg-vk-violet-soft text-vk-text-alt dark:bg-vk-dark-card dark:text-vk-dark-muted"
-              }`}
-            >
-              <span className="block font-bold">{m.reply_to.sender_username || "Message"}</span>
-              <span className="line-clamp-2">
-                {m.reply_to.kind === "sticker"
-                  ? "Sticker"
-                  : m.reply_to.kind === "image"
-                    ? "Photo"
-                    : m.reply_to.kind === "file"
-                      ? "File"
-                      : m.reply_to.kind === "gif"
-                        ? "GIF"
-                        : m.reply_to.kind === "voice"
-                          ? "Voice message"
-                          : m.reply_to.kind === "post_share"
-                            ? "Shared post"
-                            : m.reply_to.enc
-                              ? (decrypted[m.reply_to.id] ?? "🔒 Encrypted message")
-                              : m.reply_to.body}
-              </span>
-            </button>
-          )}
-          {m.enc && displayBody(m) === UNDECRYPTABLE ? (
-            <p className="text-[15px] italic leading-6 opacity-80">
-              🔒 {UNDECRYPTABLE}
-            </p>
-          ) : m.enc && !displayBody(m) ? (
-            <p className="text-[15px] italic leading-6 opacity-80">
-              🔒 Encrypted message
-            </p>
-          ) : (
-            <p dir="auto" className="whitespace-pre-wrap break-words text-[15px] leading-6">
-              <LinkifiedText text={displayBody(m) ?? ""} mine={mine} />
-              <span className="float-right ml-2 mt-2 translate-y-0.5" dir="ltr">{timeRow}</span>
-            </p>
-          )}
-          {(!displayBody(m) || displayBody(m) === UNDECRYPTABLE) && (
-            <p className="mt-1 flex justify-end">{timeRow}</p>
-          )}
-        </div>
-      );
+      content = textBubble(true);
     }
 
     const reactions = m.reactions ?? [];
@@ -2202,12 +2374,13 @@ export function RealThread({
           className="dx-press absolute left-1/2 flex max-w-[calc(100%-10.75rem)] -translate-x-1/2 items-center gap-2.5 rounded-full bg-vk-highlight py-1 pl-1 pr-4 text-left dark:bg-vk-dark-alt sm:max-w-md"
         >
           {isGroup || isChannel ? (
-            <span className="relative flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-vk-violet text-sm font-bold text-white" aria-hidden="true">
-              {title.charAt(0).toUpperCase()}
-              <span className="absolute -bottom-0.5 -right-0.5 flex h-5 w-5 items-center justify-center rounded-full border-2 border-vk-highlight bg-vk-violet text-white dark:border-vk-dark-alt">
-                {isGroup ? <IconUsers className="h-3 w-3" /> : <IconVolume className="h-3 w-3" />}
-              </span>
-            </span>
+            <GroupDisc
+              title={title}
+              kind={kind}
+              avatarUrl={info?.avatar_url}
+              className="h-11 w-11 text-sm"
+              badgeClassName="h-5 w-5 border-vk-highlight dark:border-vk-dark-alt"
+            />
           ) : (
             <Avatar
               username={other?.username ?? "?"}
@@ -2313,9 +2486,13 @@ export function RealThread({
           ) : visibleMessages.length === 0 ? (
             <div className="mx-auto flex max-w-sm flex-col items-center px-4 pb-2 pt-8 text-center">
               {isGroup || isChannel ? (
-                <span className="flex h-[100px] w-[100px] items-center justify-center rounded-full bg-vk-violet text-3xl font-bold text-white" aria-hidden="true">
-                  {title.charAt(0).toUpperCase()}
-                </span>
+                <GroupDisc
+                  title={title}
+                  kind={kind}
+                  avatarUrl={info?.avatar_url}
+                  className="h-[100px] w-[100px] text-3xl"
+                  badgeClassName={null}
+                />
               ) : (
                 <Avatar username={other?.username ?? "?"} displayName={other?.name} avatarUrl={peerAvatarUrl} size="lg" ring={false} />
               )}
@@ -2577,13 +2754,22 @@ export function RealThread({
         avatarUrl={peerAvatarUrl}
         avatarNode={
           isGroup || isChannel ? (
-            <span className="relative flex h-[100px] w-[100px] items-center justify-center rounded-full bg-vk-violet text-3xl font-bold text-white" aria-hidden="true">
-              {title.charAt(0).toUpperCase()}
-              <span className="absolute -bottom-0.5 -right-0.5 flex h-7 w-7 items-center justify-center rounded-full border-2 border-white bg-vk-violet text-white dark:border-vk-dark-card">
-                {isGroup ? <IconUsers className="h-4 w-4" /> : <IconVolume className="h-4 w-4" />}
-              </span>
-            </span>
+            <GroupDisc
+              title={title}
+              kind={kind}
+              avatarUrl={info?.avatar_url}
+              className="h-[100px] w-[100px] text-3xl"
+              badgeClassName="h-7 w-7 border-white dark:border-vk-dark-card"
+              iconClassName="h-4 w-4"
+            />
           ) : undefined
+        }
+        conversationId={id}
+        conversationKind={isGroup || isChannel ? kind : null}
+        myRole={isGroup || isChannel ? role : null}
+        groupAvatarUrl={isGroup || isChannel ? (info?.avatar_url ?? null) : null}
+        onGroupAvatarChanged={(url) =>
+          setInfo((prev) => ({ ...prev, avatar_url: realAvatarUrl(url) }))
         }
         status={status}
         muted={muted}

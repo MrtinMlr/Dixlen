@@ -45,6 +45,22 @@ function testUsernameSql(col: string): string {
     `OR ${col} LIKE '%test%')`;
 }
 
+// Feed/explore/search author filter: test-pattern throwaways never
+// surface, but AI bots stay (their usernames never match the test
+// patterns; the is_bot arm makes that guarantee explicit).
+function visibleAuthorSql(userAlias = "u"): string {
+  return `(${userAlias}.is_bot = 1 OR NOT ${testUsernameSql(`${userAlias}.username`)})`;
+}
+
+// Stories live 24h from creation, then they are gone everywhere.
+const STORY_TTL_MS = 24 * 60 * 60 * 1000;
+function storyCutoff(now = Date.now()): number {
+  return now - STORY_TTL_MS;
+}
+function isExpiredStory(kind: string, createdAt: number, now = Date.now()): boolean {
+  return kind === "story" && createdAt <= storyCutoff(now);
+}
+
 const MAX_MEDIA_BYTES = 25 * 1024 * 1024;
 const MAX_AVATAR_BYTES = 5 * 1024 * 1024;
 const MEDIA_CHUNK_BYTES = 512 * 1024;
@@ -68,6 +84,9 @@ interface ConversationRow {
   title: string | null;
   owner_id: string | null;
   pinned_message_id: string | null;
+  // Group/channel avatar media key (migration 0009); null for DMs
+  // and groups/channels that never set one.
+  avatar_key: string | null;
   disappearing_seconds: number;
   created_at: number;
 }
@@ -305,11 +324,11 @@ async function userCounts(env: Env, userId: string) {
     `SELECT
        (SELECT COUNT(*) FROM posts WHERE author_id = ? AND kind = 'post') AS posts,
        (SELECT COUNT(*) FROM posts WHERE author_id = ? AND kind = 'reel') AS reels,
-       (SELECT COUNT(*) FROM posts WHERE author_id = ? AND kind = 'story') AS stories,
+       (SELECT COUNT(*) FROM posts WHERE author_id = ? AND kind = 'story' AND created_at > ?) AS stories,
        (SELECT COUNT(*) FROM reposts WHERE user_id = ?) AS reposts,
        (SELECT COUNT(*) FROM follows WHERE followee_id = ?) AS followers,
        (SELECT COUNT(*) FROM follows WHERE follower_id = ?) AS following`,
-  ).bind(userId, userId, userId, userId, userId, userId).first<{
+  ).bind(userId, userId, userId, storyCutoff(), userId, userId, userId).first<{
     posts: number; reels: number; stories: number; reposts: number;
     followers: number; following: number;
   }>();
@@ -337,11 +356,18 @@ async function profilePayload(
     ).bind(me, row.id).first();
     blockedByMe = !!block;
   }
-  const [posts, reels, reposts] = await Promise.all([
+  const [posts, reels, stories, reposts] = await Promise.all([
     fetchPosts(env, origin, me, "p.author_id = ? AND p.kind = 'post'", [row.id], limit),
     fetchPosts(env, origin, me, "p.author_id = ? AND p.kind = 'reel'", [row.id], limit),
     fetchPosts(
-      env, origin, me, "rp.user_id = ?", [row.id], limit,
+      env, origin, me,
+      "p.author_id = ? AND p.kind = 'story' AND p.created_at > ?",
+      [row.id, storyCutoff()], limit,
+    ),
+    fetchPosts(
+      env, origin, me,
+      "rp.user_id = ? AND NOT (p.kind = 'story' AND p.created_at <= ?)",
+      [row.id, storyCutoff()], limit,
       "rp.created_at DESC, p.id DESC", ", rp.created_at AS reposted_at",
       "JOIN reposts rp ON rp.post_id = p.id",
     ),
@@ -353,7 +379,7 @@ async function profilePayload(
       repost_count: counts.repost_count, follower_count: counts.follower_count, following_count: counts.following_count,
       blocked_by_me: blockedByMe,
     },
-    counts, posts, reels, reposts,
+    counts, posts, reels, stories, reposts,
   };
 }
 
@@ -382,6 +408,22 @@ async function purgeExpired(env: Env, conversationId?: string): Promise<void> {
     env.DB.prepare(`UPDATE conversations SET pinned_message_id = NULL WHERE pinned_message_id IN (${expired})`).bind(...binds),
     env.DB.prepare(`UPDATE messages SET reply_to_id = NULL WHERE reply_to_id IN (${expired})`).bind(...binds),
     env.DB.prepare(`DELETE FROM messages WHERE expires_at IS NOT NULL AND expires_at <= ?${scope}`).bind(...binds),
+  ]);
+}
+
+// Hard-delete stories past their 24h life (likes/reposts first,
+// share messages keep their row with post_id nulled — same as a
+// manual post delete). Called opportunistically from feed/search/
+// profile/conversation reads; every read also filters by cutoff, so
+// an expired story is invisible even before this runs.
+async function purgeExpiredStories(env: Env): Promise<void> {
+  const cutoff = storyCutoff();
+  const expired = "SELECT id FROM posts WHERE kind = 'story' AND created_at <= ?";
+  await env.DB.batch([
+    env.DB.prepare(`DELETE FROM post_likes WHERE post_id IN (${expired})`).bind(cutoff),
+    env.DB.prepare(`DELETE FROM reposts WHERE post_id IN (${expired})`).bind(cutoff),
+    env.DB.prepare(`UPDATE messages SET post_id = NULL WHERE post_id IN (${expired})`).bind(cutoff),
+    env.DB.prepare("DELETE FROM posts WHERE kind = 'story' AND created_at <= ?").bind(cutoff),
   ]);
 }
 
@@ -935,20 +977,46 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
         if (kind !== null && kind !== "post" && kind !== "reel" && kind !== "story") {
           return error(request, env, 400, "bad_kind", "kind must be post, reel or story.");
         }
-        const posts = kind
-          ? await fetchPosts(env, origin, meOpt, "p.author_id = ? AND p.kind = ?", [row.id, kind], limit)
-          : await fetchPosts(env, origin, meOpt, "p.author_id = ?", [row.id], limit);
+        await purgeExpiredStories(env);
+        // No kind = profile grid: posts + reels, never stories.
+        // kind=story explicitly asks for this user's live stories.
+        const posts = kind === "story"
+          ? await fetchPosts(
+              env, origin, meOpt,
+              "p.author_id = ? AND p.kind = 'story' AND p.created_at > ?",
+              [row.id, storyCutoff()], limit)
+          : kind
+            ? await fetchPosts(env, origin, meOpt, "p.author_id = ? AND p.kind = ?", [row.id, kind], limit)
+            : await fetchPosts(env, origin, meOpt, "p.author_id = ? AND p.kind != 'story'", [row.id], limit);
         return json(request, env, { posts });
       }
       if (sub === "/reposts") {
         const reposts = await fetchPosts(
-          env, origin, meOpt, "rp.user_id = ?", [row.id], limit,
+          env, origin, meOpt,
+          "rp.user_id = ? AND NOT (p.kind = 'story' AND p.created_at <= ?)",
+          [row.id, storyCutoff()], limit,
           "rp.created_at DESC, p.id DESC", ", rp.created_at AS reposted_at",
           "JOIN reposts rp ON rp.post_id = p.id",
         );
         return json(request, env, { reposts });
       }
       return json(request, env, await profilePayload(env, row, origin, meOpt, limit));
+    }
+
+    // --- Single post (public, like profiles) ------------------------
+    // Legacy share cards fetch one post by id. Anonymous allowed; a
+    // valid token personalizes liked/reposted_by_me. Nothing is
+    // excluded except a missing post or an expired story (404).
+    const publicPostMatch = path.match(/^\/posts\/([^/]+)$/);
+    if (publicPostMatch && method === "GET") {
+      const maybeAuth = await authenticate(request, env);
+      const [post] = await fetchPosts(
+        env, origin, maybeAuth?.sub ?? "",
+        "p.id = ? AND NOT (p.kind = 'story' AND p.created_at <= ?)",
+        [decodeURIComponent(publicPostMatch[1]), storyCutoff()], 1,
+      );
+      if (!post) return error(request, env, 404, "not_found", "No such post.");
+      return json(request, env, { post });
     }
 
     // --- Everything below requires auth -----------------------------
@@ -1205,9 +1273,10 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
            AND NOT ${testUsernameSql("username")}
          ORDER BY is_bot DESC, username LIMIT 20`,
       ).bind(like, like, me).all<UserRow & { post_count: number }>();
+      await purgeExpiredStories(env);
       const posts = await fetchPosts(
         env, origin, me,
-        `(LOWER(p.caption) LIKE ? ESCAPE '\\' OR u.username LIKE ? ESCAPE '\\' OR LOWER(u.display_name) LIKE ? ESCAPE '\\') AND NOT ${testUsernameSql("u.username")}`,
+        `(LOWER(p.caption) LIKE ? ESCAPE '\\' OR u.username LIKE ? ESCAPE '\\' OR LOWER(u.display_name) LIKE ? ESCAPE '\\') AND p.kind != 'story' AND ${visibleAuthorSql()}`,
         [like, like, like], 30,
       );
       return json(request, env, {
@@ -1390,9 +1459,21 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
       }
       const limit = Math.min(Math.max(parseInt(url.searchParams.get("limit") ?? "30", 10) || 30, 1), 100);
       const before = parseInt(url.searchParams.get("before") ?? "", 10);
-      const clauses: string[] = [];
+      await purgeExpiredStories(env);
+      // Explore/feed/reels/story tray: test-pattern authors never
+      // surface (bots stay). No kind excludes stories; kind=story
+      // is the story tray and only returns stories under 24h old.
+      const clauses: string[] = [visibleAuthorSql()];
       const binds: unknown[] = [];
-      if (kind) { clauses.push("p.kind = ?"); binds.push(kind); }
+      if (kind === "story") {
+        clauses.push("p.kind = 'story'", "p.created_at > ?");
+        binds.push(storyCutoff());
+      } else if (kind) {
+        clauses.push("p.kind = ?");
+        binds.push(kind);
+      } else {
+        clauses.push("p.kind != 'story'");
+      }
       if (Number.isFinite(before)) { clauses.push("p.created_at < ?"); binds.push(before); }
       const posts = await fetchPosts(env, origin, me, clauses.join(" AND "), binds, limit);
       return json(request, env, { posts });
@@ -1401,9 +1482,11 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
     const repostMatch = path.match(/^\/posts\/([^/]+)\/repost$/);
     if (repostMatch && method === "POST") {
       const postId = decodeURIComponent(repostMatch[1]);
-      const post = await env.DB.prepare("SELECT id FROM posts WHERE id = ?")
-        .bind(postId).first<{ id: string }>();
-      if (!post) return error(request, env, 404, "not_found", "No such post.");
+      const post = await env.DB.prepare("SELECT id, kind, created_at FROM posts WHERE id = ?")
+        .bind(postId).first<{ id: string; kind: string; created_at: number }>();
+      if (!post || isExpiredStory(post.kind, post.created_at)) {
+        return error(request, env, 404, "not_found", "No such post.");
+      }
       const existing = await env.DB.prepare(
         "SELECT 1 AS ok FROM reposts WHERE user_id = ? AND post_id = ?",
       ).bind(me, postId).first();
@@ -1431,9 +1514,11 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
     const likeMatch = path.match(/^\/posts\/([^/]+)\/like$/);
     if (likeMatch && method === "POST") {
       const postId = decodeURIComponent(likeMatch[1]);
-      const post = await env.DB.prepare("SELECT id FROM posts WHERE id = ?")
-        .bind(postId).first<{ id: string }>();
-      if (!post) return error(request, env, 404, "not_found", "No such post.");
+      const post = await env.DB.prepare("SELECT id, kind, created_at FROM posts WHERE id = ?")
+        .bind(postId).first<{ id: string; kind: string; created_at: number }>();
+      if (!post || isExpiredStory(post.kind, post.created_at)) {
+        return error(request, env, 404, "not_found", "No such post.");
+      }
       const existing = await env.DB.prepare(
         "SELECT 1 AS ok FROM post_likes WHERE user_id = ? AND post_id = ?",
       ).bind(me, postId).first();
@@ -1462,9 +1547,11 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
     if (viewMatch && method === "POST") {
       const postId = decodeURIComponent(viewMatch[1]);
       const post = await env.DB.prepare(
-        "SELECT author_id, views FROM posts WHERE id = ?",
-      ).bind(postId).first<{ author_id: string; views: number }>();
-      if (!post) return error(request, env, 404, "not_found", "No such post.");
+        "SELECT author_id, views, kind, created_at FROM posts WHERE id = ?",
+      ).bind(postId).first<{ author_id: string; views: number; kind: string; created_at: number }>();
+      if (!post || isExpiredStory(post.kind, post.created_at)) {
+        return error(request, env, 404, "not_found", "No such post.");
+      }
       if (post.author_id === me) {
         return json(request, env, { post_id: postId, view_count: post.views ?? 0 });
       }
@@ -1549,6 +1636,8 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
       const existingConv = await getConversation(env, conversationId);
       return json(request, env, {
         conversation_id: conversationId, kind: "dm", user: publicUser(other, origin),
+        avatar_key: existingConv?.avatar_key ?? null,
+        avatar_url: mediaUrl(origin, existingConv?.avatar_key ?? null),
         disappearing_seconds: existingConv?.disappearing_seconds ?? 0,
         nicknames: await nicknamesFor(env, conversationId, me),
       });
@@ -1588,6 +1677,7 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
         conversation_id: conversationId,
         conversation: {
           conversation_id: conversationId, kind, title, owner_id: me,
+          avatar_key: null, avatar_url: null,
           role: "owner", member_count: resolved.users.length + 1,
           pinned_message_id: null, pinned_message: null, muted: false,
           disappearing_seconds: 0, nicknames: {},
@@ -1602,9 +1692,10 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
 
     if (path === "/conversations" && method === "GET") {
       await purgeExpired(env);
+      await purgeExpiredStories(env);
       const { results } = await env.DB.prepare(
         `SELECT c.id AS conversation_id, c.kind, c.title, c.owner_id,
-                c.disappearing_seconds,
+                c.avatar_key, c.disappearing_seconds,
                 c.created_at AS conversation_created_at, c.pinned_message_id,
                 p.role AS role, p.last_read_at,
                 COALESCE(pref.muted, 0) AS muted, pref.cleared_before_at,
@@ -1702,6 +1793,8 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
             last_enc: (r.last_enc as number | null) ?? 0,
             nicknames: nicknamesByConv.get(r.conversation_id as string) ?? {},
             muted: muted === 1,
+            avatar_key: (r.avatar_key as string | null) ?? null,
+            avatar_url: mediaUrl(origin, (r.avatar_key as string | null) ?? null),
             other_avatar_url: mediaUrl(origin, (other_avatar_key as string | null) ?? null),
             other_is_bot: other_is_bot === 1,
             other_public_key: parsePublicKey(other_public_key as string | null),
@@ -1740,6 +1833,7 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
       const role = await getRole(env, conversationId, me);
       if (!role) return error(request, env, 403, "forbidden", "You are not in this conversation.");
       await purgeExpired(env, conversationId);
+      await purgeExpiredStories(env);
       if (conv.pinned_message_id) {
         const stillThere = await env.DB.prepare("SELECT id FROM messages WHERE id = ?")
           .bind(conv.pinned_message_id).first();
@@ -1760,7 +1854,10 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
         ).bind(me, conversationId).first<{ muted: number; cleared_before_at: number | null; deleted_at: number | null }>();
         return {
           conversation_id: conv.id, kind: conv.kind, title: conv.title,
-          owner_id: conv.owner_id, role, member_count: counts?.n ?? 0,
+          owner_id: conv.owner_id,
+          avatar_key: conv.avatar_key ?? null,
+          avatar_url: mediaUrl(origin, conv.avatar_key ?? null),
+          role, member_count: counts?.n ?? 0,
           pinned_message_id: conv.pinned_message_id,
           pinned_message: await pinnedPreview(),
           disappearing_seconds: conv.disappearing_seconds ?? 0,
@@ -1790,6 +1887,9 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
             ...publicUser(u, origin), role: u.role, nickname: u.nickname ?? null,
           })),
           nicknames: await nicknamesFor(env, conversationId, me),
+          avatar_key: conv.avatar_key ?? null,
+          avatar_url: mediaUrl(origin, conv.avatar_key ?? null),
+          conversation: await conversationMeta(),
         });
       }
 
@@ -1827,6 +1927,59 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
         return json(request, env, {
           added: added.map((u) => ({ ...publicUser(u, origin), role: "member" })),
           member_count: meta.member_count,
+          avatar_key: conv.avatar_key ?? null,
+          avatar_url: mediaUrl(origin, conv.avatar_key ?? null),
+          conversation: meta,
+        });
+      }
+
+      // Group/channel avatar. Owner/admin only; DMs have no avatar
+      // of their own (the other user's avatar is the picture).
+      // Multipart file/avatar field, or a raw image body — same
+      // storage path and limits as POST /me/avatar.
+      if (sub === "/avatar" && method === "PATCH") {
+        if (conv.kind === "dm") {
+          return error(request, env, 400, "dm_no_avatar", "DMs cannot have a conversation avatar; create a group or channel.");
+        }
+        if (role !== "owner" && role !== "admin") {
+          return error(request, env, 403, "forbidden", "Only the owner or an admin can change the avatar.");
+        }
+        let bytes: ArrayBuffer;
+        let contentType: string;
+        let filename: string | null = request.headers.get("X-Filename");
+        if ((request.headers.get("Content-Type") ?? "").startsWith("multipart/form-data")) {
+          const form = await request.formData().catch(() => null);
+          const file = (form?.get("file") ?? form?.get("avatar")) as File | string | null;
+          if (!file || typeof file === "string") {
+            return error(request, env, 400, "bad_upload", "Multipart field 'file' (or 'avatar') is required.");
+          }
+          bytes = await file.arrayBuffer();
+          contentType = file.type || "application/octet-stream";
+          filename = file.name || filename;
+        } else {
+          bytes = await request.arrayBuffer();
+          contentType = request.headers.get("Content-Type") ?? "application/octet-stream";
+        }
+        if (bytes.byteLength === 0) return error(request, env, 400, "empty_upload", "Empty upload.");
+        if (bytes.byteLength > MAX_AVATAR_BYTES) {
+          return error(request, env, 413, "too_large", "Avatar must be at most 5 MB.");
+        }
+        contentType = normalizeContentType(contentType);
+        if (!contentType.startsWith("image/")) {
+          return error(request, env, 400, "bad_type", "Avatar must be an image.");
+        }
+        const key = `avatars/conversations/${conversationId}/${crypto.randomUUID()}.${extensionFor(filename, contentType)}`;
+        try {
+          await storeMedia(env, me, key, bytes, contentType, filename);
+        } catch {
+          return error(request, env, 502, "storage_failed", "Could not store the upload. Please retry.");
+        }
+        await env.DB.prepare("UPDATE conversations SET avatar_key = ? WHERE id = ?")
+          .bind(key, conversationId).run();
+        conv.avatar_key = key;
+        return json(request, env, {
+          avatar_key: key, avatar_url: mediaUrl(origin, key),
+          conversation: await conversationMeta(),
         });
       }
 
@@ -2015,9 +2168,9 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
           if (typeof body.post_id !== "string" || !body.post_id) {
             return error(request, env, 400, "bad_post_id", "post_id is required for post_share messages.");
           }
-          const shared = await env.DB.prepare("SELECT id FROM posts WHERE id = ?")
-            .bind(body.post_id).first<{ id: string }>();
-          if (!shared) {
+          const shared = await env.DB.prepare("SELECT id, kind, created_at FROM posts WHERE id = ?")
+            .bind(body.post_id).first<{ id: string; kind: string; created_at: number }>();
+          if (!shared || isExpiredStory(shared.kind, shared.created_at)) {
             return error(request, env, 404, "post_not_found", "No such post.");
           }
           postId = shared.id;

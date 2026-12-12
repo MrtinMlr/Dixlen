@@ -15,9 +15,11 @@ import {
   IconReels,
 } from "./icons";
 import {
+  dedupePosts,
   getProfileBundle,
   isVideoPost,
   listUserPosts,
+  nonStoryPosts,
   type RealPost,
   type RealPostKind,
 } from "../lib/posts-api";
@@ -128,7 +130,9 @@ export function RepostsPanel({
     };
   }, [username, provided]);
 
-  const reposts = provided ?? fetched;
+  // Repost grid never carries stories; dedupe by id.
+  const rawReposts = provided ?? fetched;
+  const reposts = rawReposts === null ? null : nonStoryPosts(rawReposts);
   if (reposts === null) {
     return (
       <div className="grid grid-cols-3 gap-[2px]" aria-busy="true" aria-label="Loading reposts">
@@ -265,20 +269,29 @@ export function RealPostsPanel({
   hideCreateAction?: boolean;
 }) {
   const [fetched, setFetched] = useState<RealPost[] | null>(null);
-  const posts = provided ?? fetched;
+  // Exact-kind grid: a Posts/Reels panel never shows stories (or the
+  // other kind), and duplicates collapse by id. Counts match.
+  const rawPosts = provided ?? fetched;
+  const posts =
+    rawPosts === null
+      ? null
+      : dedupePosts(rawPosts).filter((post) => post.kind === kind);
   const setPosts = setFetched;
   const [error, setError] = useState("");
 
   const load = useCallback(async () => {
     if (provided) {
-      onCount?.(provided.length);
+      onCount?.(
+        dedupePosts(provided).filter((post) => post.kind === kind).length,
+      );
       return;
     }
     setError("");
     try {
       const next = await listUserPosts(username, { kind, limit: 60 });
-      setPosts(next);
-      onCount?.(next.length);
+      const clean = dedupePosts(next).filter((post) => post.kind === kind);
+      setPosts(clean);
+      onCount?.(clean.length);
     } catch {
       setError("Could not load your posts. Check your connection.");
       setPosts([]);

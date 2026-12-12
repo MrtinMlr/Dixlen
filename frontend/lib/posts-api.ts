@@ -66,6 +66,34 @@ export interface UploadedMedia {
   name: string | null;
 }
 
+export const STORY_TTL_MS = 24 * 60 * 60 * 1000;
+
+/** One copy of each post, first occurrence wins (feed/explore/search). */
+export function dedupePosts(posts: RealPost[]): RealPost[] {
+  const seen = new Set<string>();
+  return posts.filter((post) => {
+    if (!post?.id || seen.has(post.id)) return false;
+    seen.add(post.id);
+    return true;
+  });
+}
+
+/** Stories live only in the story row/viewer, never in grids or feeds. */
+export function nonStoryPosts(posts: RealPost[]): RealPost[] {
+  return dedupePosts(posts).filter((post) => post.kind !== "story");
+}
+
+export function isActiveStory(post: RealPost, now = Date.now()): boolean {
+  return post.kind === "story" && post.created_at >= now - STORY_TTL_MS;
+}
+
+/** Active (<24h) stories only, deduped, newest first. */
+export function activeStories(posts: RealPost[], now = Date.now()): RealPost[] {
+  return dedupePosts(posts)
+    .filter((post) => isActiveStory(post, now))
+    .sort((a, b) => b.created_at - a.created_at);
+}
+
 export const MAX_MEDIA_BYTES = 25 * 1024 * 1024;
 export const MAX_AVATAR_BYTES = 5 * 1024 * 1024;
 export const MAX_CAPTION_CHARS = 2200;
@@ -308,7 +336,14 @@ export async function listRealPosts(
   if (options.kind) params.set("kind", options.kind);
   params.set("limit", String(options.limit ?? 60));
   const res = await request<{ posts: RealPost[] }>(`/posts?${params}`);
-  return res.posts;
+  const posts = Array.isArray(res.posts) ? res.posts : [];
+  // Client-side belt to the backend contract: default/explore/feed
+  // lists never carry stories; an explicit kind filters to it.
+  // Expiry for kind=story is enforced by the story surfaces via
+  // activeStories() so management lists can still see old stories.
+  return options.kind
+    ? dedupePosts(posts).filter((post) => post.kind === options.kind)
+    : nonStoryPosts(posts);
 }
 
 export async function listUserPosts(
@@ -321,7 +356,10 @@ export async function listUserPosts(
   const res = await request<{ posts: RealPost[] }>(
     `/users/${encodeURIComponent(username.toLowerCase())}/posts?${params}`,
   );
-  return res.posts;
+  const posts = Array.isArray(res.posts) ? res.posts : [];
+  return options.kind
+    ? dedupePosts(posts).filter((post) => post.kind === options.kind)
+    : nonStoryPosts(posts);
 }
 
 /** Count one real view of a post/reel (server skips the author). */
@@ -425,6 +463,8 @@ export interface ProfileBundle {
   posts: RealPost[];
   reels: RealPost[];
   reposts: RealPost[];
+  /** Active stories for the profile ring, when the backend sends them. */
+  stories: RealPost[];
 }
 
 export async function getProfileBundle(
@@ -435,12 +475,21 @@ export async function getProfileBundle(
     posts?: RealPost[];
     reels?: RealPost[];
     reposts?: RealPost[];
+    stories?: RealPost[];
   }>(`/users/${encodeURIComponent(username.trim().toLowerCase())}`);
+  const posts = Array.isArray(res.posts) ? res.posts : [];
+  const reels = Array.isArray(res.reels) ? res.reels : [];
   return {
     user: res.user,
-    posts: Array.isArray(res.posts) ? res.posts : [],
-    reels: Array.isArray(res.reels) ? res.reels : [],
-    reposts: Array.isArray(res.reposts) ? res.reposts : [],
+    // Profile grids are posts/reels only; stories go to the ring.
+    posts: dedupePosts(posts).filter((post) => post.kind === "post"),
+    reels: dedupePosts(reels).filter((post) => post.kind === "reel"),
+    reposts: nonStoryPosts(Array.isArray(res.reposts) ? res.reposts : []),
+    stories: activeStories([
+      ...(Array.isArray(res.stories) ? res.stories : []),
+      ...posts,
+      ...reels,
+    ]),
   };
 }
 

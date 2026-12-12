@@ -1,6 +1,9 @@
 // End-to-end check against a running Dixlen API (local wrangler dev
 // or production). Usage: node scripts/live-check.mjs [baseUrl]
 // Registers fresh throwaway users and exercises the v2 surface.
+// Every post created here is tracked and deleted in a finally-style
+// cleanup at the end (even when a check fails), so live checks stop
+// leaving junk posts in the production feed.
 const BASE = (process.argv[2] ?? "https://dixlen-api.dixlen.workers.dev").replace(/\/$/, "");
 const suffix = Math.random().toString(36).slice(2, 8);
 let passed = 0;
@@ -10,6 +13,9 @@ function check(name, cond, extra = "") {
   console.log(`ok ${name}`);
 }
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+// {id, token} for every post this run creates (any author), filled
+// by api() below; deleted by the runner after main() settles.
+const createdPosts = [];
 
 async function api(method, path, { token, json, raw, headers, noRetry } = {}) {
   const res = await fetch(BASE + path, {
@@ -34,6 +40,9 @@ async function api(method, path, { token, json, raw, headers, noRetry } = {}) {
     await sleep((wait + 1) * 1000);
     return api(method, path, { token, json, raw, headers, noRetry: true });
   }
+  if (method === "POST" && path === "/posts" && res.status === 201 && data?.post?.id) {
+    createdPosts.push({ id: data.post.id, token });
+  }
   return { status: res.status, data, text, headers: res.headers };
 }
 
@@ -46,6 +55,7 @@ async function register(name) {
   return { username, token: r.data.token, id: r.data.user.id };
 }
 
+async function main() {
 const a = await register("a");
 const b = await register("b");
 const c = await register("c");
@@ -135,7 +145,7 @@ check("delete own (soft)", r.status === 200 && r.data.message.deleted_at > 0 && 
 
 // Group + forward + add participants
 r = await api("POST", "/conversations/group", { token: a.token, json: { title: "Test Group", usernames: [b.username] } });
-check("group create", r.status === 201 && r.data.conversation.kind === "group" && r.data.conversation.member_count === 2, JSON.stringify(r.data));
+check("group create", r.status === 201 && r.data.conversation.kind === "group" && r.data.conversation.member_count === 2 && r.data.conversation.avatar_key === null && r.data.conversation.avatar_url === null, JSON.stringify(r.data));
 const group = r.data.conversation_id;
 r = await api("POST", `/conversations/${group}/messages`, { token: b.token, json: { body: "hi group", client_id: `g1-${suffix}` } });
 check("group message", r.status === 201);
@@ -148,7 +158,7 @@ check("participants list roles", r.data.participants.find((p) => p.username === 
 
 // Channel: member cannot post, owner can
 r = await api("POST", "/conversations/channel", { token: a.token, json: { title: "Test Channel", usernames: [b.username] } });
-check("channel create", r.status === 201 && r.data.conversation.kind === "channel");
+check("channel create", r.status === 201 && r.data.conversation.kind === "channel" && r.data.conversation.avatar_url === null);
 const channel = r.data.conversation_id;
 r = await api("POST", `/conversations/${channel}/messages`, { token: b.token, json: { body: "member post", client_id: `ch1-${suffix}` } });
 check("channel member post = 403", r.status === 403 && r.data.error.code === "channel_read_only", JSON.stringify(r.data));
@@ -191,8 +201,21 @@ check("post create", r.status === 201 && r.data.post.author.username === a.usern
 const postId = r.data.post.id;
 r = await api("POST", "/posts", { token: a.token, json: { kind: "reel", caption: "reel!", media_key: mediaKey, media_type: "video/mp4" } });
 check("reel create", r.status === 201);
+const aReelId = r.data.post.id;
+// Real-looking peer content is what the feed may show; t_* authors
+// are excluded server-side from feed/explore/reels/search.
+r = await api("POST", "/posts", { token: peer.token, json: { kind: "post", caption: `peer feed ${suffix}`, media_key: mediaKey } });
+check("peer feed post create", r.status === 201);
+const peerFeedPostId = r.data.post.id;
+r = await api("POST", "/posts", { token: peer.token, json: { kind: "reel", caption: "peer reel", media_key: mediaKey, media_type: "video/mp4" } });
+check("peer reel create", r.status === 201);
+const peerReelId = r.data.post.id;
 r = await api("GET", "/posts?kind=post&limit=50", { token: b.token });
-check("GET /posts feed", r.data.posts.some((p) => p.id === postId && p.author.avatar_url === avatarUrl));
+check("GET /posts feed (real author in, t_* author out)",
+  r.data.posts.some((p) => p.id === peerFeedPostId) &&
+  !r.data.posts.some((p) => p.id === postId) &&
+  r.data.posts.every((p) => !/^(wsd_|t_|wire_|lk2_)/.test(p.author_username) && !p.author_username.includes("test")),
+  JSON.stringify(r.data.posts.map((p) => p.author_username)));
 r = await api("GET", `/users/${a.username}/posts`, { token: b.token });
 check("user posts", r.data.posts.length >= 2);
 r = await api("DELETE", `/posts/${postId}`, { token: b.token });
@@ -236,10 +259,14 @@ const post2 = r.data.post.id;
 r = await api("POST", `/posts/${post2}/repost`, { token: b.token, json: {} });
 check("repost toggle on", r.status === 200 && r.data.reposted === true && r.data.repost_count === 1 && r.data.post.reposted_by_me === true, JSON.stringify(r.data));
 r = await api("GET", "/posts?kind=post&limit=50", { token: b.token });
-const feedPost2 = r.data.posts.find((p) => p.id === post2);
-check("feed repost_count/by_me", feedPost2?.repost_count === 1 && feedPost2.reposted_by_me === true && feedPost2.author_display_name === "Alice A" && !!feedPost2.author_avatar_url);
+check("feed excludes t_* post2", !r.data.posts.some((p) => p.id === post2));
+r = await api("GET", `/posts/${post2}`, { token: b.token });
+check("GET /posts/:id repost_count/by_me", r.status === 200 && r.data.post.repost_count === 1 && r.data.post.reposted_by_me === true && r.data.post.author_display_name === "Alice A" && !!r.data.post.author_avatar_url, JSON.stringify(r.data));
 r = await api("GET", "/posts?kind=reel&limit=50", { token: b.token });
-check("reels feed kind filter + author", r.data.posts.length >= 1 && r.data.posts.every((p) => p.kind === "reel") && r.data.posts.some((p) => p.author_username === a.username));
+check("reels feed kind filter + author (real in, t_* out)",
+  r.data.posts.length >= 1 && r.data.posts.every((p) => p.kind === "reel") &&
+  r.data.posts.some((p) => p.id === peerReelId) &&
+  !r.data.posts.some((p) => p.id === aReelId));
 r = await api("GET", `/users/${b.username}`, { token: a.token });
 check("profile reposts tab", r.data.reposts?.some((p) => p.id === post2 && p.reposted_at > 0) && r.data.user.repost_count >= 1 && Array.isArray(r.data.posts) && Array.isArray(r.data.reels) && r.data.counts.followers === 0, JSON.stringify(r.data.counts));
 r = await api("GET", `/users/${a.username}`);
@@ -575,6 +602,74 @@ r = await api("POST", `${dmPath}/messages`, { token: a.token, json: { kind: "voi
 check("voice fractional duration = seconds", r.status === 201 && r.data.message.duration_ms === 2500 && r.data.message.duration === 2500);
 console.log(`   (v4 enc message ${encId} ciphertext ${ciphertext.slice(0, 24)}... iv ${ivB64})`);
 
+// --- Stories (24h), single-post fetch, conversation avatar ---
+r = await api("POST", "/posts", { token: peer.token, json: { kind: "story", caption: `peer story ${tokenWord}`, media_key: mediaKey } });
+check("story create", r.status === 201 && r.data.post.kind === "story", JSON.stringify(r.data));
+const peerStoryId = r.data.post.id;
+r = await api("POST", "/posts", { token: a.token, json: { kind: "story", caption: `a story ${tokenWord}`, media_key: mediaKey } });
+check("t_* story create", r.status === 201);
+const aStoryId = r.data.post.id;
+r = await api("GET", "/posts?limit=50", { token: b.token });
+check("default feed excludes stories",
+  r.data.posts.every((p) => p.kind !== "story") &&
+  !r.data.posts.some((p) => p.id === peerStoryId || p.id === aStoryId) &&
+  r.data.posts.some((p) => p.id === peerPostId));
+r = await api("GET", "/posts?kind=story&limit=50", { token: b.token });
+check("story tray: fresh real stories only, t_* out",
+  r.data.posts.every((p) => p.kind === "story" && p.created_at > Date.now() - 24 * 60 * 60 * 1000) &&
+  r.data.posts.some((p) => p.id === peerStoryId) &&
+  !r.data.posts.some((p) => p.id === aStoryId),
+  JSON.stringify(r.data.posts.map((p) => p.author_username)));
+r = await api("GET", `/users/${peer.username}/posts`);
+check("profile posts exclude stories", r.status === 200 &&
+  r.data.posts.every((p) => p.kind !== "story") &&
+  !r.data.posts.some((p) => p.id === peerStoryId) &&
+  r.data.posts.some((p) => p.id === peerPostId));
+r = await api("GET", `/users/${peer.username}/posts?kind=story`);
+check("profile kind=story returns live stories", r.status === 200 &&
+  r.data.posts.every((p) => p.kind === "story") &&
+  r.data.posts.some((p) => p.id === peerStoryId));
+r = await api("GET", `/users/${peer.username}`);
+check("profile payload stories tab + count", r.data.stories?.some((p) => p.id === peerStoryId) && r.data.counts.stories >= 1, JSON.stringify(r.data.counts));
+r = await api("GET", `/search?q=${tokenWord}`, { token: b.token });
+check("search excludes stories", !r.data.posts.some((p) => p.id === peerStoryId || p.id === aStoryId || p.kind === "story"));
+r = await api("GET", `/posts/${peerStoryId}`);
+check("GET /posts/:id anon story", r.status === 200 && r.data.post.kind === "story" && r.data.post.author_username === peer.username);
+r = await api("GET", `/posts/${peerPostId}`);
+check("GET /posts/:id anon post", r.status === 200 && r.data.post.id === peerPostId && r.data.post.reposted_by_me === false);
+r = await api("GET", "/posts/no-such-post-id");
+check("GET /posts/:id missing 404", r.status === 404 && r.data.error.code === "not_found");
+
+// Group/channel avatar: owner sets, member cannot, DM rejected.
+const avatarForm = () => {
+  const form = new FormData();
+  form.append("file", new Blob([png], { type: "image/png" }), "group.png");
+  return form;
+};
+r = await api("PATCH", `/conversations/${group}/avatar`, { token: a.token, raw: avatarForm() });
+check("group avatar owner PATCH", r.status === 200 && r.data.avatar_url?.includes("/media/avatars/conversations/") && r.data.conversation.avatar_url === r.data.avatar_url, JSON.stringify(r.data));
+const groupAvatarUrl = r.data.avatar_url;
+const groupAvatarKey = r.data.avatar_key;
+mediaRes = await fetch(groupAvatarUrl);
+check("group avatar GET bytes", mediaRes.status === 200 && mediaRes.headers.get("content-type") === "image/png");
+r = await api("GET", "/conversations", { token: b.token });
+const groupAvatarRow = r.data.conversations.find((x) => x.conversation_id === group);
+check("group avatar in list", groupAvatarRow?.avatar_url === groupAvatarUrl && groupAvatarRow.avatar_key === groupAvatarKey, JSON.stringify(groupAvatarRow).slice(0, 200));
+r = await api("GET", `/conversations/${group}`, { token: b.token });
+check("group avatar in meta", r.data.conversation.avatar_url === groupAvatarUrl && r.data.conversation.avatar_key === groupAvatarKey);
+r = await api("GET", `/conversations/${group}/participants`, { token: b.token });
+check("group avatar in participants payload", r.data.avatar_url === groupAvatarUrl && r.data.conversation.avatar_url === groupAvatarUrl);
+r = await api("GET", `/conversations/${group}/messages`, { token: b.token });
+check("group avatar in thread payload", r.data.conversation.avatar_url === groupAvatarUrl);
+r = await api("PATCH", `/conversations/${group}/avatar`, { token: b.token, raw: avatarForm() });
+check("group avatar member = 403", r.status === 403, JSON.stringify(r.data));
+r = await api("PATCH", `${dmPath}/avatar`, { token: a.token, raw: avatarForm() });
+check("DM avatar rejected 400", r.status === 400 && r.data.error.code === "dm_no_avatar", JSON.stringify(r.data));
+r = await api("PATCH", `/conversations/${channel}/avatar`, { token: a.token, raw: avatarForm() });
+check("channel avatar owner PATCH", r.status === 200 && !!r.data.avatar_url, JSON.stringify(r.data));
+r = await api("PATCH", `/conversations/${channel}/avatar`, { token: b.token, raw: avatarForm() });
+check("channel avatar member = 403", r.status === 403);
+
 // --- Security hardening: headers, upload types, WS tickets,
 // rate limits (rate-limit checks last: they exhaust this IP's
 // register bucket for the rest of the minute) ---
@@ -705,4 +800,31 @@ check("ws legacy ?token= still works",
     saw429.headers.get("access-control-allow-origin") === "https://mrtinmlr.github.io");
 }
 
+} // end main
+
+// Finally-style cleanup: delete every post this run created, even
+// when a check above threw, so production keeps no live-check junk.
+// Posts already deleted mid-run read 404 and count as cleaned.
+let mainError = null;
+try {
+  await main();
+} catch (err) {
+  mainError = err;
+}
+let cleanupFailures = 0;
+for (const { id, token } of [...createdPosts].reverse()) {
+  try {
+    const res = await api("DELETE", `/posts/${id}`, { token });
+    if (res.status !== 200 && res.status !== 404) cleanupFailures++;
+  } catch {
+    cleanupFailures++;
+  }
+}
+console.log(`cleanup: ${createdPosts.length - cleanupFailures}/${createdPosts.length} created posts deleted`);
+if (!mainError && createdPosts.length > 0) {
+  const probe = await api("GET", `/posts/${createdPosts[createdPosts.length - 1].id}`);
+  check("cleanup verified (created post gone)", probe.status === 404, `${probe.status}`);
+}
+if (mainError) throw mainError;
+if (cleanupFailures > 0) throw new Error(`cleanup failed for ${cleanupFailures} post(s)`);
 console.log(`\nALL ${passed} CHECKS PASSED against ${BASE} (users t_*_${suffix})`);

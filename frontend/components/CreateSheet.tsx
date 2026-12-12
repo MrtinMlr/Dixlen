@@ -59,11 +59,36 @@ export function CreateSheet({
   const router = useRouter();
   const [view, setView] = useState<View>({ name: "menu" });
   const [note, setNote] = useState("");
+  // The story add-rings dispatch dixlen:create with detail.kind=
+  // "story" (components/Stories.tsx); remember it so opening lands
+  // straight on that composer instead of the menu. The sheet stays
+  // mounted in the rail, so this listener sees the event even while
+  // closed. A plain dixlen:create (every other +) means the menu.
+  const pendingKindRef = useRef<RealPostKind | null>(null);
+  useEffect(() => {
+    const onCreate = (event: Event) => {
+      const kind = (event as CustomEvent<{ kind?: string }>).detail?.kind;
+      pendingKindRef.current =
+        kind === "story" || kind === "post" || kind === "reel" ? kind : null;
+    };
+    window.addEventListener("dixlen:create", onCreate);
+    return () => window.removeEventListener("dixlen:create", onCreate);
+  }, []);
 
   useEffect(() => {
     if (!open) return;
-    setView({ name: "menu" });
-    setNote("");
+    const pending = pendingKindRef.current;
+    pendingKindRef.current = null;
+    setView(
+      pending && realUser
+        ? { name: "composer", kind: pending }
+        : { name: "menu" },
+    );
+    setNote(
+      pending && !realUser
+        ? `${KIND_LABEL[pending]} publishing needs a real account. Log in to publish for real.`
+        : "",
+    );
     const onKey = (event: KeyboardEvent) => {
       if (event.key === "Escape") onClose();
     };
@@ -270,23 +295,33 @@ function PublishedView({
       </p>
       <p className="mx-auto mt-1 max-w-xs text-sm leading-6 text-vk-text-alt dark:text-vk-dark-muted">
         {post.kind === "story"
-          ? "It is published and shows in Explore with your name on it."
+          ? "It shows in the story row at the top of the feed and on your profile ring for 24 hours. Stories do not appear in Explore or your profile grid."
           : "It is published on your profile and in Explore."}
       </p>
       <div className="mt-5 flex flex-col gap-2 sm:flex-row">
+        {post.kind === "story" ? (
+          <button
+            type="button"
+            onClick={() => go("/")}
+            className="dx-btn dx-btn-primary min-h-11 flex-1"
+          >
+            View in feed
+          </button>
+        ) : (
+          <button
+            type="button"
+            onClick={() => go("/profile")}
+            className="dx-btn dx-btn-primary min-h-11 flex-1"
+          >
+            View profile
+          </button>
+        )}
         <button
           type="button"
-          onClick={() => go("/profile")}
-          className="dx-btn dx-btn-primary min-h-11 flex-1"
-        >
-          View profile
-        </button>
-        <button
-          type="button"
-          onClick={() => go("/search")}
+          onClick={() => go(post.kind === "story" ? "/profile" : "/search")}
           className="dx-btn dx-btn-secondary min-h-11 flex-1"
         >
-          Open Explore
+          {post.kind === "story" ? "View profile" : "Open Explore"}
         </button>
       </div>
       <button
@@ -506,6 +541,12 @@ function RealComposer({
         {caption.length} of {MAX_CAPTION_CHARS} characters
         {needsMedia && !file ? ` · a ${KIND_LABEL[kind].toLowerCase()} needs media` : ""}
       </p>
+      {kind === "story" && (
+        <p className="mt-1 text-[13px] leading-5 text-vk-text-alt dark:text-vk-dark-muted">
+          Stories disappear after 24 hours and only show in the story
+          row and on your profile ring, not in Explore or your grid.
+        </p>
+      )}
 
       {progress !== null && (
         <div className="mt-3" role="status" aria-label="Uploading media">

@@ -30,7 +30,12 @@ import {
   IconIgSearch,
   IconX,
 } from "../../components/icons";
-import { listRealPosts, type RealPost } from "../../lib/posts-api";
+import {
+  dedupePosts,
+  listRealPosts,
+  nonStoryPosts,
+  type RealPost,
+} from "../../lib/posts-api";
 import { profileHref } from "../../lib/profile-link";
 import { searchAll, type SocialUser } from "../../lib/social-api";
 
@@ -133,7 +138,8 @@ function SearchInner() {
   // honest error with retry, never sample tiles.
   const loadExplore = useCallback(async () => {
     try {
-      setExploreRealPosts(await listRealPosts({ limit: 60 }));
+      // Explore is posts/reels only: stories excluded, deduped by id.
+      setExploreRealPosts(nonStoryPosts(await listRealPosts({ limit: 60 })));
       setExploreError(false);
     } catch {
       setExploreError(true);
@@ -167,7 +173,8 @@ function SearchInner() {
       }));
       if (seq !== runSeqRef.current) return;
       const users = real.users ?? [];
-      const posts = real.posts ?? [];
+      // Search results never carry stories; dedupe by post id.
+      const posts = nonStoryPosts(real.posts ?? []);
       setRealUsers(users);
       setRealPostResults(posts);
       setSearchedQuery(q);
@@ -245,7 +252,9 @@ function SearchInner() {
 
   const meUsername = realUser?.username ?? user?.username ?? null;
   const savedPosts = meUsername
-    ? exploreRealPosts.filter((post) => isPostSaved(meUsername, post.id))
+    ? dedupePosts(exploreRealPosts).filter(
+        (post) => post.kind !== "story" && isPostSaved(meUsername, post.id),
+      )
     : [];
   const toggleSave = useCallback(
     (id: string) => {

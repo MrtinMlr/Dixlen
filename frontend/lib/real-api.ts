@@ -134,6 +134,8 @@ export interface RealConversation {
   conversation_id: string;
   kind: RealConversationKind | string;
   title: string | null;
+  /** Group/channel photo (PATCH /conversations/:id/avatar); null = initial disc. */
+  avatar_url?: string | null;
   role: string | null;
   member_count: number | null;
   muted: boolean;
@@ -157,6 +159,7 @@ export interface RealConversationInfo {
   id?: string;
   kind?: RealConversationKind | string;
   title?: string | null;
+  avatar_url?: string | null;
   role?: string | null;
   member_count?: number | null;
   muted?: boolean;
@@ -357,6 +360,7 @@ export async function realListConversations(): Promise<RealConversation[]> {
   const res = await request<{ conversations: RealConversation[] }>("/conversations");
   return res.conversations.map((c) => ({
     ...c,
+    avatar_url: realAvatarUrl(c.avatar_url),
     other_avatar_url: realAvatarUrl(c.other_avatar_url),
   }));
 }
@@ -387,6 +391,7 @@ export async function realHistoryPage(
     conversation: res.conversation
       ? {
           ...res.conversation,
+          avatar_url: realAvatarUrl(res.conversation.avatar_url),
           other_avatar_url: realAvatarUrl(res.conversation.other_avatar_url),
         }
       : null,
@@ -524,6 +529,117 @@ export async function realDeleteChat(conversationId: string): Promise<void> {
     method: "POST",
     body: {},
   });
+}
+
+/**
+ * Set a group/channel photo: PATCH /conversations/:id/avatar,
+ * multipart field "file" (owner/admin only server-side). XHR for
+ * upload progress; the image is downscaled first like every other
+ * upload. Returns the absolute avatar_url and broadcasts
+ * dixlen:conversation-avatar so list/header surfaces can refresh.
+ */
+export async function uploadConversationAvatar(
+  conversationId: string,
+  file: File,
+  onProgress?: (fraction: number) => void,
+): Promise<string> {
+  if (!file.type.startsWith("image/")) {
+    throw new RealApiError("Choose an image file for the photo.", 400, "bad_file");
+  }
+  const prepared = await prepareUploadFile(file, { maxDimension: 800 });
+  const MAX_BYTES = 5 * 1024 * 1024;
+  if (prepared.size > MAX_BYTES) {
+    throw new RealApiError(
+      `That photo is ${formatBytes(prepared.size)} even after compression. The limit is ${formatBytes(MAX_BYTES)}.`,
+      413,
+      "file_too_large",
+    );
+  }
+  const attempt = () =>
+    new Promise<string>((resolve, reject) => {
+      const xhr = new XMLHttpRequest();
+      xhr.open("PATCH", `${REAL_API_URL}${convPath(conversationId)}/avatar`);
+      const token = getRealToken();
+      if (token) xhr.setRequestHeader("Authorization", `Bearer ${token}`);
+      xhr.upload.onprogress = (event) => {
+        if (event.lengthComputable && onProgress) {
+          onProgress(event.loaded / event.total);
+        }
+      };
+      xhr.onload = () => {
+        let data: {
+          error?: { code?: string; message?: string } | string;
+          message?: string;
+          avatar_url?: string | null;
+          conversation?: { avatar_url?: string | null } | null;
+        } = {};
+        try {
+          data = JSON.parse(xhr.responseText) as typeof data;
+        } catch {
+          /* plain-text body */
+        }
+        if (xhr.status >= 200 && xhr.status < 300) {
+          const url = realAvatarUrl(
+            data.avatar_url ?? data.conversation?.avatar_url,
+          );
+          if (url) resolve(url);
+          else
+            reject(
+              new RealApiError(
+                "The photo uploaded but the server did not return its URL. Reopen the chat to check.",
+                xhr.status,
+                "bad_response",
+              ),
+            );
+        } else {
+          const serverMessage =
+            typeof data.error === "string"
+              ? data.error
+              : (data.error?.message ??
+                data.message ??
+                xhr.responseText.trim().slice(0, 300));
+          reject(
+            new RealApiError(
+              serverMessage || `Upload failed (${xhr.status})`,
+              xhr.status,
+              typeof data.error === "object" ? (data.error?.code ?? "") : "",
+            ),
+          );
+        }
+      };
+      xhr.onerror = () =>
+        reject(
+          new RealApiError(
+            "Could not reach the Dixlen server. Check your connection and try again.",
+            0,
+            "network",
+          ),
+        );
+      const form = new FormData();
+      form.append("file", prepared, prepared.name || "avatar.jpg");
+      xhr.send(form);
+    });
+  let avatarUrl: string;
+  try {
+    avatarUrl = await attempt();
+  } catch (err) {
+    if (err instanceof RealApiError && err.code === "network") {
+      onProgress?.(0);
+      avatarUrl = await attempt();
+    } else {
+      throw err;
+    }
+  }
+  try {
+    window.dispatchEvent(
+      new CustomEvent("dixlen:conversation-avatar", {
+        detail: { conversation_id: conversationId, avatar_url: avatarUrl },
+      }),
+    );
+  } catch {
+    /* non-browser context */
+  }
+  return avatarUrl;
 }
 
 // --- Media ------------------------------------------------------------

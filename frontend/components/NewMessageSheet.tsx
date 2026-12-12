@@ -20,7 +20,17 @@ import {
   type Contact,
   type SocialUser,
 } from "../lib/social-api";
-import { IconCheck, IconFriends, IconSearch, IconX } from "./icons";
+import {
+  RealApiError,
+  uploadConversationAvatar,
+} from "../lib/real-api";
+import {
+  IconCamera,
+  IconCheck,
+  IconFriends,
+  IconSearch,
+  IconX,
+} from "./icons";
 
 // --- AI suggestions ---------------------------------------------------
 // Claude and ChatGPT have real brand assets in the repo
@@ -195,7 +205,39 @@ function CreateFlow({
   const [searchError, setSearchError] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // Optional group/channel photo: picked + previewed here, uploaded
+  // via PATCH /conversations/:id/avatar right after creation.
+  const [photo, setPhoto] = useState<File | null>(null);
+  const [photoPreview, setPhotoPreview] = useState<string | null>(null);
+  const [uploadProgress, setUploadProgress] = useState<number | null>(null);
+  // Set when the conversation exists but its photo upload failed, so
+  // the user can retry the photo or just open the chat.
+  const [createdId, setCreatedId] = useState<string | null>(null);
+  const photoInputRef = useRef<HTMLInputElement>(null);
   const searchSeq = useRef(0);
+
+  useEffect(() => {
+    return () => {
+      if (photoPreview) URL.revokeObjectURL(photoPreview);
+    };
+  }, [photoPreview]);
+
+  const choosePhoto = (chosen: File | undefined) => {
+    if (!chosen) return;
+    if (!chosen.type.startsWith("image/")) {
+      setError("Choose an image file for the photo.");
+      return;
+    }
+    setError(null);
+    setPhoto(chosen);
+    setPhotoPreview(URL.createObjectURL(chosen));
+  };
+
+  const clearPhoto = () => {
+    setPhoto(null);
+    setPhotoPreview(null);
+    if (photoInputRef.current) photoInputRef.current.value = "";
+  };
 
   useEffect(() => {
     const q = query.trim();
@@ -251,10 +293,54 @@ function CreateFlow({
         kind === "group"
           ? await createGroup(name, usernames)
           : await createChannel(name, usernames);
+      if (photo) {
+        setCreatedId(res.conversation_id);
+        setUploadProgress(0);
+        try {
+          await uploadConversationAvatar(
+            res.conversation_id,
+            photo,
+            setUploadProgress,
+          );
+        } catch (err) {
+          // The chat exists; only the photo failed. Stay here with a
+          // retry / open-anyway choice instead of pretending either
+          // that creation failed or that the photo saved.
+          setUploadProgress(null);
+          setCreating(false);
+          setError(
+            `The ${kind} was created, but the photo could not be uploaded: ${
+              err instanceof RealApiError ? err.message : errorText(err)
+            }`,
+          );
+          return;
+        }
+        setUploadProgress(null);
+      }
       onCreated(res.conversation_id);
     } catch (err) {
       setError(errorText(err));
       setCreating(false);
+    }
+  };
+
+  const retryPhoto = async () => {
+    if (!createdId || !photo || creating) return;
+    setCreating(true);
+    setError(null);
+    setUploadProgress(0);
+    try {
+      await uploadConversationAvatar(createdId, photo, setUploadProgress);
+      setUploadProgress(null);
+      onCreated(createdId);
+    } catch (err) {
+      setUploadProgress(null);
+      setCreating(false);
+      setError(
+        `The photo still could not be uploaded: ${
+          err instanceof RealApiError ? err.message : errorText(err)
+        }`,
+      );
     }
   };
 
@@ -278,6 +364,56 @@ function CreateFlow({
       </div>
 
       <div className="min-h-0 flex-1 overflow-y-auto px-4 pb-4">
+        {/* Optional photo, Telegram-style: tap the circle to pick. */}
+        <div className="flex flex-col items-center pb-1 pt-2">
+          <input
+            ref={photoInputRef}
+            type="file"
+            accept="image/*"
+            className="sr-only"
+            aria-label={`Choose a ${kind} photo`}
+            onChange={(e) => choosePhoto(e.target.files?.[0])}
+          />
+          <button
+            type="button"
+            onClick={() => photoInputRef.current?.click()}
+            disabled={creating}
+            aria-label={photo ? `Change ${kind} photo` : `Add a ${kind} photo (optional)`}
+            className="relative rounded-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-vk-violet disabled:opacity-60"
+          >
+            {photoPreview ? (
+              <img
+                src={photoPreview}
+                alt=""
+                aria-hidden="true"
+                className="h-[72px] w-[72px] rounded-full object-cover"
+              />
+            ) : (
+              <span
+                aria-hidden="true"
+                className="flex h-[72px] w-[72px] items-center justify-center rounded-full bg-vk-violet text-2xl font-bold text-white"
+              >
+                {(title.trim() || "?").charAt(0).toUpperCase()}
+              </span>
+            )}
+            <span className="absolute -bottom-0.5 -right-0.5 flex h-6 w-6 items-center justify-center rounded-full border-2 border-white bg-vk-violet text-white dark:border-vk-dark-bg">
+              <IconCamera className="h-3.5 w-3.5" />
+            </span>
+          </button>
+          <span className="pt-2 text-[13px] font-medium text-vk-text-alt2 dark:text-vk-dark-muted2">
+            {photo ? "Photo ready" : "Add a photo (optional)"}
+          </span>
+          {photo && !creating && (
+            <button
+              type="button"
+              onClick={clearPhoto}
+              className="flex min-h-11 items-center px-2 text-[13px] font-semibold text-vk-violet hover:underline"
+            >
+              Remove photo
+            </button>
+          )}
+        </div>
+
         <label className="sr-only" htmlFor="nm-title">
           {isGroup ? "Group name" : "Channel name"}
         </label>
@@ -408,18 +544,54 @@ function CreateFlow({
             {error}
           </p>
         )}
-        <button
-          type="button"
-          onClick={create}
-          disabled={creating || !title.trim()}
-          className="dx-press w-full rounded-xl bg-vk-violet py-3 text-[15px] font-semibold text-white transition-opacity disabled:opacity-50"
-        >
-          {creating
-            ? "Creating…"
-            : isGroup
-              ? "Create group"
-              : "Create channel"}
-        </button>
+        {uploadProgress !== null && (
+          <div className="px-1 pb-2.5" role="status" aria-label="Uploading photo">
+            <div className="h-2 overflow-hidden rounded-full bg-vk-highlight dark:bg-vk-dark-alt">
+              <div
+                className="h-full rounded-full bg-vk-violet transition-[width] duration-150"
+                style={{ width: `${Math.round(uploadProgress * 100)}%` }}
+              />
+            </div>
+            <p className="pt-1.5 text-[13px] font-medium text-vk-text-alt2 dark:text-vk-dark-muted2">
+              Uploading photo… {Math.round(uploadProgress * 100)}%
+            </p>
+          </div>
+        )}
+        {createdId && error ? (
+          <div className="flex gap-2">
+            <button
+              type="button"
+              onClick={() => void retryPhoto()}
+              disabled={creating}
+              className="dx-press flex-1 rounded-xl bg-vk-violet py-3 text-[15px] font-semibold text-white transition-opacity disabled:opacity-50"
+            >
+              Retry photo
+            </button>
+            <button
+              type="button"
+              onClick={() => onCreated(createdId)}
+              disabled={creating}
+              className="dx-press flex-1 rounded-xl bg-vk-highlight py-3 text-[15px] font-semibold text-vk-text transition-opacity disabled:opacity-50 dark:bg-vk-dark-alt dark:text-vk-dark-text"
+            >
+              {isGroup ? "Open group" : "Open channel"}
+            </button>
+          </div>
+        ) : (
+          <button
+            type="button"
+            onClick={create}
+            disabled={creating || !title.trim()}
+            className="dx-press w-full rounded-xl bg-vk-violet py-3 text-[15px] font-semibold text-white transition-opacity disabled:opacity-50"
+          >
+            {creating
+              ? uploadProgress !== null
+                ? "Uploading photo…"
+                : "Creating…"
+              : isGroup
+                ? "Create group"
+                : "Create channel"}
+          </button>
+        )}
       </div>
     </div>
   );

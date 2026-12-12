@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { Avatar } from "../../components/Avatar";
 import { EditProfile } from "../../components/EditProfile";
+import { ProfileStoryAvatar } from "../../components/Stories";
 import {
   ProfileTabBar,
   RealPostsPanel,
@@ -42,6 +43,7 @@ function RealProfile() {
   const [postsCount, setPostsCount] = useState<number | null>(null);
   const [reelsCount, setReelsCount] = useState(0);
   const [reposts, setReposts] = useState<RealPost[] | undefined>(undefined);
+  const [stories, setStories] = useState<RealPost[]>([]);
   const [followers, setFollowers] = useState(0);
   const [following, setFollowing] = useState(0);
 
@@ -57,6 +59,7 @@ function RealProfile() {
         if (cancelled) return;
         setProfile(bundle.user);
         setReposts(bundle.reposts);
+        setStories(bundle.stories);
         setFollowers(bundle.user.followers_count ?? 0);
         setFollowing(bundle.user.following_count ?? 0);
       })
@@ -107,13 +110,20 @@ function RealProfile() {
   return (
     <div className="mx-auto w-full min-w-0 max-w-2xl">
       <div className="flex items-center gap-5 px-1 pt-2 sm:gap-8">
-        <Avatar
+        <ProfileStoryAvatar
           username={realUser.username}
           displayName={displayName}
-          avatarUrl={profile?.avatar_url}
-          size="lg"
-          ring={false}
-        />
+          isOwn
+          initialStories={stories}
+        >
+          <Avatar
+            username={realUser.username}
+            displayName={displayName}
+            avatarUrl={profile?.avatar_url}
+            size="lg"
+            ring={false}
+          />
+        </ProfileStoryAvatar>
         <dl className="grid min-w-0 flex-1 grid-cols-3 text-center">
           {[
             [totalPosts === null ? "–" : String(totalPosts), "posts"],

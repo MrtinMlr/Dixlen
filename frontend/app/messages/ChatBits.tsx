@@ -38,6 +38,13 @@ import {
 } from "../../components/icons";
 import { EMOJI_LIST, REACTION_EMOJIS } from "../../components/StickerPanel";
 import { formatVoiceDuration } from "../../lib/chat-voice";
+import { listRealPosts } from "../../lib/posts-api";
+import {
+  REAL_API_URL,
+  getRealToken,
+  realAvatarUrl,
+  type RealPostSummary,
+} from "../../lib/real-api";
 
 // --- Inline icons not in components/icons.tsx (24px, stroke 1.8) -----
 
@@ -1345,6 +1352,7 @@ export function PostShareCard({
   postId,
   caption,
   mediaUrl,
+  mediaType,
   authorUsername,
   authorName,
   authorAvatarUrl,
@@ -1353,11 +1361,19 @@ export function PostShareCard({
   postId: string;
   caption?: string | null;
   mediaUrl?: string | null;
+  mediaType?: string | null;
   authorUsername?: string | null;
   authorName?: string | null;
   authorAvatarUrl?: string | null;
   timeRow?: ReactNode;
 }) {
+  // A reel's media_url is the video file itself, not a poster: an
+  // <img> would show a broken-image tile, so render the first frame
+  // with a muted inline <video> instead (tap still opens Reels).
+  const isVideo =
+    Boolean(mediaUrl) &&
+    (mediaType?.startsWith("video/") ||
+      /\.(mp4|webm|mov)(?:[?#]|$)/i.test(mediaUrl ?? ""));
   return (
     <Link
       href={`/reels?id=${encodeURIComponent(postId)}`}
@@ -1365,7 +1381,16 @@ export function PostShareCard({
       className="dx-press relative block w-52 overflow-hidden rounded-[20px] bg-neutral-900 shadow-sm"
     >
       <span className="relative block aspect-[9/13] w-full">
-        {mediaUrl ? (
+        {mediaUrl && isVideo ? (
+          <video
+            src={mediaUrl}
+            muted
+            playsInline
+            preload="metadata"
+            aria-hidden="true"
+            className="absolute inset-0 h-full w-full object-cover"
+          />
+        ) : mediaUrl ? (
           <img
             src={mediaUrl}
             alt=""
@@ -1410,5 +1435,224 @@ export function PostShareCard({
         </span>
       </span>
     </Link>
+  );
+}
+
+// --- Legacy text shares -------------------------------------------------
+// Before kind:"post_share" existed, the reels share sheet sent a
+// plain text message:
+//   Shared a reel by @author
+//   <caption>
+//   https://<host>/reels/?id=<uuid>
+// Those messages (and a bare pasted reels link) render as the same
+// PostShareCard as a native share. Only that exact shape qualifies —
+// a reels URL inside an ordinary sentence stays linkified text, so
+// nobody's words are swallowed by a card. The plaintext fed in here
+// is whatever the thread already displays (decrypted when enc), so
+// E2E rendering, copy and reply quotes keep reading the raw body.
+
+export interface LegacyReelShare {
+  postId: string;
+  authorUsername: string | null;
+  caption: string | null;
+  url: string;
+}
+
+const UUID_RE =
+  /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/;
+
+/** Post id when `token` is a Dixlen reels URL, else null. */
+function reelsUrlPostId(token: string): string | null {
+  const cleaned = token.replace(/[.,!?;:]+$/, "");
+  let url: URL;
+  let relative = false;
+  try {
+    if (cleaned.startsWith("/")) {
+      relative = true;
+      url = new URL(cleaned, "https://dixlen.com");
+    } else {
+      url = new URL(
+        /^https?:\/\//i.test(cleaned) ? cleaned : `https://${cleaned}`,
+      );
+    }
+  } catch {
+    return null;
+  }
+  if (!relative) {
+    const sameOrigin =
+      typeof window !== "undefined" &&
+      url.hostname === window.location.hostname;
+    if (!sameOrigin && !DIXLEN_HOSTS.has(url.hostname)) return null;
+  }
+  // /reels, /reels/, and the GitHub Pages /Dixlen/reels/ form.
+  if (!/(?:^|\/)reels\/?$/.test(url.pathname)) return null;
+  const id = url.searchParams.get("id") ?? "";
+  return UUID_RE.test(id) ? id : null;
+}
+
+export function parseLegacyReelShare(
+  text: string | null | undefined,
+): LegacyReelShare | null {
+  if (!text) return null;
+  const lines = text.trim().split(/\r?\n/);
+  const last = lines[lines.length - 1]?.trim() ?? "";
+  if (!last || /\s/.test(last)) return null;
+  const postId = reelsUrlPostId(last);
+  if (!postId) return null;
+  if (lines.length === 1)
+    return { postId, authorUsername: null, caption: null, url: last };
+  const head = lines[0].trim().match(/^Shared a (?:reel|post) by @([A-Za-z0-9_]{2,30})$/);
+  if (!head) return null;
+  const caption = lines.slice(1, -1).join("\n").trim();
+  return {
+    postId,
+    authorUsername: head[1],
+    caption: caption || null,
+    url: last,
+  };
+}
+
+function normalizePostSummary(
+  value: unknown,
+  postId: string,
+): RealPostSummary | null {
+  if (!value || typeof value !== "object") return null;
+  const post = value as RealPostSummary;
+  if (post.id !== postId) return null;
+  return {
+    id: post.id,
+    caption: typeof post.caption === "string" ? post.caption : null,
+    media_key: post.media_key ?? null,
+    media_url: post.media_url ?? null,
+    media_type: post.media_type ?? null,
+    author: post.author
+      ? {
+          id: post.author.id,
+          username: post.author.username,
+          display_name: post.author.display_name ?? null,
+          avatar_url: post.author.avatar_url ?? null,
+        }
+      : null,
+  };
+}
+
+// One in-flight/resolved fetch per post id for the whole session, so
+// a thread full of shares of the same reel fetches once. Failures
+// are evicted so a later mount can retry; the explore list itself is
+// likewise fetched once and shared between different post ids.
+const legacyPostCache = new Map<string, Promise<RealPostSummary | null>>();
+let exploreListCache: Promise<RealPostSummary[]> | null = null;
+
+function explorePosts(): Promise<RealPostSummary[]> {
+  if (!exploreListCache) {
+    exploreListCache = listRealPosts({ limit: 60 })
+      .then((posts) =>
+        posts
+          .map((post) => normalizePostSummary(post, post.id))
+          .filter((post): post is RealPostSummary => post !== null),
+      )
+      .catch((err) => {
+        exploreListCache = null;
+        throw err;
+      });
+  }
+  return exploreListCache;
+}
+
+async function fetchLegacyPost(
+  postId: string,
+): Promise<RealPostSummary | null> {
+  const token = getRealToken();
+  let res: Response;
+  try {
+    res = await fetch(`${REAL_API_URL}/posts/${encodeURIComponent(postId)}`, {
+      headers: {
+        Accept: "application/json",
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      },
+    });
+  } catch {
+    return null;
+  }
+  if (res.ok) {
+    const data = (await res.json().catch(() => null)) as {
+      post?: unknown;
+    } | null;
+    return normalizePostSummary(data?.post ?? data, postId);
+  }
+  // GET /posts/:id is landing in parallel; until it (or for a post
+  // it cannot see) fall back to the explore list the search page
+  // already uses, and find the post there.
+  if (res.status === 404 || res.status === 405) {
+    const posts = await explorePosts().catch(() => []);
+    return posts.find((post) => post.id === postId) ?? null;
+  }
+  return null;
+}
+
+function legacyPost(postId: string): Promise<RealPostSummary | null> {
+  let cached = legacyPostCache.get(postId);
+  if (!cached) {
+    cached = fetchLegacyPost(postId).then((post) => {
+      if (!post) legacyPostCache.delete(postId);
+      return post;
+    });
+    legacyPostCache.set(postId, cached);
+  }
+  return cached;
+}
+
+/**
+ * Legacy text share as a PostShareCard. While the post loads, the
+ * card already shows the author/caption parsed from the text; if
+ * the post cannot be fetched (deleted, offline), `fallback` — the
+ * original linkified text bubble — renders instead.
+ */
+export function LegacyPostShare({
+  share,
+  fallback,
+  timeRow,
+}: {
+  share: LegacyReelShare;
+  fallback: ReactNode;
+  timeRow?: ReactNode;
+}) {
+  const [post, setPost] = useState<RealPostSummary | null>(null);
+  const [failed, setFailed] = useState(false);
+  useEffect(() => {
+    let cancelled = false;
+    setPost(null);
+    setFailed(false);
+    legacyPost(share.postId)
+      .then((found) => {
+        if (cancelled) return;
+        if (found) setPost(found);
+        else setFailed(true);
+      })
+      .catch(() => {
+        if (!cancelled) setFailed(true);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [share.postId]);
+  if (failed) return <>{fallback}</>;
+  return (
+    <PostShareCard
+      postId={share.postId}
+      caption={share.caption || post?.caption || null}
+      mediaUrl={
+        post?.media_url
+          ? realAvatarUrl(post.media_url)
+          : post?.media_key
+            ? `${REAL_API_URL}/media/${post.media_key}`
+            : null
+      }
+      mediaType={post?.media_type}
+      authorUsername={post?.author?.username || share.authorUsername}
+      authorName={post?.author?.display_name}
+      authorAvatarUrl={realAvatarUrl(post?.author?.avatar_url)}
+      timeRow={timeRow}
+    />
   );
 }

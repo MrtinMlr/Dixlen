@@ -45,9 +45,8 @@ import {
 } from "../../lib/posts-api";
 import {
   RealApiError,
-  newClientId,
   realAvatarUrl,
-  realSend,
+  sendPostShare,
 } from "../../lib/real-api";
 import {
   createDm,
@@ -317,6 +316,19 @@ function ReelsInner() {
   );
   const scrollerRef = useRef<HTMLDivElement>(null);
   const sectionRefs = useRef<(HTMLElement | null)[]>([]);
+  // One-reel-at-a-time scroll clamp (see the clamp effect below):
+  // the index the current gesture/momentum started from, the last
+  // index scrolling settled on, and the target of a programmatic
+  // scroll (keyboard/autoplay/deep-link) the clamp must not fight.
+  const settledIndexRef = useRef(0);
+  const gestureAnchorRef = useRef<number | null>(null);
+  const programmaticRef = useRef<{ target: number; until: number } | null>(
+    null,
+  );
+  const reelsLengthRef = useRef(0);
+  reelsLengthRef.current = reels.length;
+  const activeRef = useRef(0);
+  activeRef.current = active;
   const lastTapRef = useRef(0);
   const tapTimerRef = useRef<number | null>(null);
   const noticeTimerRef = useRef<number | null>(null);
@@ -358,6 +370,9 @@ function ReelsInner() {
     scrolledDeepIdRef.current = deepItem.id;
     setActive(0);
     setElapsed(0);
+    settledIndexRef.current = 0;
+    gestureAnchorRef.current = null;
+    programmaticRef.current = { target: 0, until: Date.now() + 900 };
     scrollerRef.current?.scrollTo({ top: 0 });
   }, [deepItem]);
 
@@ -384,6 +399,11 @@ function ReelsInner() {
   const goTo = useCallback(
     (index: number) => {
       const clamped = Math.max(0, Math.min(index, reels.length - 1));
+      // Keyboard, autoplay-next and "not interested" all land here:
+      // mark the scroll programmatic so the one-at-a-time clamp
+      // suppresses itself until this scroll settles (or expires).
+      programmaticRef.current = { target: clamped, until: Date.now() + 900 };
+      gestureAnchorRef.current = null;
       sectionRefs.current[clamped]?.scrollIntoView({ behavior: "smooth" });
     },
     [reels.length],
@@ -419,6 +439,130 @@ function ReelsInner() {
     sectionRefs.current.forEach((el) => el && observer.observe(el));
     return () => observer.disconnect();
   }, [reels]);
+
+  // One reel at a time, even on a fast swipe. CSS already asks for
+  // it (scroll-snap-type: y mandatory on the scroller,
+  // scroll-snap-stop: always on each section), but momentum still
+  // skips reels in practice, so JS clamps it:
+  // - touchstart / a fresh wheel burst records the anchor index the
+  //   gesture started from (nearest section at that moment); a
+  //   scrollbar drag falls back to the last settled index.
+  // - on scroll, if the position moves more than one section away
+  //   from the anchor, pin it back to the adjacent section only.
+  //   Re-pinning on every scroll event also eats the remaining
+  //   momentum, so the flick dies on the neighbouring reel.
+  // - scrolling is "settled" after 140ms without a scroll event
+  //   (or scrollend where supported) while no finger is down; only
+  //   then do the anchor clear and the settled index advance, so
+  //   the next gesture may move one more.
+  // - programmatic scrolls (goTo, deep-link, Friends toggle) are
+  //   suppressed until they settle or their 900ms window expires.
+  const hasReels = reels.length > 0;
+  useEffect(() => {
+    const root = scrollerRef.current;
+    if (!root || !hasReels) return;
+    let touching = false;
+    let lastWheelAt = 0;
+    let settleTimer = 0;
+    const clampIndex = (index: number) =>
+      Math.max(0, Math.min(index, Math.max(0, reelsLengthRef.current - 1)));
+    const nearestIndex = () =>
+      root.clientHeight > 0
+        ? clampIndex(Math.round(root.scrollTop / root.clientHeight))
+        : settledIndexRef.current;
+    const settle = () => {
+      if (touching) {
+        // Finger still down mid-drag: not settled yet, keep the
+        // gesture anchor so this drag still moves only one reel.
+        scheduleSettle();
+        return;
+      }
+      settledIndexRef.current = nearestIndex();
+      gestureAnchorRef.current = null;
+      programmaticRef.current = null;
+      // The IntersectionObserver normally tracks this; sync here
+      // too so a clamped landing can never leave like/pause state
+      // pointing at a reel that was skipped over.
+      if (activeRef.current !== settledIndexRef.current) {
+        setElapsed(0);
+        if (tapTimerRef.current) window.clearTimeout(tapTimerRef.current);
+        lastTapRef.current = 0;
+        setActive(settledIndexRef.current);
+      }
+    };
+    const scheduleSettle = () => {
+      window.clearTimeout(settleTimer);
+      settleTimer = window.setTimeout(settle, 140);
+    };
+    const onScroll = () => {
+      scheduleSettle();
+      const height = root.clientHeight;
+      if (height <= 0) return;
+      const programmatic = programmaticRef.current;
+      if (programmatic) {
+        if (Date.now() <= programmatic.until) return;
+        // Window expired without settling (interrupted smooth
+        // scroll): adopt its target as settled, then clamp below.
+        settledIndexRef.current = clampIndex(programmatic.target);
+        programmaticRef.current = null;
+      }
+      const anchor = clampIndex(
+        gestureAnchorRef.current ?? settledIndexRef.current,
+      );
+      const delta = root.scrollTop - anchor * height;
+      if (delta > height + 1) {
+        root.scrollTo({ top: clampIndex(anchor + 1) * height, behavior: "auto" });
+      } else if (delta < -height - 1) {
+        root.scrollTo({ top: clampIndex(anchor - 1) * height, behavior: "auto" });
+      }
+    };
+    const onTouchStart = () => {
+      touching = true;
+      gestureAnchorRef.current = nearestIndex();
+      // A finger catching a programmatic scroll takes over: the
+      // clamp now guards this gesture from where it grabbed.
+      programmaticRef.current = null;
+    };
+    const onTouchEnd = () => {
+      touching = false;
+      scheduleSettle();
+    };
+    const onWheel = () => {
+      const now = Date.now();
+      // A wheel event after a quiet gap starts a new burst (one
+      // notch / one trackpad flick); events inside a burst, incl.
+      // trackpad inertia, keep the burst's original anchor. A
+      // wheel during a programmatic scroll is a user takeover.
+      if (programmaticRef.current || now - lastWheelAt > 200) {
+        programmaticRef.current = null;
+        gestureAnchorRef.current = nearestIndex();
+      }
+      lastWheelAt = now;
+    };
+    const onPointerDown = (event: PointerEvent) => {
+      // Mouse/pen scrollbar drag (touch is handled above).
+      if (event.pointerType === "touch") return;
+      programmaticRef.current = null;
+      gestureAnchorRef.current = nearestIndex();
+    };
+    root.addEventListener("scroll", onScroll, { passive: true });
+    root.addEventListener("scrollend", settle);
+    root.addEventListener("touchstart", onTouchStart, { passive: true });
+    root.addEventListener("touchend", onTouchEnd, { passive: true });
+    root.addEventListener("touchcancel", onTouchEnd, { passive: true });
+    root.addEventListener("wheel", onWheel, { passive: true });
+    root.addEventListener("pointerdown", onPointerDown, { passive: true });
+    return () => {
+      window.clearTimeout(settleTimer);
+      root.removeEventListener("scroll", onScroll);
+      root.removeEventListener("scrollend", settle);
+      root.removeEventListener("touchstart", onTouchStart);
+      root.removeEventListener("touchend", onTouchEnd);
+      root.removeEventListener("touchcancel", onTouchEnd);
+      root.removeEventListener("wheel", onWheel);
+      root.removeEventListener("pointerdown", onPointerDown);
+    };
+  }, [hasReels]);
 
   // Progress clock for the active reel.
   useEffect(() => {
@@ -684,6 +828,7 @@ function ReelsInner() {
       <div
         ref={scrollerRef}
         className="dx-no-scrollbar h-[calc(100dvh-4rem-env(safe-area-inset-bottom))] snap-y snap-mandatory overflow-y-auto overscroll-contain lg:h-dvh"
+        style={{ scrollSnapType: "y mandatory" }}
         aria-label="Reels feed"
       >
         {reels.map((item, index) => (
@@ -765,6 +910,12 @@ function ReelsInner() {
               setFriendsOnly((v) => !v);
               setActive(0);
               setElapsed(0);
+              settledIndexRef.current = 0;
+              gestureAnchorRef.current = null;
+              programmaticRef.current = {
+                target: 0,
+                until: Date.now() + 900,
+              };
               scrollerRef.current?.scrollTo({ top: 0 });
             }}
             aria-pressed={friendsOnly}
@@ -978,6 +1129,7 @@ function ReelStage(props: {
       data-index={props.index}
       aria-label={`Reel by ${reel.author.username}`}
       className="flex h-full snap-start snap-always items-center justify-center bg-black"
+      style={{ scrollSnapAlign: "start", scrollSnapStop: "always" }}
     >
       <div className="relative h-full w-full overflow-hidden bg-neutral-900 lg:aspect-[9/16] lg:h-[min(100dvh,820px)] lg:w-auto lg:rounded-none xl:rounded-2xl">
         <button
@@ -1513,10 +1665,11 @@ function ShareSheet(props: {
     setSendingTo(person.username);
     try {
       const conversationId = await createDm(person.username);
-      const caption = props.reel.caption.trim();
-      await realSend(conversationId, {
-        body: `Shared a reel by @${props.reel.author.username}${caption ? `\n${caption}` : ""}\n${reelUrl()}`,
-        client_id: newClientId(),
+      // Native post_share card in the DM (thumbnail + author, tap
+      // opens the reel), not a text link. Copy link / WhatsApp /
+      // native share below still send the plain URL.
+      await sendPostShare(conversationId, props.reel.id, {
+        caption: props.reel.caption.trim() || undefined,
       });
       setSentTo((prev) => new Set(prev).add(person.username));
       props.onNotice(`Sent to @${person.username}`);

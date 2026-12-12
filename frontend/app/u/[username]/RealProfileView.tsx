@@ -11,6 +11,7 @@ import { useRouter } from "next/navigation";
 import { useState } from "react";
 import { Avatar } from "../../../components/Avatar";
 import { EditProfile } from "../../../components/EditProfile";
+import { ProfileStoryAvatar } from "../../../components/Stories";
 import {
   ProfileTabBar,
   RealPostsPanel,
@@ -132,17 +133,24 @@ export default function RealProfileView({
   return (
     <div className="mx-auto w-full min-w-0 max-w-2xl">
       <div className="flex items-center gap-5 px-1 pt-2 sm:gap-8">
-        {isBot ? (
-          <BotAvatar username={username} size={88} />
-        ) : (
-          <Avatar
-            username={username}
-            displayName={displayName}
-            avatarUrl={profile.avatar_url}
-            size="lg"
-            ring={false}
-          />
-        )}
+        <ProfileStoryAvatar
+          username={username}
+          displayName={displayName}
+          isOwn={isOwn}
+          initialStories={bundle.stories}
+        >
+          {isBot ? (
+            <BotAvatar username={username} size={88} />
+          ) : (
+            <Avatar
+              username={username}
+              displayName={displayName}
+              avatarUrl={profile.avatar_url}
+              size="lg"
+              ring={false}
+            />
+          )}
+        </ProfileStoryAvatar>
         <dl className="grid min-w-0 flex-1 grid-cols-3 text-center">
           {[
             [String(postsTotal), "posts"],

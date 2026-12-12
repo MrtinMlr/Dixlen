@@ -17,7 +17,12 @@ import {
   toggleFavoriteAuthor,
   useFavorites,
 } from "../lib/local-social";
-import { listRealPosts, type RealPost } from "../lib/posts-api";
+import {
+  dedupePosts,
+  listRealPosts,
+  nonStoryPosts,
+  type RealPost,
+} from "../lib/posts-api";
 import { profileHref } from "../lib/profile-link";
 import { RealApiError } from "../lib/real-api";
 import { listContacts, toggleFollowUser } from "../lib/social-api";
@@ -186,7 +191,8 @@ export function FeedClient({ q }: FeedClientProps) {
     if (showLoading) setLoading(true);
     try {
       const next = await listRealPosts({ kind: "post", limit: 60 });
-      setPosts(next);
+      // Stories belong to the story row only; dedupe by id.
+      setPosts(nonStoryPosts(next));
       setError("");
     } catch (err) {
       setError(
@@ -294,7 +300,8 @@ export function FeedClient({ q }: FeedClientProps) {
             .filter((p) => favorites.includes(p.author.username))
             .sort((a, b) => b.created_at - a.created_at);
 
-  const visiblePosts = tabPosts.filter((p) => {
+  const visiblePosts = dedupePosts(tabPosts).filter((p) => {
+    if (p.kind === "story") return false;
     if (
       q &&
       !(

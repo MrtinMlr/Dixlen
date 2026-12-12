@@ -22,6 +22,7 @@ import {
 import { Avatar } from "../../components/Avatar";
 import {
   IconBell,
+  IconCamera,
   IconCheck,
   IconChevronRight,
   IconClock,
@@ -36,7 +37,14 @@ import {
   IconUsers,
   IconX,
 } from "../../components/icons";
-import { REAL_API_URL, getRealToken } from "../../lib/real-api";
+import {
+  REAL_API_URL,
+  RealApiError,
+  getRealToken,
+  realAvatarUrl,
+  realListConversations,
+  uploadConversationAvatar,
+} from "../../lib/real-api";
 import { Sheet, WALLPAPERS, WallpaperLayer } from "./ChatBits";
 
 // --- Backend helpers -----------------------------------------------------
@@ -429,6 +437,16 @@ export interface ChatProfileSheetProps {
   avatarUrl?: string | null;
   /** Custom big avatar (group tile, AI logo, stacked members). */
   avatarNode?: ReactNode;
+  /**
+   * Group/channel photo editing. All optional: when the thread does
+   * not pass them, the sheet resolves id from the thread URL and
+   * kind/role/avatar_url from the conversation list itself.
+   */
+  conversationId?: string | null;
+  conversationKind?: string | null;
+  myRole?: string | null;
+  groupAvatarUrl?: string | null;
+  onGroupAvatarChanged?: (avatarUrl: string) => void;
   status?: string;
   muted: boolean;
   onToggleMute: () => void;
@@ -461,6 +479,11 @@ export function ChatProfileSheet(props: ChatProfileSheetProps) {
     username,
     avatarUrl,
     avatarNode,
+    conversationId,
+    conversationKind,
+    myRole,
+    groupAvatarUrl,
+    onGroupAvatarChanged,
     status,
     muted,
     onToggleMute,
@@ -493,6 +516,102 @@ export function ChatProfileSheet(props: ChatProfileSheetProps) {
   const [demoDisappearing, setDemoDisappearing] = useState(0);
   const [confirmBlock, setConfirmBlock] = useState(false);
   const [blockedState, setBlockedState] = useState<boolean | null>(blocked ?? null);
+  // Group/channel photo: resolved identity + upload state.
+  const [groupInfo, setGroupInfo] = useState<{
+    id: string;
+    kind: string;
+    role: string | null;
+    avatarUrl: string | null;
+  } | null>(null);
+  const [avatarProgress, setAvatarProgress] = useState<number | null>(null);
+  const avatarInputRef = useRef<HTMLInputElement>(null);
+
+  // Resolve the group/channel behind this sheet. Props win; missing
+  // pieces come from the thread URL (?id=) + conversation list,
+  // whose payloads carry kind, role and avatar_url.
+  useEffect(() => {
+    if (!open || mode !== "real" || username) return;
+    let cancelled = false;
+    const urlId =
+      conversationId ??
+      new URLSearchParams(window.location.search).get("id");
+    if (!urlId) return;
+    // Never flash another conversation's photo while resolving.
+    setGroupInfo((prev) => (prev?.id === urlId ? prev : null));
+    if (conversationKind && myRole !== undefined && groupAvatarUrl !== undefined) {
+      setGroupInfo({
+        id: urlId,
+        kind: conversationKind,
+        role: myRole,
+        avatarUrl: realAvatarUrl(groupAvatarUrl),
+      });
+      return;
+    }
+    realListConversations()
+      .then((list) => {
+        if (cancelled) return;
+        const found = list.find((c) => c.conversation_id === urlId);
+        if (!found) return;
+        setGroupInfo({
+          id: urlId,
+          kind: conversationKind ?? found.kind,
+          role: myRole ?? found.role,
+          avatarUrl: realAvatarUrl(groupAvatarUrl ?? found.avatar_url),
+        });
+      })
+      .catch(() => {
+        /* photo editing stays hidden; the sheet still works */
+      });
+    const onAvatar = (event: Event) => {
+      const detail = (
+        event as CustomEvent<{ conversation_id?: string; avatar_url?: string }>
+      ).detail;
+      if (detail?.conversation_id === urlId && detail.avatar_url) {
+        setGroupInfo((prev) =>
+          prev ? { ...prev, avatarUrl: detail.avatar_url as string } : prev,
+        );
+      }
+    };
+    window.addEventListener("dixlen:conversation-avatar", onAvatar);
+    return () => {
+      cancelled = true;
+      window.removeEventListener("dixlen:conversation-avatar", onAvatar);
+    };
+  }, [open, mode, username, conversationId, conversationKind, myRole, groupAvatarUrl]);
+
+  const changeGroupPhoto = async (chosen: File | undefined) => {
+    if (!chosen || !groupInfo) return;
+    if (!chosen.type.startsWith("image/")) {
+      setError("Choose an image file for the photo.");
+      return;
+    }
+    setError("");
+    setNotice("");
+    setAvatarProgress(0);
+    try {
+      const url = await uploadConversationAvatar(
+        groupInfo.id,
+        chosen,
+        setAvatarProgress,
+      );
+      setGroupInfo((prev) => (prev ? { ...prev, avatarUrl: url } : prev));
+      onGroupAvatarChanged?.(url);
+      setNotice(
+        groupInfo.kind === "channel"
+          ? "Channel photo updated."
+          : "Group photo updated.",
+      );
+    } catch (err) {
+      setError(
+        err instanceof RealApiError
+          ? err.message
+          : "The photo could not be uploaded. Try again.",
+      );
+    } finally {
+      setAvatarProgress(null);
+      if (avatarInputRef.current) avatarInputRef.current.value = "";
+    }
+  };
 
   useEffect(() => {
     if (open) {
@@ -591,15 +710,88 @@ export function ChatProfileSheet(props: ChatProfileSheetProps) {
             </button>
           </div>
           <div className="flex flex-col items-center px-2 text-center">
-            {avatarNode ?? (
-              <Avatar
-                username={username ?? title}
-                displayName={title}
-                avatarUrl={avatarUrl}
-                size="lg"
-                ring={false}
-              />
-            )}
+            {(() => {
+              const isGroupLike = mode === "real" && !username;
+              const canEditPhoto =
+                isGroupLike &&
+                groupInfo !== null &&
+                (groupInfo.role === "owner" || groupInfo.role === "admin");
+              const photo = isGroupLike ? groupInfo?.avatarUrl : null;
+              const disc = photo ? (
+                <img
+                  src={photo}
+                  alt=""
+                  aria-hidden="true"
+                  className="h-[100px] w-[100px] rounded-full object-cover"
+                />
+              ) : (
+                (avatarNode ?? (
+                  <Avatar
+                    username={username ?? title}
+                    displayName={title}
+                    avatarUrl={avatarUrl}
+                    size="lg"
+                    ring={false}
+                  />
+                ))
+              );
+              if (!canEditPhoto) return disc;
+              // Owner/admin: tap the photo to change it. Members
+              // only ever see the photo itself, no edit affordance.
+              return (
+                <>
+                  <input
+                    ref={avatarInputRef}
+                    type="file"
+                    accept="image/*"
+                    className="sr-only"
+                    aria-label={`Choose a new ${groupInfo.kind} photo`}
+                    onChange={(e) =>
+                      void changeGroupPhoto(e.target.files?.[0])
+                    }
+                  />
+                  <button
+                    type="button"
+                    onClick={() => avatarInputRef.current?.click()}
+                    disabled={avatarProgress !== null}
+                    aria-label={`Change ${groupInfo.kind} photo`}
+                    className="relative rounded-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-vk-violet disabled:opacity-60"
+                  >
+                    {disc}
+                    <span className="absolute -bottom-0.5 -right-0.5 flex h-7 w-7 items-center justify-center rounded-full border-2 border-white bg-vk-violet text-white dark:border-vk-dark-card">
+                      <IconCamera className="h-4 w-4" />
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => avatarInputRef.current?.click()}
+                    disabled={avatarProgress !== null}
+                    className="mt-1 flex min-h-11 items-center px-2 text-sm font-semibold text-vk-violet hover:underline disabled:opacity-60"
+                  >
+                    {photo ? "Change photo" : "Add photo"}
+                  </button>
+                  {avatarProgress !== null && (
+                    <div
+                      className="w-44"
+                      role="status"
+                      aria-label="Uploading photo"
+                    >
+                      <div className="h-2 overflow-hidden rounded-full bg-vk-highlight dark:bg-vk-dark-alt">
+                        <div
+                          className="h-full rounded-full bg-vk-violet transition-[width] duration-150"
+                          style={{
+                            width: `${Math.round(avatarProgress * 100)}%`,
+                          }}
+                        />
+                      </div>
+                      <p className="pt-1.5 text-[13px] font-medium text-vk-text-alt2 dark:text-vk-dark-muted2">
+                        Uploading… {Math.round(avatarProgress * 100)}%
+                      </p>
+                    </div>
+                  )}
+                </>
+              );
+            })()}
             <h2 className="mt-3 max-w-full truncate text-xl font-bold text-vk-text dark:text-vk-dark-text">
               {title}
             </h2>
