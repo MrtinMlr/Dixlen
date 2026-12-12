@@ -66,6 +66,14 @@ export function normalizeRealProfile(user: RealProfile): RealProfile {
 
 export type RealPostKind = "post" | "reel" | "story";
 
+export type ReactionKey = "like" | "love" | "haha" | "wow" | "sad" | "angry";
+
+/** Reactions summary as the backend may spell it: a count map, or
+ *  a list of {reaction, count} rows. Normalized by reactionCountsOf. */
+export type ReactionsSummary =
+  | Partial<Record<ReactionKey, number>>
+  | { reaction: string; count: number }[];
+
 export interface RealPost {
   id: string;
   kind: RealPostKind;
@@ -73,10 +81,16 @@ export interface RealPost {
   media_key: string | null;
   media_url: string | null;
   media_type: string | null;
+  /** Idempotency key the publishing client generated for this post. */
+  client_id?: string | null;
   repost_count?: number;
   reposted_by_me?: boolean;
   like_count?: number;
   liked_by_me?: boolean;
+  /** My reaction on this post (null = none), server truth on load. */
+  my_reaction?: ReactionKey | string | null;
+  reactions?: ReactionsSummary | null;
+  reaction_counts?: Partial<Record<ReactionKey, number>> | null;
   comment_count?: number;
   comments_count?: number;
   view_count?: number;
@@ -92,6 +106,64 @@ export interface RealPost {
     avatar_url: string | null;
     is_bot?: boolean;
   };
+}
+
+const REACTION_KEYS: ReactionKey[] = [
+  "like",
+  "love",
+  "haha",
+  "wow",
+  "sad",
+  "angry",
+];
+
+export function isReactionKey(value: unknown): value is ReactionKey {
+  return (
+    typeof value === "string" &&
+    (REACTION_KEYS as string[]).includes(value)
+  );
+}
+
+/**
+ * One normalized reaction-count map from whatever the backend sent:
+ * reactions (map or rows), reaction_counts, or the legacy
+ * like_count alone. like_count, when present, is the authority for
+ * the "like" entry so the heart count can never disagree with it.
+ */
+export function reactionCountsOf(
+  post: Pick<RealPost, "reactions" | "reaction_counts" | "like_count">,
+): Record<string, number> {
+  const counts: Record<string, number> = {};
+  const put = (key: unknown, value: unknown) => {
+    if (isReactionKey(key) && typeof value === "number" && value > 0) {
+      counts[key] = Math.floor(value);
+    }
+  };
+  if (Array.isArray(post.reactions)) {
+    for (const row of post.reactions) put(row?.reaction, row?.count);
+  } else if (post.reactions && typeof post.reactions === "object") {
+    for (const [key, value] of Object.entries(post.reactions)) {
+      put(key, value);
+    }
+  }
+  if (post.reaction_counts) {
+    for (const [key, value] of Object.entries(post.reaction_counts)) {
+      if (!(key in counts)) put(key, value);
+    }
+  }
+  if (typeof post.like_count === "number") {
+    if (post.like_count > 0) counts.like = Math.floor(post.like_count);
+    else delete counts.like;
+  }
+  return counts;
+}
+
+/** My reaction from the server fields, legacy liked_by_me included. */
+export function myReactionOf(
+  post: Pick<RealPost, "my_reaction" | "liked_by_me">,
+): ReactionKey | null {
+  if (isReactionKey(post.my_reaction)) return post.my_reaction;
+  return post.liked_by_me ? "like" : null;
 }
 
 export interface UploadedMedia {
@@ -356,6 +428,20 @@ export function uploadMedia(
   return uploadPrepared<UploadedMedia>("/media", file, onProgress);
 }
 
+/**
+ * Was a publish failure a definite "not posted", or is the outcome
+ * unknown? A 4xx means the server saw and rejected the request, so
+ * nothing was created. A network failure, a 5xx, or an unreadable
+ * success body can all happen after the post was committed, so the
+ * outcome is genuinely unknown and the copy must say so.
+ */
+export function publishOutcomeUnknown(err: unknown): boolean {
+  if (err instanceof RealApiError) {
+    return err.status === 0 || err.status >= 500;
+  }
+  return true;
+}
+
 export async function createRealPost(input: {
   kind: RealPostKind;
   caption?: string;
@@ -363,17 +449,34 @@ export async function createRealPost(input: {
   mediaType?: string;
   /** Epoch ms; future = scheduled (post/reel only). */
   publishAt?: number;
+  /**
+   * Idempotency key for this draft. The caller generates it once
+   * per draft and reuses it on every retry, so a retry after an
+   * unknown outcome returns the same post instead of a duplicate.
+   * Generated here only as a fallback for callers without a draft.
+   */
+  clientId?: string;
 }): Promise<RealPost> {
   const res = await request<{ post: RealPost }>("/posts", {
     method: "POST",
     body: {
       kind: input.kind,
+      client_id: input.clientId ?? crypto.randomUUID(),
       ...(input.caption?.trim() ? { caption: input.caption.trim() } : {}),
       ...(input.mediaKey ? { media_key: input.mediaKey } : {}),
       ...(input.mediaType ? { media_type: input.mediaType } : {}),
       ...(input.publishAt ? { publish_at: input.publishAt } : {}),
     },
   });
+  if (!res.post?.id) {
+    // A 2xx without the created post confirms nothing. Surface it
+    // as an unknown outcome, never as success.
+    throw new RealApiError(
+      "The server did not confirm the post.",
+      502,
+      "unconfirmed_publish",
+    );
+  }
   try {
     // A scheduled post is not live yet: feed/profile/reels listeners
     // must not insert it. It surfaces on its own when due.
@@ -591,21 +694,35 @@ export async function listPostComments(
 export async function createPostComment(
   postId: string,
   body: string,
-): Promise<{ comment: RealComment; comment_count: number }> {
-  return request(`/posts/${encodeURIComponent(postId)}/comments`, {
+): Promise<{ comment: RealComment; comment_count: number | null }> {
+  const res = await request<{
+    comment: RealComment;
+    comment_count?: number;
+  }>(`/posts/${encodeURIComponent(postId)}/comments`, {
     method: "POST",
     body: { body },
   });
+  return {
+    comment: res.comment,
+    // Null when the backend did not send a count: the caller keeps
+    // its optimistic count instead of snapping to a made-up number.
+    comment_count:
+      typeof res.comment_count === "number" ? res.comment_count : null,
+  };
 }
 
 export async function deletePostComment(
   postId: string,
   commentId: string,
-): Promise<{ comment_count: number }> {
-  return request(
+): Promise<{ comment_count: number | null }> {
+  const res = await request<{ comment_count?: number }>(
     `/posts/${encodeURIComponent(postId)}/comments/${encodeURIComponent(commentId)}`,
     { method: "DELETE" },
   );
+  return {
+    comment_count:
+      typeof res.comment_count === "number" ? res.comment_count : null,
+  };
 }
 
 export async function getPublicProfile(username: string): Promise<RealProfile> {
@@ -683,6 +800,67 @@ export async function toggleLike(postId: string): Promise<LikeResult> {
   return {
     liked: Boolean(res.liked ?? res.liked_by_me),
     like_count: typeof res.like_count === "number" ? res.like_count : 0,
+  };
+}
+
+export interface ReactionResult {
+  my_reaction: ReactionKey | null;
+  reaction_counts: Record<string, number>;
+  /** False when the response carried no summary at all; the caller
+   *  then keeps its optimistic counts instead of wiping them. */
+  has_summary: boolean;
+  like_count: number | null;
+}
+
+/**
+ * POST /posts/:id/reaction {reaction}. Sending the reaction I
+ * already have toggles it off (same contract as like); sending a
+ * different one replaces it. The response is the authority:
+ * my_reaction plus the reactions summary (and like_count when the
+ * backend includes it) reconcile the optimistic UI.
+ */
+export async function setPostReaction(
+  postId: string,
+  reaction: ReactionKey,
+): Promise<ReactionResult> {
+  const res = await request<{
+    my_reaction?: string | null;
+    reaction?: string | null;
+    reactions?: ReactionsSummary | null;
+    reaction_counts?: Partial<Record<ReactionKey, number>> | null;
+    like_count?: number;
+    liked?: boolean;
+    post?: RealPost;
+  }>(`/posts/${encodeURIComponent(postId)}/reaction`, {
+    method: "POST",
+    body: { reaction },
+  });
+  const source = res.post ?? res;
+  const myReaction = isReactionKey(source.my_reaction)
+    ? source.my_reaction
+    : isReactionKey(res.reaction)
+      ? res.reaction
+      : res.liked
+        ? ("like" as ReactionKey)
+        : null;
+  const likeCount =
+    typeof source.like_count === "number"
+      ? source.like_count
+      : typeof res.like_count === "number"
+        ? res.like_count
+        : null;
+  return {
+    my_reaction: myReaction,
+    has_summary: Boolean(
+      source.reactions ?? res.reactions ?? source.reaction_counts ??
+        res.reaction_counts,
+    ),
+    reaction_counts: reactionCountsOf({
+      reactions: source.reactions ?? res.reactions,
+      reaction_counts: source.reaction_counts ?? res.reaction_counts,
+      like_count: likeCount ?? undefined,
+    }),
+    like_count: likeCount,
   };
 }
 

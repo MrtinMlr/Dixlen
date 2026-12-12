@@ -1048,6 +1048,221 @@ check("ws legacy ?token= still works",
     !data.notifications.some((n) => n.post_id === doomedPost));
 }
 
+// --- Idempotent posts, authoritative counters, post reactions,
+// notification prefs (migration 0017) ---
+{
+  const notifsOf2 = async (user) => {
+    const res = await api("GET", "/notifications?limit=100", { token: user.token });
+    check(`notifications list (0017) ${user.username}`,
+      res.status === 200 && Array.isArray(res.data.notifications));
+    return res.data;
+  };
+
+  // Double-submit with the same client_id = one post. First 201,
+  // replay 200 with the same id; a different author may reuse the
+  // same client_id; a malformed one is a 400.
+  const clientId = `lc-post-${suffix}-1`;
+  r = await api("POST", "/posts", {
+    token: a.token,
+    json: { kind: "post", caption: `idempotent ${suffix}`, client_id: clientId },
+  });
+  check("idempotent post create 201", r.status === 201 &&
+    r.data.deduplicated === false && r.data.post.client_id === clientId &&
+    r.data.post.like_count === 0 && r.data.post.comment_count === 0 &&
+    Array.isArray(r.data.post.reactions) && r.data.post.my_reaction === null,
+    JSON.stringify(r.data));
+  const idemPost = r.data.post.id;
+  r = await api("POST", "/posts", {
+    token: a.token,
+    json: { kind: "post", caption: `idempotent ${suffix}`, client_id: clientId },
+  });
+  check("idempotent post replay 200 same id", r.status === 200 &&
+    r.data.deduplicated === true && r.data.post.id === idemPost,
+    JSON.stringify(r.data));
+  r = await api("GET", `/users/${a.username}/posts?limit=100`, { token: a.token });
+  check("double-submit created exactly one post",
+    r.data.posts.filter((p) => p.id === idemPost).length === 1 &&
+    r.data.posts.filter((p) => p.client_id === clientId).length === 1,
+    JSON.stringify(r.data.posts.map((p) => p.client_id)));
+  r = await api("POST", "/posts", {
+    token: b.token,
+    json: { kind: "post", caption: `same client id, other author ${suffix}`, client_id: clientId },
+  });
+  check("same client_id other author creates own post",
+    r.status === 201 && r.data.post.id !== idemPost, JSON.stringify(r.data));
+  r = await api("POST", "/posts", {
+    token: a.token, json: { kind: "post", caption: "bad client id", client_id: "x" },
+  });
+  check("malformed client_id 400", r.status === 400 &&
+    r.data.error.code === "bad_client_id", JSON.stringify(r.data));
+
+  // Like counters are authoritative and agree everywhere.
+  r = await api("POST", `/posts/${idemPost}/like`, { token: b.token, json: {} });
+  check("like count 1", r.status === 200 && r.data.liked === true &&
+    r.data.like_count === 1, JSON.stringify(r.data));
+  r = await api("GET", `/posts/${idemPost}`, { token: b.token });
+  check("liked_by_me true for liker", r.data.post.liked_by_me === true &&
+    r.data.post.like_count === 1, JSON.stringify(r.data.post));
+  r = await api("GET", `/posts/${idemPost}`, { token: a.token });
+  check("liked_by_me false for author", r.data.post.liked_by_me === false &&
+    r.data.post.like_count === 1, JSON.stringify(r.data.post));
+  r = await api("POST", `/posts/${idemPost}/like`, { token: c.token, json: {} });
+  check("like count 2", r.data.liked === true && r.data.like_count === 2);
+  r = await api("POST", `/posts/${idemPost}/like`, { token: b.token, json: {} });
+  check("unlike count back to 1", r.data.liked === false && r.data.like_count === 1);
+  r = await api("GET", `/posts/${idemPost}`, { token: b.token });
+  check("post like_count agrees after unlike",
+    r.data.post.like_count === 1 && r.data.post.liked_by_me === false);
+
+  // Comment counters on create/delete + on the post itself.
+  r = await api("POST", `/posts/${idemPost}/comments`, {
+    token: b.token, json: { body: "counter comment" },
+  });
+  check("comment create count 1", r.status === 201 &&
+    r.data.comment_count === 1 && !!r.data.comment.id, JSON.stringify(r.data));
+  const counterCommentId = r.data.comment.id;
+  r = await api("GET", `/posts/${idemPost}`, { token: a.token });
+  check("post comment_count 1", r.data.post.comment_count === 1 &&
+    r.data.post.comments_count === 1, JSON.stringify(r.data.post));
+  r = await api("DELETE", `/posts/${idemPost}/comments/${counterCommentId}`,
+    { token: b.token });
+  check("comment delete count 0", r.status === 200 && r.data.comment_count === 0);
+  r = await api("GET", `/posts/${idemPost}`, { token: a.token });
+  check("post comment_count back to 0", r.data.post.comment_count === 0);
+
+  // Reactions: set, idempotent re-set, change, second user,
+  // remove, invalid values, summary + my_reaction on the post.
+  await api("POST", "/notifications/read", { token: a.token, json: { all: true } });
+  r = await api("POST", `/posts/${idemPost}/reaction`, {
+    token: b.token, json: { reaction: "love" },
+  });
+  check("reaction set love", r.status === 200 &&
+    r.data.my_reaction === "love" && r.data.reaction_count === 1 &&
+    r.data.reactions.length === 1 &&
+    r.data.reactions[0].reaction === "love" && r.data.reactions[0].count === 1 &&
+    r.data.post.my_reaction === "love", JSON.stringify(r.data));
+  r = await api("POST", `/posts/${idemPost}/reaction`, {
+    token: b.token, json: { reaction: "love" },
+  });
+  check("reaction re-set is idempotent (no toggle-off)",
+    r.data.my_reaction === "love" && r.data.reaction_count === 1);
+  r = await api("POST", `/posts/${idemPost}/reaction`, {
+    token: b.token, json: { reaction: "haha" },
+  });
+  check("reaction change love->haha", r.data.my_reaction === "haha" &&
+    r.data.reactions.length === 1 &&
+    r.data.reactions[0].reaction === "haha" && r.data.reaction_count === 1,
+    JSON.stringify(r.data));
+  r = await api("POST", `/posts/${idemPost}/reaction`, {
+    token: c.token, json: { reaction: "wow" },
+  });
+  check("second user reaction", r.data.my_reaction === "wow" &&
+    r.data.reaction_count === 2 && r.data.reactions.length === 2,
+    JSON.stringify(r.data));
+  r = await api("GET", `/posts/${idemPost}`, { token: b.token });
+  check("post reactions summary + my_reaction",
+    r.data.post.my_reaction === "haha" && r.data.post.reaction_count === 2 &&
+    r.data.post.reactions.some((x) => x.reaction === "wow" && x.count === 1),
+    JSON.stringify(r.data.post.reactions));
+  r = await api("GET", `/posts/${idemPost}`, { token: a.token });
+  check("author my_reaction null, summary visible",
+    r.data.post.my_reaction === null && r.data.post.reaction_count === 2);
+  let data = await notifsOf2(a);
+  const reactionNotifs = data.notifications.filter(
+    (n) => !n.is_read && n.type === "reaction" && n.post_id === idemPost);
+  check("reaction notifications (deduped per actor, latest reaction)",
+    reactionNotifs.length === 2 &&
+    reactionNotifs.some((n) => n.actor_username === b.username && n.reaction === "haha") &&
+    reactionNotifs.some((n) => n.actor_username === c.username && n.reaction === "wow"),
+    JSON.stringify(reactionNotifs));
+  r = await api("POST", `/posts/${idemPost}/reaction`, {
+    token: b.token, json: { reaction: null },
+  });
+  check("reaction remove", r.status === 200 && r.data.my_reaction === null &&
+    r.data.reaction_count === 1 &&
+    r.data.reactions.length === 1 && r.data.reactions[0].reaction === "wow",
+    JSON.stringify(r.data));
+  data = await notifsOf2(a);
+  check("reaction remove retracts unread notification",
+    !data.notifications.some((n) => !n.is_read && n.type === "reaction" &&
+      n.actor_username === b.username && n.post_id === idemPost));
+  r = await api("POST", `/posts/${idemPost}/reaction`, {
+    token: b.token, json: { reaction: "like" },
+  });
+  check("reaction 'like' rejected (like is separate)", r.status === 400 &&
+    r.data.error.code === "bad_reaction", JSON.stringify(r.data));
+  r = await api("POST", `/posts/${idemPost}/reaction`, {
+    token: b.token, json: { reaction: "banana" },
+  });
+  check("unknown reaction 400", r.status === 400);
+  r = await api("POST", `/posts/${idemPost}/reaction`, {
+    token: b.token, json: {},
+  });
+  check("missing reaction field 400", r.status === 400);
+
+  // Notification prefs: defaults on, PATCH persists, creation
+  // respects them for likes/comments/follows/messages, and
+  // turning them back on resumes notifications.
+  r = await api("GET", "/me/notification-prefs", { token: a.token });
+  check("notification prefs default all on", r.status === 200 &&
+    r.data.prefs.likes === true && r.data.prefs.comments === true &&
+    r.data.prefs.follows === true && r.data.prefs.messages === true,
+    JSON.stringify(r.data));
+  r = await api("PATCH", "/me/notification-prefs", {
+    token: a.token, json: { likes: "yes" },
+  });
+  check("notification prefs non-boolean 400", r.status === 400);
+  r = await api("PATCH", "/me/notification-prefs", {
+    token: a.token,
+    json: { likes: false, comments: false, follows: false, messages: false },
+  });
+  check("notification prefs patch off", r.status === 200 &&
+    r.data.prefs.likes === false && r.data.prefs.messages === false,
+    JSON.stringify(r.data));
+  r = await api("GET", "/me/notification-prefs", { token: a.token });
+  check("notification prefs persisted", r.data.prefs.likes === false &&
+    r.data.prefs.comments === false && r.data.prefs.follows === false &&
+    r.data.prefs.messages === false, JSON.stringify(r.data));
+  r = await api("GET", "/me", { token: a.token });
+  check("/me carries notification_prefs",
+    r.data.notification_prefs?.likes === false,
+    JSON.stringify(r.data.notification_prefs));
+
+  await api("POST", "/notifications/read", { token: a.token, json: { all: true } });
+  r = await api("POST", "/posts", {
+    token: a.token, json: { kind: "post", caption: `prefs target ${suffix}` },
+  });
+  const prefsPost = r.data.post.id;
+  await api("POST", `/posts/${prefsPost}/like`, { token: b.token, json: {} });
+  await api("POST", `/posts/${prefsPost}/reaction`, {
+    token: b.token, json: { reaction: "love" },
+  });
+  await api("POST", `/posts/${prefsPost}/comments`, {
+    token: b.token, json: { body: "prefs comment" },
+  });
+  await api("POST", `/users/${a.username}/follow`, { token: b.token, json: {} });
+  await api("POST", `${dmAC}/messages`, {
+    token: c.token, json: { body: "prefs dm", client_id: `prefs-${suffix}` },
+  });
+  data = await notifsOf2(a);
+  check("prefs off: no like/reaction/comment/follow/message notifications",
+    data.unread_count === 0, JSON.stringify(data.notifications.slice(0, 3)));
+
+  r = await api("PATCH", "/me/notification-prefs", {
+    token: a.token,
+    json: { prefs: { likes: true, comments: true, follows: true, messages: true } },
+  });
+  check("notification prefs patch back on (nested)", r.status === 200 &&
+    r.data.prefs.likes === true && r.data.prefs.messages === true);
+  await api("POST", `/users/${a.username}/follow`, { token: b.token, json: {} });
+  await api("POST", `/users/${a.username}/follow`, { token: b.token, json: {} });
+  data = await notifsOf2(a);
+  check("prefs back on: follow notification resumes",
+    data.notifications.some((n) => !n.is_read && n.type === "follow" &&
+      n.actor_username === b.username),
+    JSON.stringify(data.notifications.slice(0, 3)));
+}
+
 // Rate limit: register 5/min per IP. LAST: exhausts this IP's
 // register bucket until the window rolls.
 {

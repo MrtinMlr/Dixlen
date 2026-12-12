@@ -82,6 +82,55 @@ function shareCountSql(alias = "p"): string {
     `WHERE sm.kind = 'post_share' AND sm.post_id = ${alias}.id AND sm.deleted_at IS NULL))`;
 }
 
+// Post reactions (migration 0017). The heart "like" stays
+// separate in post_likes; these are the extra reactions. The API
+// speaks names (love/haha/wow/sad/angry) and also accepts the
+// matching emoji, normalized to the name before storage.
+const POST_REACTIONS = ["love", "haha", "wow", "sad", "angry"] as const;
+type PostReaction = (typeof POST_REACTIONS)[number];
+const REACTION_EMOJI: Record<string, PostReaction> = {
+  "❤️": "love", "❤": "love", "😍": "love",
+  "😂": "haha", "🤣": "haha",
+  "😮": "wow", "😲": "wow", "😯": "wow",
+  "😢": "sad", "😭": "sad",
+  "😡": "angry", "😠": "angry",
+};
+function normalizeReaction(value: unknown): PostReaction | null {
+  if (typeof value !== "string") return null;
+  const name = value.trim().toLowerCase();
+  if ((POST_REACTIONS as readonly string[]).includes(name)) {
+    return name as PostReaction;
+  }
+  return REACTION_EMOJI[value.trim()] ?? null;
+}
+
+interface PostReactionSummary {
+  reaction: PostReaction;
+  count: number;
+}
+
+// Accepts the JSON text postSelect produces, or an already-parsed
+// array (reaction endpoint). Always returns the fixed display
+// order with only real reactions and positive counts.
+function normalizeReactionSummary(
+  raw: string | PostReactionSummary[] | null | undefined,
+): PostReactionSummary[] {
+  let parsed: unknown = raw;
+  if (typeof raw === "string") {
+    try { parsed = JSON.parse(raw); } catch { parsed = []; }
+  }
+  if (!Array.isArray(parsed)) return [];
+  const counts = new Map<PostReaction, number>();
+  for (const entry of parsed as Array<Record<string, unknown>>) {
+    const reaction = normalizeReaction(entry?.reaction);
+    const count = typeof entry?.count === "number" ? Math.trunc(entry.count) : 0;
+    if (reaction && count > 0) counts.set(reaction, (counts.get(reaction) ?? 0) + count);
+  }
+  return POST_REACTIONS
+    .filter((reaction) => counts.has(reaction))
+    .map((reaction) => ({ reaction, count: counts.get(reaction)! }));
+}
+
 const MAX_MEDIA_BYTES = 25 * 1024 * 1024;
 const MAX_AVATAR_BYTES = 5 * 1024 * 1024;
 const MEDIA_CHUNK_BYTES = 512 * 1024;
@@ -312,6 +361,10 @@ interface PostJoined extends PostRow {
   liked_by_me: number;
   comment_count: number;
   share_count: number;
+  // Post reactions (migration 0017): summary as JSON text from
+  // postSelect, plus the requester's own reaction (null = none).
+  reactions_json?: string;
+  my_reaction?: string | null;
   reposted_at?: number | null;
   // Highlight join fields (fetchHighlights only).
   highlight_id?: string;
@@ -328,7 +381,12 @@ function postSelect(extra = ""): string {
                  (SELECT COUNT(*) FROM post_likes l WHERE l.post_id = p.id) AS like_count,
                  EXISTS(SELECT 1 FROM post_likes l2 WHERE l2.post_id = p.id AND l2.user_id = ?) AS liked_by_me,
                  (SELECT COUNT(*) FROM post_comments c WHERE c.post_id = p.id) AS comment_count,
-                 ${shareCountSql("p")} AS share_count
+                 ${shareCountSql("p")} AS share_count,
+                 COALESCE((SELECT json_group_array(json_object('reaction', reaction, 'count', cnt))
+                   FROM (SELECT reaction, COUNT(*) AS cnt FROM post_reactions
+                         WHERE post_id = p.id GROUP BY reaction)), '[]') AS reactions_json,
+                 (SELECT reaction FROM post_reactions
+                   WHERE post_id = p.id AND user_id = ?) AS my_reaction
                  ${extra}
           FROM posts p JOIN users u ON u.id = p.author_id`;
 }
@@ -344,8 +402,9 @@ function serializeJoinedPost(post: PostJoined, origin: string) {
   }, origin);
 }
 
-// First bind is always the requester id ("" when anonymous) for
-// reposted_by_me; then the WHERE binds; then limit.
+// First three binds are always the requester id ("" when
+// anonymous) for reposted_by_me / liked_by_me / my_reaction; then
+// the WHERE binds; then the private-account gate binds; then limit.
 async function fetchPosts(
   env: Env, origin: string, me: string, where: string, binds: unknown[],
   limit: number,
@@ -369,7 +428,7 @@ async function fetchPosts(
   const { results } = await env.DB.prepare(
     `${postSelect(extraSelect)} ${extraFrom} ${clauses.length ? `WHERE ${clauses.join(" AND ")}` : ""}
      ORDER BY ${order} LIMIT ?`,
-  ).bind(me, me, ...binds, me, me, limit).all<PostJoined>();
+  ).bind(me, me, me, ...binds, me, me, limit).all<PostJoined>();
   return results.map((post) => serializeJoinedPost(post, origin));
 }
 
@@ -433,7 +492,7 @@ async function fetchHighlights(
      JOIN highlights h ON h.id = hi.highlight_id
      WHERE h.user_id = ?
      ORDER BY hi.created_at ASC, p.created_at ASC, p.id ASC`,
-  ).bind(me, me, ownerId).all<PostJoined>();
+  ).bind(me, me, me, ownerId).all<PostJoined>();
   const itemsByHighlight = new Map<string, ReturnType<typeof serializeJoinedPost>[]>();
   for (const item of itemRows) {
     const list = itemsByHighlight.get(item.highlight_id!) ?? [];
@@ -680,6 +739,7 @@ async function purgeExpiredStories(env: Env): Promise<void> {
     env.DB.prepare(`DELETE FROM post_likes WHERE post_id IN (${expired})`).bind(cutoff),
     env.DB.prepare(`DELETE FROM reposts WHERE post_id IN (${expired})`).bind(cutoff),
     env.DB.prepare(`DELETE FROM post_comments WHERE post_id IN (${expired})`).bind(cutoff),
+    env.DB.prepare(`DELETE FROM post_reactions WHERE post_id IN (${expired})`).bind(cutoff),
     env.DB.prepare(`DELETE FROM notifications WHERE post_id IN (${expired})`).bind(cutoff),
     // Shares lose their summary; story_reply rows keep post_id +
     // their snapshot so the card can say the story expired.
@@ -690,7 +750,9 @@ async function purgeExpiredStories(env: Env): Promise<void> {
 
 // --- Notifications (migration 0011) --------------------------------
 // One row per event in the recipient's list: like / follow /
-// repost / DM message / comment (migration 0015). Rules that keep
+// repost / DM message / comment (migration 0015) / post reaction
+// (migration 0017, respects the recipient's notification prefs).
+// Rules that keep
 // the list honest and unfloodable:
 // - never notify yourself, and never notify a bot account (the AI
 //   contacts cannot read a list; a row for them is pure junk);
@@ -707,7 +769,54 @@ async function purgeExpiredStories(env: Env): Promise<void> {
 // action the user actually took. Errors are logged, not swallowed
 // silently.
 
-type NotificationType = "like" | "follow" | "repost" | "message" | "comment";
+type NotificationType =
+  "like" | "follow" | "repost" | "message" | "comment" | "reaction";
+
+// Server-side notification preferences (migration 0017). No row =
+// everything on. Reactions ride the "likes" pref (same engagement
+// family); reposts have no pref yet and always send.
+interface NotificationPrefs {
+  likes: boolean;
+  comments: boolean;
+  follows: boolean;
+  messages: boolean;
+}
+const DEFAULT_NOTIFICATION_PREFS: NotificationPrefs = {
+  likes: true, comments: true, follows: true, messages: true,
+};
+
+async function notificationPrefsFor(
+  env: Env, userId: string,
+): Promise<NotificationPrefs> {
+  const row = await env.DB.prepare(
+    "SELECT likes, comments, follows, messages FROM notification_prefs WHERE user_id = ?",
+  ).bind(userId).first<{
+    likes: number; comments: number; follows: number; messages: number;
+  }>();
+  if (!row) return { ...DEFAULT_NOTIFICATION_PREFS };
+  return {
+    likes: row.likes === 1,
+    comments: row.comments === 1,
+    follows: row.follows === 1,
+    messages: row.messages === 1,
+  };
+}
+
+function prefAllows(prefs: NotificationPrefs, type: NotificationType): boolean {
+  switch (type) {
+    case "like":
+    case "reaction":
+      return prefs.likes;
+    case "comment":
+      return prefs.comments;
+    case "follow":
+      return prefs.follows;
+    case "message":
+      return prefs.messages;
+    case "repost":
+      return true;
+  }
+}
 
 async function notify(env: Env, input: {
   userId: string;
@@ -716,6 +825,7 @@ async function notify(env: Env, input: {
   postId?: string | null;
   conversationId?: string | null;
   commentId?: string | null;
+  reaction?: PostReaction | null;
 }): Promise<void> {
   const { userId, actorId, type } = input;
   if (!userId || userId === actorId) return;
@@ -723,6 +833,11 @@ async function notify(env: Env, input: {
   const conversationId = input.conversationId ?? null;
   const now = Date.now();
   try {
+    // Recipient opted out of this category: create nothing (and
+    // for messages, do not bump an existing unread row either).
+    // Rows already in their list stay; turning a pref off is not
+    // a delete.
+    if (!prefAllows(await notificationPrefsFor(env, userId), type)) return;
     if (type === "message") {
       // Bump the existing unread row for this conversation if
       // there is one; otherwise insert, unless the recipient
@@ -760,6 +875,29 @@ async function notify(env: Env, input: {
       ).bind(
         crypto.randomUUID(), userId, actorId, postId,
         input.commentId ?? null, now, userId,
+      ).run();
+      return;
+    }
+    if (type === "reaction") {
+      // One unread row per actor + post, like the toggles; if the
+      // actor changes their reaction while it is still unread,
+      // the row follows (new reaction, bumped to the top) instead
+      // of stacking a second row. Removing the reaction retracts
+      // the unread row (retractNotification).
+      const bumped = await env.DB.prepare(
+        `UPDATE notifications SET reaction = ?, created_at = ?
+         WHERE user_id = ? AND actor_id = ? AND type = 'reaction'
+           AND post_id IS ? AND read_at IS NULL`,
+      ).bind(input.reaction ?? null, now, userId, actorId, postId).run();
+      if (bumped.meta.changes > 0) return;
+      await env.DB.prepare(
+        `INSERT INTO notifications
+           (id, user_id, actor_id, type, post_id, conversation_id, reaction, created_at, read_at)
+         SELECT ?, ?, ?, 'reaction', ?, NULL, ?, ?, NULL
+         WHERE EXISTS (SELECT 1 FROM users WHERE id = ? AND is_bot = 0)`,
+      ).bind(
+        crypto.randomUUID(), userId, actorId, postId,
+        input.reaction ?? null, now, userId,
       ).run();
       return;
     }
@@ -1728,7 +1866,7 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
       const offset = Math.min(Math.max(parseInt(url.searchParams.get("offset") ?? "0", 10) || 0, 0), 10000);
       const { results } = await env.DB.prepare(
         `SELECT n.id, n.type, n.post_id, n.conversation_id, n.comment_id,
-                n.created_at, n.read_at,
+                n.reaction, n.created_at, n.read_at,
                 a.id AS actor_id, a.username AS actor_username,
                 a.display_name AS actor_display_name,
                 a.avatar_key AS actor_avatar_key, a.is_bot AS actor_is_bot,
@@ -1745,6 +1883,7 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
       ).bind(me, limit, offset).all<{
         id: string; type: NotificationType; post_id: string | null;
         conversation_id: string | null; comment_id: string | null;
+        reaction: string | null;
         comment_body: string | null; created_at: number;
         read_at: number | null; actor_id: string; actor_username: string;
         actor_display_name: string; actor_avatar_key: string | null;
@@ -1768,6 +1907,8 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
         post_id: n.post_id,
         conversation_id: n.conversation_id,
         comment_id: n.comment_id ?? null,
+        // Which reaction, for type=reaction rows; null otherwise.
+        reaction: normalizeReaction(n.reaction),
         // The comment text for type=comment rows (excerpted); null
         // once the comment is deleted (its row is retracted then,
         // so this is only a race).
@@ -1849,6 +1990,56 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
       });
     }
 
+    // --- Notification preferences (migration 0017) --------------------
+    // GET /me/notification-prefs -> {prefs:{likes,comments,follows,
+    // messages}} (also spread at top level). PATCH (or PUT) takes a
+    // partial flat body and/or {prefs:{...}}; only booleans count.
+    // notify() checks these before creating a row: reactions ride
+    // "likes", reposts have no pref yet and always send. Turning a
+    // pref off does not delete rows already in the list.
+    if (path === "/me/notification-prefs" &&
+        (method === "GET" || method === "PATCH" || method === "PUT")) {
+      if (method === "GET") {
+        const prefs = await notificationPrefsFor(env, me);
+        return json(request, env, { ok: true, prefs, ...prefs });
+      }
+      const body = await readJson(request);
+      if (!body) return error(request, env, 400, "bad_json", "Invalid JSON body.");
+      const source: Record<string, unknown> = {
+        ...body,
+        ...(typeof body.prefs === "object" && body.prefs !== null
+          ? (body.prefs as Record<string, unknown>) : {}),
+      };
+      const keys = ["likes", "comments", "follows", "messages"] as const;
+      const updates: Partial<NotificationPrefs> = {};
+      for (const key of keys) {
+        if (source[key] === undefined) continue;
+        if (typeof source[key] !== "boolean") {
+          return error(request, env, 400, "bad_notification_prefs",
+            `${key} must be true or false.`);
+        }
+        updates[key] = source[key] as boolean;
+      }
+      if (Object.keys(updates).length === 0) {
+        return error(request, env, 400, "nothing_to_update",
+          "Send likes, comments, follows and/or messages as booleans.");
+      }
+      const merged = { ...(await notificationPrefsFor(env, me)), ...updates };
+      await env.DB.prepare(
+        `INSERT INTO notification_prefs
+           (user_id, likes, comments, follows, messages, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?)
+         ON CONFLICT(user_id) DO UPDATE SET
+           likes = excluded.likes, comments = excluded.comments,
+           follows = excluded.follows, messages = excluded.messages,
+           updated_at = excluded.updated_at`,
+      ).bind(
+        me, merged.likes ? 1 : 0, merged.comments ? 1 : 0,
+        merged.follows ? 1 : 0, merged.messages ? 1 : 0, Date.now(),
+      ).run();
+      return json(request, env, { ok: true, prefs: merged, ...merged });
+    }
+
     // --- Profile ------------------------------------------------------
     if (path === "/me" && method === "GET") {
       const row = await myRow();
@@ -1861,6 +2052,7 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
       return json(request, env, {
         ...payload,
         notifications_unread_count: await unreadNotificationCount(env, me),
+        notification_prefs: await notificationPrefsFor(env, me),
       });
     }
 
@@ -2499,9 +2691,63 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
     }
 
     // --- Posts ----------------------------------------------------------
+    // POST /posts is idempotent when the client sends client_id
+    // (migration 0017): a retry / double-submit with the same
+    // client_id returns the existing post (200, deduplicated:true)
+    // instead of inserting a second row. First create is 201.
+    //
+    // Root cause of "Server error but the post was created": this
+    // handler has no notification/insights/share side effects; the
+    // only post-INSERT step used to be re-reading the author row
+    // (myRow) to serialize the response. If that read failed (or
+    // the response was lost after the INSERT committed), the
+    // top-level handler returned 500 "Server error. Please retry."
+    // for a post that exists, and the retry created a duplicate.
+    // Now the author is read BEFORE the insert, the 201 is built
+    // from the local row (zero counts are exact for a new post),
+    // enrichment of a replayed post is best-effort, and client_id
+    // makes any retry safe.
     if (path === "/posts" && method === "POST") {
       const body = await readJson(request);
       if (!body) return error(request, env, 400, "bad_json", "Invalid JSON body.");
+      let clientId: string | null = null;
+      if (body.client_id !== undefined && body.client_id !== null) {
+        if (!validClientId(body.client_id) || /\s/.test(body.client_id)) {
+          return error(request, env, 400, "bad_client_id",
+            "client_id must be 8-64 characters with no spaces.");
+        }
+        clientId = body.client_id;
+      }
+      const author = await myRow();
+      if (!author) return error(request, env, 404, "not_found", "User not found.");
+      // Replay of an earlier create: return that post with its
+      // authoritative counts/reactions. Enrichment is best-effort:
+      // if the joined read fails, the plain row still answers 200
+      // instead of turning a successful create into a 500.
+      const existingPostResponse = async (row: PostRow) => {
+        let post: ReturnType<typeof serializePost> | null = null;
+        try {
+          const [full] = await fetchPosts(
+            env, origin, me, "p.id = ?", [row.id], 1,
+            "COALESCE(p.publish_at, p.created_at) DESC, p.id DESC",
+            "", "", true,
+          );
+          post = full ?? null;
+        } catch (err) {
+          console.error("post_replay_enrich_failed",
+            err instanceof Error ? err.message : String(err));
+        }
+        return json(request, env, {
+          post: post ?? serializePost(row, author, origin),
+          deduplicated: true,
+        }, 200);
+      };
+      if (clientId) {
+        const existing = await env.DB.prepare(
+          "SELECT * FROM posts WHERE author_id = ? AND client_id = ?",
+        ).bind(me, clientId).first<PostRow>();
+        if (existing) return existingPostResponse(existing);
+      }
       const kind = body.kind === undefined ? "post" : body.kind;
       if (kind !== "post" && kind !== "reel" && kind !== "story") {
         return error(request, env, 400, "bad_kind", "kind must be post, reel or story.");
@@ -2544,20 +2790,43 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
       }
       let mediaType = typeof body.media_type === "string" ? body.media_type : null;
       if (mediaKey && !mediaType) {
-        const object = await env.DB.prepare("SELECT content_type FROM media_objects WHERE key = ?")
-          .bind(mediaKey).first<{ content_type: string }>();
-        mediaType = object?.content_type ?? null;
+        // Best-effort: a failed lookup must not fail the publish;
+        // the post still carries media_key/media_url.
+        mediaType = await env.DB.prepare("SELECT content_type FROM media_objects WHERE key = ?")
+          .bind(mediaKey).first<{ content_type: string }>()
+          .then((object) => object?.content_type ?? null)
+          .catch(() => null);
       }
       const post: PostRow = {
         id: crypto.randomUUID(), author_id: me, kind, caption,
         media_key: mediaKey, media_type: mediaType, created_at: nowMs,
         publish_at: publishAt, views: 0, external_share_count: 0,
+        client_id: clientId,
       };
-      await env.DB.prepare(
-        "INSERT INTO posts (id, author_id, kind, caption, media_key, media_type, created_at, publish_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-      ).bind(post.id, post.author_id, post.kind, post.caption, post.media_key, post.media_type, post.created_at, post.publish_at).run();
-      const author = await myRow();
-      return json(request, env, { post: serializePost(post, author!, origin) }, 201);
+      try {
+        await env.DB.prepare(
+          "INSERT INTO posts (id, author_id, kind, caption, media_key, media_type, created_at, publish_at, client_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        ).bind(post.id, post.author_id, post.kind, post.caption, post.media_key, post.media_type, post.created_at, post.publish_at, post.client_id).run();
+      } catch (err) {
+        // Lost the race against a concurrent submit with the same
+        // client_id (unique index), or the INSERT committed but
+        // its result was lost: if the row is there, this request
+        // is a replay, not an error. Anything else rethrows --
+        // no row, honest 500.
+        if (clientId) {
+          const existing = await env.DB.prepare(
+            "SELECT * FROM posts WHERE author_id = ? AND client_id = ?",
+          ).bind(me, clientId).first<PostRow>().catch(() => null);
+          if (existing) return existingPostResponse(existing);
+        }
+        throw err;
+      }
+      // No post-insert reads: the author was fetched above and a
+      // new post's counts/reactions are exactly zero/empty, so
+      // nothing after the INSERT can turn success into a 500.
+      return json(request, env, {
+        post: serializePost(post, author, origin), deduplicated: false,
+      }, 201);
     }
 
     if (path === "/posts" && method === "GET") {
@@ -2645,27 +2914,124 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
       const existing = await env.DB.prepare(
         "SELECT 1 AS ok FROM post_likes WHERE user_id = ? AND post_id = ?",
       ).bind(me, postId).first();
-      let liked: boolean;
+      // INSERT OR IGNORE / DELETE + changes: a concurrent toggle
+      // can no longer turn this into a PK-conflict 500, and the
+      // notification fires only for the request that actually
+      // changed the row. The response state is then re-read from
+      // the DB, so {liked, like_count} is authoritative even if
+      // another toggle landed in between.
       if (existing) {
-        await env.DB.prepare("DELETE FROM post_likes WHERE user_id = ? AND post_id = ?")
-          .bind(me, postId).run();
-        liked = false;
-        await retractNotification(env, {
-          userId: post.author_id, actorId: me, type: "like", postId,
-        });
+        const res = await env.DB.prepare(
+          "DELETE FROM post_likes WHERE user_id = ? AND post_id = ?",
+        ).bind(me, postId).run();
+        if (res.meta.changes > 0) {
+          await retractNotification(env, {
+            userId: post.author_id, actorId: me, type: "like", postId,
+          });
+        }
+      } else {
+        const res = await env.DB.prepare(
+          "INSERT OR IGNORE INTO post_likes (user_id, post_id, created_at) VALUES (?, ?, ?)",
+        ).bind(me, postId, Date.now()).run();
+        if (res.meta.changes > 0) {
+          await notify(env, {
+            userId: post.author_id, actorId: me, type: "like", postId,
+          });
+        }
+      }
+      const state = await env.DB.prepare(
+        `SELECT (SELECT COUNT(*) FROM post_likes WHERE post_id = ?) AS n,
+                EXISTS(SELECT 1 FROM post_likes
+                       WHERE post_id = ? AND user_id = ?) AS liked`,
+      ).bind(postId, postId, me).first<{ n: number; liked: number }>();
+      return json(request, env, {
+        post_id: postId,
+        liked: state?.liked === 1,
+        liked_by_me: state?.liked === 1,
+        like_count: state?.n ?? 0,
+      });
+    }
+
+    // Post reactions (migration 0017): POST /posts/:id/reaction
+    // {reaction: "love"|"haha"|"wow"|"sad"|"angry"|null} (the
+    // matching emoji is accepted too). Set semantics, not toggle:
+    // sending the same reaction again keeps it (safe to retry),
+    // a different one replaces it, null removes it. The heart
+    // like stays separate (POST /posts/:id/like). Response carries
+    // the authoritative summary + my_reaction re-read from the DB,
+    // plus the full post. A new/changed reaction notifies the
+    // author (type "reaction", deduped unread, respects the
+    // recipient's likes pref); removing retracts the unread row.
+    const reactionMatch = path.match(/^\/posts\/([^/]+)\/reaction$/);
+    if (reactionMatch && method === "POST") {
+      const limit = await checkRateLimit(env.DB, `post_reactions:${me}`, 60);
+      if (!limit.allowed) return rateLimited(request, env, limit);
+      const postId = decodeURIComponent(reactionMatch[1]);
+      const body = await readJson(request);
+      if (!body || !("reaction" in body)) {
+        return error(request, env, 400, "bad_reaction",
+          "Send {reaction: \"love\"|\"haha\"|\"wow\"|\"sad\"|\"angry\"|null}.");
+      }
+      const reaction = body.reaction === null
+        ? null
+        : normalizeReaction(body.reaction);
+      if (body.reaction !== null && !reaction) {
+        return error(request, env, 400, "bad_reaction",
+          "reaction must be love, haha, wow, sad, angry or null (like is separate).");
+      }
+      const post = await env.DB.prepare("SELECT id, author_id, kind, created_at, publish_at FROM posts WHERE id = ?")
+        .bind(postId).first<{ id: string; author_id: string; kind: string; created_at: number; publish_at: number | null }>();
+      if (!post || isExpiredStory(post.kind, post.created_at) ||
+          isScheduledPost(post.publish_at) ||
+          !(await canViewAuthor(env, post.author_id, me))) {
+        return error(request, env, 404, "not_found", "No such post.");
+      }
+      const previous = await env.DB.prepare(
+        "SELECT reaction FROM post_reactions WHERE post_id = ? AND user_id = ?",
+      ).bind(postId, me).first<{ reaction: string }>();
+      const now = Date.now();
+      if (reaction === null) {
+        const res = await env.DB.prepare(
+          "DELETE FROM post_reactions WHERE post_id = ? AND user_id = ?",
+        ).bind(postId, me).run();
+        if (res.meta.changes > 0) {
+          await retractNotification(env, {
+            userId: post.author_id, actorId: me, type: "reaction", postId,
+          });
+        }
       } else {
         await env.DB.prepare(
-          "INSERT INTO post_likes (user_id, post_id, created_at) VALUES (?, ?, ?)",
-        ).bind(me, postId, Date.now()).run();
-        liked = true;
-        await notify(env, {
-          userId: post.author_id, actorId: me, type: "like", postId,
-        });
+          `INSERT INTO post_reactions (post_id, user_id, reaction, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?)
+           ON CONFLICT(post_id, user_id) DO UPDATE SET
+             reaction = excluded.reaction, updated_at = excluded.updated_at`,
+        ).bind(postId, me, reaction, now, now).run();
+        if (previous?.reaction !== reaction) {
+          await notify(env, {
+            userId: post.author_id, actorId: me, type: "reaction",
+            postId, reaction,
+          });
+        }
       }
-      const count = await env.DB.prepare(
-        "SELECT COUNT(*) AS n FROM post_likes WHERE post_id = ?",
-      ).bind(postId).first<{ n: number }>();
-      return json(request, env, { post_id: postId, liked, like_count: count?.n ?? 0 });
+      const { results: summaryRows } = await env.DB.prepare(
+        `SELECT reaction, COUNT(*) AS count FROM post_reactions
+         WHERE post_id = ? GROUP BY reaction`,
+      ).bind(postId).all<{ reaction: string; count: number }>();
+      const reactions = normalizeReactionSummary(
+        summaryRows as PostReactionSummary[],
+      );
+      const mine = await env.DB.prepare(
+        "SELECT reaction FROM post_reactions WHERE post_id = ? AND user_id = ?",
+      ).bind(postId, me).first<{ reaction: string }>();
+      const [full] = await fetchPosts(env, origin, me, "p.id = ?", [postId], 1)
+        .catch(() => [undefined]);
+      return json(request, env, {
+        post_id: postId,
+        my_reaction: normalizeReaction(mine?.reaction),
+        reactions,
+        reaction_count: reactions.reduce((sum, r) => sum + r.count, 0),
+        post: full ?? null,
+      });
     }
 
     // Count a view. Everyone except the author counts (honest
@@ -2737,8 +3103,17 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
           .bind(now, postId).run();
         post.publish_at = now;
       }
+      // Authoritative counts/reactions when the joined read works;
+      // the plain row as fallback so a read hiccup after the
+      // UPDATE cannot turn a successful publish into a 500.
+      const [full] = await fetchPosts(
+        env, origin, me, "p.id = ?", [postId], 1,
+        "COALESCE(p.publish_at, p.created_at) DESC, p.id DESC", "", "", true,
+      ).catch(() => [undefined]);
+      if (full) return json(request, env, { ok: true, post: full });
       const author = await myRow();
-      return json(request, env, { ok: true, post: serializePost(post, author!, origin) });
+      if (!author) return error(request, env, 404, "not_found", "User not found.");
+      return json(request, env, { ok: true, post: serializePost(post, author, origin) });
     }
 
     // --- Post comments (migration 0015) -----------------------------
@@ -2846,6 +3221,10 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
       }
       const commentId = crypto.randomUUID();
       const now = Date.now();
+      // Count before the insert as the fallback: after the INSERT
+      // commits, a failed enrichment read must not turn a created
+      // comment into a 500 (same class as the post-create bug).
+      const countBefore = await commentCountFor(postId).catch(() => null);
       await env.DB.prepare(
         "INSERT INTO post_comments (id, post_id, author_id, body, created_at) VALUES (?, ?, ?, ?, ?)",
       ).bind(commentId, postId, me, text, now).run();
@@ -2854,10 +3233,24 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
         postId, commentId,
       });
       const row = await env.DB.prepare(`${commentSelect} WHERE c.id = ?`)
-        .bind(commentId).first<CommentJoined>();
+        .bind(commentId).first<CommentJoined>().catch(() => null);
+      const authorRow = row ? null : await myRow().catch(() => null);
+      const comment = row
+        ? serializeComment(row)
+        : serializeComment({
+            id: commentId, post_id: postId, author_id: me, body: text,
+            created_at: now,
+            author_username: authorRow?.username ?? auth.username,
+            author_display_name: authorRow?.display_name ?? auth.username,
+            author_avatar_key: authorRow?.avatar_key ?? null,
+            author_is_bot: 0,
+          });
+      const commentCount = await commentCountFor(postId)
+        .catch(() => (countBefore === null ? null : countBefore + 1));
       return json(request, env, {
-        comment: row ? serializeComment(row) : null,
-        comment_count: await commentCountFor(postId),
+        comment,
+        comment_count: commentCount,
+        comments_count: commentCount,
       }, 201);
     }
 
@@ -2877,13 +3270,17 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
       if (comment.author_id !== me && post?.author_id !== me) {
         return error(request, env, 403, "not_yours", "Only the comment author or the post author can delete this comment.");
       }
+      const countBefore = await commentCountFor(postId).catch(() => null);
       await env.DB.batch([
         env.DB.prepare("DELETE FROM notifications WHERE comment_id = ?").bind(commentId),
         env.DB.prepare("DELETE FROM post_comments WHERE id = ?").bind(commentId),
       ]);
+      const commentCount = await commentCountFor(postId)
+        .catch(() => (countBefore === null ? null : Math.max(countBefore - 1, 0)));
       return json(request, env, {
         ok: true, id: commentId,
-        comment_count: await commentCountFor(postId),
+        comment_count: commentCount,
+        comments_count: commentCount,
       });
     }
 
@@ -2973,6 +3370,7 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
         env.DB.prepare("DELETE FROM reposts WHERE post_id = ?").bind(post.id),
         env.DB.prepare("DELETE FROM post_likes WHERE post_id = ?").bind(post.id),
         env.DB.prepare("DELETE FROM post_comments WHERE post_id = ?").bind(post.id),
+        env.DB.prepare("DELETE FROM post_reactions WHERE post_id = ?").bind(post.id),
         env.DB.prepare("DELETE FROM notifications WHERE post_id = ?").bind(post.id),
         // Shares of a deleted post keep their row, summary reads
         // null. Story replies keep post_id + snapshot (expired card).
@@ -4161,6 +4559,8 @@ interface PostRow {
   publish_at?: number | null;
   views?: number;
   external_share_count?: number;
+  // Idempotency key from POST /posts (migration 0017).
+  client_id?: string | null;
 }
 
 function serializePost(
@@ -4170,9 +4570,18 @@ function serializePost(
     comment_count?: number;
     share_count?: number;
     reposted_at?: number | null;
+    reactions_json?: string;
+    reactions?: PostReactionSummary[];
+    my_reaction?: string | null;
   },
   author: UserRow, origin: string,
 ) {
+  // Counts come from the DB subqueries in postSelect; the
+  // defaults here are only exact for a just-created post (the
+  // one caller that serializes without the joined read).
+  const reactions = normalizeReactionSummary(
+    post.reactions ?? post.reactions_json,
+  );
   return {
     id: post.id,
     kind: post.kind,
@@ -4191,6 +4600,10 @@ function serializePost(
     liked_by_me: post.liked_by_me === 1 || post.liked_by_me === true,
     comment_count: post.comment_count ?? 0,
     comments_count: post.comment_count ?? 0,
+    reactions,
+    reaction_count: reactions.reduce((sum, r) => sum + r.count, 0),
+    my_reaction: normalizeReaction(post.my_reaction),
+    client_id: post.client_id ?? null,
     view_count: post.views ?? 0,
     share_count: post.share_count ?? post.external_share_count ?? 0,
     publish_at: post.publish_at ?? post.created_at,

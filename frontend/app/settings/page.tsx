@@ -4,10 +4,10 @@
 // back + title, a search field that filters rows, grouped sections
 // of icon rows with chevrons and value labels. Every row either
 // works or says plainly that it is not connected yet; there are no
-// dead rows. Theme and notification choices are device-local and
-// really applied/persisted; profile privacy, blocked accounts,
-// Close Friends and muted chats are real server state (migration
-// 0015, lib/settings-api.ts). Panels are a multi-open accordion:
+// dead rows. Theme is device-local and really applied; profile
+// privacy, notification preferences, blocked accounts, Close
+// Friends and muted chats are real server state
+// (lib/settings-api.ts). Panels are a multi-open accordion:
 // opening one never closes another.
 
 import Link from "next/link";
@@ -54,15 +54,19 @@ import {
 } from "../../lib/real-api";
 import {
   addCloseFriend,
+  DEFAULT_NOTIFICATION_PREFS,
   getMyPrivacy,
+  getNotificationPrefs,
   listBlocked,
   listCloseFriends,
   listMutedChats,
   removeCloseFriend,
   setMyPrivacy,
+  setNotificationPrefs,
   unblockUser,
   unmuteChat,
   type MutedChat,
+  type NotificationPrefs,
   type SettingsUser,
 } from "../../lib/settings-api";
 import { useAuth } from "../../lib/auth";
@@ -76,25 +80,33 @@ import { currentTheme, setTheme } from "../../lib/theme";
 const PREFS_KEY = "dixlen_notif_prefs";
 const CHAT_PREFS_KEY = "dixlen-chat-prefs-v1";
 
-type Prefs = {
-  newFollowers: boolean;
-  messages: boolean;
-  reactions: boolean;
-};
-
-const DEFAULT_PREFS: Prefs = {
-  newFollowers: true,
-  messages: true,
-  reactions: true,
-};
-
-function loadPrefs(): Prefs {
+// Notification switches are server state (GET/PATCH
+// /me/notification-prefs). localStorage is only a first-paint
+// mirror of the last server answer, never the source of truth.
+function loadPrefsCache(): NotificationPrefs {
   try {
     const raw = localStorage.getItem(PREFS_KEY);
-    if (!raw) return DEFAULT_PREFS;
-    return { ...DEFAULT_PREFS, ...(JSON.parse(raw) as Partial<Prefs>) };
+    if (!raw) return DEFAULT_NOTIFICATION_PREFS;
+    const parsed = JSON.parse(raw) as Partial<NotificationPrefs> & {
+      newFollowers?: boolean;
+      reactions?: boolean;
+    };
+    return {
+      likes: parsed.likes ?? parsed.reactions ?? true,
+      comments: parsed.comments ?? true,
+      follows: parsed.follows ?? parsed.newFollowers ?? true,
+      messages: parsed.messages ?? true,
+    };
   } catch {
-    return DEFAULT_PREFS;
+    return DEFAULT_NOTIFICATION_PREFS;
+  }
+}
+
+function savePrefsCache(prefs: NotificationPrefs) {
+  try {
+    localStorage.setItem(PREFS_KEY, JSON.stringify(prefs));
+  } catch {
+    /* mirror only */
   }
 }
 
@@ -189,7 +201,16 @@ export default function SettingsPage() {
   const [profileError, setProfileError] = useState("");
   const [savingProfile, setSavingProfile] = useState(false);
 
-  const [prefs, setPrefs] = useState<Prefs>(DEFAULT_PREFS);
+  const [prefs, setPrefs] = useState<NotificationPrefs>(
+    DEFAULT_NOTIFICATION_PREFS,
+  );
+  const [prefsState, setPrefsState] = useState<
+    "loading" | "ready" | "error"
+  >("loading");
+  const [prefsBusy, setPrefsBusy] = useState<keyof NotificationPrefs | null>(
+    null,
+  );
+  const [prefsError, setPrefsError] = useState("");
   const [theme, setThemeState] = useState<"dark" | "light">("light");
   const [isPrivate, setIsPrivate] = useState<boolean | null>(null);
   const [privacyBusy, setPrivacyBusy] = useState(false);
@@ -222,7 +243,7 @@ export default function SettingsPage() {
       setForm(next);
       setSavedForm(next);
     }
-    setPrefs(loadPrefs());
+    setPrefs(loadPrefsCache());
     setThemeState(currentTheme());
     setChatLists(loadChatLists());
     setRealProfile(getStoredRealProfile());
@@ -247,12 +268,20 @@ export default function SettingsPage() {
       listBlocked(),
       listCloseFriends(),
       listMutedChats(),
-    ]).then(([privacy, blockedRes, closeRes, mutedRes]) => {
+      getNotificationPrefs(),
+    ]).then(([privacy, blockedRes, closeRes, mutedRes, prefsRes]) => {
       if (cancelled) return;
       if (privacy.status === "fulfilled") setIsPrivate(privacy.value);
       if (blockedRes.status === "fulfilled") setBlocked(blockedRes.value);
       if (closeRes.status === "fulfilled") setCloseFriends(closeRes.value);
       if (mutedRes.status === "fulfilled") setMutedChats(mutedRes.value);
+      if (prefsRes.status === "fulfilled") {
+        setPrefs(prefsRes.value);
+        savePrefsCache(prefsRes.value);
+        setPrefsState("ready");
+      } else {
+        setPrefsState("error");
+      }
       if ([privacy, blockedRes, closeRes, mutedRes].some((r) => r.status === "rejected")) {
         setSettingsError("Some settings could not be loaded from the server.");
       }
@@ -306,13 +335,35 @@ export default function SettingsPage() {
     }
   };
 
-  const togglePref = (key: keyof Prefs) => {
+  const reloadPrefs = async () => {
+    setPrefsState("loading");
+    setPrefsError("");
+    try {
+      const fresh = await getNotificationPrefs();
+      setPrefs(fresh);
+      savePrefsCache(fresh);
+      setPrefsState("ready");
+    } catch {
+      setPrefsState("error");
+    }
+  };
+
+  const togglePref = async (key: keyof NotificationPrefs) => {
+    if (!realUser || prefsState !== "ready" || prefsBusy) return;
+    const previous = prefs;
     const next = { ...prefs, [key]: !prefs[key] };
     setPrefs(next);
+    setPrefsBusy(key);
+    setPrefsError("");
     try {
-      localStorage.setItem(PREFS_KEY, JSON.stringify(next));
+      const saved = await setNotificationPrefs({ [key]: next[key] });
+      setPrefs(saved);
+      savePrefsCache(saved);
     } catch {
-      /* prefs stay in memory */
+      setPrefs(previous);
+      setPrefsError("That choice could not be saved. Try again.");
+    } finally {
+      setPrefsBusy(null);
     }
   };
 
@@ -858,9 +909,10 @@ export default function SettingsPage() {
             <div className="divide-y divide-vk-divider dark:divide-vk-dark-border">
               {(
                 [
-                  { key: "newFollowers", label: "New followers", hint: "When someone starts following you" },
+                  { key: "likes", label: "Likes", hint: "When people like your posts and reels" },
+                  { key: "comments", label: "Comments", hint: "When people comment on your posts and reels" },
+                  { key: "follows", label: "New followers", hint: "When someone starts following you" },
                   { key: "messages", label: "Direct messages", hint: "When you get a new message" },
-                  { key: "reactions", label: "Likes and reposts", hint: "When people like or repost your posts" },
                 ] as const
               ).map((row) => (
                 <label
@@ -879,19 +931,39 @@ export default function SettingsPage() {
                     type="checkbox"
                     role="switch"
                     checked={prefs[row.key]}
-                    onChange={() => togglePref(row.key)}
-                    className="dx-switch"
+                    disabled={
+                      !realUser || prefsState !== "ready" || prefsBusy !== null
+                    }
+                    onChange={() => void togglePref(row.key)}
+                    className="dx-switch shrink-0"
                     aria-label={row.label}
                   />
                 </label>
               ))}
             </div>
             <p className="mt-2 text-[13px] leading-5 text-vk-text-alt dark:text-vk-dark-muted">
-              Saved on this device. In-app notifications are real and
-              always show in your Notifications list for now; push
-              notifications are not connected yet, so these choices do
-              not hide anything yet.
+              {!realUser
+                ? "Log in with a real account to choose which notifications you get."
+                : prefsState === "loading"
+                  ? "Loading your choices from the server…"
+                  : prefsState === "error"
+                    ? "Your choices could not be loaded from the server, so the switches are paused rather than guessing."
+                    : "Saved on the server. Turning one off stops new notifications of that kind; ones already in your list stay there."}
             </p>
+            {realUser && prefsState === "error" && (
+              <button
+                type="button"
+                onClick={() => void reloadPrefs()}
+                className="dx-btn dx-btn-secondary mt-3 min-h-11 px-4"
+              >
+                Try again
+              </button>
+            )}
+            {prefsError && (
+              <p role="alert" className="mt-2 text-[13px] font-medium text-vk-error">
+                {prefsError}
+              </p>
+            )}
           </div>
         );
       case "appearance":

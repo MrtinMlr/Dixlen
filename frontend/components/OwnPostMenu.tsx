@@ -121,18 +121,24 @@ export function EditCaptionDialog({
 }
 
 /**
- * The ... button + menu overlaid on a profile/explore grid tile.
+ * The own-post ... menu (edit caption / delete), shared by every
+ * surface that shows your own post: "tile" overlays a profile /
+ * explore grid tile, "inline" sits in a card/detail header. Feed
+ * and post detail carry the same actions in the PostCard menu and
+ * reels in its More sheet; all of them edit/delete for real.
  * Only render it for the signed-in user's own posts. The tile link
  * sits underneath; this button stops the tap from opening the post.
  */
-export function OwnPostTileMenu({
+export function OwnPostMenu({
   post,
   onDeleted,
   onCaptionSaved,
+  variant = "tile",
 }: {
   post: RealPost;
   onDeleted?: (id: string) => void;
   onCaptionSaved?: (id: string, caption: string) => void;
+  variant?: "tile" | "inline";
 }) {
   const [open, setOpen] = useState(false);
   const [opensUp, setOpensUp] = useState(false);
@@ -182,7 +188,12 @@ export function OwnPostTileMenu({
   };
 
   return (
-    <div ref={wrapRef} className="absolute bottom-1.5 right-1.5 z-20">
+    <div
+      ref={wrapRef}
+      className={
+        variant === "tile" ? "absolute bottom-1.5 right-1.5 z-20" : "relative z-20"
+      }
+    >
       <button
         ref={buttonRef}
         type="button"
@@ -196,7 +207,11 @@ export function OwnPostTileMenu({
           setConfirmingDelete(false);
           setOpen((value) => !value);
         }}
-        className="flex h-11 w-11 items-center justify-center rounded-full bg-black/55 text-white backdrop-blur-sm transition-colors hover:bg-black/70 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-vk-violet"
+        className={
+          variant === "tile"
+            ? "flex h-11 w-11 items-center justify-center rounded-full bg-black/55 text-white backdrop-blur-sm transition-colors hover:bg-black/70 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-vk-violet"
+            : "dx-icon-btn"
+        }
       >
         <IconDots className="h-5 w-5" />
       </button>
@@ -277,4 +292,13 @@ export function OwnPostTileMenu({
       )}
     </div>
   );
+}
+
+/** Profile/explore grid-tile spelling of OwnPostMenu. */
+export function OwnPostTileMenu(props: {
+  post: RealPost;
+  onDeleted?: (id: string) => void;
+  onCaptionSaved?: (id: string, caption: string) => void;
+}) {
+  return <OwnPostMenu {...props} variant="tile" />;
 }

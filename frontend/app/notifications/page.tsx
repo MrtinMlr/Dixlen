@@ -30,6 +30,7 @@ import {
   type RealNotification,
 } from "../../lib/notifications-api";
 import { profileHref } from "../../lib/profile-link";
+import { peekStaleCache, resilientLoad } from "../../lib/real-api";
 import { hasRealSession } from "../../lib/social-api";
 
 const PAGE_SIZE = 30;
@@ -116,30 +117,68 @@ export default function NotificationsPage() {
   // no localStorage, so reading the session while rendering would
   // hydrate differently from the server markup.
   const [signedIn, setSignedIn] = useState(false);
+  const [stale, setStale] = useState(false);
 
-  const load = useCallback(async () => {
+  const load = useCallback(async (quiet = false) => {
     if (!hasRealSession()) {
       setSignedIn(false);
       setLoading(false);
       return;
     }
     setSignedIn(true);
-    setLoading(true);
-    setError("");
+    if (!quiet) setLoading(true);
     try {
-      const page = await listNotifications(PAGE_SIZE, 0);
+      // Retry transient failures; fall back to the last good page
+      // (session cache) with a banner instead of blanking the list.
+      const { data: page, stale: fromCache } = await resilientLoad(
+        "notifications",
+        () => listNotifications(PAGE_SIZE, 0),
+        { storage: "session" },
+      );
       setItems(page.notifications);
       setUnread(page.unread_count);
       setHasMore(page.notifications.length === PAGE_SIZE);
+      setStale(fromCache);
+      setError("");
     } catch {
-      setError("Could not load your notifications. Check your connection and try again.");
+      setItems((prev) => {
+        if (prev.length === 0) {
+          setError(
+            "Could not load your notifications. Check your connection and try again.",
+          );
+        } else {
+          setStale(true);
+        }
+        return prev;
+      });
     } finally {
       setLoading(false);
     }
   }, []);
 
   useEffect(() => {
-    void load();
+    const cached = peekStaleCache<{
+      notifications: RealNotification[];
+      unread_count: number;
+    }>("notifications", { storage: "session" });
+    if (cached && hasRealSession()) {
+      setSignedIn(true);
+      setItems(cached.data.notifications);
+      setUnread(cached.data.unread_count);
+      setHasMore(cached.data.notifications.length === PAGE_SIZE);
+      setLoading(false);
+    }
+    void load(Boolean(cached));
+    const refresh = () => void load(true);
+    const onVisibility = () => {
+      if (document.visibilityState === "visible") refresh();
+    };
+    window.addEventListener("focus", refresh);
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      window.removeEventListener("focus", refresh);
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
   }, [load]);
 
   const loadMore = async () => {
@@ -206,6 +245,16 @@ export default function NotificationsPage() {
         }
       />
 
+      {stale && items.length > 0 && (
+        <p
+          role="status"
+          className="mb-3 rounded-[10px] bg-vk-highlight px-4 py-3 text-sm font-medium text-vk-text dark:bg-vk-dark-alt dark:text-vk-dark-text"
+        >
+          Connection hiccup — showing your saved notifications while we
+          retry.
+        </p>
+      )}
+
       {notice && (
         <p
           role="status"
@@ -230,7 +279,7 @@ export default function NotificationsPage() {
         </div>
       )}
 
-      {signedIn && error && (
+      {signedIn && error && items.length === 0 && (
         <div className="dx-card px-6 py-10 text-center" role="alert">
           <p className="text-sm font-medium text-vk-text-alt dark:text-vk-dark-muted">
             {error}
@@ -245,7 +294,7 @@ export default function NotificationsPage() {
         </div>
       )}
 
-      {!error && loading && (
+      {loading && items.length === 0 && (
         <div className="dx-card animate-pulse px-5 py-5" aria-busy="true">
           <p className="sr-only" role="status">
             Loading notifications
@@ -284,7 +333,7 @@ export default function NotificationsPage() {
         </div>
       )}
 
-      {signedIn && !error && !loading && items.length > 0 && (
+      {signedIn && items.length > 0 && (
         <>
           <div className="dx-card divide-y divide-vk-divider overflow-hidden dark:divide-vk-dark-border">
             {items.map((n) => {

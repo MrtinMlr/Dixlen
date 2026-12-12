@@ -21,6 +21,7 @@ import {
   MAX_CAPTION_CHARS,
   MAX_MEDIA_BYTES,
   createRealPost,
+  publishOutcomeUnknown,
   uploadMedia,
   type RealPost,
   type RealPostKind,
@@ -61,12 +62,18 @@ export function CreateSheet({
   const router = useRouter();
   const [view, setView] = useState<View>({ name: "menu" });
   const [note, setNote] = useState("");
+  // While a publish is in flight the sheet cannot be closed or
+  // backed out of: abandoning it mid-request is how a confirmed
+  // post ends up looking unposted and getting published twice.
+  const [publishBusy, setPublishBusy] = useState(false);
   // The story add-rings dispatch dixlen:create with detail.kind=
   // "story" (components/Stories.tsx); remember it so opening lands
   // straight on that composer instead of the menu. The sheet stays
   // mounted in the rail, so this listener sees the event even while
   // closed. A plain dixlen:create (every other +) means the menu.
   const pendingKindRef = useRef<RealPostKind | null>(null);
+  const publishBusyRef = useRef(false);
+  publishBusyRef.current = publishBusy;
   useEffect(() => {
     const onCreate = (event: Event) => {
       const kind = (event as CustomEvent<{ kind?: string }>).detail?.kind;
@@ -92,7 +99,7 @@ export function CreateSheet({
         : "",
     );
     const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape") onClose();
+      if (event.key === "Escape" && !publishBusyRef.current) onClose();
     };
     document.addEventListener("keydown", onKey);
     const previousOverflow = document.body.style.overflow;
@@ -182,7 +189,9 @@ export function CreateSheet({
         type="button"
         aria-hidden="true"
         tabIndex={-1}
-        onClick={onClose}
+        onClick={() => {
+          if (!publishBusy) onClose();
+        }}
         className="dx-fade-in absolute inset-0 cursor-default bg-black/60"
       />
       <div className="dx-sheet-up absolute inset-x-0 bottom-0 max-h-[92dvh] overflow-y-auto rounded-t-3xl bg-white px-4 pb-[calc(1rem+env(safe-area-inset-bottom))] pt-2 shadow-vk-over-dark dark:bg-vk-dark-card sm:inset-x-auto sm:bottom-auto sm:left-1/2 sm:top-1/2 sm:w-full sm:max-w-[560px] sm:-translate-x-1/2 sm:-translate-y-1/2 sm:rounded-3xl sm:pb-5 sm:pt-3">
@@ -195,8 +204,9 @@ export function CreateSheet({
             <button
               type="button"
               onClick={() => setView({ name: "menu" })}
+              disabled={publishBusy}
               aria-label="Back to create menu"
-              className="dx-icon-btn -ml-2 shrink-0"
+              className="dx-icon-btn -ml-2 shrink-0 disabled:opacity-40"
             >
               <IconChevronLeft className="h-6 w-6" />
             </button>
@@ -209,8 +219,9 @@ export function CreateSheet({
           <button
             type="button"
             onClick={onClose}
+            disabled={publishBusy}
             aria-label="Close"
-            className="dx-icon-btn -mr-2 shrink-0"
+            className="dx-icon-btn -mr-2 shrink-0 disabled:opacity-40"
           >
             <IconX className="h-5 w-5" />
           </button>
@@ -272,6 +283,7 @@ export function CreateSheet({
         {view.name === "composer" && (
           <RealComposer
             kind={view.kind}
+            onPublishingChange={setPublishBusy}
             onPublished={(post) => setView({ name: "done", post })}
           />
         )}
@@ -367,9 +379,11 @@ function PublishedView({
 function RealComposer({
   kind,
   onPublished,
+  onPublishingChange,
 }: {
   kind: RealPostKind;
   onPublished: (post: RealPost) => void;
+  onPublishingChange: (busy: boolean) => void;
 }) {
   const [file, setFile] = useState<File | null>(null);
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
@@ -382,6 +396,22 @@ function RealComposer({
   const [preparing, setPreparing] = useState(false);
   const libraryRef = useRef<HTMLInputElement>(null);
   const cameraRef = useRef<HTMLInputElement>(null);
+  // Draft identity for idempotent publish: one client_id per draft,
+  // generated on the first attempt and reused on every retry of the
+  // same draft (same kind/caption/media/schedule). Editing the
+  // draft after a failure is a new draft and gets a fresh id, so
+  // the server never returns the old post for changed content.
+  const draftRef = useRef<{ key: string; clientId: string } | null>(null);
+  // Media already uploaded for this file: a retry after the post
+  // step failed reuses it instead of uploading a second copy.
+  const uploadedRef = useRef<{
+    fileKey: string;
+    mediaKey: string;
+    mediaType: string;
+  } | null>(null);
+  // Synchronous double-submit guard (state updates are async, so a
+  // fast double tap could otherwise start two publishes).
+  const publishingRef = useRef(false);
 
   useEffect(() => {
     return () => {
@@ -423,7 +453,7 @@ function RealComposer({
   };
 
   const publish = async () => {
-    if (!canPublish) return;
+    if (!canPublish || publishingRef.current) return;
     setError("");
     let publishAt: number | undefined;
     if (scheduleOn && kind !== "story") {
@@ -433,40 +463,125 @@ function RealComposer({
         return;
       }
     }
+    const fileKey = file
+      ? `${file.name}:${file.size}:${file.lastModified}`
+      : "";
+    const draftKey = [
+      kind,
+      caption.trim(),
+      fileKey,
+      publishAt ?? "",
+    ].join("|");
+    if (draftRef.current?.key !== draftKey) {
+      // Restore the identity of an identical draft from a previous
+      // sheet session (closed after an unknown outcome), so even
+      // that retry reuses the same client_id and uploaded media.
+      try {
+        const saved = JSON.parse(
+          window.sessionStorage.getItem("dixlen:create-draft") ?? "null",
+        ) as {
+          key: string;
+          clientId: string;
+          uploaded: typeof uploadedRef.current;
+        } | null;
+        if (saved?.key === draftKey && saved.clientId) {
+          draftRef.current = { key: draftKey, clientId: saved.clientId };
+          if (saved.uploaded?.fileKey === fileKey) {
+            uploadedRef.current = saved.uploaded;
+          }
+        }
+      } catch {
+        /* storage unavailable: in-memory identity still applies */
+      }
+    }
+    if (draftRef.current?.key !== draftKey) {
+      draftRef.current = { key: draftKey, clientId: crypto.randomUUID() };
+    }
+    const clientId = draftRef.current.clientId;
+    const persistDraftIdentity = () => {
+      try {
+        window.sessionStorage.setItem(
+          "dixlen:create-draft",
+          JSON.stringify({
+            key: draftKey,
+            clientId,
+            uploaded: uploadedRef.current,
+          }),
+        );
+      } catch {
+        /* storage unavailable */
+      }
+    };
+    persistDraftIdentity();
+    publishingRef.current = true;
     setPublishing(true);
+    onPublishingChange(true);
+    // Which step failed decides the copy: an upload failure or a
+    // server rejection means nothing was posted; only a failure
+    // after the create request left this device is unknown.
+    let stage: "upload" | "create" = file ? "upload" : "create";
     try {
       let mediaKey: string | undefined;
       let mediaType: string | undefined;
       if (file) {
-        setPreparing(file.type.startsWith("image/"));
-        setProgress(0);
-        const uploaded = await uploadMedia(file, (fraction) => {
+        if (uploadedRef.current?.fileKey === fileKey) {
+          mediaKey = uploadedRef.current.mediaKey;
+          mediaType = uploadedRef.current.mediaType;
+        } else {
+          setPreparing(file.type.startsWith("image/"));
+          setProgress(0);
+          const uploaded = await uploadMedia(file, (fraction) => {
+            setPreparing(false);
+            setProgress(fraction);
+          });
           setPreparing(false);
-          setProgress(fraction);
-        });
-        setPreparing(false);
-        mediaKey = uploaded.key;
-        mediaType = uploaded.content_type;
-        setProgress(null);
+          mediaKey = uploaded.key;
+          mediaType = uploaded.content_type;
+          uploadedRef.current = { fileKey, mediaKey, mediaType };
+          persistDraftIdentity();
+          setProgress(null);
+        }
       }
+      stage = "create";
       const post = await createRealPost({
         kind,
         caption,
         mediaKey,
         mediaType,
         publishAt,
+        clientId,
       });
+      // Success is only ever shown on the server's confirmed post.
+      draftRef.current = null;
+      uploadedRef.current = null;
+      try {
+        window.sessionStorage.removeItem("dixlen:create-draft");
+      } catch {
+        /* storage unavailable */
+      }
       onPublished(post);
     } catch (err) {
       setPreparing(false);
       setProgress(null);
-      setError(
-        err instanceof RealApiError
-          ? err.message
-          : "Publishing failed. Your caption and media are still here, try again.",
-      );
+      const detail =
+        err instanceof RealApiError ? err.message : "Publishing failed.";
+      if (stage === "upload") {
+        setError(
+          `Not posted: your media did not upload. ${detail} Your caption and media are still here.`,
+        );
+      } else if (publishOutcomeUnknown(err)) {
+        setError(
+          "We could not confirm whether this posted. Check your profile before retrying. Retrying here reuses the same draft, so it will not create a duplicate.",
+        );
+      } else {
+        setError(
+          `Not posted: the server rejected it. ${detail} Your caption and media are still here.`,
+        );
+      }
     } finally {
+      publishingRef.current = false;
       setPublishing(false);
+      onPublishingChange(false);
     }
   };
 

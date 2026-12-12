@@ -10,35 +10,93 @@ import { Avatar } from "../../components/Avatar";
 import { PageBanner } from "../../components/PageBanner";
 import { botForUsername } from "../../lib/bots";
 import { profileHref } from "../../lib/profile-link";
+import { peekStaleCache, resilientLoad } from "../../lib/real-api";
 import { hasRealSession, listContacts, type Contact } from "../../lib/social-api";
+
+/**
+ * Preview text honoring a cleared history: the server's last_body
+ * is the source of truth, but if it also sends cleared_at and the
+ * newest message predates the clear, the preview must be empty
+ * even if a stale payload still carries the old body.
+ */
+function previewBody(person: Contact): string | null {
+  const clearedAt = (person as Contact & { cleared_at?: number | null })
+    .cleared_at;
+  if (
+    typeof clearedAt === "number" &&
+    person.last_message_at !== null &&
+    person.last_message_at <= clearedAt
+  ) {
+    return null;
+  }
+  return person.last_body;
+}
 
 export default function FriendsPage() {
   const [contacts, setContacts] = useState<Contact[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
+  const [stale, setStale] = useState(false);
 
-  const load = useCallback(async () => {
+  const load = useCallback(async (quiet = false) => {
     if (!hasRealSession()) {
       setLoading(false);
       return;
     }
-    setLoading(true);
-    setError("");
+    if (!quiet) setLoading(true);
     try {
-      setContacts(
-        (await listContacts()).filter(
-          (c) => !c.is_bot && !botForUsername(c.username),
-        ),
+      const { data, stale: fromCache } = await resilientLoad(
+        "contacts",
+        listContacts,
+        { storage: "session" },
       );
+      setContacts(
+        data.filter((c) => !c.is_bot && !botForUsername(c.username)),
+      );
+      setStale(fromCache);
+      setError("");
     } catch {
-      setError("Could not load your people. Check your connection and try again.");
+      // Keep any list already on screen; only a cold failure errors.
+      setContacts((prev) => {
+        if (prev.length === 0) {
+          setError(
+            "Could not load your people. Check your connection and try again.",
+          );
+        } else {
+          setStale(true);
+        }
+        return prev;
+      });
     } finally {
       setLoading(false);
     }
   }, []);
 
   useEffect(() => {
-    void load();
+    const cached = peekStaleCache<Contact[]>("contacts", {
+      storage: "session",
+    });
+    if (cached) {
+      setContacts(
+        cached.data.filter((c) => !c.is_bot && !botForUsername(c.username)),
+      );
+      setLoading(false);
+    }
+    void load(Boolean(cached));
+    // A cleared/deleted chat, or returning to this tab, must not
+    // leave the pre-clear preview sitting here: refetch quietly.
+    const refresh = () => void load(true);
+    const onVisibility = () => {
+      if (document.visibilityState === "visible") refresh();
+    };
+    window.addEventListener("dixlen:history-cleared", refresh);
+    window.addEventListener("focus", refresh);
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      window.removeEventListener("dixlen:history-cleared", refresh);
+      window.removeEventListener("focus", refresh);
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
   }, [load]);
 
   return (
@@ -53,7 +111,16 @@ export default function FriendsPage() {
         }
       />
 
-      {error && (
+      {stale && contacts.length > 0 && (
+        <p
+          role="status"
+          className="mb-3 rounded-[10px] bg-vk-highlight px-4 py-3 text-sm font-medium text-vk-text dark:bg-vk-dark-alt dark:text-vk-dark-text"
+        >
+          Connection hiccup — showing your saved contacts while we retry.
+        </p>
+      )}
+
+      {error && contacts.length === 0 && (
         <div className="dx-card px-6 py-10 text-center" role="alert">
           <p className="text-sm font-medium text-vk-text-alt dark:text-vk-dark-muted">
             {error}
@@ -68,7 +135,7 @@ export default function FriendsPage() {
         </div>
       )}
 
-      {!error && loading && (
+      {loading && contacts.length === 0 && (
         <div className="dx-card animate-pulse px-5 py-5" aria-busy="true">
           <p className="sr-only" role="status">
             Loading your people
@@ -102,7 +169,7 @@ export default function FriendsPage() {
         </div>
       )}
 
-      {!error && !loading && contacts.length > 0 && (
+      {contacts.length > 0 && (
         <div className="dx-card divide-y divide-vk-divider dark:divide-vk-dark-border">
           {contacts.map((person) => {
             const name = person.display_name || person.username;
@@ -133,9 +200,9 @@ export default function FriendsPage() {
                   <p className="truncate text-[13px] text-vk-text-alt dark:text-vk-dark-muted">
                     @{person.username}
                   </p>
-                  {person.last_body && (
+                  {previewBody(person) && (
                     <p className="mt-0.5 line-clamp-1 text-sm text-vk-text-alt dark:text-vk-dark-muted">
-                      {person.last_body}
+                      {previewBody(person)}
                     </p>
                   )}
                 </div>

@@ -19,12 +19,14 @@ import {
 import {
   dedupePosts,
   listRealPosts,
+  myReactionOf,
   nonStoryPosts,
+  reactionCountsOf,
   sortPostsNewest,
   type RealPost,
 } from "../lib/posts-api";
 import { profileHref } from "../lib/profile-link";
-import { RealApiError } from "../lib/real-api";
+import { RealApiError, peekStaleCache, resilientLoad } from "../lib/real-api";
 import { listContacts, toggleFollowUser } from "../lib/social-api";
 import {
   loadSuggestedPeople,
@@ -91,8 +93,10 @@ export function realToPostView(post: RealPost): PostView {
     body: post.caption,
     image_url: post.media_type?.startsWith("video/") ? null : post.media_url,
     visibility: "public",
-    reaction_counts: post.like_count ? { like: post.like_count } : {},
-    my_reaction: post.liked_by_me ? "like" : null,
+    // Server truth on load: my reaction and the full reactions
+    // summary (legacy like_count/liked_by_me still honored).
+    reaction_counts: reactionCountsOf(post),
+    my_reaction: myReactionOf(post),
     comments_count: post.comment_count ?? post.comments_count ?? 0,
     shares_count: post.share_count ?? 0,
     created_at: new Date(post.publish_at ?? post.created_at).toISOString(),
@@ -184,6 +188,7 @@ export function FeedClient({ q }: FeedClientProps) {
   postsRef.current = posts;
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
+  const [feedStale, setFeedStale] = useState(false);
   const [show, setShow] = useState<ShowFilter>("everything");
   const [filterOpen, setFilterOpen] = useState(false);
   const [feedTab, setFeedTab] = useState<"home" | "following" | "favorites">(
@@ -201,20 +206,36 @@ export function FeedClient({ q }: FeedClientProps) {
 
   const meUsername = realUser?.username ?? user?.username ?? null;
 
+  useEffect(() => {
+    const root = document.documentElement;
+    const previous = root.style.scrollbarGutter;
+    root.style.scrollbarGutter = "stable";
+    return () => {
+      root.style.scrollbarGutter = previous;
+    };
+  }, []);
+
   const load = useCallback(async (showLoading = true) => {
     if (showLoading) setLoading(true);
     try {
-      const next = await listRealPosts({ kind: "post", limit: 60 });
-      // Stories belong to the story row only; dedupe by id.
+      const cached = peekStaleCache<RealPost[]>("feed-posts");
+      if (cached && postsRef.current.length === 0)
+        setPosts(nonStoryPosts(cached.data));
+      const { data: next, stale } = await resilientLoad("feed-posts", () =>
+        listRealPosts({ kind: "post", limit: 60 }),
+      );
       setPosts(nonStoryPosts(next));
+      setFeedStale(stale);
       setPendingPosts(null);
       setError("");
     } catch (err) {
-      setError(
-        err instanceof RealApiError
-          ? err.message
-          : "Could not load the feed. Check your connection.",
-      );
+      if (postsRef.current.length === 0)
+        setError(
+          err instanceof RealApiError
+            ? err.message
+            : "Could not load the feed. Check your connection.",
+        );
+      else setFeedStale(true);
     } finally {
       setLoading(false);
     }
@@ -482,6 +503,11 @@ export function FeedClient({ q }: FeedClientProps) {
         <h1 className="sr-only">Home feed</h1>
 
         {feedTab === "home" && !q && <StoriesRow />}
+        {feedStale && (
+          <p role="status" className="rounded-xl bg-amber-500/10 px-3 py-2 text-[13px] text-amber-700 dark:text-amber-300">
+            Connection hiccup — showing saved posts while we retry.
+          </p>
+        )}
 
         {!q && (
           <div id="create-post" className="scroll-mt-20">

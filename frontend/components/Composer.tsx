@@ -138,6 +138,10 @@ function Chevron({ open }: { open: boolean }) {
 }
 
 interface SavedDraft {
+  /** Idempotency key for this draft, reused on retry (see submitPost). */
+  clientId?: string;
+  /** Fingerprint of the draft the clientId was issued for. */
+  clientDraftKey?: string;
   format: Format;
   audience: Audience;
   groupChoice: string;
@@ -199,6 +203,16 @@ export function Composer({
     setDrafts((prev) => prev.filter((d) => d.id !== id));
   const audienceRef = useRef<HTMLDivElement>(null);
   const moreRef = useRef<HTMLDivElement>(null);
+  // One client_id per draft, reused on retry of the same draft so
+  // a retry after an unknown outcome cannot duplicate the post.
+  // Persisted with the draft, so it survives closing the composer.
+  const clientDraftRef = useRef<{ key: string; clientId: string } | null>(
+    null,
+  );
+  const postingRef = useRef(false);
+  // Bumped when a client_id is issued so the draft-save effect
+  // persists it with the draft.
+  const [clientDraftTick, setClientDraftTick] = useState(0);
 
   const draftKey = `dixlen-composer-draft:${groupId ?? "feed"}`;
   const [draftLoaded, setDraftLoaded] = useState(false);
@@ -210,6 +224,12 @@ export function Composer({
       const raw = window.sessionStorage.getItem(draftKey);
       if (raw) {
         const d = JSON.parse(raw) as Partial<SavedDraft>;
+        if (d.clientId && d.clientDraftKey) {
+          clientDraftRef.current = {
+            key: d.clientDraftKey,
+            clientId: d.clientId,
+          };
+        }
         if (d.format) setFormat(d.format);
         if (d.audience && !groupId) setAudience(d.audience);
         if (d.groupChoice) setGroupChoice(d.groupChoice);
@@ -259,6 +279,8 @@ export function Composer({
         return;
       }
       const d: SavedDraft = {
+        clientId: clientDraftRef.current?.clientId,
+        clientDraftKey: clientDraftRef.current?.key,
         format,
         audience,
         groupChoice,
@@ -284,6 +306,7 @@ export function Composer({
     draftLoaded,
     draftKey,
     isDirty,
+    clientDraftTick,
     format,
     audience,
     groupChoice,
@@ -409,6 +432,7 @@ export function Composer({
   };
 
   const discard = () => {
+    clientDraftRef.current = null;
     reset();
     setNotice("");
     try {
@@ -434,11 +458,27 @@ export function Composer({
       On error nothing is cleared: the draft stays exactly as typed. */
   const submitPost = async () => {
     const text = body.trim();
-    if (posting) return;
+    if (posting || postingRef.current) return;
     setError("");
+    const cleanPhotoUrls = photoUrls.map((u) => u.trim()).filter(Boolean);
+    const draftKey = [
+      format,
+      text,
+      cleanPhotoUrls.join(","),
+      audience === "group" ? groupChoice : audience,
+      pollQuestion.trim(),
+      videoUrl.trim(),
+    ].join("|");
+    if (clientDraftRef.current?.key !== draftKey) {
+      clientDraftRef.current = {
+        key: draftKey,
+        clientId: crypto.randomUUID(),
+      };
+      setClientDraftTick((v) => v + 1);
+    }
+    postingRef.current = true;
     setPosting(true);
     try {
-      const cleanPhotoUrls = photoUrls.map((u) => u.trim()).filter(Boolean);
       const post = await api.createPost(token, {
         body: format === "poll" ? text || pollQuestion.trim() : text,
         image_url:
@@ -446,7 +486,10 @@ export function Composer({
             ? cleanPhotoUrls[0]
             : undefined,
         group_id: audience === "group" && groupChoice ? groupChoice : groupId,
-      });
+        // Idempotent publish: the backend dedupes on client_id, so
+        // retrying this draft returns the same post, not a copy.
+        client_id: clientDraftRef.current.clientId,
+      } as Parameters<typeof api.createPost>[1] & { client_id: string });
       // Extra photo links beyond the cover are not stored by the
       // API yet; only the first photo publishes.
       if (format === "video") {
@@ -471,15 +514,23 @@ export function Composer({
       }
       post.visibility =
         audience === "everyone" || audience === "group" ? "public" : audience;
+      // Success only on the server's confirmed post; the draft
+      // (and its client_id) is cleared only now.
+      clientDraftRef.current = null;
       reset();
       onPosted(post);
     } catch (err) {
+      // A 4xx rejection means not posted. A network failure or 5xx
+      // may have committed first, so that outcome is unknown.
+      const unknown =
+        !(err instanceof ApiError) || err.status === 0 || err.status >= 500;
       setError(
-        err instanceof ApiError
-          ? `${err.message} Your draft is still here.`
-          : "Could not post. Your draft is still here, try again.",
+        unknown
+          ? "We could not confirm whether this posted. Check your profile before retrying. Retrying here reuses the same draft, so it will not create a duplicate."
+          : `Not posted: ${err instanceof ApiError ? err.message : "the server rejected it."} Your draft is still here.`,
       );
     } finally {
+      postingRef.current = false;
       setPosting(false);
     }
   };

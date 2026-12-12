@@ -40,10 +40,14 @@ import {
   deleteRealPost,
   getRealPost,
   listRealPosts,
+  myReactionOf,
+  reactionCountsOf,
   recordPostShare,
   recordPostView,
+  setPostReaction,
   toggleLike,
   toggleRepost,
+  type ReactionKey,
   type RealPost,
 } from "../../lib/posts-api";
 import {
@@ -93,7 +97,19 @@ interface ReelItem {
   commentCount: number;
   mediaUrl?: string | null;
   mediaType?: string | null;
+  kind: RealPost["kind"];
+  myReaction: ReactionKey | null;
+  reactionCounts: Record<string, number>;
 }
+
+const REEL_REACTIONS: { key: ReactionKey; emoji: string; label: string }[] = [
+  { key: "like", emoji: "👍", label: "Like" },
+  { key: "love", emoji: "❤️", label: "Love" },
+  { key: "haha", emoji: "😂", label: "Haha" },
+  { key: "wow", emoji: "😮", label: "Wow" },
+  { key: "sad", emoji: "😢", label: "Sad" },
+  { key: "angry", emoji: "😡", label: "Angry" },
+];
 
 function realToReel(post: RealPost): ReelItem {
   return {
@@ -120,7 +136,14 @@ function realToReel(post: RealPost): ReelItem {
     commentCount: post.comment_count ?? post.comments_count ?? 0,
     mediaUrl: post.media_url,
     mediaType: post.media_type,
+    kind: post.kind,
+    myReaction: myReactionOf(post),
+    reactionCounts: reactionCountsOf(post),
   };
+}
+
+function isVideoItem(item: ReelItem): boolean {
+  return Boolean(item.mediaType?.startsWith("video/") && item.mediaUrl);
 }
 
 type Sheet = "comments" | "more" | "share" | "playback" | "why" | "report" | null;
@@ -218,7 +241,7 @@ function ReelsInner() {
               [...prev].filter((id) => !posts.some((post) => post.id === id)),
             );
             posts.forEach((post) => {
-              if (post.liked_by_me) next.add(post.id);
+              if (myReactionOf(post)) next.add(post.id);
             });
             return next;
           });
@@ -287,9 +310,19 @@ function ReelsInner() {
           setDeepState("missing");
           return;
         }
+        // A text/photo post is not a reel: send it to its detail
+        // page instead of parking a static card in the player
+        // (no progress bar, no Pause). Only video stays here.
+        if (
+          post.kind === "post" &&
+          !post.media_type?.startsWith("video/")
+        ) {
+          router.replace(`/posts/${encodeURIComponent(post.id)}`);
+          return;
+        }
         setDeepItem(realToReel(post));
         setDeepState("found");
-        if (post.liked_by_me)
+        if (myReactionOf(post))
           setLiked((prev) => new Set(prev).add(post.id));
         if (post.reposted_by_me)
           setReposted((prev) => new Set(prev).add(post.id));
@@ -390,6 +423,15 @@ function ReelsInner() {
   const [commentCounts, setCommentCounts] = useState<Record<string, number>>(
     {},
   );
+  // Reaction overrides after an optimistic pick; the item's own
+  // server fields are the starting truth on load.
+  const [myReactions, setMyReactions] = useState<
+    Record<string, ReactionKey | null>
+  >({});
+  const [reactionCounts, setReactionCounts] = useState<
+    Record<string, Record<string, number>>
+  >({});
+  const reactionBusyRef = useRef<Set<string>>(new Set());
   const [editingCaption, setEditingCaption] = useState(false);
   const scrollerRef = useRef<HTMLDivElement>(null);
   const sectionRefs = useRef<(HTMLElement | null)[]>([]);
@@ -653,11 +695,13 @@ function ReelsInner() {
     };
   }, [hasReels]);
 
-  // Progress clock for the active reel. Video reels report their
-  // real currentTime/duration instead (see ReelVideo), so the bar
-  // can never move over a black, unstarted video again.
+  // Progress comes from the video element itself (ReelVideo
+  // reports real currentTime/duration), so the bar can never move
+  // over a black, unstarted video — and static photo reels show
+  // no progress bar at all.
   useEffect(() => {
-    if (!playing || sheet || !reel || activeIsVideo) return;
+    // Static (photo) reels have no progress clock at all.
+    if (!playing || sheet || !reel || !activeIsVideo) return;
     const timer = window.setInterval(() => {
       setElapsed((prev) => {
         const next = prev + 0.1;
@@ -698,62 +742,159 @@ function ReelsInner() {
     };
   }, [sheet]);
 
-  const likeReel = useCallback(
-    (target: ReelItem, fromDoubleTap = false) => {
-      const alreadyLiked = liked.has(target.id);
-      if (fromDoubleTap && alreadyLiked) {
-        setBurst((b) => ({ id: target.id, n: (b?.n ?? 0) + 1 }));
+  const myReactionFor = useCallback(
+    (target: ReelItem): ReactionKey | null =>
+      target.id in myReactions ? myReactions[target.id] : target.myReaction,
+    [myReactions],
+  );
+  const reactionCountsFor = useCallback(
+    (target: ReelItem): Record<string, number> =>
+      reactionCounts[target.id] ?? target.reactionCounts,
+    [reactionCounts],
+  );
+
+  // Real reactions (POST /posts/:id/reaction; plain Like keeps the
+  // like endpoint): optimistic, reconciled with the server
+  // response, rolled back exactly on error. Logged-out taps never
+  // move the heart.
+  const reactReel = useCallback(
+    (target: ReelItem, reaction: ReactionKey) => {
+      if (!realUser) {
+        showNotice("Log in to react");
         return;
       }
-      const willLike = !alreadyLiked;
-      setLiked((prev) => toggleIn(prev, target.id));
-      if (fromDoubleTap)
-        setBurst((b) => ({ id: target.id, n: (b?.n ?? 0) + 1 }));
-      if (realUser && !(fromDoubleTap && !willLike)) {
+      if (reactionBusyRef.current.has(target.id)) return;
+      const previousReaction = myReactionFor(target);
+      const previousCounts = reactionCountsFor(target);
+      const nextReaction =
+        previousReaction === reaction ? null : reaction;
+      const optimisticCounts = { ...previousCounts };
+      if (previousReaction) {
+        optimisticCounts[previousReaction] = Math.max(
+          0,
+          (optimisticCounts[previousReaction] ?? 0) - 1,
+        );
+        if (optimisticCounts[previousReaction] === 0) {
+          delete optimisticCounts[previousReaction];
+        }
+      }
+      if (nextReaction) {
+        optimisticCounts[nextReaction] =
+          (optimisticCounts[nextReaction] ?? 0) + 1;
+      }
+      reactionBusyRef.current.add(target.id);
+      setMyReactions((prev) => ({ ...prev, [target.id]: nextReaction }));
+      setReactionCounts((prev) => ({
+        ...prev,
+        [target.id]: optimisticCounts,
+      }));
+      setLiked((prev) => {
+        const next = new Set(prev);
+        if (nextReaction) next.add(target.id);
+        else next.delete(target.id);
+        return next;
+      });
+      const rollback = (err: unknown) => {
+        setMyReactions((prev) => ({
+          ...prev,
+          [target.id]: previousReaction,
+        }));
+        setReactionCounts((prev) => ({
+          ...prev,
+          [target.id]: previousCounts,
+        }));
+        setLiked((prev) => {
+          const next = new Set(prev);
+          if (previousReaction) next.add(target.id);
+          else next.delete(target.id);
+          return next;
+        });
+        showNotice(
+          err instanceof RealApiError
+            ? err.message
+            : "Could not save that reaction",
+        );
+      };
+      const settle = () => reactionBusyRef.current.delete(target.id);
+      if (
+        reaction === "like" &&
+        (previousReaction === null || previousReaction === "like")
+      ) {
         toggleLike(target.id)
           .then((res) => {
+            setMyReactions((prev) => ({
+              ...prev,
+              [target.id]: res.liked ? "like" : null,
+            }));
+            setReactionCounts((prev) => {
+              const counts = { ...(prev[target.id] ?? optimisticCounts) };
+              if (res.like_count > 0) counts.like = res.like_count;
+              else delete counts.like;
+              return { ...prev, [target.id]: counts };
+            });
             setLiked((prev) => {
               const next = new Set(prev);
               if (res.liked) next.add(target.id);
               else next.delete(target.id);
               return next;
             });
-            setRealReels((prev) =>
-              prev.map((r) =>
-                r.id === target.id
-                  ? {
-                      ...r,
-                      likes: Math.max(
-                        0,
-                        res.like_count - (res.liked ? 1 : 0),
-                      ),
-                    }
-                  : r,
-              ),
-            );
-            setDeepItem((prev) =>
-              prev && prev.id === target.id
-                ? {
-                    ...prev,
-                    likes: Math.max(
-                      0,
-                      res.like_count - (res.liked ? 1 : 0),
-                    ),
-                  }
-                : prev,
-            );
           })
-          .catch((err) => {
-            setLiked((prev) => toggleIn(prev, target.id));
-            showNotice(
-              err instanceof RealApiError
-                ? err.message
-                : "Could not like this reel",
-            );
-          });
+          .catch(rollback)
+          .finally(settle);
+      } else {
+        setPostReaction(target.id, reaction)
+          .then((res) => {
+            setMyReactions((prev) => ({
+              ...prev,
+              [target.id]: res.my_reaction,
+            }));
+            if (res.has_summary) {
+              setReactionCounts((prev) => ({
+                ...prev,
+                [target.id]: res.reaction_counts,
+              }));
+            } else if (res.like_count !== null) {
+              setReactionCounts((prev) => {
+                const counts = { ...(prev[target.id] ?? optimisticCounts) };
+                if (res.like_count && res.like_count > 0) {
+                  counts.like = res.like_count;
+                } else {
+                  delete counts.like;
+                }
+                return { ...prev, [target.id]: counts };
+              });
+            }
+            setLiked((prev) => {
+              const next = new Set(prev);
+              if (res.my_reaction) next.add(target.id);
+              else next.delete(target.id);
+              return next;
+            });
+          })
+          .catch(rollback)
+          .finally(settle);
       }
     },
-    [realUser, showNotice, liked],
+    [realUser, showNotice, myReactionFor, reactionCountsFor],
+  );
+
+  const likeReel = useCallback(
+    (target: ReelItem, fromDoubleTap = false) => {
+      const current = myReactionFor(target);
+      if (fromDoubleTap && current) {
+        setBurst((b) => ({ id: target.id, n: (b?.n ?? 0) + 1 }));
+        return;
+      }
+      if (fromDoubleTap) {
+        setBurst((b) => ({ id: target.id, n: (b?.n ?? 0) + 1 }));
+      }
+      // Heart tap: like, or remove whatever reaction I have.
+      reactReel(
+        target,
+        current && current !== "like" ? current : "like",
+      );
+    },
+    [myReactionFor, reactReel],
   );
 
   const repostReel = useCallback(
@@ -841,6 +982,7 @@ function ReelsInner() {
       return;
     }
     lastTapRef.current = now;
+    if (!isVideoItem(target)) return;
     tapTimerRef.current = window.setTimeout(() => {
       setPlaying((p) => !p);
     }, 280);
@@ -993,10 +1135,18 @@ function ReelsInner() {
             }
             burst={burst?.id === item.id ? burst.n : 0}
             liked={liked.has(item.id)}
+            myReaction={myReactionFor(item)}
+            reactionTotal={Object.values(reactionCountsFor(item)).reduce(
+              (a, b) => a + b,
+              0,
+            )}
+            onReact={(reaction) => reactReel(item, reaction)}
             saved={saved.has(item.id)}
             reposted={reposted.has(item.id)}
             following={following.has(item.author.username)}
-            isOwn={user?.username === item.author.username}
+            isOwn={
+              (realUser?.username ?? user?.username) === item.author.username
+            }
             commentCount={commentCounts[item.id] ?? item.commentCount}
             sectionRef={(el) => {
               sectionRefs.current[index] = el;
@@ -1038,13 +1188,20 @@ function ReelsInner() {
 
 
       {/* Fixed top bar: + / Reels / Friends stay put while reels
-          scroll underneath (Martin, 2026-12-12). */}
+          scroll underneath (Martin, 2026-12-12). The gradient
+          scrim + strong shadow keep the white header readable
+          over bright video tops in both themes (it previously
+          washed out, worst in dark mode). */}
+      <div
+        aria-hidden="true"
+        className="pointer-events-none absolute inset-x-0 top-0 z-20 h-28 bg-gradient-to-b from-black/60 via-black/30 to-transparent lg:mx-auto lg:w-[calc(min(100dvh,820px)*9/16)]"
+      />
       <div className="pointer-events-none absolute inset-x-0 top-0 z-30 mx-auto flex w-full items-start px-4 pt-[calc(0.75rem+env(safe-area-inset-top))] lg:w-[calc(min(100dvh,820px)*9/16)]">
         <button
           type="button"
           aria-label="Create"
           onClick={() => window.dispatchEvent(new Event("dixlen:create"))}
-          className="pointer-events-auto flex h-11 w-11 items-center justify-center rounded-full text-white drop-shadow-[0_1px_6px_rgba(0,0,0,0.6)]"
+          className="pointer-events-auto flex h-11 w-11 items-center justify-center rounded-full text-white drop-shadow-[0_1px_8px_rgba(0,0,0,0.85)]"
         >
           <IconPlus className="h-8 w-8" />
         </button>
@@ -1053,8 +1210,8 @@ function ReelsInner() {
             type="button"
             onClick={() => switchFeed(false)}
             aria-pressed={!friendsOnly}
-            className={`flex min-h-11 items-center gap-1 text-[20px] font-bold drop-shadow-[0_1px_6px_rgba(0,0,0,0.6)] ${
-              friendsOnly ? "text-white/70" : "text-white"
+            className={`flex min-h-11 items-center gap-1 text-[20px] font-bold drop-shadow-[0_1px_8px_rgba(0,0,0,0.85)] ${
+              friendsOnly ? "text-white/85" : "text-white"
             }`}
           >
             Reels
@@ -1064,7 +1221,7 @@ function ReelsInner() {
             type="button"
             onClick={() => switchFeed(true)}
             aria-pressed={friendsOnly}
-            className={`flex min-h-11 items-center gap-2 text-[20px] font-semibold drop-shadow-[0_1px_6px_rgba(0,0,0,0.6)] ${
+            className={`flex min-h-11 items-center gap-2 text-[20px] font-semibold drop-shadow-[0_1px_8px_rgba(0,0,0,0.85)] ${
               friendsOnly ? "text-white" : "text-white/85"
             }`}
           >
@@ -1155,6 +1312,7 @@ function ReelsInner() {
                 postId={reel.id}
                 postAuthorUsername={reel.author.username}
                 variant="sheet"
+                initialCount={commentCounts[reel.id] ?? reel.commentCount}
                 onCountChange={(count) =>
                   setCommentCounts((prev) =>
                     prev[reel.id] === count
@@ -1170,7 +1328,11 @@ function ReelsInner() {
           )}
           {sheet === "more" && (
             <MoreSheet
-              canDelete={user?.username === reel.author.username}
+              canDelete={
+                (realUser?.username ?? user?.username) ===
+                reel.author.username
+              }
+              isVideo={activeIsVideo}
               onEditCaption={() => {
                 setSheet(null);
                 setEditingCaption(true);
@@ -1240,7 +1402,8 @@ function ReelsInner() {
         </SheetShell>
       )}
 
-      {editingCaption && user?.username === reel.author.username && (
+      {editingCaption &&
+        (realUser?.username ?? user?.username) === reel.author.username && (
         <EditCaptionDialog
           post={{ id: reel.id, caption: reel.caption }}
           onClose={() => setEditingCaption(false)}
@@ -1417,6 +1580,9 @@ function ReelStage(props: {
   progress: number;
   burst: number;
   liked: boolean;
+  myReaction: ReactionKey | null;
+  reactionTotal: number;
+  onReact: (reaction: ReactionKey) => void;
   saved: boolean;
   reposted: boolean;
   following: boolean;
@@ -1433,6 +1599,11 @@ function ReelStage(props: {
   onFollow: () => void;
 }) {
   const { reel } = props;
+  const isVideo = isVideoItem(reel);
+  const [pickerOpen, setPickerOpen] = useState(false);
+  const myReactionMeta = REEL_REACTIONS.find(
+    (r) => r.key === props.myReaction,
+  );
   return (
     <section
       ref={props.sectionRef}
@@ -1444,7 +1615,13 @@ function ReelStage(props: {
       <div className="relative h-full w-full overflow-hidden bg-neutral-900 lg:aspect-[9/16] lg:h-[min(100dvh,820px)] lg:w-auto lg:rounded-none xl:rounded-2xl">
         <button
           type="button"
-          aria-label={props.playing ? "Pause reel" : "Play reel"}
+          aria-label={
+            isVideo
+              ? props.playing
+                ? "Pause reel"
+                : "Play reel"
+              : `Post by ${reel.author.username}. Double-tap to like`
+          }
           onClick={props.onMediaTap}
           className="absolute inset-0 h-full w-full cursor-pointer"
         >
@@ -1493,7 +1670,7 @@ function ReelStage(props: {
               {reel.headline}
             </span>
           )}
-          {!props.playing && props.isActive && (
+          {isVideo && !props.playing && props.isActive && (
             <span className="absolute left-1/2 top-1/2 flex h-20 w-20 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full bg-black/45 text-white">
               <IconPlayCircle className="h-12 w-12" />
             </span>
@@ -1535,16 +1712,66 @@ function ReelStage(props: {
         {/* Right action rail: heart / comment / repost / share /
             save / more, compact count under each (Instagram). */}
         <div className="absolute bottom-20 right-2.5 z-10 flex flex-col items-center gap-4">
-          <RailAction
-            label={`Like, ${fmt(reel.likes + (props.liked ? 1 : 0))}`}
-            count={fmt(reel.likes + (props.liked ? 1 : 0))}
-            onClick={props.onLike}
+          <div
+            className="relative"
+            onMouseEnter={() => {
+              if (window.matchMedia("(hover: hover)").matches) {
+                setPickerOpen(true);
+              }
+            }}
+            onMouseLeave={() => setPickerOpen(false)}
           >
-            <IconIgHeart
-              filled={props.liked}
-              className={`h-8 w-8 ${props.liked ? "text-red-500" : "text-white"}`}
-            />
-          </RailAction>
+            {pickerOpen && (
+              <div
+                role="menu"
+                aria-label="Choose a reaction"
+                className="absolute bottom-full right-0 z-20 mb-2 flex gap-0.5 rounded-full bg-black/70 p-1 backdrop-blur-sm"
+              >
+                {REEL_REACTIONS.map((r) => (
+                  <button
+                    key={r.key}
+                    type="button"
+                    role="menuitemradio"
+                    aria-checked={props.myReaction === r.key}
+                    aria-label={r.label}
+                    title={r.label}
+                    onClick={() => {
+                      setPickerOpen(false);
+                      props.onReact(r.key);
+                    }}
+                    className={`flex h-11 w-11 items-center justify-center rounded-full text-xl transition-transform hover:scale-110 ${
+                      props.myReaction === r.key
+                        ? "bg-white/20 ring-2 ring-white"
+                        : ""
+                    }`}
+                  >
+                    {r.emoji}
+                  </button>
+                ))}
+              </div>
+            )}
+            <RailAction
+              label={
+                myReactionMeta
+                  ? `Your reaction is ${myReactionMeta.label}, ${fmt(props.reactionTotal)}. Tap to remove, long-press to change`
+                  : `Like, ${fmt(props.reactionTotal)}. Long-press for more reactions`
+              }
+              count={fmt(props.reactionTotal)}
+              onClick={props.onLike}
+              onLongPress={() => setPickerOpen(true)}
+            >
+              {myReactionMeta && myReactionMeta.key !== "like" ? (
+                <span aria-hidden="true" className="flex h-8 w-8 items-center justify-center text-[28px] leading-none">
+                  {myReactionMeta.emoji}
+                </span>
+              ) : (
+                <IconIgHeart
+                  filled={props.liked}
+                  className={`h-8 w-8 ${props.liked ? "text-red-500" : "text-white"}`}
+                />
+              )}
+            </RailAction>
+          </div>
           <RailAction
             label={`Comments, ${fmt(props.commentCount)}`}
             count={fmt(props.commentCount)}
@@ -1633,7 +1860,8 @@ function ReelStage(props: {
           </p>
         </div>
 
-        {/* Progress */}
+        {/* Progress: video only, never over a static card. */}
+        {isVideo && (
         <div
           className="absolute inset-x-0 bottom-0 z-10 h-[3px] bg-white/25"
           role="progressbar"
@@ -1647,6 +1875,7 @@ function ReelStage(props: {
             style={{ width: `${props.progress * 100}%` }}
           />
         </div>
+        )}
       </div>
     </section>
   );
@@ -1656,13 +1885,43 @@ function RailAction(props: {
   label: string;
   count?: string;
   onClick: () => void;
+  onLongPress?: () => void;
   children: React.ReactNode;
 }) {
+  const timerRef = useRef<number | null>(null);
+  const suppressRef = useRef(false);
+  const cancel = () => {
+    if (timerRef.current) {
+      window.clearTimeout(timerRef.current);
+      timerRef.current = null;
+    }
+  };
   return (
     <button
       type="button"
       aria-label={props.label}
-      onClick={props.onClick}
+      onClick={() => {
+        if (suppressRef.current) {
+          suppressRef.current = false;
+          return;
+        }
+        props.onClick();
+      }}
+      onPointerDown={() => {
+        if (!props.onLongPress) return;
+        cancel();
+        timerRef.current = window.setTimeout(() => {
+          timerRef.current = null;
+          suppressRef.current = true;
+          props.onLongPress?.();
+        }, 450);
+      }}
+      onPointerUp={cancel}
+      onPointerLeave={cancel}
+      onPointerCancel={cancel}
+      onContextMenu={(e) => {
+        if (props.onLongPress) e.preventDefault();
+      }}
       className="flex min-h-11 min-w-11 flex-col items-center justify-center gap-1 text-white drop-shadow-[0_1px_6px_rgba(0,0,0,0.65)] transition-transform active:scale-90"
     >
       {props.children}
@@ -2022,6 +2281,7 @@ function ShareAction(props: {
 
 function MoreSheet(props: {
   canDelete: boolean;
+  isVideo: boolean;
   onEditCaption: () => void;
   onDelete: () => void;
   onPlayback: () => void;
@@ -2032,7 +2292,9 @@ function MoreSheet(props: {
 }) {
   const [confirmingDelete, setConfirmingDelete] = useState(false);
   const items = [
-    { label: "Playback", icon: <IconPlayCircle className="h-7 w-7" />, onClick: props.onPlayback },
+    ...(props.isVideo
+      ? [{ label: "Playback", icon: <IconPlayCircle className="h-7 w-7" />, onClick: props.onPlayback }]
+      : []),
     { label: "Why you're seeing this post", icon: <IconInfoCircle className="h-7 w-7" />, onClick: props.onWhy },
     { label: "Interested", icon: <IconCheckCircle className="h-7 w-7" />, onClick: props.onInterested },
     { label: "Not interested", icon: <IconXCircle className="h-7 w-7" />, onClick: props.onNotInterested },

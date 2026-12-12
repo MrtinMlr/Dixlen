@@ -127,3 +127,59 @@ export async function listMutedChats(): Promise<MutedChat[]> {
 export async function unmuteChat(conversationId: string): Promise<void> {
   await realMuteConversation(conversationId, false);
 }
+
+// --- Notification preferences -----------------------------------------
+// GET/PATCH /me/notification-prefs {likes, comments, follows,
+// messages}: which in-app notification types the server creates
+// for me. The response may wrap the object (prefs /
+// notification_prefs) or return it bare; values may be booleans
+// or 0/1 — normalize both so the switches never guess.
+
+export interface NotificationPrefs {
+  likes: boolean;
+  comments: boolean;
+  follows: boolean;
+  messages: boolean;
+}
+
+export const DEFAULT_NOTIFICATION_PREFS: NotificationPrefs = {
+  likes: true,
+  comments: true,
+  follows: true,
+  messages: true,
+};
+
+type RawPrefs = Partial<Record<keyof NotificationPrefs, boolean | number>>;
+
+function normalizePrefs(raw: unknown): NotificationPrefs {
+  const obj = (raw ?? {}) as {
+    prefs?: RawPrefs;
+    notification_prefs?: RawPrefs;
+  } & RawPrefs;
+  const source: RawPrefs = obj.prefs ?? obj.notification_prefs ?? obj;
+  const pick = (key: keyof NotificationPrefs) =>
+    source[key] === undefined
+      ? DEFAULT_NOTIFICATION_PREFS[key]
+      : Boolean(source[key]);
+  return {
+    likes: pick("likes"),
+    comments: pick("comments"),
+    follows: pick("follows"),
+    messages: pick("messages"),
+  };
+}
+
+export async function getNotificationPrefs(): Promise<NotificationPrefs> {
+  return normalizePrefs(await request<unknown>("/me/notification-prefs"));
+}
+
+export async function setNotificationPrefs(
+  patch: Partial<NotificationPrefs>,
+): Promise<NotificationPrefs> {
+  return normalizePrefs(
+    await request<unknown>("/me/notification-prefs", {
+      method: "PATCH",
+      body: patch,
+    }),
+  );
+}

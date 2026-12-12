@@ -21,7 +21,12 @@ import {
 } from "../lib/posts-api";
 import { IconDots, IconPlus, IconSend, IconX } from "./icons";
 import { useRouter } from "next/navigation";
-import { RealApiError, replyToStory } from "../lib/real-api";
+import {
+  RealApiError,
+  peekStaleCache,
+  replyToStory,
+  resilientLoad,
+} from "../lib/real-api";
 import { SaveToHighlightSheet } from "./HighlightPicker";
 
 // Stories, Instagram model: posts with kind="story", visible for
@@ -391,7 +396,10 @@ export function StoryViewer({
             className="max-h-full max-w-full rounded-lg object-contain"
           />
         ) : (
-          <p className="max-w-sm break-words text-center text-xl font-semibold leading-8 text-white">
+          // Full text, never clipped mid-sentence: long captions
+          // wrap and scroll inside the stage instead of overflowing
+          // the fixed dialog.
+          <p className="relative z-10 max-h-full max-w-sm overflow-y-auto whitespace-pre-wrap break-words px-2 text-center text-xl font-semibold leading-8 text-white">
             {story.caption}
           </p>
         )}
@@ -410,7 +418,10 @@ export function StoryViewer({
       </div>
 
       {story.caption && story.image && (
-        <p className="break-words px-6 pb-2 text-center text-sm font-medium text-white">
+        // Wrap in full; very long captions scroll in a capped band
+        // rather than pushing the reply/controls off screen or
+        // being cut mid-sentence.
+        <p className="max-h-28 shrink-0 overflow-y-auto whitespace-pre-wrap break-words px-6 pb-2 text-center text-sm font-medium leading-6 text-white">
           {story.caption}
         </p>
       )}
@@ -548,18 +559,29 @@ export function StoriesRow() {
   const [openIndex, setOpenIndex] = useState<number | null>(null);
   const [viewed, markViewed] = useViewedStories();
   const [posts, setPosts] = useState<RealPost[]>([]);
+  const [stale, setStale] = useState(false);
 
   // Real stories only (GET /posts?kind=story, <24h server-side and
-  // re-checked here). A failed load leaves just your own add ring.
+  // re-checked here). Transient failures retry with backoff and
+  // fall back to the last good row from the stale cache, so a
+  // brief outage never blanks the story row; only a failure with
+  // no cache at all leaves just your own add ring.
   useEffect(() => {
     let cancelled = false;
+    const cached = peekStaleCache<RealPost[]>("stories");
+    if (cached) setPosts(activeStories(cached.data));
     const load = () => {
-      listRealPosts({ kind: "story", limit: 60 })
-        .then((next) => {
-          if (!cancelled) setPosts(activeStories(next));
+      resilientLoad("stories", () =>
+        listRealPosts({ kind: "story", limit: 60 }),
+      )
+        .then(({ data, stale: fromCache }) => {
+          if (cancelled) return;
+          setPosts(activeStories(data));
+          setStale(fromCache);
         })
         .catch(() => {
-          if (!cancelled) setPosts([]);
+          // Keep whatever is already showing (cache paint above).
+          if (!cancelled) setStale(true);
         });
     };
     load();
@@ -637,6 +659,14 @@ export function StoriesRow() {
 
   return (
     <>
+      {stale && groups.length > 0 && (
+        <p
+          role="status"
+          className="px-1 pb-1 text-[13px] font-medium text-vk-text-alt dark:text-vk-dark-muted"
+        >
+          Connection hiccup — showing saved stories while we retry.
+        </p>
+      )}
       <div
         className="dx-no-scrollbar flex gap-4 overflow-x-auto px-1 py-1"
         role="list"

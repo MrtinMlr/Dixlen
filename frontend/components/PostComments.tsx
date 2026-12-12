@@ -27,11 +27,14 @@ export function PostComments({
   postId,
   postAuthorUsername,
   variant = "card",
+  initialCount,
   onCountChange,
 }: {
   postId: string;
   postAuthorUsername: string;
   variant?: "card" | "sheet";
+  /** Count the parent button already shows (server value on load). */
+  initialCount?: number;
   onCountChange?: (count: number) => void;
 }) {
   const { user, realUser } = useAuth();
@@ -47,13 +50,22 @@ export function PostComments({
   const listRef = useRef<HTMLUListElement>(null);
   const countRef = useRef(onCountChange);
   countRef.current = onCountChange;
+  // Last count the parent button shows, so optimistic add/delete
+  // can move it immediately and roll it back exactly on error.
+  const knownCountRef = useRef<number | null>(initialCount ?? null);
+  const reportCount = useCallback((count: number | null) => {
+    if (count === null || !Number.isFinite(count)) return;
+    const next = Math.max(0, Math.floor(count));
+    knownCountRef.current = next;
+    countRef.current?.(next);
+  }, []);
 
   const load = useCallback(async () => {
     setError("");
     try {
       const res = await listPostComments(postId);
       setComments(res.comments);
-      countRef.current?.(res.comment_count);
+      reportCount(res.comment_count);
     } catch (err) {
       setComments((prev) => prev ?? []);
       setError(
@@ -62,7 +74,7 @@ export function PostComments({
           : "Comments could not load. Check your connection.",
       );
     }
-  }, [postId]);
+  }, [postId, reportCount]);
 
   useEffect(() => {
     void load();
@@ -77,18 +89,46 @@ export function PostComments({
     }
     setPosting(true);
     setError("");
+    // Optimistic: the comment and the count move now, then the
+    // server response replaces the temp row and reconciles the
+    // count. On error both roll back and the draft comes back.
+    const tempId = `temp-${crypto.randomUUID()}`;
+    const optimistic: RealComment = {
+      id: tempId,
+      post_id: postId,
+      body: text,
+      created_at: Date.now(),
+      author_id: realUser.id,
+      mine: true,
+      author: {
+        id: realUser.id,
+        username: realUser.username,
+        display_name: realUser.display_name,
+        avatar_url: user?.avatar_url ?? null,
+      },
+    };
+    const previousCount = knownCountRef.current;
+    setComments((prev) => [...(prev ?? []), optimistic]);
+    if (previousCount !== null) reportCount(previousCount + 1);
+    setDraft("");
+    requestAnimationFrame(() => {
+      listRef.current?.scrollTo({
+        top: listRef.current.scrollHeight,
+        behavior: "smooth",
+      });
+    });
     try {
       const res = await createPostComment(postId, text);
-      setComments((prev) => [...(prev ?? []), res.comment]);
-      countRef.current?.(res.comment_count);
-      setDraft("");
-      requestAnimationFrame(() => {
-        listRef.current?.scrollTo({
-          top: listRef.current.scrollHeight,
-          behavior: "smooth",
-        });
-      });
+      setComments((prev) =>
+        (prev ?? []).map((c) => (c.id === tempId ? res.comment : c)),
+      );
+      // Server count wins; if it sent none, the optimistic count
+      // (already reported) stands.
+      reportCount(res.comment_count);
     } catch (err) {
+      setComments((prev) => (prev ?? []).filter((c) => c.id !== tempId));
+      reportCount(previousCount);
+      setDraft((prev) => prev || text);
       setError(
         err instanceof RealApiError ? err.message : "Could not post that comment.",
       );
@@ -98,14 +138,25 @@ export function PostComments({
   };
 
   const remove = async (comment: RealComment) => {
-    if (deletingId) return;
+    if (deletingId || comment.id.startsWith("temp-")) return;
     setDeletingId(comment.id);
     setError("");
+    // Optimistic delete with exact rollback (same index, same
+    // count) if the server refuses.
+    const index = (comments ?? []).findIndex((c) => c.id === comment.id);
+    const previousCount = knownCountRef.current;
+    setComments((prev) => (prev ?? []).filter((c) => c.id !== comment.id));
+    if (previousCount !== null) reportCount(previousCount - 1);
     try {
       const res = await deletePostComment(postId, comment.id);
-      setComments((prev) => (prev ?? []).filter((c) => c.id !== comment.id));
-      countRef.current?.(res.comment_count);
+      reportCount(res.comment_count);
     } catch (err) {
+      setComments((prev) => {
+        const next = [...(prev ?? [])];
+        next.splice(Math.max(0, index), 0, comment);
+        return next;
+      });
+      reportCount(previousCount);
       setError(
         err instanceof RealApiError ? err.message : "Could not delete that comment.",
       );

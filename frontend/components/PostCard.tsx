@@ -20,8 +20,10 @@ import {
 import {
   deleteRealPost,
   recordPostShare,
+  setPostReaction,
   toggleLike,
   toggleRepost,
+  type ReactionKey,
   type RealPost,
 } from "../lib/posts-api";
 import { profileHref, shareReelUrl } from "../lib/profile-link";
@@ -94,9 +96,17 @@ function MediaTile({
   href,
 }: {
   media: NonNullable<PostView["media"]>;
-  /** Reels deep link for this post; tapping media opens the viewer. */
+  /**
+   * Where tapping media goes: the Reels viewer for video, the post
+   * detail page for everything else. Text/photo posts never open
+   * the reels player.
+   */
   href: string;
 }) {
+  const openLabel =
+    media.kind === "video"
+      ? `Open in Reels: ${media.title}`
+      : `Open post: ${media.title}`;
   const [failed, setFailed] = useState(false);
   const [attempt, setAttempt] = useState(0);
   const darkTile = failed ? (
@@ -145,7 +155,7 @@ function MediaTile({
       <div className={BLEED}>
         <Link
           href={href}
-          aria-label={`Open in Reels: ${media.title}`}
+          aria-label={openLabel}
           className="block"
         >
           {darkTile}
@@ -158,7 +168,7 @@ function MediaTile({
     return (
       <Link
         href={href}
-        aria-label={`Open in Reels: ${media.title}`}
+        aria-label={openLabel}
         className={`relative block ${BLEED}`}
       >
         <div className="flex aspect-video w-full flex-col items-center justify-center bg-vk-text px-4 dark:bg-vk-dark-alt">
@@ -189,7 +199,7 @@ function MediaTile({
   // photo
   if (media.url && !failed) {
     return (
-      <Link href={href} aria-label={`Open in Reels: ${media.title}`} className={`block ${BLEED}`}>
+      <Link href={href} aria-label={openLabel} className={`block ${BLEED}`}>
         <img
           key={attempt}
           src={media.url}
@@ -201,7 +211,7 @@ function MediaTile({
     );
   }
   return (
-    <Link href={href} aria-label={`Open in Reels: ${media.title}`} className={`block ${BLEED}`}>
+    <Link href={href} aria-label={openLabel} className={`block ${BLEED}`}>
       {darkTile}
     </Link>
   );
@@ -400,25 +410,73 @@ export function PostCard({
   const [, setSaveTick] = useState(0);
   const menuRef = useRef<HTMLDivElement>(null);
   const pickerRef = useRef<HTMLDivElement>(null);
+  // In-flight guards: a second tap while like/reaction/repost is
+  // pending must not race the first request or its rollback.
+  const reactionBusyRef = useRef(false);
+  const repostBusyRef = useRef(false);
+  const longPressTimerRef = useRef<number | null>(null);
+  const suppressClickRef = useRef(false);
 
   const author = displayNameOf(post.author);
-  // Tapping feed media opens the post in the Reels viewer at that
-  // item (Martin, 2026-12-12); real posts deep-link by backend id.
-  const reelsHref = `/reels?id=${encodeURIComponent(realPost?.id ?? post.id)}`;
+  const effectivePostId = realPost?.id ?? post.id;
+  const isVideoMedia = Boolean(
+    realPost?.media_type?.startsWith("video/") && realPost?.media_url,
+  ) || post.media?.kind === "video";
+  // Only video opens the Reels viewer. Text and photo posts open
+  // the post detail page instead of a static card in the player.
+  const reelsHref = `/reels?id=${encodeURIComponent(effectivePostId)}`;
+  const detailHref = `/posts/${encodeURIComponent(effectivePostId)}`;
+  const mediaHref = isVideoMedia ? reelsHref : detailHref;
   const isOwnPost =
     (realUser?.username ?? me?.username) === post.author.username;
-  const canManagePost = isOwnPost && Boolean(realPost) && Boolean(realUser);
+  const canManagePost = isOwnPost && Boolean(realUser);
 
   // Keep the card in sync when the feed refreshes the post (the
-  // silent signed-in refresh merges in my_reaction and counts).
+  // silent signed-in refresh merges in my_reaction and counts),
+  // but never while a reaction request is in flight: the parent
+  // re-renders with pre-request props and would wipe the
+  // optimistic state (and the rollback snapshot) mid-flight.
+  const prevInitialRef = useRef<PostView | null>(null);
   useEffect(() => {
-    setPost(initialPost);
+    const prev = prevInitialRef.current;
+    prevInitialRef.current = initialPost;
+    if (reactionBusyRef.current && initialPost.id === post.id) return;
+    // The feed rebuilds this object on every render. Adopt it only
+    // when the server fields actually changed; otherwise a parent
+    // re-render would reset a just-reconciled like/reaction count
+    // back to the stale prop value.
+    const changed =
+      !prev ||
+      prev.id !== initialPost.id ||
+      prev.my_reaction !== initialPost.my_reaction ||
+      prev.body !== initialPost.body ||
+      prev.image_url !== initialPost.image_url ||
+      JSON.stringify(prev.reaction_counts) !==
+        JSON.stringify(initialPost.reaction_counts);
+    if (changed) setPost(initialPost);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [initialPost]);
 
+  const prevRealPostRef = useRef<RealPost | undefined>(undefined);
   useEffect(() => {
-    setReposted(Boolean(realPost?.reposted_by_me));
-    setRepostCount(realPost?.repost_count ?? 0);
-    if (typeof realPost?.comment_count === "number") {
+    const prev = prevRealPostRef.current;
+    prevRealPostRef.current = realPost;
+    if (!realPost) return;
+    // Only adopt server values that actually changed in the props;
+    // a re-render carrying the same stale object must not undo an
+    // optimistic comment/repost count.
+    if (!repostBusyRef.current) {
+      if (prev?.reposted_by_me !== realPost.reposted_by_me) {
+        setReposted(Boolean(realPost.reposted_by_me));
+      }
+      if (prev?.repost_count !== realPost.repost_count) {
+        setRepostCount(realPost.repost_count ?? 0);
+      }
+    }
+    if (
+      typeof realPost.comment_count === "number" &&
+      prev?.comment_count !== realPost.comment_count
+    ) {
       setCommentCount(realPost.comment_count);
     }
   }, [realPost]);
@@ -447,90 +505,129 @@ export function PostCard({
     };
   }, [menuOpen, pickerOpen]);
 
-  // Only Like exists on the real backend; other reactions say so
-  // instead of pretending to save.
-  const onReact = async (reaction: string) => {
-    if (!me) {
+  // Reactions are real for every key (POST /posts/:id/reaction):
+  // optimistic move, server response reconciles my_reaction and
+  // the counts, error rolls back to the exact previous state.
+  // Plain Like/unlike keeps the like endpoint ({liked, like_count}).
+  const applyReactionOptimistic = (next: ReactionKey | null) => {
+    setPost((p) => {
+      const counts = { ...p.reaction_counts };
+      if (p.my_reaction) {
+        counts[p.my_reaction] = Math.max(
+          0,
+          (counts[p.my_reaction] ?? 0) - 1,
+        );
+        if (counts[p.my_reaction] === 0) delete counts[p.my_reaction];
+      }
+      if (next) counts[next] = (counts[next] ?? 0) + 1;
+      return { ...p, my_reaction: next, reaction_counts: counts };
+    });
+  };
+
+  const onReact = async (reaction: ReactionKey) => {
+    if (!me || !realUser) {
       router.push(loginHref);
       return;
     }
-    if (reaction === "like" && realPost) {
-      void onRealLike();
-      return;
-    }
-    setActionError("That reaction is not connected yet. Like works.");
-  };
-
-  const onLikeButton = () => {
-    if (!me) {
-      router.push(loginHref);
-      return;
-    }
-    if (realPost && !post.my_reaction) {
-      void onRealLike();
-      return;
-    }
-    if (realPost && post.my_reaction === "like") {
-      setPickerOpen((v) => !v);
-      return;
-    }
-    setActionError("Likes are not connected for this post yet.");
-  };
-
-  const onRealLike = async () => {
-    if (!realPost) return;
+    if (reactionBusyRef.current) return;
     const previous = post;
-    const liked = post.my_reaction === "like";
-    setPost((p) => ({
-      ...p,
-      my_reaction: liked ? null : "like",
-      reaction_counts: {
-        ...p.reaction_counts,
-        like: Math.max(0, (p.reaction_counts.like ?? 0) + (liked ? -1 : 1)),
-      },
-    }));
+    const current = post.my_reaction as ReactionKey | null;
+    // Picking my current reaction again removes it; the backend
+    // toggles when it receives the same key.
+    const next = current === reaction ? null : reaction;
+    reactionBusyRef.current = true;
+    applyReactionOptimistic(next);
     setActionError("");
     try {
-      const res = await toggleLike(realPost.id);
-      setPost((p) => ({
-        ...p,
-        my_reaction: res.liked ? "like" : null,
-        reaction_counts: { ...p.reaction_counts, like: res.like_count },
-      }));
+      if (reaction === "like" && (current === null || current === "like")) {
+        const res = await toggleLike(effectivePostId);
+        setPost((p) => {
+          const counts = { ...p.reaction_counts };
+          if (res.like_count > 0) counts.like = res.like_count;
+          else delete counts.like;
+          return {
+            ...p,
+            my_reaction: res.liked ? "like" : null,
+            reaction_counts: counts,
+          };
+        });
+      } else {
+        const res = await setPostReaction(effectivePostId, reaction);
+        setPost((p) => ({
+          ...p,
+          my_reaction: res.my_reaction,
+          reaction_counts: res.has_summary
+            ? res.reaction_counts
+            : res.like_count !== null
+              ? {
+                  ...p.reaction_counts,
+                  ...(res.like_count > 0
+                    ? { like: res.like_count }
+                    : {}),
+                }
+              : p.reaction_counts,
+        }));
+      }
     } catch (err) {
       setPost(previous);
       setActionError(
-        err instanceof RealApiError ? err.message : "Could not like this post.",
+        err instanceof RealApiError
+          ? err.message
+          : "Could not save that reaction.",
       );
+    } finally {
+      reactionBusyRef.current = false;
+    }
+  };
+
+  const onLikeButton = () => {
+    if (suppressClickRef.current) {
+      suppressClickRef.current = false;
+      return;
+    }
+    if (!me || !realUser) {
+      router.push(loginHref);
+      return;
+    }
+    // Tap toggles Like (or removes whatever reaction I have);
+    // hover / long-press opens the full picker.
+    void onReact(
+      post.my_reaction && post.my_reaction !== "like"
+        ? (post.my_reaction as ReactionKey)
+        : "like",
+    );
+  };
+
+  const openPickerSoon = () => {
+    if (longPressTimerRef.current) return;
+    longPressTimerRef.current = window.setTimeout(() => {
+      longPressTimerRef.current = null;
+      suppressClickRef.current = true;
+      setPickerOpen(true);
+    }, 450);
+  };
+  const cancelPickerSoon = () => {
+    if (longPressTimerRef.current) {
+      window.clearTimeout(longPressTimerRef.current);
+      longPressTimerRef.current = null;
     }
   };
 
   const onRepost = async () => {
-    if (!me) {
+    if (!me || !realUser) {
       router.push(loginHref);
       return;
     }
-    if (repostBusy) return;
+    if (repostBusy || repostBusyRef.current) return;
     const prevReposted = reposted;
     const prevCount = repostCount;
+    repostBusyRef.current = true;
     setReposted(!prevReposted);
     setRepostCount(Math.max(0, prevCount + (prevReposted ? -1 : 1)));
     setActionError("");
-    if (!realPost) {
-      setReposted(prevReposted);
-      setRepostCount(prevCount);
-      setActionError("Reposts are not connected for this post yet.");
-      return;
-    }
-    if (!realUser) {
-      setReposted(prevReposted);
-      setRepostCount(prevCount);
-      router.push(loginHref);
-      return;
-    }
     setRepostBusy(true);
     try {
-      const res = await toggleRepost(realPost.id);
+      const res = await toggleRepost(effectivePostId);
       setReposted(res.reposted);
       setRepostCount(res.repost_count);
     } catch (err) {
@@ -540,16 +637,17 @@ export function PostCard({
         err instanceof RealApiError ? err.message : "Could not repost this post.",
       );
     } finally {
+      repostBusyRef.current = false;
       setRepostBusy(false);
     }
   };
 
   const deleteOwnPost = async () => {
-    if (!realPost || deletingPost) return;
+    if (deletingPost) return;
     setDeletingPost(true);
     setActionError("");
     try {
-      await deleteRealPost(realPost.id);
+      await deleteRealPost(effectivePostId);
       setMenuOpen(false);
       setPostDeleted(true);
     } catch (err) {
@@ -577,14 +675,21 @@ export function PostCard({
     });
 
   const sharePost = () =>
-    void copyText(shareReelUrl(realPost?.id ?? post.id), () => {
+    void copyText(
+      isVideoMedia
+        ? shareReelUrl(effectivePostId)
+        : shareReelUrl(effectivePostId).replace(
+            `/reels?id=${encodeURIComponent(effectivePostId)}`,
+            `/posts/${encodeURIComponent(effectivePostId)}`,
+          ),
+      () => {
       setLinkCopied(true);
       window.setTimeout(() => setLinkCopied(false), 2000);
       // External share: count it for the author's insights. Own
       // posts are skipped server-side; share-to-chat is counted
       // from the post_share message instead.
-      if (realPost && realUser && !isOwnPost) {
-        void recordPostShare(realPost.id)
+      if (realUser && !isOwnPost) {
+        void recordPostShare(effectivePostId)
           .then((count) => setShareCount(count))
           .catch(() => {
             /* counting must never break sharing */
@@ -649,8 +754,16 @@ export function PostCard({
     },
   };
 
+  // Fixed height, and every label/count below reserves its slot:
+  // like/save/repost must never change the card's height or shove
+  // the feed around (the old in-flow "Link copied" pill and
+  // appearing counts/labels shifted everything under the card).
   const actionBtn =
-    "flex min-h-11 min-w-0 flex-1 items-center justify-center gap-1 rounded-full px-0.5 text-[13px] font-semibold transition-colors hover:bg-vk-highlight dark:hover:bg-vk-dark-alt sm:gap-1.5 sm:px-1 sm:text-sm";
+    "flex h-11 min-w-0 flex-1 items-center justify-center gap-1 rounded-full px-0.5 text-[13px] font-semibold transition-colors hover:bg-vk-highlight dark:hover:bg-vk-dark-alt sm:gap-1.5 sm:px-1 sm:text-sm";
+  const actionLabel =
+    "hidden w-[52px] shrink-0 truncate text-left min-[420px]:inline-block";
+  const actionCount =
+    "inline-block min-w-[2ch] shrink-0 text-left tabular-nums";
 
   if (postDeleted) {
     return (
@@ -666,7 +779,7 @@ export function PostCard({
   }
 
   return (
-    <article className="dx-card min-w-0 px-4 py-4 sm:px-5">
+    <article className="dx-card relative min-w-0 px-4 py-4 sm:px-5">
       {/* Header: avatar, name, handle and time, menu at the right. */}
       <div className="flex items-start gap-3">
         <Link
@@ -772,6 +885,14 @@ export function PostCard({
                       />
                     </>
                   )}
+                  <Link
+                    href={mediaHref}
+                    onClick={() => setMenuOpen(false)}
+                    role="menuitem"
+                    className="dx-menu-item"
+                  >
+                    {isVideoMedia ? "Open in Reels" : "Open post"}
+                  </Link>
                   <Link
                     href={profileHref(post.author.username)}
                     onClick={() => setMenuOpen(false)}
@@ -1073,13 +1194,24 @@ export function PostCard({
         </div>
       )}
 
-      {showBody && (
-        <p className="mt-2 whitespace-pre-wrap break-words text-[15px] leading-6 text-vk-text dark:text-vk-dark-text">
-          {displayBody}
-        </p>
-      )}
+      {showBody &&
+        (pathname.startsWith("/posts/") ? (
+          <p className="mt-2 whitespace-pre-wrap break-words text-[15px] leading-6 text-vk-text dark:text-vk-dark-text">
+            {displayBody}
+          </p>
+        ) : (
+          // Tapping a text post opens its detail page (with real
+          // comments), never the reels player.
+          <Link
+            href={detailHref}
+            aria-label="Open post"
+            className="mt-2 block whitespace-pre-wrap break-words text-[15px] leading-6 text-vk-text dark:text-vk-dark-text"
+          >
+            {displayBody}
+          </Link>
+        ))}
 
-      {post.media && <MediaTile media={post.media} href={reelsHref} />}
+      {post.media && <MediaTile media={post.media} href={mediaHref} />}
 
       {post.poll && <PollBox poll={post.poll} />}
 
@@ -1104,7 +1236,7 @@ export function PostCard({
       )}
 
       {post.image_url && !realPost?.media_type?.startsWith("video/") && (
-        <Link href={reelsHref} aria-label="Open photo in Reels" className={`block ${BLEED}`}>
+        <Link href={detailHref} aria-label="Open post" className={`block ${BLEED}`}>
           <SafeImage
             src={post.image_url}
             alt="Post image"
@@ -1117,16 +1249,37 @@ export function PostCard({
 
       {/* Actions: Like, Comment, Repost, Share, Save. */}
       <div className="relative mt-2 flex items-center gap-1 border-t border-vk-divider pt-1 dark:border-vk-dark-border">
-        <div className="flex min-w-0 flex-1" ref={pickerRef}>
+        <div
+          className="flex min-w-0 flex-1"
+          ref={pickerRef}
+          onMouseEnter={() => {
+            if (window.matchMedia("(hover: hover)").matches) {
+              setPickerOpen(true);
+            }
+          }}
+          onMouseLeave={() => setPickerOpen(false)}
+        >
           <button
             type="button"
             onClick={onLikeButton}
+            onPointerDown={openPickerSoon}
+            onPointerUp={cancelPickerSoon}
+            onPointerLeave={cancelPickerSoon}
+            onPointerCancel={cancelPickerSoon}
+            onContextMenu={(e) => e.preventDefault()}
+            onKeyDown={(e) => {
+              if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+                e.preventDefault();
+                setPickerOpen(true);
+              }
+            }}
             aria-pressed={Boolean(myReaction)}
-            aria-expanded={myReaction ? pickerOpen : undefined}
+            aria-haspopup="menu"
+            aria-expanded={pickerOpen}
             aria-label={
               myReaction
-                ? `Your reaction is ${myReaction.label}. Change reaction`
-                : "Like this post"
+                ? `Your reaction is ${myReaction.label}. Tap to remove it, hover or long-press to change it`
+                : "Like this post. Hover or long-press for more reactions"
             }
             className={`${actionBtn} ${
               myReaction
@@ -1134,14 +1287,22 @@ export function PostCard({
                 : "text-vk-text-alt dark:text-vk-dark-muted"
             }`}
           >
-            <IconThumbsUp className="h-5 w-5 shrink-0" />
-            <span className="hidden truncate min-[420px]:inline">
+            <span aria-hidden="true" className="w-5 shrink-0 text-center text-base leading-none">
+              {myReaction && myReaction.key !== "like" ? (
+                myReaction.emoji
+              ) : (
+                <IconThumbsUp className="h-5 w-5" />
+              )}
+            </span>
+            <span className={actionLabel}>
               {myReaction ? myReaction.label : "Like"}
             </span>
-            {total > 0 && <span className="tabular-nums">{total}</span>}
-            {myReaction && (
-              <IconChevronDown className="h-3.5 w-3.5 shrink-0" />
-            )}
+            <span className={`${actionCount} ${total > 0 ? "" : "invisible"}`}>
+              {total > 0 ? total : "0"}
+            </span>
+            <IconChevronDown
+              className={`h-3.5 w-3.5 shrink-0 ${pickerOpen ? "" : "invisible"}`}
+            />
           </button>
           {pickerOpen && (
             <div
@@ -1180,10 +1341,12 @@ export function PostCard({
           className={`${actionBtn} text-vk-text-alt dark:text-vk-dark-muted`}
         >
           <IconChat className="h-5 w-5 shrink-0" />
-          <span className="hidden truncate min-[420px]:inline">Comment</span>
-          {commentCount > 0 && (
-            <span className="tabular-nums">{commentCount}</span>
-          )}
+          <span className={actionLabel}>Comment</span>
+          <span
+            className={`${actionCount} ${commentCount > 0 ? "" : "invisible"}`}
+          >
+            {commentCount > 0 ? commentCount : "0"}
+          </span>
         </button>
         <button
           type="button"
@@ -1198,10 +1361,12 @@ export function PostCard({
           }`}
         >
           <IconIgRepost className="h-5 w-5 shrink-0" />
-          <span className="hidden truncate min-[420px]:inline">
-            {reposted ? "Reposted" : "Repost"}
+          <span className={actionLabel}>Repost</span>
+          <span
+            className={`${actionCount} ${repostCount > 0 ? "" : "invisible"}`}
+          >
+            {repostCount > 0 ? repostCount : "0"}
           </span>
-          {repostCount > 0 && <span className="tabular-nums">{repostCount}</span>}
         </button>
         <button
           type="button"
@@ -1210,12 +1375,10 @@ export function PostCard({
           className={`${actionBtn} text-vk-text-alt dark:text-vk-dark-muted`}
         >
           <IconShare className="h-[18px] w-[18px] shrink-0" />
-          <span className="hidden truncate min-[420px]:inline">
-            {linkCopied ? "Link copied" : "Share"}
+          <span className={actionLabel}>Share</span>
+          <span className={`${actionCount} ${shares > 0 ? "" : "invisible"}`}>
+            {shares > 0 ? shares : "0"}
           </span>
-          {!linkCopied && shares > 0 && (
-            <span className="tabular-nums">{shares}</span>
-          )}
         </button>
         <button
           type="button"
@@ -1227,43 +1390,43 @@ export function PostCard({
           }`}
         >
           <IconIgBookmark filled={isSaved} className="h-5 w-5 shrink-0" />
-          <span className="hidden truncate min-[420px]:inline">{isSaved ? "Saved" : "Save"}</span>
+          <span className={actionLabel}>Save</span>
+          <span className={`${actionCount} invisible`}>0</span>
         </button>
       </div>
 
       {linkCopied && (
         <p
           role="status"
-          className="dx-pop mt-2 w-fit rounded-full bg-vk-text px-4 py-2 text-sm font-medium text-white dark:bg-vk-dark-alt dark:text-vk-dark-text"
+          className="dx-pop pointer-events-none absolute bottom-16 left-1/2 z-20 w-fit -translate-x-1/2 whitespace-nowrap rounded-full bg-vk-text px-4 py-2 text-sm font-medium text-white shadow-lg dark:bg-vk-dark-alt dark:text-vk-dark-text"
         >
           Link copied
         </p>
       )}
 
       {actionError && (
-        <p role="alert" className="mt-1.5 text-sm font-semibold text-vk-error">
+        <p
+          role="alert"
+          className="absolute bottom-16 left-1/2 z-20 w-max max-w-[calc(100%-2rem)] -translate-x-1/2 rounded-2xl bg-vk-text px-4 py-2 text-center text-sm font-semibold text-white shadow-lg dark:bg-vk-dark-alt"
+        >
           {actionError}
         </p>
       )}
 
-      {commentsOpen &&
-        (realPost ? (
-          <div className="mt-2 border-t border-vk-divider pt-1 dark:border-vk-dark-border">
-            <PostComments
-              postId={realPost.id}
-              postAuthorUsername={post.author.username}
-              onCountChange={setCommentCount}
-            />
-          </div>
-        ) : (
-          <p className="mt-2 border-t border-vk-divider pt-3 text-sm text-vk-text-alt dark:border-vk-dark-border dark:text-vk-dark-muted">
-            Comments are not connected for this post yet.
-          </p>
-        ))}
+      {commentsOpen && (
+        <div className="mt-2 border-t border-vk-divider pt-1 dark:border-vk-dark-border">
+          <PostComments
+            postId={effectivePostId}
+            postAuthorUsername={post.author.username}
+            initialCount={commentCount}
+            onCountChange={setCommentCount}
+          />
+        </div>
+      )}
 
-      {editingCaption && realPost && (
+      {editingCaption && (
         <EditCaptionDialog
-          post={{ id: realPost.id, caption: displayBody }}
+          post={{ id: effectivePostId, caption: displayBody }}
           onClose={() => setEditingCaption(false)}
           onSaved={(caption) => setCaptionOverride(caption)}
         />

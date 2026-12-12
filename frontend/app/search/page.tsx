@@ -41,6 +41,7 @@ import {
   type RealPost,
 } from "../../lib/posts-api";
 import { profileHref } from "../../lib/profile-link";
+import { peekStaleCache, resilientLoad } from "../../lib/real-api";
 import {
   searchAll,
   toggleFollowUser,
@@ -109,6 +110,9 @@ function SearchInner() {
   const [, setSaveTick] = useState(0);
   const [exploreRealPosts, setExploreRealPosts] = useState<RealPost[]>([]);
   const [exploreError, setExploreError] = useState(false);
+  const [exploreStale, setExploreStale] = useState(false);
+  const [searchError, setSearchError] = useState(false);
+  const [searchStale, setSearchStale] = useState(false);
   const [exploreLoading, setExploreLoading] = useState(true);
   const [suggested, setSuggested] = useState<SuggestedPerson[]>([]);
   const [followed, setFollowed] = useState<Set<string>>(new Set());
@@ -149,15 +153,24 @@ function SearchInner() {
     storeRecents([]);
   };
 
-  // Explore is the latest real posts and reels. Failure shows an
-  // honest error with retry, never sample tiles.
+  // Explore is the latest real posts and reels. Transient failure
+  // retries with backoff and falls back to the last good grid from
+  // the stale cache (banner, not a blank page); only a failure
+  // with no cache shows the honest error. Never sample tiles.
   const loadExplore = useCallback(async () => {
+    const cached = peekStaleCache<RealPost[]>("explore-posts");
+    if (cached) {
+      setExploreRealPosts(sortPostsNewest(nonStoryPosts(cached.data)));
+      setExploreLoading(false);
+    }
     try {
-      // Explore is posts/reels only: stories excluded, deduped by id.
-      setExploreRealPosts(
-        sortPostsNewest(nonStoryPosts(await listRealPosts({ limit: 60 }))),
+      const { data, stale } = await resilientLoad("explore-posts", () =>
+        listRealPosts({ limit: 60 }),
       );
+      // Explore is posts/reels only: stories excluded, deduped by id.
+      setExploreRealPosts(sortPostsNewest(nonStoryPosts(data)));
       setExploreError(false);
+      setExploreStale(stale);
     } catch {
       setExploreError(true);
     } finally {
@@ -213,13 +226,33 @@ function SearchInner() {
         setRealPostResults([]);
         setSearchedQuery("");
         setLoading(false);
+        setSearchError(false);
+        setSearchStale(false);
         return;
       }
       setLoading(true);
-      const real = await searchAll(q).catch(() => ({
-        users: [],
-        posts: [],
-      }));
+      setSearchError(false);
+      // Retry transient failures; a brief outage serves the last
+      // results for this exact query (session cache) with a banner
+      // instead of a misleading "No results".
+      let real: Awaited<ReturnType<typeof searchAll>>;
+      let stale = false;
+      try {
+        const result = await resilientLoad(
+          `search:${q.toLowerCase()}`,
+          () => searchAll(q),
+          { storage: "session", attempts: 4 },
+        );
+        real = result.data;
+        stale = result.stale;
+      } catch {
+        if (seq !== runSeqRef.current) return;
+        setSearchError(true);
+        setSearchedQuery(q);
+        setLoading(false);
+        pendingSaveRef.current = false;
+        return;
+      }
       if (seq !== runSeqRef.current) return;
       const users = real.users ?? [];
       // Search results never carry stories; dedupe by post id.
@@ -227,6 +260,7 @@ function SearchInner() {
       setRealUsers(users);
       setRealPostResults(posts);
       setSearchedQuery(q);
+      setSearchStale(stale);
       setLoading(false);
       const anyResults = users.length + posts.length > 0;
       if (pendingSaveRef.current && anyResults) saveRecent(q);
@@ -405,7 +439,7 @@ function SearchInner() {
             onChange={(e) => setQuery(e.target.value)}
             onFocus={openSearch}
             onClick={openSearch}
-            placeholder="Search"
+            placeholder="Search people and posts"
             aria-label="Search Dixlen"
             autoComplete="off"
             className="min-w-0 flex-1 bg-transparent text-base text-vk-text outline-none placeholder:text-vk-text-alt2 dark:text-vk-dark-text dark:placeholder:text-vk-dark-muted2 [&::-webkit-search-cancel-button]:hidden"
@@ -534,12 +568,14 @@ function SearchInner() {
           )
         ) : exploreRealPosts.length > 0 ? (
           <section aria-label="Explore">
-            {exploreError && (
+            {(exploreError || exploreStale) && (
               <p
                 role="status"
                 className="mx-auto mb-3 max-w-2xl rounded-[10px] bg-vk-highlight px-4 py-3 text-sm font-medium text-vk-text dark:bg-vk-dark-alt dark:text-vk-dark-text"
               >
-                New posts could not be loaded.{" "}
+                {exploreStale
+                  ? "Connection hiccup — showing saved posts while we retry. "
+                  : "New posts could not be loaded. "}
                 <button
                   type="button"
                   onClick={() => void loadExplore()}
@@ -588,6 +624,10 @@ function SearchInner() {
 
       {view === "search" && !trimmed && (
         <section aria-label="Recent searches" className="mx-auto max-w-2xl">
+          <p className="px-2 pb-1 pt-1 text-[13px] text-vk-text-alt dark:text-vk-dark-muted">
+            Results appear as you type — no need to press Enter. Clear
+            the search to go back to Explore.
+          </p>
           {recents.length === 0 ? (
             <p className="px-2 py-10 text-center text-sm text-vk-text-alt dark:text-vk-dark-muted">
               Search for people and posts. Your recent searches will
@@ -673,7 +713,34 @@ function SearchInner() {
             </div>
           )}
 
-          {!loading && searchedQuery === trimmed && !hasRealResults && (
+          {searchStale && hasRealResults && (
+            <p
+              role="status"
+              className="mb-3 rounded-[10px] bg-vk-highlight px-4 py-3 text-sm font-medium text-vk-text dark:bg-vk-dark-alt dark:text-vk-dark-text"
+            >
+              Connection hiccup — showing saved results while we retry.
+            </p>
+          )}
+
+          {!loading && searchError && searchedQuery === trimmed && (
+            <div className="py-14 text-center">
+              <h2 className="text-base font-semibold text-vk-text dark:text-vk-dark-text">
+                Search could not reach Dixlen
+              </h2>
+              <p className="mt-1 text-sm text-vk-text-alt dark:text-vk-dark-muted">
+                This is a connection problem, not an empty result.
+              </p>
+              <button
+                type="button"
+                onClick={() => void runSearch(trimmed)}
+                className="dx-btn dx-btn-primary mt-4 min-h-11 px-5"
+              >
+                Try again
+              </button>
+            </div>
+          )}
+
+          {!loading && !searchError && searchedQuery === trimmed && !hasRealResults && (
             <div className="py-14 text-center">
               <h2 className="text-base font-semibold text-vk-text dark:text-vk-dark-text">
                 No results for &ldquo;{trimmed}&rdquo;

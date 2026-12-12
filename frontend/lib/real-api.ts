@@ -264,6 +264,124 @@ export function getAuthMode(): "real" | "demo" | null {
   }
 }
 
+// --- Transient-failure resilience ------------------------------------
+// A brief outage (a Worker deploy window, a stalled workers.dev
+// route) must not blank surfaces that already had content. Read
+// paths wrap their fetcher in resilientLoad(): retry transient
+// failures with backoff for about a minute, paint the last good
+// payload from a stale cache meanwhile, and report `stale` so the
+// surface can show a subtle "showing saved content, retrying"
+// banner instead of an empty state. Non-transient failures (auth,
+// validation) never serve stale data and never retry.
+
+export interface ResilientResult<T> {
+  data: T;
+  /** True when `data` came from the stale cache, not the server. */
+  stale: boolean;
+  cachedAt: number | null;
+}
+
+const STALE_PREFIX = "dixlen:stale:";
+const STALE_DEFAULT_MAX_AGE_MS = 24 * 60 * 60 * 1000;
+
+function staleStore(storage: "local" | "session"): Storage | null {
+  try {
+    return storage === "session" ? sessionStorage : localStorage;
+  } catch {
+    return null;
+  }
+}
+
+/** Last good payload for `key`, or null. Safe to call for first paint. */
+export function peekStaleCache<T>(
+  key: string,
+  options: { storage?: "local" | "session"; maxAgeMs?: number } = {},
+): { data: T; cachedAt: number } | null {
+  try {
+    const raw = staleStore(options.storage ?? "local")?.getItem(
+      STALE_PREFIX + key,
+    );
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as { at?: number; data?: T };
+    if (typeof parsed.at !== "number" || parsed.data === undefined) return null;
+    const maxAge = options.maxAgeMs ?? STALE_DEFAULT_MAX_AGE_MS;
+    if (Date.now() - parsed.at > maxAge) return null;
+    return { data: parsed.data, cachedAt: parsed.at };
+  } catch {
+    return null;
+  }
+}
+
+function writeStaleCache(
+  key: string,
+  data: unknown,
+  storage: "local" | "session",
+) {
+  try {
+    staleStore(storage)?.setItem(
+      STALE_PREFIX + key,
+      JSON.stringify({ at: Date.now(), data }),
+    );
+  } catch {
+    /* quota/private mode: cache is a nicety, never a blocker */
+  }
+}
+
+/** Network, timeout, 429 and 5xx are worth retrying; 4xx are not. */
+export function isTransientError(err: unknown): boolean {
+  const status = (err as { status?: unknown } | null)?.status;
+  if (typeof status === "number") {
+    return status === 0 || status === 429 || status >= 500;
+  }
+  return err instanceof TypeError;
+}
+
+const sleep = (ms: number) =>
+  new Promise<void>((resolve) => window.setTimeout(resolve, ms));
+
+/**
+ * Fetch with retry + stale fallback. Delays: 1s, 2s, 4s, 8s, 16s
+ * (plus jitter), so a ~1-minute outage is ridden out in place.
+ * `onRetry(attempt)` fires before each retry wait so the surface
+ * can show its retrying banner; the caller keeps whatever it is
+ * already showing until this resolves.
+ */
+export async function resilientLoad<T>(
+  cacheKey: string,
+  fetcher: () => Promise<T>,
+  options: {
+    storage?: "local" | "session";
+    maxAgeMs?: number;
+    /** Total attempts including the first. Default 6. */
+    attempts?: number;
+    onRetry?: (attempt: number) => void;
+  } = {},
+): Promise<ResilientResult<T>> {
+  const storage = options.storage ?? "local";
+  const attempts = Math.max(1, options.attempts ?? 6);
+  let lastError: unknown = null;
+  for (let attempt = 1; attempt <= attempts; attempt++) {
+    try {
+      const data = await fetcher();
+      writeStaleCache(cacheKey, data, storage);
+      return { data, stale: false, cachedAt: null };
+    } catch (err) {
+      lastError = err;
+      if (!isTransientError(err)) throw err;
+      if (attempt === attempts) break;
+      options.onRetry?.(attempt);
+      const delay = Math.min(1000 * 2 ** (attempt - 1), 16000);
+      await sleep(delay + Math.random() * 250);
+    }
+  }
+  const cached = peekStaleCache<T>(cacheKey, {
+    storage,
+    maxAgeMs: options.maxAgeMs,
+  });
+  if (cached) return { data: cached.data, stale: true, cachedAt: cached.cachedAt };
+  throw lastError;
+}
+
 // --- REST -------------------------------------------------------------
 
 async function request<T>(
@@ -275,19 +393,30 @@ async function request<T>(
     const token = getRealToken();
     if (token) headers["Authorization"] = `Bearer ${token}`;
   }
+  // A stalled workers.dev route must fail (and become retryable)
+  // instead of hanging the surface forever: this client previously
+  // had no timeout at all, unlike social/notifications clients.
+  const controller = new AbortController();
+  const timer = window.setTimeout(() => controller.abort(), 15_000);
   let res: Response;
   try {
     res = await fetch(`${REAL_API_URL}${path}`, {
       method: options.method ?? "GET",
       headers,
       body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
+      signal: controller.signal,
     });
-  } catch {
+  } catch (err) {
+    const timedOut = err instanceof DOMException && err.name === "AbortError";
     throw new RealApiError(
-      "Could not reach the Dixlen server. Check your connection and try again.",
+      timedOut
+        ? "The Dixlen server took too long to answer. Try again."
+        : "Could not reach the Dixlen server. Check your connection and try again.",
       0,
-      "network",
+      timedOut ? "timeout" : "network",
     );
+  } finally {
+    window.clearTimeout(timer);
   }
   const text = await res.text().catch(() => "");
   let data = {} as {
@@ -419,12 +548,36 @@ export async function realCreateDm(
 }
 
 export async function realListConversations(): Promise<RealConversation[]> {
-  const res = await request<{ conversations: RealConversation[] }>("/conversations");
-  return res.conversations.map((c) => ({
-    ...c,
-    avatar_url: realAvatarUrl(c.avatar_url),
-    other_avatar_url: realAvatarUrl(c.other_avatar_url),
-  }));
+  // Retry + session stale cache: a brief outage keeps the inbox
+  // list (with previews) on screen instead of blanking it. Session
+  // storage only — message previews do not persist across tabs.
+  const { data, stale } = await resilientLoad(
+    "conversations",
+    async () => {
+      const res = await request<{ conversations: RealConversation[] }>(
+        "/conversations",
+      );
+      return res.conversations.map((c) => ({
+        ...c,
+        avatar_url: realAvatarUrl(c.avatar_url),
+        other_avatar_url: realAvatarUrl(c.other_avatar_url),
+      }));
+    },
+    { storage: "session" },
+  );
+  if (stale) announceStale("conversations");
+  return data;
+}
+
+/** Let list surfaces show a subtle offline/retrying banner. */
+function announceStale(key: string) {
+  try {
+    window.dispatchEvent(
+      new CustomEvent("dixlen:api-stale", { detail: { key } }),
+    );
+  } catch {
+    /* non-browser context */
+  }
 }
 
 export interface RealHistoryPage {
@@ -440,24 +593,36 @@ export async function realHistoryPage(
   const params = new URLSearchParams();
   if (options.before) params.set("before", String(options.before));
   params.set("limit", String(options.limit ?? 50));
-  const res = await request<Partial<RealHistoryPage>>(
-    `/conversations/${encodeURIComponent(conversationId)}/messages?${params}`,
-  );
-  return {
-    messages: (res.messages ?? []).map((m) =>
-      m.sender
-        ? { ...m, sender: { ...m.sender, avatar_url: realAvatarUrl(m.sender.avatar_url) } }
-        : m,
-    ),
-    pinned_message: res.pinned_message ?? null,
-    conversation: res.conversation
-      ? {
-          ...res.conversation,
-          avatar_url: realAvatarUrl(res.conversation.avatar_url),
-          other_avatar_url: realAvatarUrl(res.conversation.other_avatar_url),
-        }
-      : null,
+  const fetchPage = async (): Promise<RealHistoryPage> => {
+    const res = await request<Partial<RealHistoryPage>>(
+      `/conversations/${encodeURIComponent(conversationId)}/messages?${params}`,
+    );
+    return {
+      messages: (res.messages ?? []).map((m) =>
+        m.sender
+          ? { ...m, sender: { ...m.sender, avatar_url: realAvatarUrl(m.sender.avatar_url) } }
+          : m,
+      ),
+      pinned_message: res.pinned_message ?? null,
+      conversation: res.conversation
+        ? {
+            ...res.conversation,
+            avatar_url: realAvatarUrl(res.conversation.avatar_url),
+            other_avatar_url: realAvatarUrl(res.conversation.other_avatar_url),
+          }
+        : null,
+    };
   };
+  // Only the first page gets the stale treatment (older pages are
+  // an explicit scroll action); session storage only, as above.
+  if (options.before) return fetchPage();
+  const { data, stale } = await resilientLoad(
+    `history:${conversationId}`,
+    fetchPage,
+    { storage: "session" },
+  );
+  if (stale) announceStale(`history:${conversationId}`);
+  return data;
 }
 
 export async function realHistory(
@@ -584,6 +749,20 @@ export async function realMuteConversation(
 
 export async function realClearHistory(conversationId: string): Promise<void> {
   await request(`${convPath(conversationId)}/clear`, { method: "POST", body: {} });
+  // Drop the stale caches that would resurrect the cleared preview,
+  // and tell list surfaces (Contacts/inbox) to refetch now instead
+  // of showing the pre-clear last message until next mount.
+  try {
+    sessionStorage.removeItem(`${STALE_PREFIX}conversations`);
+    sessionStorage.removeItem(`${STALE_PREFIX}history:${conversationId}`);
+    window.dispatchEvent(
+      new CustomEvent("dixlen:history-cleared", {
+        detail: { conversation_id: conversationId },
+      }),
+    );
+  } catch {
+    /* non-browser context */
+  }
 }
 
 export async function realDeleteChat(conversationId: string): Promise<void> {
@@ -591,6 +770,17 @@ export async function realDeleteChat(conversationId: string): Promise<void> {
     method: "POST",
     body: {},
   });
+  try {
+    sessionStorage.removeItem(`${STALE_PREFIX}conversations`);
+    sessionStorage.removeItem(`${STALE_PREFIX}history:${conversationId}`);
+    window.dispatchEvent(
+      new CustomEvent("dixlen:history-cleared", {
+        detail: { conversation_id: conversationId },
+      }),
+    );
+  } catch {
+    /* non-browser context */
+  }
 }
 
 /**
