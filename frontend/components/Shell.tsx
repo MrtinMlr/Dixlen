@@ -118,10 +118,9 @@ export function Shell({ children }: { children: React.ReactNode }) {
     <div className="min-h-full">
       <TopBar />
       <MobileHeader />
-      {/* Bottom nav is stable on every surface, threads included
-          (audit-4): Home / Search / Reels / Messages / Profile
-          never disappear. The thread column reserves space for it
-          on mobile (RealChat root height). */}
+      {/* Bottom nav on every surface EXCEPT inside a conversation
+          thread (Telegram/IG): the thread is full-height and its
+          composer owns the bottom edge. SideRail hides itself there. */}
       <SideRail />
       <main
         id="main-content"

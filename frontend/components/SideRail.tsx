@@ -114,6 +114,12 @@ export function SideRail() {
   // Notifications lives in More, so More is what lights there.
   const searchActive = isActive("/search") || isActive("/discover");
   const reelsActive = isActive("/reels");
+  // Inside a conversation the mobile bottom nav hides (Telegram/IG):
+  // the thread is full-height (visualViewport) and its composer sits
+  // at the very bottom — a fixed nav over it made chatting impossible.
+  const isThread =
+    pathname === "/messages/thread" ||
+    (pathname.startsWith("/messages/") && pathname !== "/messages");
   const segments = pathname.split("/").filter(Boolean);
   const profileRouteName =
     segments.length === 1 && segments[0].startsWith("@")
@@ -313,7 +319,9 @@ export function SideRail() {
           On Reels the bar is black with white icons like Instagram;
           elsewhere it follows the app theme. */}
       <nav
-        className={`fixed inset-x-0 bottom-0 z-[80] flex h-[calc(4rem+env(safe-area-inset-bottom))] transform-gpu items-center justify-around px-2 pb-[env(safe-area-inset-bottom)] lg:hidden ${
+        className={`fixed inset-x-0 bottom-0 z-[80] h-[calc(4rem+env(safe-area-inset-bottom))] transform-gpu items-center justify-around px-2 pb-[env(safe-area-inset-bottom)] lg:hidden ${
+          isThread ? "hidden" : "flex"
+        } ${
           reelsActive
             ? "bg-black text-white"
             : "border-t border-vk-divider bg-white shadow-[0_-1px_12px_rgba(0,0,0,0.06)] dark:border-vk-dark-border dark:bg-vk-dark-card"

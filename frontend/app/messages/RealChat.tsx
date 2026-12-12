@@ -2494,7 +2494,7 @@ export function RealThread({
       // wallpaper layer below covers the whole thread, header to
       // composer, and bubbles float on it. Desktop keeps the shell
       // padding and just rounds the wallpaper column.
-      className="relative -mx-4 -mt-4 flex h-[calc(100dvh-4rem-env(safe-area-inset-bottom))] min-w-0 max-w-none flex-col overflow-hidden sm:-mx-6 lg:mx-0 lg:-mb-12 lg:mt-0 lg:h-[calc(100dvh-5rem)] lg:rounded-[24px]"
+      className="relative -mx-4 -mt-4 flex h-[100dvh] min-w-0 max-w-none flex-col overflow-hidden sm:-mx-6 lg:mx-0 lg:-mb-12 lg:mt-0 lg:h-[calc(100dvh-5rem)] lg:rounded-[24px]"
       style={threadStyle}
     >
       <WallpaperLayer index={wallpaperIndex} />
