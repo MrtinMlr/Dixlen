@@ -574,3 +574,29 @@ export function IconMenu(p: IconProps) {
 export function IconChevronLeft(p: IconProps) {
   return igBase(p, <path d="m14.8 5.5-6.3 6.5 6.3 6.5"/>);
 }
+
+// --- Create sheet + Settings additions (same family contract) ----------
+export function IconChevronRight(p: IconProps) {
+  return igBase(p, <path d="m9.2 5.5 6.3 6.5-6.3 6.5" />);
+}
+export function IconBroadcast(p: IconProps) {
+  return base(p, <><circle cx="12" cy="12" r="2.2" fill="currentColor" stroke="none"/><path d="M8.6 8.6a4.8 4.8 0 0 0 0 6.8M15.4 8.6a4.8 4.8 0 0 1 0 6.8M6.2 6.2a8.2 8.2 0 0 0 0 11.6M17.8 6.2a8.2 8.2 0 0 1 0 11.6"/></>);
+}
+export function IconClock(p: IconProps) {
+  return base(p, <><circle cx="12" cy="12" r="8.3"/><path d="M12 7.5V12l3 2"/></>);
+}
+export function IconHelpCircle(p: IconProps) {
+  return base(p, <><circle cx="12" cy="12" r="8.3"/><path d="M9.8 9.4a2.3 2.3 0 1 1 3.2 2.1c-.7.3-1 .8-1 1.7"/><Dot cx={12} cy={16.6} r={1.05}/></>);
+}
+export function IconTranslate(p: IconProps) {
+  return base(p, <><path d="M4 6h9M8.5 4v2c0 3.4-2 6.6-4.5 8.5M6 9.5c1.2 2.3 3.4 4.4 6 5.5"/><path d="m13 20 4.2-9.5L21.4 20M14.6 16.8h5.2"/></>);
+}
+export function IconAtSign(p: IconProps) {
+  return base(p, <><circle cx="12" cy="12" r="3.6"/><path d="M15.6 9.5v5a2.7 2.7 0 0 0 5.4 0V12a8.8 8.8 0 1 0-3.4 6.9"/></>);
+}
+export function IconEyeOff(p: IconProps) {
+  return base(p, <><path d="M4 5.5 20 18.5"/><path d="M10.6 6.2A9.6 9.6 0 0 1 12 6c5.8 0 9.2 6 9.2 6a17.5 17.5 0 0 1-3.4 3.9M6.6 8.4A16.8 16.8 0 0 0 2.8 12S6.2 18 12 18c1.2 0 2.3-.3 3.3-.7"/><path d="M9.9 9.9a2.9 2.9 0 0 0 4 4"/></>);
+}
+export function IconHighlights(p: IconProps) {
+  return igBase(p, <><circle cx="12" cy="12" r="8.3"/><path d="M12 7.8l1.3 2.7 3 .4-2.2 2.1.5 3L12 14.6l-2.6 1.4.5-3-2.2-2.1 3-.4L12 7.8z"/></>);
+}

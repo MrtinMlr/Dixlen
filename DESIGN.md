@@ -271,3 +271,56 @@ verification, backend safety/OAuth/payment gaps.
   usernames, which is why a real account's profile used to 404 in
   the static export. Real-mode profile shows honest zero stats;
   edit profile is labelled not connected (no backend endpoint).
+
+## Style references (2026-12-12, Martin's mapping)
+
+Each surface borrows the grammar of the app that does it best,
+translated into Dixlen's one-accent system. References are for
+layout and interaction patterns only; no brand colours, logos or
+assets are copied.
+
+- Feed: X / Threads hairline feed. One column of posts separated
+  by hairlines, quiet chrome, a single accent (violet #615DFA)
+  for the active state and primary action. No card soup.
+- Streams / video browsing: YouTube sidebar + filter chips.
+  Persistent left navigation, horizontal chip row for categories,
+  thumbnail-first grid.
+- Groups: Discord dark surfaces. Deep neutral panels, channel
+  list on the left, member list on the right. Violet #615DFA
+  stays the accent; Discord blurple is never copied.
+- Chat: WhatsApp warmth. Soft wallpaper field, rounded bubbles,
+  familiar ticks and timestamps, calm over clever.
+- Live: Twitch LIVE badge + viewer chip. Solid red LIVE pill
+  (`.dx-live-badge`) and an eye + viewer count on the tile.
+- AI threads: ChatGPT achromatic. Black/white/grey only, no
+  accent colour inside AI conversations, so AI never reads as a
+  person.
+
+## Create sheet, real publishing, Settings (2026-12-12)
+
+- Every + (mobile home/profile header, Reels, desktop rail) opens
+  one Instagram Create bottom sheet: handle, "Create" title, icon
+  rows Reel / Post / Story / Highlights / Live. Reel, Post and
+  Story publish for real in real mode (device or camera media,
+  preview, caption, upload progress, success with profile/Explore
+  links). Highlights and Live are labelled not connected yet;
+  tapping shows that note. Demo mode keeps Marina's demo composer
+  on the Post row and states that real publishing needs a real
+  account, with the sign-in path in the sheet.
+- Explore leads with real published posts; demo tiles follow with
+  a Demo badge. Real tiles open a detail sheet (author, caption,
+  delete-own); video tiles preview muted on hover.
+- Own profile is real in real mode: avatar, bio, post count and
+  Posts/Reels grids from the backend; Edit profile uploads the
+  avatar and saves name/bio for real. Share profile unchanged.
+- Profile hamburger menu is cleaned to items that go somewhere:
+  Settings, Saved, Archive, Log out. No My profile, no theme
+  toggle, no Notifications (theme lives in Settings, the home
+  heart owns notifications).
+- Settings is "Settings and activity": search that filters rows,
+  grouped icon rows with chevrons and value labels (Your account,
+  How you use Dixlen, Who can see your content, Blocked and
+  muted, Help and about, Log out). Theme and notification choices
+  are device-local and really applied; privacy, Close Friends,
+  blocking and language say not connected instead of faking
+  controls, because the backend has no such fields yet.

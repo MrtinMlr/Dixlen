@@ -1,0 +1,104 @@
+# Dixlen API — Cloudflare backend
+
+بک‌اند دیکسلن روی کلودفلر: ثبت‌نام، DM، گروه، کانال، ری‌اکشن، پین، مدیا، پست و کانتکت‌های AI. رایگان، بدون کارت بانکی. بک‌اند Rust + Postgres مسیر بعدی روی VPS می‌مونه؛ اسکیما و API طوری طراحی شدن که قابل انتقال باشن.
+
+Backend on Cloudflare: Workers (API) + D1 (SQLite) + Durable Objects (one WebSocket room per conversation: realtime fan-out, presence, typing) + media storage (R2-ready, D1 fallback — see below). Zero runtime dependencies — plain Worker fetch handler + WebCrypto.
+
+## وضعیت دیپلوی / Deploy status
+
+- **Live: https://dixlen-api.dixlen.workers.dev**
+- D1 database `dixlen`, id `608fae61-dfcc-4a99-addc-8b055a58e967`. Migrations `0001_init.sql` + `0002_features.sql` applied (2026-12-12, statement-by-statement via API; pre-existing users/conversations/messages preserved).
+- `JWT_SECRET` is a Worker secret binding; its value exists only in Cloudflare. **Redeploys must omit the JWT_SECRET binding from upload metadata or existing sessions invalidate** (verified 2026-12-12: a token issued before the v2 deploy still worked after it).
+- Deployed through the Cloudflare API with the `custom.cloudflare` connector helper, because wrangler cannot use the stored token. Steps + warnings: `~/workspace/custom-connectors/custom.cloudflare/CONNECTOR.md`.
+- **R2 is not enabled on the account yet** (API: 403 code 10042, "Please enable R2 through the Cloudflare Dashboard"). Media uploads therefore store bytes chunked in D1 behind the same API; `GET /health` reports `media_storage: "d1"`. See "Media / R2" below.
+- Live check: `node scripts/live-check.mjs [baseUrl]` registers throwaway users and exercises the whole surface (59 checks). Passed locally (wrangler dev) and against production on 2026-12-12. Test users (`t_*`, `pre_v2_*`) remain in D1, harmless.
+- Frontend: `NEXT_PUBLIC_API_URL=https://dixlen-api.dixlen.workers.dev`.
+
+## معماری / Architecture
+
+- پیام با REST در D1 ذخیره می‌شه، بعد از طریق Durable Object همان گفتگو broadcast می‌شه. WebSocket فقط ایونت می‌بره، نه منبع حقیقت؛ D1 منبع حقیقته.
+- Messages persist via REST into D1, then broadcast via the conversation's Durable Object (DM, group and channel rooms work identically). The WebSocket carries events only.
+- Auth: PBKDF2-SHA256 (100k iterations, per-user salt, count stored per user) + HS256 JWT (7 days).
+- DM get-or-create is idempotent (deterministic conversation id). Message send is idempotent via `client_id` (optional now; server generates one if omitted).
+- Soft delete: `deleted_at` set, body/media blanked, row stays so replies/pins keep context.
+- Per-user chat prefs (mute / clear-history / delete-chat) live in `conversation_prefs` and only affect the owner's list/history.
+
+## Endpoints
+
+Auth: `Authorization: Bearer <token>` everywhere except register/login/health and `GET /media/<key>` (public by unguessable key, so `<img>` tags work). WS uses `?token=`. Errors: `{error:{code,message}}`. Timestamps are epoch ms. Conversation ids in URLs must be `encodeURIComponent`-ed (DM ids contain `:`).
+
+| Method | Path | Notes |
+|---|---|---|
+| POST | `/auth/register` | `{username, password, display_name?}` → 201 `{token, user}` |
+| POST | `/auth/login` | `{username, password}` → `{token, user}`; bots always 401 |
+| GET / PATCH | `/me` | PATCH `{display_name?, bio?}` (bio ≤280) |
+| POST | `/me/avatar` | raw image body or multipart `file`/`avatar`, ≤5 MB → `{avatar_key, avatar_url, user}` |
+| GET | `/users/search?q=` | bots first; user objects include `avatar_url`, `display_name`, `is_bot` |
+| GET | `/users/:username` | public profile `{user}` incl. `bio`, `avatar_url`, `joined_at` |
+| GET | `/users/:username/posts?kind=&limit=` | |
+| GET | `/contacts` | DM partners by last message desc; `last_active_at` = their last sent message to me (no global presence) |
+| POST | `/media` | raw body + `Content-Type` + `X-Filename`, ≤25 MB → 201 `{key, url, size, content_type, name, storage}` |
+| GET | `/media/<key>` | public, immutable cache headers |
+| POST / GET | `/posts` | POST `{kind: post\|reel\|story, caption?, media_key?, media_type?}`; GET `?kind=&limit=&before=` explore feed, newest first |
+| DELETE | `/posts/:id` | own only |
+| POST | `/conversations/dm` | `{username}` → `{conversation_id, kind, user}` (works for bots) |
+| POST | `/conversations/group` / `/channel` | `{title, usernames[]}` → 201 `{conversation_id, conversation, participants}` |
+| GET | `/conversations` | list: kind/title/owner/role/member_count/muted/unread/last_*/pinned_message/other_* (DM) |
+| GET | `/conversations/:id` | conversation meta incl. pinned preview |
+| GET / POST | `/conversations/:id/participants` | POST `{usernames[]}` — group: any member; channel: owner/admin; DM: 400 |
+| GET | `/conversations/:id/messages?before=&limit=` | oldest→newest; `{messages, pinned_message, conversation}`; respects my clear-history |
+| POST | `/conversations/:id/messages` | `{body?, kind?, client_id?, reply_to_id?, sticker_id?, media_key?/media_url?, media_name?, media_mime?, media_size?}`; channel members get 403 `channel_read_only`; bot DM adds `system_note` + `bot_offline` |
+| PATCH / DELETE | `/conversations/:id/messages/:mid` | own only; PATCH `{body}` sets `edited_at`; DELETE soft-deletes |
+| POST / DELETE | `/conversations/:id/messages/:mid/reactions` | POST `{emoji}` toggles; DELETE `?emoji=` removes |
+| POST | `/conversations/:id/messages/:mid/forward` | `{to_conversation_id}` → 201 new message in target |
+| POST | `/conversations/:id/pin` | `{message_id}` or `{message_id: null}`; channel: owner/admin only |
+| POST | `/conversations/:id/mute` | `{muted: bool}` |
+| POST | `/conversations/:id/clear` | hide history before now, for me only |
+| POST | `/conversations/:id/delete-chat` | hide from my list until a new message arrives |
+| POST | `/conversations/:id/read` | mark read, broadcasts `read` |
+| GET | `/conversations/:id/ws?token=` | WebSocket upgrade |
+
+Message object: all columns (`id, conversation_id, sender_id, body, kind, reply_to_id, forwarded_from_id, sticker_id, media_key, media_url, media_name, media_mime, media_size, client_id, edited_at, deleted_at, created_at`) plus `sender {id, username, display_name, avatar_url, is_bot}`, `sender_username`, `reply_to` preview `{id, sender_id, sender_username, body (excerpt), kind, deleted_at, created_at}` or null, and `reactions [{emoji, count, mine, user_ids}]` (`mine` relative to the requester; in WS events relative to `actor_id`).
+
+WebSocket server events: `message:new {message}`, `message:edited {message}`, `message:deleted {conversation_id, message_id, message}`, `reaction:update {conversation_id, message_id, actor_id, reactions}`, `pin:update {conversation_id, pinned_message_id, pinned_message}`, `participants:update {conversation_id, added[], member_count}`, `bot:offline {username, display_name, system_note}`, `typing:start|stop {user_id, username}`, `presence {online: [user_id]}`, `read {user_id, read_at}`, `pong`. Client sends: `typing:start`, `typing:stop`, `ping`.
+
+## Media / R2
+
+- Upload keys: `users/<user_id>/<uuid>.<ext>` (avatars: `avatars/<user_id>/<uuid>.<ext>`). Serve URL is `<api-origin>/media/<key>` — no public R2 domain needed.
+- The Worker uses R2 automatically when a `MEDIA` binding exists. Until R2 is enabled on the account, bytes are chunked (512 KiB) into D1 `media_chunks` with a `media_objects` registry row (`storage: 'd1'`). `GET /media/<key>` checks R2 first, then D1, so keys uploaded before the switch keep working.
+- To switch: Martin enables R2 in the Cloudflare dashboard (R2 → enable; may ask for a payment method even for the free tier), bucket `dixlen-media` is created (dashboard or API once enabled), then redeploy with an `r2_bucket` binding named `MEDIA` in the upload metadata (and uncomment `r2_buckets` in wrangler.jsonc). No code or frontend change.
+- Limits of the D1 fallback: 25 MB cap enforced, but D1 free tier is 5 GB total and reads/writes count against daily quotas — fine for testing, not for real media traffic. No HTTP Range support yet (video seeking will be limited).
+
+## AI bot contacts
+
+Seeded users `claude`, `chatgpt`, `deepseek`, `gemini`, `grok` (`is_bot=1`, no password hash, login always rejected, usernames reserved). DM-ing a bot works like any DM; sending a message stores it and returns `system_note` + `bot_offline {username}` and broadcasts a `bot:offline` WS event — never a fake reply.
+
+**Future reply hook:** `maybeBotReply()` in `src/index.ts` is the single slot. When provider API keys exist: add the key as a Worker secret (e.g. `ANTHROPIC_API_KEY`), load recent history from D1 there, call the provider, insert the reply as a message from the bot user, broadcast `message:new`. Call it via `ctx.waitUntil(...)` so the sender's POST stays fast, and add per-user rate limits first — every reply costs real API money.
+
+## راه‌اندازی / Setup (Martin)
+
+1. خودت یک اکانت رایگان Cloudflare بساز: https://dash.cloudflare.com/sign-up (کارت نمی‌خواد).
+2. `cd backend-cloudflare && npm install`
+3. `npx wrangler login` (مرورگر باز می‌شه، خودت تأیید می‌کنی)
+4. `npx wrangler d1 create dixlen` — آی‌دی چاپ‌شده رو در `wrangler.jsonc` جای `REPLACE_WITH_D1_DATABASE_ID` بذار.
+5. `npm run db:migrate:remote`
+6. `npx wrangler secret put JWT_SECRET` — یک رشته‌ی تصادفی بلند وارد کن (هیچ‌وقت commit نشه).
+7. `npm run deploy` — آدرس `https://dixlen-api.<subdomain>.workers.dev` رو می‌گیری.
+8. فرانت: `NEXT_PUBLIC_API_URL=https://dixlen-api.<subdomain>.workers.dev`
+9. بعداً دامنه‌ی خودت: در داشبورد Cloudflare دامنه‌ی dixlen.com رو اضافه کن و برای Worker یک Custom Domain به اسم `api.dixlen.com` بذار؛ از ایران `workers.dev` ممکنه ناپایدار/فیلتر باشه، دامنه‌ی خودت راه درسته.
+
+Local dev: `npm run db:migrate:local && npx wrangler dev --var JWT_SECRET:local-only` then `node scripts/live-check.mjs http://127.0.0.1:8787`.
+
+## Free limits (Workers Free)
+
+- Workers: 100k requests/day, 10ms CPU/invocation — همین محدودیت CPU دلیل 100k تکرار PBKDF2 به‌جای 600k پیشنهادی OWASPه؛ شمارنده برای هر کاربر ذخیره می‌شه تا بعداً ارتقا داده بشه.
+- D1: 5 GB, 5M rows read/day, 100k rows written/day. (Media in D1 eats into this until R2 is on.)
+- Durable Objects (SQLite-backed): 100k requests/day (incoming WS messages count 20:1), 13k GB-s/day, 5 GB storage. Hibernation API یعنی اتاق خالی هزینه‌ی duration نداره.
+- R2 free tier (once enabled): 10 GB storage, 1M writes/month, 10M reads/month, no egress fees.
+
+## Security notes
+
+- `JWT_SECRET` فقط با `wrangler secret put`؛ در repo نیست. Redeploy via API: omit the binding to keep sessions.
+- قبل از لانچ عمومی: rate limiting روی `/auth/*` (قوانین Cloudflare یا Turnstile)، تیکت کوتاه‌عمر برای WebSocket به‌جای توکن در URL، و ارتقای هش پسورد.
+- Media GET is public-by-key (unguessable UUID keys); anyone with a media URL can view it. No per-conversation media ACL yet.
+- CORS فقط originهای `ALLOWED_ORIGINS` در wrangler.jsonc (media GET sends `Access-Control-Allow-Origin: *`).

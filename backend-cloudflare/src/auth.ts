@@ -1,0 +1,98 @@
+// Auth primitives: PBKDF2-SHA256 password hashing + HS256 JWT.
+// Pure WebCrypto so the same code runs in Workers and in Node tests.
+//
+// CPU tradeoff (honest): Workers Free allows ~10ms CPU per invocation.
+// OWASP recommends 600k PBKDF2-SHA256 iterations, which does not fit.
+// We use 100k and store the iteration count per user, so hashes can be
+// upgraded transparently later (paid Workers, or Argon2 on the Rust VPS
+// path). For a two-person test backend this is acceptable; it is not
+// the final production setting.
+
+export const PBKDF2_ITERATIONS = 100_000;
+const JWT_TTL_SECONDS = 60 * 60 * 24 * 7; // 7 days
+
+const enc = new TextEncoder();
+const dec = new TextDecoder();
+
+export function base64UrlEncode(bytes: Uint8Array): string {
+  let bin = "";
+  for (const b of bytes) bin += String.fromCharCode(b);
+  return btoa(bin).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}
+
+export function base64UrlDecode(text: string): Uint8Array {
+  const padded = text.replace(/-/g, "+").replace(/_/g, "/").padEnd(Math.ceil(text.length / 4) * 4, "=");
+  const bin = atob(padded);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  return bytes;
+}
+
+export async function hashPassword(password: string, saltB64?: string, iterations = PBKDF2_ITERATIONS) {
+  const salt = saltB64 ? base64UrlDecode(saltB64) : crypto.getRandomValues(new Uint8Array(16));
+  const key = await crypto.subtle.importKey("raw", enc.encode(password), "PBKDF2", false, ["deriveBits"]);
+  const bits = await crypto.subtle.deriveBits(
+    { name: "PBKDF2", hash: "SHA-256", salt: salt as BufferSource, iterations },
+    key,
+    256,
+  );
+  return {
+    hash: base64UrlEncode(new Uint8Array(bits)),
+    salt: base64UrlEncode(salt),
+    iterations,
+  };
+}
+
+export async function verifyPassword(password: string, hash: string, salt: string, iterations: number): Promise<boolean> {
+  const candidate = await hashPassword(password, salt, iterations);
+  return timingSafeEqual(candidate.hash, hash);
+}
+
+export function timingSafeEqual(a: string, b: string): boolean {
+  if (a.length !== b.length) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i++) diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  return diff === 0;
+}
+
+export interface JwtPayload {
+  sub: string;
+  username: string;
+  iat: number;
+  exp: number;
+}
+
+async function hmacKey(secret: string) {
+  return crypto.subtle.importKey("raw", enc.encode(secret), { name: "HMAC", hash: "SHA-256" }, false, ["sign", "verify"]);
+}
+
+export async function signJwt(userId: string, username: string, secret: string, nowSeconds = Math.floor(Date.now() / 1000)): Promise<string> {
+  const header = base64UrlEncode(enc.encode(JSON.stringify({ alg: "HS256", typ: "JWT" })));
+  const payload: JwtPayload = { sub: userId, username, iat: nowSeconds, exp: nowSeconds + JWT_TTL_SECONDS };
+  const body = base64UrlEncode(enc.encode(JSON.stringify(payload)));
+  const data = `${header}.${body}`;
+  const sig = await crypto.subtle.sign("HMAC", await hmacKey(secret), enc.encode(data));
+  return `${data}.${base64UrlEncode(new Uint8Array(sig))}`;
+}
+
+export async function verifyJwt(token: string, secret: string, nowSeconds = Math.floor(Date.now() / 1000)): Promise<JwtPayload | null> {
+  const parts = token.split(".");
+  if (parts.length !== 3) return null;
+  const [header, body, sig] = parts;
+  try {
+    const headerJson = JSON.parse(dec.decode(base64UrlDecode(header)));
+    if (headerJson.alg !== "HS256") return null;
+    const ok = await crypto.subtle.verify(
+      "HMAC",
+      await hmacKey(secret),
+      base64UrlDecode(sig) as BufferSource,
+      enc.encode(`${header}.${body}`),
+    );
+    if (!ok) return null;
+    const payload = JSON.parse(dec.decode(base64UrlDecode(body))) as JwtPayload;
+    if (!payload.sub || payload.exp <= nowSeconds) return null;
+    return payload;
+  } catch {
+    return null;
+  }
+}

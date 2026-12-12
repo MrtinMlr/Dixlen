@@ -43,7 +43,13 @@ function RealThreadPageInner() {
     );
   }
   return (
-    <RealThread id={id} username={params.get("u")} displayName={params.get("n")} />
+    <RealThread
+      id={id}
+      username={params.get("u")}
+      displayName={params.get("n")}
+      kind={params.get("k")}
+      title={params.get("t")}
+    />
   );
 }
 

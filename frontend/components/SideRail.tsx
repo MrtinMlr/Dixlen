@@ -1,14 +1,14 @@
 "use client";
 
 import Link from "next/link";
-import { usePathname, useRouter } from "next/navigation";
+import { usePathname } from "next/navigation";
 import { useEffect, useState } from "react";
 import { useAuth } from "../lib/auth";
 import { assetUrl } from "../lib/asset";
 import { IS_DEMO } from "../lib/demo";
 import { normalizePathname } from "../lib/pathname";
 import { useUnread } from "../lib/useUnread";
-import { Composer } from "./Composer";
+import { CreateSheet } from "./CreateSheet";
 import {
   IconBell,
   IconCalendar,
@@ -30,7 +30,6 @@ import {
   IconSettings,
   IconUser,
   IconUsers,
-  IconX,
 } from "./icons";
 
 // One nav model, both form factors (research §1/§9: five-or-fewer
@@ -42,9 +41,9 @@ import {
 // the mobile bar: Home · Discover · Create · Messages · Profile.
 // Secondary surfaces live in the "More" overflow, not in the
 // primary nav — the routes still exist, they are just demoted.
-// Mobile: fixed bottom bar, same five slots, Create (+) raised in
-// the centre. The + opens the composer sheet exactly as before
-// (Composer's onPosted contract is untouched).
+// Mobile: fixed bottom bar, same five slots, Reels in the centre.
+// Create lives on the + in the mobile headers, Reels and this rail;
+// every + opens the one Instagram Create sheet (CreateSheet).
 
 function Badge({ count }: { count: number }) {
   if (count <= 0) return null;
@@ -100,7 +99,6 @@ const MORE_LINKS = MORE_GROUPS.flatMap((g) => g.links);
 export function SideRail() {
   const { user } = useAuth();
   const pathname = normalizePathname(usePathname());
-  const router = useRouter();
   const { messages, notifications } = useUnread();
   const [createOpen, setCreateOpen] = useState(false);
   const [moreOpen, setMoreOpen] = useState(false);
@@ -193,7 +191,7 @@ export function SideRail() {
           <button
             type="button"
             onClick={() => setCreateOpen(true)}
-            aria-label="Create post"
+            aria-label="Create"
             className="mt-1 flex h-12 w-12 items-center justify-center self-center rounded-full bg-vk-violet text-white transition-colors hover:bg-vk-violet-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-vk-violet xl:h-12 xl:w-full xl:px-4"
           >
             <IconPlus className="h-6 w-6 shrink-0" />
@@ -374,44 +372,10 @@ export function SideRail() {
         )}
       </nav>
 
-      {/* Create sheet — the composer. Bottom sheet on mobile, centred
-          dialog on desktop; same <Composer> and onPosted contract as
-          before (close + go home after posting). */}
-      {createOpen && (
-        <div
-          className="fixed inset-0 z-[90]"
-          role="dialog"
-          aria-label="Create post"
-        >
-          <button
-            type="button"
-            aria-label="Close"
-            onClick={() => setCreateOpen(false)}
-            className="absolute inset-0 cursor-default bg-black/60"
-          />
-          <div className="absolute inset-x-0 bottom-0 max-h-[85vh] overflow-y-auto rounded-t-3xl bg-white px-4 pb-[calc(1rem+env(safe-area-inset-bottom))] pt-3 shadow-vk-over-dark dark:bg-vk-dark-card sm:inset-x-auto sm:bottom-auto sm:left-1/2 sm:top-1/2 sm:w-full sm:max-w-[600px] sm:-translate-x-1/2 sm:-translate-y-1/2 sm:rounded-3xl sm:pb-4">
-            <div className="flex items-center justify-between px-1 pb-3">
-              <h2 className="text-base font-bold text-vk-text dark:text-vk-dark-text">
-                Create post
-              </h2>
-              <button
-                type="button"
-                onClick={() => setCreateOpen(false)}
-                aria-label="Close create sheet"
-                className="flex h-10 w-10 items-center justify-center rounded-full text-vk-text-alt2 transition-colors hover:bg-vk-highlight dark:text-vk-dark-muted dark:hover:bg-vk-dark-alt"
-              >
-                <IconX className="h-5 w-5" />
-              </button>
-            </div>
-            <Composer
-              onPosted={() => {
-                setCreateOpen(false);
-                router.push("/");
-              }}
-            />
-          </div>
-        </div>
-      )}
+      {/* Create sheet: Instagram Create menu + real publishing.
+          Every + (rail, mobile headers, Reels) opens this one sheet
+          via the dixlen:create event or the rail button. */}
+      <CreateSheet open={createOpen} onClose={() => setCreateOpen(false)} />
     </>
   );
 }

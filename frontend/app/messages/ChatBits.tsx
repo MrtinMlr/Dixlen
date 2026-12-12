@@ -1,0 +1,864 @@
+"use client";
+
+// Shared Telegram-style chat pieces used by both the real thread
+// (RealChat.tsx) and the Marina demo thread ([id]/ThreadClient.tsx):
+// wallpapers, ticks, the long-press context menu with its reaction
+// row, the attach sheet (Gallery/File/Location/Contact), the forward
+// picker, confirm dialogs and swipe-to-reply. Data and persistence
+// stay with each thread; these components only render and report.
+
+import {
+  useEffect,
+  useRef,
+  useState,
+  type CSSProperties,
+  type PointerEvent as ReactPointerEvent,
+  type ReactNode,
+} from "react";
+import {
+  IconAttach,
+  IconCamera,
+  IconCheck,
+  IconChevronDown,
+  IconDelete,
+  IconEdit,
+  IconGallery,
+  IconImage,
+  IconReply,
+  IconSearch,
+  IconSend,
+  IconThumbtack,
+  IconUser,
+  IconX,
+} from "../../components/icons";
+import { EMOJI_LIST, REACTION_EMOJIS } from "../../components/StickerPanel";
+
+// --- Inline icons not in components/icons.tsx (24px, stroke 1.8) -----
+
+function inlineIcon(path: ReactNode) {
+  return function InlineIcon({ className }: { className?: string }) {
+    return (
+      <svg
+        viewBox="0 0 24 24"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="1.8"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+        className={className}
+        aria-hidden="true"
+      >
+        {path}
+      </svg>
+    );
+  };
+}
+
+export const IconForward = inlineIcon(
+  <path d="M13 5.5 20 12l-7 6.5v-4C7.5 14.5 4.8 16 3 18c.6-5.5 3.4-9 10-9.5v-3Z" />,
+);
+export const IconCopy = inlineIcon(
+  <>
+    <rect x="9" y="9" width="11" height="11" rx="2.5" />
+    <path d="M5 15H4.5A1.5 1.5 0 0 1 3 13.5v-9A1.5 1.5 0 0 1 4.5 3h9A1.5 1.5 0 0 1 15 4.5V5" />
+  </>,
+);
+export const IconDownload = inlineIcon(
+  <path d="M12 4v11m0 0 4.5-4.5M12 15 7.5 10.5M4.5 19.5h15" />,
+);
+export const IconFileDoc = inlineIcon(
+  <>
+    <path d="M7 3.5h6L18 8v12a1 1 0 0 1-1 1H7a1 1 0 0 1-1-1V4.5A1 1 0 0 1 7 3.5Z" />
+    <path d="M13 3.5V8h5" />
+  </>,
+);
+export const IconLocationPin = inlineIcon(
+  <>
+    <path d="M12 21s-6.5-5.4-6.5-10.2A6.5 6.5 0 0 1 12 4a6.5 6.5 0 0 1 6.5 6.8C18.5 15.6 12 21 12 21Z" />
+    <circle cx="12" cy="10.8" r="2.4" />
+  </>,
+);
+
+// --- Formatting --------------------------------------------------------
+
+export function tsOf(value: unknown): number {
+  if (typeof value === "number") return value;
+  if (typeof value === "string") {
+    const parsed = Date.parse(value);
+    return Number.isNaN(parsed) ? 0 : parsed;
+  }
+  return 0;
+}
+
+export function clockTime(ms: number): string {
+  return new Date(ms).toLocaleTimeString([], {
+    hour: "numeric",
+    minute: "2-digit",
+  });
+}
+
+export function dayLabel(ms: number): string {
+  const d = new Date(ms);
+  const now = new Date();
+  if (d.toDateString() === now.toDateString()) return "Today";
+  const yesterday = new Date(now);
+  yesterday.setDate(now.getDate() - 1);
+  if (d.toDateString() === yesterday.toDateString()) return "Yesterday";
+  return d.toLocaleDateString([], {
+    month: "short",
+    day: "numeric",
+    year: d.getFullYear() === now.getFullYear() ? undefined : "numeric",
+  });
+}
+
+export function listTime(ms: number | null): string {
+  if (!ms) return "";
+  const d = new Date(ms);
+  const now = new Date();
+  if (d.toDateString() === now.toDateString()) return clockTime(ms);
+  const yesterday = new Date(now);
+  yesterday.setDate(now.getDate() - 1);
+  if (d.toDateString() === yesterday.toDateString()) return "Yesterday";
+  if (now.getTime() - ms < 7 * 24 * 3600 * 1000) {
+    return d.toLocaleDateString([], { weekday: "short" });
+  }
+  return d.toLocaleDateString([], { month: "short", day: "numeric" });
+}
+
+export function lastSeenLabel(ms: number | null): string {
+  if (!ms) return "last seen recently";
+  const diff = Date.now() - ms;
+  if (diff < 60_000) return "last seen just now";
+  if (diff < 3600_000) {
+    const mins = Math.max(1, Math.round(diff / 60_000));
+    return `last seen ${mins} minute${mins === 1 ? "" : "s"} ago`;
+  }
+  const d = new Date(ms);
+  const now = new Date();
+  if (d.toDateString() === now.toDateString()) {
+    return `last seen today at ${clockTime(ms)}`;
+  }
+  const yesterday = new Date(now);
+  yesterday.setDate(now.getDate() - 1);
+  if (d.toDateString() === yesterday.toDateString()) {
+    return `last seen yesterday at ${clockTime(ms)}`;
+  }
+  return `last seen ${d.toLocaleDateString([], { month: "short", day: "numeric" })}`;
+}
+
+export function fileSize(bytes: number | null | undefined): string {
+  if (bytes === null || bytes === undefined) return "";
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+/** Sent (single) / read (double) ticks, Telegram style. */
+export function Ticks({ read, className = "" }: { read: boolean; className?: string }) {
+  return (
+    <span className={`inline-flex items-center ${className}`} aria-hidden="true">
+      <IconCheck className="h-3.5 w-3.5" />
+      {read && <IconCheck className="-ml-2 h-3.5 w-3.5" />}
+    </span>
+  );
+}
+
+// --- Wallpaper ---------------------------------------------------------
+// Four built-in tints/patterns, device-local. Index 0 is the existing
+// dx-chat-wallpaper; the rest layer a subtle pattern over a tint that
+// has a dark variant. Changing crossfades via a keyed fade-in layer.
+
+export const WALLPAPERS: {
+  name: string;
+  className: string;
+  style?: CSSProperties;
+}[] = [
+  { name: "Violet mist", className: "dx-chat-wallpaper" },
+  {
+    name: "Mint dots",
+    className: "bg-[#e9f5ee] dark:bg-[#0d1712]",
+    style: {
+      backgroundImage:
+        "radial-gradient(rgba(46,160,90,.16) 1.5px, transparent 1.6px)",
+      backgroundSize: "22px 22px",
+    },
+  },
+  {
+    name: "Sand stripes",
+    className: "bg-[#fdf3e7] dark:bg-[#1a130c]",
+    style: {
+      backgroundImage:
+        "repeating-linear-gradient(45deg, rgba(230,150,60,.10) 0 10px, transparent 10px 22px)",
+    },
+  },
+  {
+    name: "Violet grid",
+    className: "bg-[#eef0ff] dark:bg-[#11121f]",
+    style: {
+      backgroundImage:
+        "linear-gradient(rgba(97,93,250,.10) 1px, transparent 1px), linear-gradient(90deg, rgba(97,93,250,.10) 1px, transparent 1px)",
+      backgroundSize: "28px 28px",
+    },
+  },
+];
+
+const WALLPAPER_KEY = "dixlen-chat-wallpaper";
+
+export function useWallpaper() {
+  const [index, setIndex] = useState(0);
+  useEffect(() => {
+    try {
+      const saved = Number(window.localStorage.getItem(WALLPAPER_KEY));
+      if (Number.isInteger(saved) && saved >= 0 && saved < WALLPAPERS.length) {
+        setIndex(saved);
+      }
+    } catch {
+      /* default wallpaper */
+    }
+  }, []);
+  const cycle = () => {
+    setIndex((prev) => {
+      const next = (prev + 1) % WALLPAPERS.length;
+      try {
+        window.localStorage.setItem(WALLPAPER_KEY, String(next));
+      } catch {
+        /* device-local only */
+      }
+      return next;
+    });
+  };
+  return { wallpaperIndex: index, wallpaper: WALLPAPERS[index], cycle };
+}
+
+export function WallpaperLayer({ index }: { index: number }) {
+  const wp = WALLPAPERS[index] ?? WALLPAPERS[0];
+  return (
+    <div
+      key={index}
+      aria-hidden="true"
+      className={`dx-fade-in pointer-events-none absolute inset-0 ${wp.className}`}
+      style={wp.style}
+    />
+  );
+}
+
+// --- Sheets & dialogs --------------------------------------------------
+
+export function Sheet({
+  label,
+  onClose,
+  children,
+}: {
+  label: string;
+  onClose: () => void;
+  children: ReactNode;
+}) {
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [onClose]);
+  return (
+    <div className="fixed inset-0 z-[90]" role="dialog" aria-modal="true" aria-label={label}>
+      <button
+        type="button"
+        aria-label={`Close ${label}`}
+        onClick={onClose}
+        className="dx-fade-in absolute inset-0 cursor-default bg-black/55"
+      />
+      <div className="dx-sheet-up absolute inset-x-0 bottom-0 max-h-[86dvh] overflow-y-auto rounded-t-[28px] bg-white px-5 pb-[calc(1.25rem+env(safe-area-inset-bottom))] pt-3 dark:bg-vk-dark-card sm:inset-x-auto sm:bottom-auto sm:left-1/2 sm:top-1/2 sm:w-full sm:max-w-[480px] sm:-translate-x-1/2 sm:-translate-y-1/2 sm:rounded-[28px]">
+        <div className="mx-auto mb-3 h-1.5 w-12 rounded-full bg-vk-border dark:bg-vk-dark-border sm:hidden" aria-hidden="true" />
+        {children}
+      </div>
+    </div>
+  );
+}
+
+export function ConfirmDialog({
+  title,
+  body,
+  confirmLabel,
+  danger = false,
+  busy = false,
+  onConfirm,
+  onClose,
+}: {
+  title: string;
+  body: string;
+  confirmLabel: string;
+  danger?: boolean;
+  busy?: boolean;
+  onConfirm: () => void;
+  onClose: () => void;
+}) {
+  return (
+    <Sheet label={title} onClose={onClose}>
+      <h2 className="text-lg font-bold text-vk-text dark:text-vk-dark-text">{title}</h2>
+      <p className="mt-1.5 text-sm leading-6 text-vk-text-alt dark:text-vk-dark-muted">{body}</p>
+      <div className="mt-5 flex gap-2">
+        <button type="button" onClick={onClose} className="dx-btn dx-btn-secondary flex-1">
+          Cancel
+        </button>
+        <button
+          type="button"
+          onClick={onConfirm}
+          disabled={busy}
+          className={`dx-btn flex-1 ${danger ? "dx-btn-danger" : "dx-btn-primary"}`}
+        >
+          {busy ? "Working…" : confirmLabel}
+        </button>
+      </div>
+    </Sheet>
+  );
+}
+
+// --- Message context menu ----------------------------------------------
+// Long-press (touch) / right-click (desktop): reaction row on top
+// with an expand chevron, then the action menu. Telegram's layout.
+
+export interface ContextMenuAction {
+  key: string;
+  label: string;
+  icon: ReactNode;
+  danger?: boolean;
+  onClick: () => void;
+}
+
+export function MessageContextMenu({
+  x,
+  y,
+  myReactions,
+  actions,
+  onReact,
+  onClose,
+}: {
+  x: number;
+  y: number;
+  myReactions: Set<string>;
+  actions: ContextMenuAction[];
+  onReact: (emoji: string) => void;
+  onClose: () => void;
+}) {
+  const [expanded, setExpanded] = useState(false);
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [onClose]);
+
+  const width = 272;
+  const left = Math.max(8, Math.min(x - width / 2, window.innerWidth - width - 8));
+  const top = Math.max(8, Math.min(y - 24, window.innerHeight - 420));
+
+  return (
+    <div className="fixed inset-0 z-[95]" role="menu" aria-label="Message actions">
+      <button
+        type="button"
+        aria-label="Close message actions"
+        onClick={onClose}
+        onContextMenu={(e) => {
+          e.preventDefault();
+          onClose();
+        }}
+        className="dx-fade-in absolute inset-0 cursor-default bg-black/35"
+      />
+      <div
+        className="dx-pop absolute"
+        style={{ left, top, width, transformOrigin: "top center" }}
+      >
+        <div className="flex items-center gap-0.5 rounded-full bg-white p-1.5 shadow-vk-over ring-1 ring-black/5 dark:bg-vk-dark-card">
+          {REACTION_EMOJIS.map((emoji) => (
+            <button
+              key={emoji}
+              type="button"
+              aria-label={`React ${emoji}`}
+              aria-pressed={myReactions.has(emoji)}
+              onClick={() => onReact(emoji)}
+              className={`dx-press flex h-9 w-9 items-center justify-center rounded-full text-[20px] leading-none hover:bg-vk-highlight dark:hover:bg-vk-dark-alt ${
+                myReactions.has(emoji) ? "bg-vk-violet-soft dark:bg-vk-dark-alt" : ""
+              }`}
+            >
+              {emoji}
+            </button>
+          ))}
+          <button
+            type="button"
+            aria-label={expanded ? "Fewer reactions" : "More reactions"}
+            aria-expanded={expanded}
+            onClick={() => setExpanded((v) => !v)}
+            className="dx-press flex h-9 w-9 items-center justify-center rounded-full text-vk-text-alt hover:bg-vk-highlight dark:text-vk-dark-muted dark:hover:bg-vk-dark-alt"
+          >
+            <IconChevronDown className={`h-5 w-5 transition-transform duration-200 ${expanded ? "rotate-180" : "-rotate-90"}`} />
+          </button>
+        </div>
+        {expanded && (
+          <div className="dx-pop mt-2 grid grid-cols-8 gap-0.5 rounded-[24px] bg-white p-2 shadow-vk-over ring-1 ring-black/5 dark:bg-vk-dark-card">
+            {EMOJI_LIST.map((emoji) => (
+              <button
+                key={emoji}
+                type="button"
+                aria-label={`React ${emoji}`}
+                aria-pressed={myReactions.has(emoji)}
+                onClick={() => onReact(emoji)}
+                className={`dx-press flex h-9 items-center justify-center rounded-full text-[19px] leading-none hover:bg-vk-highlight dark:hover:bg-vk-dark-alt ${
+                  myReactions.has(emoji) ? "bg-vk-violet-soft dark:bg-vk-dark-alt" : ""
+                }`}
+              >
+                {emoji}
+              </button>
+            ))}
+          </div>
+        )}
+        <div className="mt-2 overflow-hidden rounded-[20px] bg-white p-1.5 shadow-vk-over ring-1 ring-black/5 dark:bg-vk-dark-card">
+          {actions.map((action) => (
+            <button
+              key={action.key}
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                action.onClick();
+                onClose();
+              }}
+              className={`flex min-h-11 w-full items-center gap-3 rounded-[14px] px-3 text-left text-[15px] font-medium hover:bg-vk-highlight dark:hover:bg-vk-dark-alt ${
+                action.danger
+                  ? "text-vk-red"
+                  : "text-vk-text dark:text-vk-dark-text"
+              }`}
+            >
+              <span className={action.danger ? "" : "text-vk-text-alt dark:text-vk-dark-muted"}>
+                {action.icon}
+              </span>
+              {action.label}
+            </button>
+          ))}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+export const menuIcons = {
+  reply: <IconReply className="h-5 w-5" />,
+  copy: <IconCopy className="h-5 w-5" />,
+  forward: <IconForward className="h-5 w-5" />,
+  pin: <IconThumbtack className="h-5 w-5" />,
+  edit: <IconEdit className="h-5 w-5" />,
+  delete: <IconDelete className="h-5 w-5" />,
+};
+
+// --- Swipe to reply ------------------------------------------------------
+// Drag a bubble right; past the threshold it springs back and opens
+// the reply bar. Vertical scrolling is untouched (touch-action pan-y,
+// horizontal intent required before engaging).
+
+export function SwipeToReply({
+  onReply,
+  children,
+}: {
+  onReply: () => void;
+  children: ReactNode;
+}) {
+  const [offset, setOffset] = useState(0);
+  const drag = useRef<{ startX: number; startY: number; engaged: boolean } | null>(null);
+
+  const onPointerDown = (e: ReactPointerEvent) => {
+    if (e.pointerType === "mouse") return;
+    drag.current = { startX: e.clientX, startY: e.clientY, engaged: false };
+  };
+  const onPointerMove = (e: ReactPointerEvent) => {
+    const d = drag.current;
+    if (!d) return;
+    const dx = e.clientX - d.startX;
+    const dy = e.clientY - d.startY;
+    if (!d.engaged) {
+      if (Math.abs(dy) > 12 && Math.abs(dy) > Math.abs(dx)) {
+        drag.current = null;
+        return;
+      }
+      if (dx > 14 && dx > Math.abs(dy)) d.engaged = true;
+      else return;
+    }
+    setOffset(Math.max(0, Math.min(72, dx)));
+  };
+  const finish = () => {
+    if (drag.current?.engaged && offset > 48) onReply();
+    drag.current = null;
+    setOffset(0);
+  };
+
+  return (
+    <div className="relative" style={{ touchAction: "pan-y" }}>
+      <span
+        aria-hidden="true"
+        className="absolute left-1 top-1/2 flex h-9 w-9 -translate-y-1/2 items-center justify-center rounded-full bg-vk-violet text-white"
+        style={{
+          opacity: Math.min(1, offset / 48),
+          transform: `translateY(-50%) scale(${0.6 + 0.4 * Math.min(1, offset / 48)})`,
+        }}
+      >
+        <IconReply className="h-5 w-5" />
+      </span>
+      <div
+        onPointerDown={onPointerDown}
+        onPointerMove={onPointerMove}
+        onPointerUp={finish}
+        onPointerCancel={finish}
+        style={{
+          transform: `translateX(${offset}px)`,
+          transition: drag.current?.engaged ? "none" : "transform .25s cubic-bezier(.32,.72,0,1)",
+        }}
+      >
+        {children}
+      </div>
+    </div>
+  );
+}
+
+// --- Attach sheet --------------------------------------------------------
+// Telegram's attach sheet: Gallery / File / Location / Contact tabs.
+// Gallery and File really pick from the device; Location and Contact
+// are honestly labelled not connected. Selected images preview with
+// a caption before sending.
+
+type AttachTab = "gallery" | "file" | "location" | "contact";
+
+export function AttachSheet({
+  open,
+  busy = false,
+  onClose,
+  onSendImages,
+  onSendFiles,
+}: {
+  open: boolean;
+  busy?: boolean;
+  onClose: () => void;
+  onSendImages: (files: File[], caption: string) => void;
+  onSendFiles: (files: File[]) => void;
+}) {
+  const [tab, setTab] = useState<AttachTab>("gallery");
+  const [images, setImages] = useState<{ file: File; url: string }[]>([]);
+  const [files, setFiles] = useState<File[]>([]);
+  const [caption, setCaption] = useState("");
+  const galleryInput = useRef<HTMLInputElement>(null);
+  const cameraInput = useRef<HTMLInputElement>(null);
+  const fileInput = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    if (open) {
+      setTab("gallery");
+      setImages([]);
+      setFiles([]);
+      setCaption("");
+    }
+  }, [open ]);
+
+  useEffect(
+    () => () => {
+      images.forEach((i) => URL.revokeObjectURL(i.url));
+    },
+    // Revoke only on unmount; removal revokes individually.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [],
+  );
+
+  if (!open) return null;
+
+  const addImages = (list: FileList | null) => {
+    if (!list) return;
+    const picked = Array.from(list).filter((f) => f.type.startsWith("image/"));
+    setImages((prev) => [
+      ...prev,
+      ...picked.map((file) => ({ file, url: URL.createObjectURL(file) })),
+    ]);
+  };
+
+  const tabs: { key: AttachTab; label: string; icon: ReactNode }[] = [
+    { key: "gallery", label: "Gallery", icon: <IconGallery className="h-5 w-5" /> },
+    { key: "file", label: "File", icon: <IconAttach className="h-5 w-5" /> },
+    { key: "location", label: "Location", icon: <IconLocationPin className="h-5 w-5" /> },
+    { key: "contact", label: "Contact", icon: <IconUser className="h-5 w-5" /> },
+  ];
+
+  return (
+    <Sheet label="Attach" onClose={onClose}>
+      <div className="flex items-center justify-between">
+        <h2 className="text-lg font-bold text-vk-text dark:text-vk-dark-text">Attach</h2>
+        <button type="button" onClick={onClose} aria-label="Close attach" className="dx-icon-btn -mr-2">
+          <IconX className="h-5 w-5" />
+        </button>
+      </div>
+
+      {tab === "gallery" && (
+        <div className="mt-3">
+          {images.length === 0 ? (
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                onClick={() => galleryInput.current?.click()}
+                className="dx-press flex min-h-28 flex-col items-center justify-center gap-2 rounded-[20px] bg-vk-highlight px-4 py-5 text-sm font-semibold text-vk-text dark:bg-vk-dark-alt dark:text-vk-dark-text"
+              >
+                <IconImage className="h-7 w-7 text-vk-violet dark:text-vk-cyan-light" />
+                Choose photos
+              </button>
+              <button
+                type="button"
+                onClick={() => cameraInput.current?.click()}
+                className="dx-press flex min-h-28 flex-col items-center justify-center gap-2 rounded-[20px] bg-vk-highlight px-4 py-5 text-sm font-semibold text-vk-text dark:bg-vk-dark-alt dark:text-vk-dark-text"
+              >
+                <IconCamera className="h-7 w-7 text-vk-violet dark:text-vk-cyan-light" />
+                Take photo
+              </button>
+            </div>
+          ) : (
+            <>
+              <div className="grid grid-cols-3 gap-1.5">
+                {images.map((img, i) => (
+                  <span key={img.url} className="relative overflow-hidden rounded-2xl">
+                    <img src={img.url} alt={img.file.name} className="aspect-square w-full object-cover" />
+                    <button
+                      type="button"
+                      aria-label={`Remove ${img.file.name}`}
+                      onClick={() => {
+                        URL.revokeObjectURL(img.url);
+                        setImages((prev) => prev.filter((_, j) => j !== i));
+                      }}
+                      className="dx-press absolute right-1.5 top-1.5 flex h-8 w-8 items-center justify-center rounded-full bg-black/60 text-white"
+                    >
+                      <IconX className="h-4 w-4" />
+                    </button>
+                  </span>
+                ))}
+                <button
+                  type="button"
+                  onClick={() => galleryInput.current?.click()}
+                  aria-label="Add more photos"
+                  className="dx-press flex aspect-square items-center justify-center rounded-2xl bg-vk-highlight text-2xl font-light text-vk-text-alt dark:bg-vk-dark-alt dark:text-vk-dark-muted"
+                >
+                  +
+                </button>
+              </div>
+              <div className="mt-3 flex items-center gap-2">
+                <input
+                  type="text"
+                  value={caption}
+                  onChange={(e) => setCaption(e.target.value)}
+                  placeholder="Add a caption…"
+                  aria-label="Photo caption"
+                  maxLength={1000}
+                  className="h-12 min-w-0 flex-1 rounded-full bg-vk-highlight px-4 text-base text-vk-text outline-none placeholder:text-vk-text-alt2 focus:ring-2 focus:ring-vk-violet dark:bg-vk-dark-alt dark:text-vk-dark-text dark:placeholder:text-vk-dark-muted2"
+                />
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => onSendImages(images.map((i) => i.file), caption.trim())}
+                  aria-label={`Send ${images.length} photo${images.length === 1 ? "" : "s"}`}
+                  className="dx-press flex h-12 w-12 shrink-0 items-center justify-center rounded-full bg-vk-violet text-white disabled:opacity-60"
+                >
+                  <IconSend className="h-5 w-5" />
+                </button>
+              </div>
+            </>
+          )}
+          <input
+            ref={galleryInput}
+            type="file"
+            accept="image/*"
+            multiple
+            hidden
+            aria-label="Choose photos from your device"
+            onChange={(e) => {
+              addImages(e.target.files);
+              e.target.value = "";
+            }}
+          />
+          <input
+            ref={cameraInput}
+            type="file"
+            accept="image/*"
+            capture="environment"
+            hidden
+            aria-label="Take a photo"
+            onChange={(e) => {
+              addImages(e.target.files);
+              e.target.value = "";
+            }}
+          />
+        </div>
+      )}
+
+      {tab === "file" && (
+        <div className="mt-3">
+          {files.length === 0 ? (
+            <button
+              type="button"
+              onClick={() => fileInput.current?.click()}
+              className="dx-press flex min-h-28 w-full flex-col items-center justify-center gap-2 rounded-[20px] bg-vk-highlight px-4 py-5 text-sm font-semibold text-vk-text dark:bg-vk-dark-alt dark:text-vk-dark-text"
+            >
+              <IconAttach className="h-7 w-7 text-vk-violet dark:text-vk-cyan-light" />
+              Choose files
+            </button>
+          ) : (
+            <>
+              <ul className="divide-y divide-vk-divider dark:divide-vk-dark-border">
+                {files.map((file, i) => (
+                  <li key={`${file.name}-${i}`} className="flex items-center gap-3 py-2.5">
+                    <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-vk-violet-soft text-vk-violet dark:bg-vk-dark-alt dark:text-vk-cyan-light">
+                      <IconFileDoc className="h-5 w-5" />
+                    </span>
+                    <span className="min-w-0 flex-1">
+                      <span className="block truncate text-[15px] font-semibold text-vk-text dark:text-vk-dark-text">
+                        {file.name}
+                      </span>
+                      <span className="block text-xs text-vk-text-alt dark:text-vk-dark-muted">
+                        {fileSize(file.size)}
+                      </span>
+                    </span>
+                    <button
+                      type="button"
+                      aria-label={`Remove ${file.name}`}
+                      onClick={() => setFiles((prev) => prev.filter((_, j) => j !== i))}
+                      className="dx-icon-btn shrink-0"
+                    >
+                      <IconX className="h-5 w-5" />
+                    </button>
+                  </li>
+                ))}
+              </ul>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => onSendFiles(files)}
+                className="dx-btn dx-btn-primary mt-3 w-full"
+              >
+                {busy ? "Uploading…" : `Send ${files.length} file${files.length === 1 ? "" : "s"}`}
+              </button>
+            </>
+          )}
+          <input
+            ref={fileInput}
+            type="file"
+            multiple
+            hidden
+            aria-label="Choose files from your device"
+            onChange={(e) => {
+              if (e.target.files) setFiles((prev) => [...prev, ...Array.from(e.target.files!)]);
+              e.target.value = "";
+            }}
+          />
+        </div>
+      )}
+
+      {(tab === "location" || tab === "contact") && (
+        <p className="mt-3 rounded-[20px] bg-vk-highlight px-4 py-5 text-center text-sm leading-6 text-vk-text-alt dark:bg-vk-dark-alt dark:text-vk-dark-muted">
+          {tab === "location" ? "Location sharing" : "Contact sharing"} is not
+          connected yet. Nothing was sent.
+        </p>
+      )}
+
+      <div className="mt-4 flex gap-1 rounded-full bg-vk-highlight p-1 dark:bg-vk-dark-alt" role="tablist" aria-label="Attach type">
+        {tabs.map((t) => (
+          <button
+            key={t.key}
+            type="button"
+            role="tab"
+            aria-selected={tab === t.key}
+            onClick={() => setTab(t.key)}
+            className={`dx-press flex h-11 flex-1 items-center justify-center gap-1.5 rounded-full text-[13px] font-semibold ${
+              tab === t.key
+                ? "bg-vk-violet text-white"
+                : "text-vk-text-alt hover:bg-vk-hover dark:text-vk-dark-muted dark:hover:bg-vk-dark-border"
+            }`}
+          >
+            {t.icon}
+            {t.label}
+          </button>
+        ))}
+      </div>
+    </Sheet>
+  );
+}
+
+// --- Forward picker ------------------------------------------------------
+
+export interface ForwardTarget {
+  id: string;
+  title: string;
+  subtitle?: string;
+  avatar: ReactNode;
+}
+
+export function ForwardPicker({
+  open,
+  targets,
+  onPick,
+  onClose,
+}: {
+  open: boolean;
+  targets: ForwardTarget[];
+  onPick: (id: string) => void;
+  onClose: () => void;
+}) {
+  const [query, setQuery] = useState("");
+  useEffect(() => {
+    if (open) setQuery("");
+  }, [open ]);
+  if (!open) return null;
+  const q = query.trim().toLowerCase();
+  const visible = q
+    ? targets.filter((t) => t.title.toLowerCase().includes(q))
+    : targets;
+  return (
+    <Sheet label="Forward to" onClose={onClose}>
+      <div className="flex items-center justify-between">
+        <h2 className="text-lg font-bold text-vk-text dark:text-vk-dark-text">Forward to…</h2>
+        <button type="button" onClick={onClose} aria-label="Close forward picker" className="dx-icon-btn -mr-2">
+          <IconX className="h-5 w-5" />
+        </button>
+      </div>
+      <div className="mt-3 flex h-12 items-center gap-2 rounded-full bg-vk-highlight pl-4 pr-2 focus-within:bg-white focus-within:ring-2 focus-within:ring-vk-violet dark:bg-vk-dark-alt dark:focus-within:bg-vk-dark-card">
+        <IconSearch className="h-5 w-5 shrink-0 text-vk-text-alt2 dark:text-vk-dark-muted" />
+        <input
+          type="search"
+          value={query}
+          onChange={(e) => setQuery(e.target.value)}
+          placeholder="Search chats"
+          aria-label="Search chats to forward to"
+          className="min-w-0 flex-1 bg-transparent text-base text-vk-text outline-none placeholder:text-vk-text-alt2 dark:text-vk-dark-text dark:placeholder:text-vk-dark-muted2 [&::-webkit-search-cancel-button]:hidden"
+        />
+      </div>
+      {visible.length === 0 ? (
+        <p className="py-8 text-center text-sm text-vk-text-alt dark:text-vk-dark-muted">
+          No chats match “{query}”.
+        </p>
+      ) : (
+        <ul className="mt-2">
+          {visible.map((t) => (
+            <li key={t.id}>
+              <button
+                type="button"
+                onClick={() => onPick(t.id)}
+                className="dx-press flex w-full items-center gap-3 rounded-[16px] px-2 py-2.5 text-left hover:bg-vk-highlight dark:hover:bg-vk-dark-alt"
+              >
+                {t.avatar}
+                <span className="min-w-0 flex-1">
+                  <span className="block truncate text-[15px] font-semibold text-vk-text dark:text-vk-dark-text">
+                    {t.title}
+                  </span>
+                  {t.subtitle && (
+                    <span className="block truncate text-sm text-vk-text-alt dark:text-vk-dark-muted">
+                      {t.subtitle}
+                    </span>
+                  )}
+                </span>
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+    </Sheet>
+  );
+}

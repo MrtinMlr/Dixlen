@@ -1,0 +1,33 @@
+{
+  // Dixlen API. Deploy: see README.md.
+  // JWT_SECRET is a secret, never a var: `npx wrangler secret put JWT_SECRET`
+  // Redeploying via the API helper: OMIT the JWT_SECRET binding from the
+  // upload metadata or existing sessions invalidate (see CONNECTOR.md).
+  "name": "dixlen-api",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-01",
+  "compatibility_flags": ["nodejs_compat"],
+  "vars": {
+    "ALLOWED_ORIGINS": "https://mrtinmlr.github.io,https://dixlen.com,https://www.dixlen.com,http://localhost:3000,http://127.0.0.1:3000"
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "dixlen",
+      "database_id": "608fae61-dfcc-4a99-addc-8b055a58e967",
+      "migrations_dir": "migrations"
+    }
+  ],
+  "durable_objects": {
+    "bindings": [{ "name": "CONVERSATION", "class_name": "ConversationRoom" }]
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["ConversationRoom"] }]
+  // R2 media: the code uses binding MEDIA when present. As of
+  // 2026-12-12 R2 is NOT enabled on the account (API returns 403
+  // code 10042 "Please enable R2 through the Cloudflare Dashboard"),
+  // so uploads fall back to chunked D1 storage behind the same API.
+  // After Martin enables R2 in the dashboard and bucket dixlen-media
+  // exists, uncomment this and include the r2_bucket binding in the
+  // deploy metadata; old D1-stored keys keep serving.
+  // "r2_buckets": [{ "binding": "MEDIA", "bucket_name": "dixlen-media" }]
+}

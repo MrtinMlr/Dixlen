@@ -1,12 +1,15 @@
 "use client";
 
-// Real-account messages: same chat UI language as the demo list/thread
-// (folder-era header, pill search, 56px rows, wallpaper, grouped
-// bubbles, mic-to-send composer), but every row and message comes
-// from the Cloudflare test backend. Demo-only extras (folders, notes,
-// pinned bar, streaks, requests) are absent here rather than faked.
-// Reactions/reply are not offered in real mode yet; nothing pretends
-// to be stored that is not.
+// Real-account messages, Telegram-exact: pill header, pinned bar,
+// wallpaper, grouped bubbles with ticks/reactions/reply quotes,
+// sticker/image/file messages, emoji+sticker panels, the Telegram
+// attach sheet, long-press context menu, swipe-to-reply, forward
+// picker, channel mute bar and bot system notes. Everything here is
+// wired to the Cloudflare backend (lib/real-api.ts); the only
+// device-local bits are the wallpaper choice, drafts and
+// "hide for me" on other people's messages (the backend only lets
+// you delete your own). The Marina demo thread shares the same UI
+// pieces via ChatBits.tsx.
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
@@ -16,71 +19,93 @@ import {
   useMemo,
   useRef,
   useState,
-  type FormEvent,
+  type ReactNode,
 } from "react";
 import { Avatar } from "../../components/Avatar";
 import {
+  IconArchive,
+  IconAttach,
   IconCheck,
   IconChevronDown,
   IconCompose,
+  IconDots,
   IconMic,
+  IconMute,
+  IconPhone,
   IconSearch,
   IconSend,
+  IconSmile,
+  IconThumbtack,
+  IconUsers,
+  IconVolume,
   IconX,
 } from "../../components/icons";
+import { NewMessageSheet } from "@/components/NewMessageSheet";
+import {
+  EmojiPanel,
+  StickerPanel,
+  parseSticker,
+  stickerPreview,
+} from "../../components/StickerPanel";
+import { assetUrl } from "../../lib/asset";
 import { useAuth } from "../../lib/auth";
 import {
   RealApiError,
   connectConversation,
   newClientId,
-  realCreateDm,
-  realHistory,
+  realClearHistory,
+  realDeleteChat,
+  realDeleteMessage,
+  realEditMessage,
+  realForwardMessage,
+  realHistoryPage,
   realListConversations,
   realMarkRead,
-  realSearchUsers,
-  realSendMessage,
+  realMediaUrl,
+  realMuteConversation,
+  realPinMessage,
+  realSend,
+  realToggleReaction,
+  realUploadMedia,
   type RealConversation,
+  type RealConversationInfo,
   type RealMessage,
   type RealSocket,
-  type RealUser,
 } from "../../lib/real-api";
+import {
+  AttachSheet,
+  ConfirmDialog,
+  ForwardPicker,
+  IconDownload,
+  IconFileDoc,
+  MessageContextMenu,
+  SwipeToReply,
+  Ticks,
+  WallpaperLayer,
+  clockTime,
+  dayLabel,
+  fileSize,
+  lastSeenLabel,
+  listTime,
+  menuIcons,
+  tsOf,
+  useWallpaper,
+  type ContextMenuAction,
+  type ForwardTarget,
+} from "./ChatBits";
 
-function clockTime(ms: number): string {
-  return new Date(ms).toLocaleTimeString([], {
-    hour: "numeric",
-    minute: "2-digit",
-  });
-}
-
-function listTime(ms: number | null): string {
-  if (!ms) return "";
-  const d = new Date(ms);
-  const now = new Date();
-  const sameDay = d.toDateString() === now.toDateString();
-  if (sameDay) return clockTime(ms);
-  const yesterday = new Date(now);
-  yesterday.setDate(now.getDate() - 1);
-  if (d.toDateString() === yesterday.toDateString()) return "Yesterday";
-  if (now.getTime() - ms < 7 * 24 * 3600 * 1000) {
-    return d.toLocaleDateString([], { weekday: "short" });
-  }
-  return d.toLocaleDateString([], { month: "short", day: "numeric" });
-}
-
-function dayLabel(ms: number): string {
-  const d = new Date(ms);
-  const now = new Date();
-  if (d.toDateString() === now.toDateString()) return "Today";
-  const yesterday = new Date(now);
-  yesterday.setDate(now.getDate() - 1);
-  if (d.toDateString() === yesterday.toDateString()) return "Yesterday";
-  return d.toLocaleDateString([], { month: "short", day: "numeric", year: "numeric" });
-}
-
-function threadHref(id: string, username?: string | null, name?: string | null) {
-  const params = new URLSearchParams({ id });
-  if (username) params.set("u", username);
-  if (name) params.set("n", name);
+function threadHref(c: {
+  conversation_id: string;
+  kind?: string | null;
+  title?: string | null;
+  other_username?: string | null;
+  other_display_name?: string | null;
+}) {
+  const params = new URLSearchParams({ id: c.conversation_id });
+  if (c.other_username) params.set("u", c.other_username);
+  if (c.other_display_name) params.set("n", c.other_display_name);
+  if (c.kind && c.kind !== "dm") params.set("k", c.kind);
+  if (c.title) params.set("t", c.title);
   return `/messages/thread?${params}`;
 }
 
@@ -88,87 +113,183 @@ function errorText(err: unknown, fallback: string): string {
   return err instanceof RealApiError ? err.message : fallback;
 }
 
-// --- New message search (shared by empty state + compose sheet) ------
+function conversationTitle(c: RealConversation): string {
+  if (c.kind === "group" || c.kind === "channel") return c.title || "Untitled";
+  return c.other_display_name || c.other_username || "Conversation";
+}
 
-function UserSearch({ onPick }: { onPick: (user: RealUser) => void }) {
-  const [query, setQuery] = useState("");
-  const [results, setResults] = useState<RealUser[]>([]);
-  const [searched, setSearched] = useState(false);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
+function messagePreview(m: RealMessage | null | undefined): string {
+  if (!m) return "";
+  if (m.deleted_at) return "Message deleted";
+  switch (m.kind) {
+    case "sticker":
+      return stickerPreview(m.sticker_id);
+    case "image":
+      return m.body ? `Photo · ${m.body}` : "Photo";
+    case "file":
+      return m.media_name || "File";
+    default:
+      return m.body ?? "";
+  }
+}
 
-  const search = async (e: FormEvent) => {
-    e.preventDefault();
-    const q = query.trim();
-    if (!q || busy) return;
-    setBusy(true);
-    setError("");
-    try {
-      setResults(await realSearchUsers(q));
-      setSearched(true);
-    } catch (err) {
-      setError(errorText(err, "Search failed. Try again."));
-    } finally {
-      setBusy(false);
-    }
-  };
+function listPreview(c: RealConversation): string {
+  switch (c.last_kind) {
+    case "sticker":
+      return "Sticker";
+    case "image":
+      return c.last_body ? `Photo · ${c.last_body}` : "Photo";
+    case "file":
+      return c.last_body || "File";
+    default:
+      return c.last_body ?? "Say hello";
+  }
+}
 
+function KindTile({ c, size = "md" }: { c: RealConversation; size?: "sm" | "md" }) {
+  const box = size === "sm" ? "h-11 w-11" : "h-14 w-14";
+  if (c.kind === "group" || c.kind === "channel") {
+    return (
+      <span
+        className={`relative flex ${box} shrink-0 items-center justify-center rounded-full bg-vk-violet text-base font-bold text-white`}
+        aria-hidden="true"
+      >
+        {(c.title || "?").charAt(0).toUpperCase()}
+        <span className="absolute -bottom-0.5 -right-0.5 flex h-5 w-5 items-center justify-center rounded-full border-2 border-white bg-vk-violet text-white dark:border-vk-dark-card">
+          {c.kind === "group" ? <IconUsers className="h-3 w-3" /> : <IconVolume className="h-3 w-3" />}
+        </span>
+      </span>
+    );
+  }
   return (
-    <div>
-      <form onSubmit={(e) => void search(e)} className="flex items-center gap-2">
-        <div className="flex h-12 min-w-0 flex-1 items-center gap-2 rounded-full bg-vk-highlight pl-4 pr-2 focus-within:bg-white focus-within:ring-2 focus-within:ring-vk-violet dark:bg-vk-dark-alt dark:focus-within:bg-vk-dark-card">
-          <IconSearch className="h-5 w-5 shrink-0 text-vk-text-alt2 dark:text-vk-dark-muted" />
-          <input
-            type="search"
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            placeholder="Search by username"
-            aria-label="Search by username"
-            autoComplete="off"
-            className="min-w-0 flex-1 bg-transparent text-base text-vk-text outline-none placeholder:text-vk-text-alt2 dark:text-vk-dark-text dark:placeholder:text-vk-dark-muted2 [&::-webkit-search-cancel-button]:hidden"
-          />
-        </div>
-        <button type="submit" disabled={busy || !query.trim()} className="dx-btn dx-btn-primary shrink-0">
-          {busy ? "Searching…" : "Search"}
-        </button>
-      </form>
-      {error && (
-        <p role="alert" className="mt-3 text-sm font-medium text-vk-error">
-          {error}
-        </p>
-      )}
-      {searched && results.length === 0 && !error && (
-        <p className="mt-3 text-sm text-vk-text-alt dark:text-vk-dark-muted">
-          No real account with that username yet. Ask them to create one on
-          the sign-in page, then search again.
-        </p>
-      )}
-      <ul className="mt-2 divide-y divide-vk-divider dark:divide-vk-dark-border">
-        {results.map((u) => (
-          <li key={u.id}>
-            <button
-              type="button"
-              onClick={() => onPick(u)}
-              className="dx-press flex w-full items-center gap-3 rounded-[14px] px-2 py-3 text-left hover:bg-vk-highlight dark:hover:bg-vk-dark-alt"
-            >
-              <Avatar username={u.username} displayName={u.display_name} size="md" ring={false} />
-              <span className="min-w-0">
-                <span className="block truncate text-[15px] font-semibold text-vk-text dark:text-vk-dark-text">
-                  {u.display_name || u.username}
-                </span>
-                <span className="block truncate text-sm text-vk-text-alt dark:text-vk-dark-muted">
-                  @{u.username}
-                </span>
-              </span>
-            </button>
-          </li>
-        ))}
-      </ul>
-    </div>
+    <Avatar
+      username={c.other_username ?? "?"}
+      displayName={c.other_display_name}
+      avatarUrl={c.other_avatar_url}
+      size={size}
+      ring={false}
+    />
   );
 }
 
-// --- Conversation list -------------------------------------------------
+// --- Conversation list ---------------------------------------------------
+
+function RealRow({
+  c,
+  index,
+  onMute,
+  onRead,
+  onDelete,
+}: {
+  c: RealConversation;
+  index: number;
+  onMute: () => void;
+  onRead: () => void;
+  onDelete: () => void;
+}) {
+  const [offset, setOffset] = useState(0);
+  const drag = useRef<{ startX: number; base: number; moved: boolean } | null>(null);
+  const ACTIONS_W = 192;
+  const actionBtn =
+    "flex w-16 flex-col items-center justify-center gap-1 text-[11px] font-semibold text-white dx-press";
+  const title = conversationTitle(c);
+  return (
+    <li
+      className="dx-row-in relative min-w-0 max-w-full overflow-hidden rounded-2xl"
+      style={{ animationDelay: `${Math.min(index, 8) * 35}ms` }}
+    >
+      <div className="absolute inset-y-0 right-0 flex" aria-hidden={offset === 0}>
+        <button type="button" tabIndex={offset === 0 ? -1 : 0} onClick={() => { onMute(); setOffset(0); }} className={`${actionBtn} bg-neutral-500`}>
+          <IconMute className="h-5 w-5" />{c.muted ? "Unmute" : "Mute"}
+        </button>
+        <button type="button" tabIndex={offset === 0 ? -1 : 0} onClick={() => { onRead(); setOffset(0); }} className={`${actionBtn} bg-vk-violet`}>
+          <IconCheck className="h-5 w-5" />Read
+        </button>
+        <button type="button" tabIndex={offset === 0 ? -1 : 0} onClick={() => { onDelete(); setOffset(0); }} className={`${actionBtn} bg-vk-red`}>
+          <IconArchive className="h-5 w-5" />Delete
+        </button>
+      </div>
+      <Link
+        href={threadHref(c)}
+        draggable={false}
+        onPointerDown={(e) => {
+          drag.current = { startX: e.clientX, base: offset, moved: false };
+        }}
+        onPointerMove={(e) => {
+          if (!drag.current) return;
+          const dx = e.clientX - drag.current.startX;
+          if (Math.abs(dx) > 8) drag.current.moved = true;
+          if (drag.current.moved) {
+            setOffset(Math.max(-ACTIONS_W, Math.min(0, drag.current.base + dx)));
+          }
+        }}
+        onPointerUp={() => {
+          if (!drag.current) return;
+          setOffset((o) => (o < -ACTIONS_W / 2 ? -ACTIONS_W : 0));
+          window.setTimeout(() => { drag.current = null; }, 0);
+        }}
+        onPointerCancel={() => { drag.current = null; setOffset(0); }}
+        onClickCapture={(e) => {
+          if (drag.current?.moved || offset !== 0) {
+            e.preventDefault();
+            if (offset !== 0 && !drag.current?.moved) setOffset(0);
+          }
+        }}
+        style={{
+          transform: `translateX(${offset}px)`,
+          transition: drag.current?.moved ? "none" : "transform .28s cubic-bezier(.32,.72,0,1)",
+          touchAction: "pan-y",
+        }}
+        className="relative flex min-h-11 min-w-0 max-w-full items-center gap-3 overflow-hidden rounded-2xl bg-vk-bg px-2 py-2.5 transition-colors hover:bg-vk-highlight dark:bg-vk-dark-bg dark:hover:bg-vk-dark-alt"
+      >
+        <KindTile c={c} />
+        <span className="min-w-0 flex-1">
+          <span className="flex items-baseline gap-1.5">
+            {c.pinned_message && (
+              <>
+                <IconThumbtack className="h-4 w-4 shrink-0 self-center text-vk-text-alt2" />
+                <span className="sr-only">Has a pinned message</span>
+              </>
+            )}
+            <span className={`min-w-0 truncate text-[15px] text-vk-text dark:text-vk-dark-text ${c.unread > 0 ? "font-bold" : "font-semibold"}`}>
+              {title}
+            </span>
+            {c.other_is_bot && (
+              <span className="shrink-0 rounded-full bg-vk-violet-soft px-1.5 py-0.5 text-[10px] font-bold text-vk-violet dark:bg-vk-dark-alt dark:text-vk-cyan-light">
+                BOT
+              </span>
+            )}
+            {(c.kind === "group" || c.kind === "channel") && c.member_count !== null && (
+              <span className="shrink-0 text-xs text-vk-text-alt2 dark:text-vk-dark-muted2">
+                {c.member_count} {c.kind === "channel" ? "subscribers" : "members"}
+              </span>
+            )}
+            {c.muted && (
+              <>
+                <IconMute className="h-4 w-4 shrink-0 self-center text-vk-text-alt2" />
+                <span className="sr-only">Muted</span>
+              </>
+            )}
+            <span className={`ml-auto shrink-0 text-xs ${c.unread > 0 && !c.muted ? "font-semibold text-vk-violet" : "text-vk-text-alt2 dark:text-vk-dark-muted2"}`}>
+              {listTime(c.last_at)}
+            </span>
+          </span>
+          <span className="mt-0.5 flex items-center gap-2">
+            <span className={`min-w-0 flex-1 truncate text-sm ${c.unread > 0 ? "font-semibold text-vk-text dark:text-vk-dark-text" : "text-vk-text-alt dark:text-vk-dark-muted"}`}>
+              {listPreview(c)}
+              {c.unread > 0 && <span className="sr-only"> ({c.unread} unread)</span>}
+            </span>
+            {c.unread > 0 && (
+              <span className={`flex h-5 min-w-5 shrink-0 items-center justify-center rounded-full px-1.5 text-[11px] font-bold text-white ${c.muted ? "bg-vk-text-alt2" : "bg-vk-violet"}`}>
+                {c.unread > 99 ? "99+" : c.unread}
+              </span>
+            )}
+          </span>
+        </span>
+      </Link>
+    </li>
+  );
+}
 
 export function RealMessagesList() {
   const { realUser } = useAuth();
@@ -178,6 +299,8 @@ export function RealMessagesList() {
   const [error, setError] = useState("");
   const [query, setQuery] = useState("");
   const [composeOpen, setComposeOpen] = useState(false);
+  const [deleteTarget, setDeleteTarget] = useState<RealConversation | null>(null);
+  const [busy, setBusy] = useState(false);
 
   // Mobile header compose icon opens the same new-message sheet.
   useEffect(() => {
@@ -208,13 +331,42 @@ export function RealMessagesList() {
     };
   }, [load]);
 
-  const startDm = async (user: RealUser) => {
+  const toggleMute = async (c: RealConversation) => {
+    setConversations((prev) =>
+      prev.map((x) => (x.conversation_id === c.conversation_id ? { ...x, muted: !x.muted } : x)),
+    );
     try {
-      const res = await realCreateDm(user.username);
-      router.push(threadHref(res.conversation_id, res.user.username, res.user.display_name));
+      await realMuteConversation(c.conversation_id, !c.muted);
     } catch (err) {
-      setError(errorText(err, "Could not start that conversation."));
-      setComposeOpen(false);
+      setError(errorText(err, "Could not change mute."));
+      void load();
+    }
+  };
+
+  const markRead = async (c: RealConversation) => {
+    setConversations((prev) =>
+      prev.map((x) => (x.conversation_id === c.conversation_id ? { ...x, unread: 0 } : x)),
+    );
+    try {
+      await realMarkRead(c.conversation_id);
+    } catch {
+      void load();
+    }
+  };
+
+  const deleteChat = async () => {
+    if (!deleteTarget) return;
+    setBusy(true);
+    try {
+      await realDeleteChat(deleteTarget.conversation_id);
+      setConversations((prev) =>
+        prev.filter((x) => x.conversation_id !== deleteTarget.conversation_id),
+      );
+      setDeleteTarget(null);
+    } catch (err) {
+      setError(errorText(err, "Could not delete that chat."));
+    } finally {
+      setBusy(false);
     }
   };
 
@@ -223,8 +375,8 @@ export function RealMessagesList() {
     if (!q) return conversations;
     return conversations.filter(
       (c) =>
+        conversationTitle(c).toLowerCase().includes(q) ||
         (c.other_username ?? "").toLowerCase().includes(q) ||
-        (c.other_display_name ?? "").toLowerCase().includes(q) ||
         (c.last_body ?? "").toLowerCase().includes(q),
     );
   }, [conversations, query]);
@@ -283,26 +435,30 @@ export function RealMessagesList() {
         <div className="mt-4 space-y-2" aria-label="Loading conversations">
           {[0, 1, 2].map((i) => (
             <div key={i} className="flex items-center gap-3 px-2 py-2">
-              <span className="dx-shimmer h-14 w-14 shrink-0 rounded-full" />
+              <span className="dx-skeleton h-14 w-14 shrink-0 rounded-full" />
               <span className="min-w-0 flex-1 space-y-2">
-                <span className="dx-shimmer block h-4 w-2/5 rounded" />
-                <span className="dx-shimmer block h-3.5 w-3/5 rounded" />
+                <span className="dx-skeleton block h-4 w-2/5 rounded" />
+                <span className="dx-skeleton block h-3.5 w-3/5 rounded" />
               </span>
             </div>
           ))}
         </div>
       ) : conversations.length === 0 ? (
-        <div className="dx-card mt-4 px-5 py-6">
+        <div className="dx-card mt-4 px-5 py-6 text-center">
           <h2 className="text-base font-bold text-vk-text dark:text-vk-dark-text">
             No conversations yet
           </h2>
-          <p className="mt-1 text-sm leading-6 text-vk-text-alt dark:text-vk-dark-muted">
-            Search for a username to start your first real DM. The other
-            person needs a real account too.
+          <p className="mx-auto mt-1 max-w-sm text-sm leading-6 text-vk-text-alt dark:text-vk-dark-muted">
+            Start a DM, group or channel. The other person needs a real
+            account too.
           </p>
-          <div className="mt-4">
-            <UserSearch onPick={(u) => void startDm(u)} />
-          </div>
+          <button
+            type="button"
+            onClick={() => setComposeOpen(true)}
+            className="dx-btn dx-btn-primary mt-4"
+          >
+            New message
+          </button>
         </div>
       ) : visible.length === 0 ? (
         <p className="mt-6 text-center text-sm text-vk-text-alt dark:text-vk-dark-muted">
@@ -311,40 +467,14 @@ export function RealMessagesList() {
       ) : (
         <ul className="mt-2">
           {visible.map((c, i) => (
-            <li key={c.conversation_id} className="dx-row-in" style={{ animationDelay: `${Math.min(i, 8) * 35}ms` }}>
-              <Link
-                href={threadHref(c.conversation_id, c.other_username, c.other_display_name)}
-                className="flex items-center gap-3 rounded-[18px] px-2 py-2.5 hover:bg-vk-highlight dark:hover:bg-vk-dark-alt"
-              >
-                <Avatar
-                  username={c.other_username ?? "?"}
-                  displayName={c.other_display_name}
-                  size="md"
-                  ring={false}
-                />
-                <span className="min-w-0 flex-1">
-                  <span className="flex items-baseline gap-2">
-                    <span className={`min-w-0 flex-1 truncate text-[15px] text-vk-text dark:text-vk-dark-text ${c.unread > 0 ? "font-bold" : "font-semibold"}`}>
-                      {c.other_display_name || c.other_username || "Conversation"}
-                    </span>
-                    <span className={`shrink-0 text-xs ${c.unread > 0 ? "font-semibold text-vk-violet" : "text-vk-text-alt2 dark:text-vk-dark-muted2"}`}>
-                      {listTime(c.last_at)}
-                    </span>
-                  </span>
-                  <span className="mt-0.5 flex items-center gap-2">
-                    <span className={`min-w-0 flex-1 truncate text-sm ${c.unread > 0 ? "font-semibold text-vk-text dark:text-vk-dark-text" : "text-vk-text-alt dark:text-vk-dark-muted"}`}>
-                      {c.last_body ?? "Say hello"}
-                    </span>
-                    {c.unread > 0 && (
-                      <span className="flex h-5 min-w-5 shrink-0 items-center justify-center rounded-full bg-vk-violet px-1.5 text-[11px] font-bold text-white">
-                        {c.unread > 99 ? "99+" : c.unread}
-                        <span className="sr-only"> unread</span>
-                      </span>
-                    )}
-                  </span>
-                </span>
-              </Link>
-            </li>
+            <RealRow
+              key={c.conversation_id}
+              c={c}
+              index={i}
+              onMute={() => void toggleMute(c)}
+              onRead={() => void markRead(c)}
+              onDelete={() => setDeleteTarget(c)}
+            />
           ))}
         </ul>
       )}
@@ -358,75 +488,147 @@ export function RealMessagesList() {
         <IconCompose className="h-6 w-6" />
       </button>
 
-      {composeOpen && (
-        <div className="fixed inset-0 z-[90]" role="dialog" aria-modal="true" aria-label="New message">
-          <button
-            type="button"
-            aria-label="Close new message"
-            className="absolute inset-0 cursor-default bg-black/50"
-            onClick={() => setComposeOpen(false)}
-          />
-          <div className="dx-pop absolute inset-x-0 bottom-0 max-h-[85dvh] overflow-y-auto rounded-t-[24px] bg-white p-5 pb-[calc(1.25rem+env(safe-area-inset-bottom))] dark:bg-vk-dark-card sm:inset-x-auto sm:bottom-auto sm:left-1/2 sm:top-24 sm:w-[480px] sm:-translate-x-1/2 sm:rounded-[24px]">
-            <div className="mb-4 flex items-center gap-2">
-              <h2 className="min-w-0 flex-1 text-lg font-bold text-vk-text dark:text-vk-dark-text">
-                New message
-              </h2>
-              <button
-                type="button"
-                onClick={() => setComposeOpen(false)}
-                aria-label="Close"
-                className="dx-press flex h-11 w-11 items-center justify-center rounded-full bg-vk-highlight text-vk-text dark:bg-vk-dark-alt dark:text-vk-dark-text"
-              >
-                <IconX className="h-5 w-5" />
-              </button>
-            </div>
-            <UserSearch onPick={(u) => void startDm(u)} />
-          </div>
-        </div>
+      <NewMessageSheet
+        open={composeOpen}
+        onClose={() => setComposeOpen(false)}
+        onOpenConversation={(id) => {
+          setComposeOpen(false);
+          const found = conversations.find((c) => c.conversation_id === id);
+          router.push(
+            found ? threadHref(found) : `/messages/thread?id=${encodeURIComponent(id)}`,
+          );
+        }}
+      />
+
+      {deleteTarget && (
+        <ConfirmDialog
+          title="Delete chat?"
+          body={`“${conversationTitle(deleteTarget)}” and its history will be deleted for you. This cannot be undone.`}
+          confirmLabel="Delete"
+          danger
+          busy={busy}
+          onConfirm={() => void deleteChat()}
+          onClose={() => setDeleteTarget(null)}
+        />
       )}
     </div>
   );
 }
 
-// --- Thread ------------------------------------------------------------
+// --- Thread --------------------------------------------------------------
+
+const SENDER_COLORS = [
+  "text-vk-violet dark:text-vk-cyan-light",
+  "text-emerald-600 dark:text-emerald-400",
+  "text-amber-600 dark:text-amber-400",
+  "text-rose-600 dark:text-rose-400",
+  "text-sky-600 dark:text-sky-400",
+  "text-fuchsia-600 dark:text-fuchsia-400",
+];
+
+function senderColor(username: string): string {
+  let hash = 0;
+  for (let i = 0; i < username.length; i++) hash = (hash * 31 + username.charCodeAt(i)) >>> 0;
+  return SENDER_COLORS[hash % SENDER_COLORS.length];
+}
 
 export function RealThread({
   id,
   username,
   displayName,
+  kind: kindProp,
+  title: titleProp,
 }: {
   id: string;
   username?: string | null;
   displayName?: string | null;
+  kind?: string | null;
+  title?: string | null;
 }) {
   const { realUser } = useAuth();
+  const router = useRouter();
   const [messages, setMessages] = useState<RealMessage[]>([]);
+  const [pinned, setPinned] = useState<RealMessage | null>(null);
+  const [info, setInfo] = useState<RealConversationInfo | null>(null);
+  const [muted, setMuted] = useState(false);
   const [loading, setLoading] = useState(true);
   const [loadingOlder, setLoadingOlder] = useState(false);
   const [hasOlder, setHasOlder] = useState(false);
   const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
+  const [systemNote, setSystemNote] = useState("");
   const [body, setBody] = useState("");
   const [sending, setSending] = useState(false);
-  const [otherTyping, setOtherTyping] = useState(false);
-  const [otherOnline, setOtherOnline] = useState(false);
+  const [uploading, setUploading] = useState(false);
+  const [typingName, setTypingName] = useState<string | null>(null);
+  const [onlineIds, setOnlineIds] = useState<string[]>([]);
   const [otherReadAt, setOtherReadAt] = useState(0);
+  const [lastSeenAt, setLastSeenAt] = useState<number | null>(null);
   const [socketOnline, setSocketOnline] = useState(false);
+  const [replyTo, setReplyTo] = useState<RealMessage | null>(null);
+  const [editing, setEditing] = useState<RealMessage | null>(null);
+  const [panel, setPanel] = useState<"none" | "emoji" | "sticker">("none");
+  const [attachOpen, setAttachOpen] = useState(false);
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [searchQuery, setSearchQuery] = useState("");
+  const [searchIdx, setSearchIdx] = useState(0);
+  const [flashId, setFlashId] = useState<string | null>(null);
+  const [contextMenu, setContextMenu] = useState<{ msg: RealMessage; x: number; y: number } | null>(null);
+  const [forwardMsg, setForwardMsg] = useState<RealMessage | null>(null);
+  const [forwardTargets, setForwardTargets] = useState<ForwardTarget[]>([]);
+  const [confirmKind, setConfirmKind] = useState<"clear" | "delete" | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<RealMessage | null>(null);
+  const [confirmBusy, setConfirmBusy] = useState(false);
+  const [lightbox, setLightbox] = useState<string | null>(null);
+  const [hiddenIds, setHiddenIds] = useState<string[]>([]);
   const [other, setOther] = useState<{ username: string; name: string } | null>(
     username ? { username, name: displayName || username } : null,
   );
+  const { wallpaperIndex, wallpaper, cycle: cycleWallpaper } = useWallpaper();
+
   const scrollRef = useRef<HTMLDivElement>(null);
+  const composerRef = useRef<HTMLTextAreaElement>(null);
   const socketRef = useRef<RealSocket | null>(null);
   const typingTimerRef = useRef(0);
   const typingSentRef = useRef(false);
+  const typingClearRef = useRef(0);
   const nearBottomRef = useRef(true);
   const firstScrollRef = useRef(true);
+  const seenIdsRef = useRef<Set<string> | null>(null);
+  const longPressRef = useRef<{ timer: number; x: number; y: number } | null>(null);
+  const noticeTimerRef = useRef(0);
 
-  const appendMessage = useCallback((message: RealMessage) => {
-    setMessages((prev) =>
-      prev.some((m) => m.id === message.id || m.client_id === message.client_id)
-        ? prev
-        : [...prev, message].sort((a, b) => a.created_at - b.created_at),
-    );
+  const kind = info?.kind ?? kindProp ?? "dm";
+  const isGroup = kind === "group";
+  const isChannel = kind === "channel";
+  const role = info?.role ?? null;
+  const canPost = !isChannel || role === "owner" || role === "admin";
+  const isBot = Boolean(info?.other_is_bot);
+  const title = isGroup || isChannel
+    ? info?.title || titleProp || (isChannel ? "Channel" : "Group")
+    : other?.name ?? "Conversation";
+  const memberCount = info?.member_count ?? null;
+  const otherOnline = onlineIds.some((uid) => uid !== realUser?.id);
+
+  const showNotice = useCallback((text: string) => {
+    setNotice(text);
+    window.clearTimeout(noticeTimerRef.current);
+    noticeTimerRef.current = window.setTimeout(() => setNotice(""), 4000);
+  }, []);
+
+  const upsertMessage = useCallback((message: RealMessage) => {
+    setMessages((prev) => {
+      const idx = prev.findIndex(
+        (m) => m.id === message.id || (message.client_id && m.client_id === message.client_id),
+      );
+      if (idx >= 0) {
+        const next = [...prev];
+        next[idx] = { ...next[idx], ...message };
+        return next;
+      }
+      return [...prev, message].sort((a, b) => tsOf(a.created_at) - tsOf(b.created_at));
+    });
   }, []);
 
   const markRead = useCallback(() => {
@@ -435,38 +637,71 @@ export function RealThread({
     });
   }, [id]);
 
-  // Identity fallback when the link carried no username: resolve from
-  // the conversation list.
-  useEffect(() => {
-    if (other) return;
-    let cancelled = false;
-    realListConversations()
-      .then((list) => {
-        const found = list.find((c) => c.conversation_id === id);
-        if (!cancelled && found?.other_username) {
+  const applyPage = useCallback(
+    (page: Awaited<ReturnType<typeof realHistoryPage>>, merge: boolean) => {
+      setMessages((prev) => {
+        if (!merge) return page.messages;
+        const known = new Set(prev.map((m) => m.id));
+        return [...prev, ...page.messages.filter((m) => !known.has(m.id))].sort(
+          (a, b) => tsOf(a.created_at) - tsOf(b.created_at),
+        );
+      });
+      setPinned(page.pinned_message);
+      if (page.conversation) {
+        setInfo(page.conversation);
+        if (typeof page.conversation.muted === "boolean") setMuted(page.conversation.muted);
+        if (page.conversation.other_username) {
           setOther({
-            username: found.other_username,
-            name: found.other_display_name || found.other_username,
+            username: page.conversation.other_username,
+            name:
+              page.conversation.other_display_name || page.conversation.other_username,
           });
         }
-      })
-      .catch(() => {
-        /* header stays generic */
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [id, other]);
+        const seen = (page.conversation as { other_last_seen?: unknown }).other_last_seen;
+        if (typeof seen === "number") setLastSeenAt(seen);
+      }
+    },
+    [],
+  );
 
+  // Initial load + identity fallback from the conversation list.
   useEffect(() => {
     let cancelled = false;
     setLoading(true);
-    realHistory(id, { limit: 50 })
-      .then((history) => {
+    seenIdsRef.current = null;
+    realHistoryPage(id, { limit: 50 })
+      .then((page) => {
         if (cancelled) return;
-        setMessages(history);
-        setHasOlder(history.length >= 50);
+        applyPage(page, false);
+        setHasOlder(page.messages.length >= 50);
         markRead();
+        if (!page.conversation?.other_username && !username) {
+          realListConversations()
+            .then((list) => {
+              const found = list.find((c) => c.conversation_id === id);
+              if (cancelled || !found) return;
+              setMuted(found.muted);
+              setInfo((prev) => prev ?? {
+                kind: found.kind,
+                title: found.title,
+                role: found.role,
+                member_count: found.member_count,
+                other_username: found.other_username,
+                other_display_name: found.other_display_name,
+                other_avatar_url: found.other_avatar_url,
+                other_is_bot: found.other_is_bot,
+              });
+              if (found.other_username) {
+                setOther({
+                  username: found.other_username,
+                  name: found.other_display_name || found.other_username,
+                });
+              }
+            })
+            .catch(() => {
+              /* header stays generic */
+            });
+        }
       })
       .catch((err) => {
         if (!cancelled) setError(errorText(err, "Could not load this conversation."));
@@ -477,21 +712,38 @@ export function RealThread({
     return () => {
       cancelled = true;
     };
-  }, [id, markRead]);
+  }, [id, username, applyPage, markRead]);
+
+  // Device-local hidden messages ("hide for me") + draft.
+  useEffect(() => {
+    try {
+      const raw = window.localStorage.getItem(`dixlen-hidden-${id}`);
+      setHiddenIds(raw ? (JSON.parse(raw) as string[]) : []);
+    } catch {
+      setHiddenIds([]);
+    }
+    try {
+      setBody(window.sessionStorage.getItem(`dixlen-real-draft-${id}`) ?? "");
+    } catch {
+      setBody("");
+    }
+    firstScrollRef.current = true;
+    nearBottomRef.current = true;
+    setReplyTo(null);
+    setEditing(null);
+    setPanel("none");
+    setSearchOpen(false);
+    setSearchQuery("");
+  }, [id]);
 
   useEffect(() => {
     const socket = connectConversation(id, {
       onStatus: setSocketOnline,
       onOpen: (reconnected) => {
         if (!reconnected) return;
-        // Catch up on anything missed while the socket was down.
-        realHistory(id, { limit: 50 })
-          .then((history) => {
-            setMessages((prev) => {
-              const known = new Set(prev.map((m) => m.id));
-              const merged = [...prev, ...history.filter((m) => !known.has(m.id))];
-              return merged.sort((a, b) => a.created_at - b.created_at);
-            });
+        realHistoryPage(id, { limit: 50 })
+          .then((page) => {
+            applyPage(page, true);
             markRead();
           })
           .catch(() => {
@@ -499,22 +751,64 @@ export function RealThread({
           });
       },
       onEvent: (event) => {
-        if (event.type === "message:new") {
-          appendMessage(event.message);
-          if (event.message.sender_id !== realUser?.id) {
-            setOtherTyping(false);
-            markRead();
-          }
-        } else if (event.type === "typing:start") {
-          if (event.user_id !== realUser?.id) setOtherTyping(true);
-        } else if (event.type === "typing:stop") {
-          if (event.user_id !== realUser?.id) setOtherTyping(false);
-        } else if (event.type === "presence") {
-          setOtherOnline(event.online.some((uid) => uid !== realUser?.id));
-        } else if (event.type === "read") {
-          if (event.user_id !== realUser?.id) {
-            setOtherReadAt((prev) => Math.max(prev, event.read_at));
-          }
+        switch (event.type) {
+          case "message:new":
+            upsertMessage(event.message);
+            if (event.message.sender_id !== realUser?.id) {
+              setTypingName(null);
+              markRead();
+            }
+            break;
+          case "message:edited":
+            upsertMessage(event.message);
+            break;
+          case "message:deleted":
+            setMessages((prev) => prev.filter((m) => m.id !== event.message_id));
+            setPinned((prev) => (prev?.id === event.message_id ? null : prev));
+            break;
+          case "reaction:update":
+            setMessages((prev) =>
+              prev.map((m) =>
+                m.id === event.message_id ? { ...m, reactions: event.reactions } : m,
+              ),
+            );
+            break;
+          case "pin:update":
+            setPinned(event.pinned_message);
+            break;
+          case "participants:update":
+            if (typeof event.member_count === "number") {
+              setInfo((prev) => (prev ? { ...prev, member_count: event.member_count } : prev));
+            }
+            break;
+          case "bot:offline":
+            if (event.system_note) setSystemNote(event.system_note);
+            break;
+          case "typing:start":
+            if (event.user_id !== realUser?.id) {
+              setTypingName(event.username);
+              window.clearTimeout(typingClearRef.current);
+              typingClearRef.current = window.setTimeout(() => setTypingName(null), 5000);
+            }
+            break;
+          case "typing:stop":
+            if (event.user_id !== realUser?.id) setTypingName(null);
+            break;
+          case "presence":
+            setOnlineIds((prev) => {
+              const wasOnline = prev.some((uid) => uid !== realUser?.id);
+              const nowOnline = event.online.some((uid) => uid !== realUser?.id);
+              if (wasOnline && !nowOnline) setLastSeenAt(Date.now());
+              return event.online;
+            });
+            break;
+          case "read":
+            if (event.user_id !== realUser?.id) {
+              setOtherReadAt((prev) => Math.max(prev, event.read_at));
+            }
+            break;
+          default:
+            break;
         }
       },
     });
@@ -523,26 +817,45 @@ export function RealThread({
       socket.close();
       socketRef.current = null;
     };
-  }, [id, realUser?.id, appendMessage, markRead]);
+  }, [id, realUser?.id, upsertMessage, applyPage, markRead]);
 
-  // Draft persistence per thread, same as the demo thread.
+  const visibleMessages = useMemo(
+    () => messages.filter((m) => !hiddenIds.includes(m.id)),
+    [messages, hiddenIds],
+  );
+
+  if (seenIdsRef.current === null && visibleMessages.length > 0 && !loading) {
+    seenIdsRef.current = new Set(visibleMessages.map((m) => m.id));
+  }
+
   useEffect(() => {
-    try {
-      setBody(window.sessionStorage.getItem(`dixlen-real-draft-${id}`) ?? "");
-    } catch {
-      setBody("");
+    const el = scrollRef.current;
+    if (!el || visibleMessages.length === 0) return;
+    if (firstScrollRef.current) {
+      el.scrollTop = el.scrollHeight;
+      firstScrollRef.current = false;
+    } else if (nearBottomRef.current) {
+      el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
     }
-    firstScrollRef.current = true;
-    nearBottomRef.current = true;
-  }, [id]);
+  }, [visibleMessages, typingName]);
+
+  // Composer grows with the draft.
+  useEffect(() => {
+    const el = composerRef.current;
+    if (!el) return;
+    el.style.height = "auto";
+    el.style.height = `${Math.min(el.scrollHeight, 128)}px`;
+  }, [body]);
 
   const updateBody = (value: string) => {
     setBody(value);
-    try {
-      if (value) window.sessionStorage.setItem(`dixlen-real-draft-${id}`, value);
-      else window.sessionStorage.removeItem(`dixlen-real-draft-${id}`);
-    } catch {
-      /* draft stays in memory */
+    if (!editing) {
+      try {
+        if (value) window.sessionStorage.setItem(`dixlen-real-draft-${id}`, value);
+        else window.sessionStorage.removeItem(`dixlen-real-draft-${id}`);
+      } catch {
+        /* draft stays in memory */
+      }
     }
     if (value.trim()) {
       if (!typingSentRef.current) {
@@ -557,16 +870,15 @@ export function RealThread({
     }
   };
 
-  useEffect(() => {
-    const el = scrollRef.current;
-    if (!el || messages.length === 0) return;
-    if (firstScrollRef.current) {
-      el.scrollTop = el.scrollHeight;
-      firstScrollRef.current = false;
-    } else if (nearBottomRef.current) {
-      el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
-    }
-  }, [messages, otherTyping]);
+  const jumpToMessage = useCallback((messageId: string) => {
+    setFlashId(messageId);
+    window.setTimeout(() => {
+      document
+        .getElementById(`msg-${messageId}`)
+        ?.scrollIntoView({ behavior: "smooth", block: "center" });
+    }, 30);
+    window.setTimeout(() => setFlashId(null), 1400);
+  }, []);
 
   const loadOlder = async () => {
     const oldest = messages[0];
@@ -575,11 +887,12 @@ export function RealThread({
     const el = scrollRef.current;
     const prevHeight = el?.scrollHeight ?? 0;
     try {
-      const older = await realHistory(id, { before: oldest.created_at, limit: 50 });
-      setHasOlder(older.length >= 50);
+      const page = await realHistoryPage(id, { before: tsOf(oldest.created_at), limit: 50 });
+      setHasOlder(page.messages.length >= 50);
+      page.messages.forEach((m) => seenIdsRef.current?.add(m.id));
       setMessages((prev) => {
         const known = new Set(prev.map((m) => m.id));
-        return [...older.filter((m) => !known.has(m.id)), ...prev];
+        return [...page.messages.filter((m) => !known.has(m.id)), ...prev];
       });
       requestAnimationFrame(() => {
         if (el) el.scrollTop += el.scrollHeight - prevHeight;
@@ -591,37 +904,673 @@ export function RealThread({
     }
   };
 
+  const handleSendResult = (res: Awaited<ReturnType<typeof realSend>>) => {
+    upsertMessage(res.message);
+    if (res.system_note) setSystemNote(res.system_note);
+    else if (res.bot_offline) {
+      setSystemNote("AI replies are not connected yet, so this bot cannot answer.");
+    }
+    nearBottomRef.current = true;
+  };
+
   const send = async () => {
     const text = body.trim();
     if (!text || sending) return;
-    setSending(true);
     setError("");
+    if (editing) {
+      setSending(true);
+      try {
+        const updated = await realEditMessage(id, editing.id, text);
+        upsertMessage(updated);
+        setEditing(null);
+        updateBody("");
+      } catch (err) {
+        setError(errorText(err, "Could not edit that message."));
+      } finally {
+        setSending(false);
+      }
+      return;
+    }
     const clientId = newClientId();
+    const optimistic: RealMessage = {
+      id: `tmp-${clientId}`,
+      conversation_id: id,
+      sender_id: realUser?.id ?? "",
+      body: text,
+      kind: "text",
+      reply_to_id: replyTo?.id ?? null,
+      forwarded_from_id: null,
+      sticker_id: null,
+      media_key: null,
+      media_url: null,
+      media_name: null,
+      media_mime: null,
+      media_size: null,
+      client_id: clientId,
+      edited_at: null,
+      deleted_at: null,
+      created_at: Date.now(),
+      sender_username: realUser?.username,
+      reply_to: replyTo
+        ? {
+            id: replyTo.id,
+            sender_username: replyTo.sender?.username ?? replyTo.sender_username ?? null,
+            body: messagePreview(replyTo),
+            kind: replyTo.kind,
+          }
+        : null,
+      reactions: [],
+    };
+    upsertMessage(optimistic);
+    nearBottomRef.current = true;
+    const replyId = replyTo?.id;
+    updateBody("");
+    setReplyTo(null);
+    typingSentRef.current = false;
+    socketRef.current?.sendTyping(false);
+    setSending(true);
     try {
-      const res = await realSendMessage(id, text, clientId);
-      appendMessage(res.message);
-      nearBottomRef.current = true;
-      updateBody("");
-      typingSentRef.current = false;
-      socketRef.current?.sendTyping(false);
+      const res = await realSend(id, {
+        body: text,
+        client_id: clientId,
+        ...(replyId ? { reply_to_id: replyId } : {}),
+      });
+      handleSendResult(res);
     } catch (err) {
+      setMessages((prev) => prev.filter((m) => m.id !== optimistic.id));
+      updateBody(text);
       setError(errorText(err, "Message could not be sent. Your draft is kept."));
     } finally {
       setSending(false);
     }
   };
 
-  const status = otherTyping
-    ? "typing…"
-    : otherOnline
-      ? "Online"
-      : other
-        ? `@${other.username}`
-        : "Real conversation";
+  const sendSticker = async (stickerId: string) => {
+    setError("");
+    try {
+      const res = await realSend(id, {
+        kind: "sticker",
+        sticker_id: stickerId,
+        client_id: newClientId(),
+        ...(replyTo ? { reply_to_id: replyTo.id } : {}),
+      });
+      handleSendResult(res);
+      setReplyTo(null);
+    } catch (err) {
+      setError(errorText(err, "Sticker could not be sent."));
+    }
+  };
+
+  const sendImages = async (files: File[], caption: string) => {
+    setUploading(true);
+    setError("");
+    try {
+      for (let i = 0; i < files.length; i++) {
+        const up = await realUploadMedia(files[i]);
+        const res = await realSend(id, {
+          kind: "image",
+          media_key: up.key,
+          media_name: up.name,
+          media_mime: up.content_type,
+          media_size: up.size,
+          client_id: newClientId(),
+          ...(i === 0 && caption ? { body: caption } : {}),
+          ...(i === 0 && replyTo ? { reply_to_id: replyTo.id } : {}),
+        });
+        handleSendResult(res);
+      }
+      setReplyTo(null);
+      setAttachOpen(false);
+    } catch (err) {
+      setError(errorText(err, "Photo could not be sent."));
+    } finally {
+      setUploading(false);
+    }
+  };
+
+  const sendFiles = async (files: File[]) => {
+    setUploading(true);
+    setError("");
+    try {
+      for (const file of files) {
+        const up = await realUploadMedia(file);
+        const res = await realSend(id, {
+          kind: "file",
+          media_key: up.key,
+          media_name: up.name,
+          media_mime: up.content_type,
+          media_size: up.size,
+          client_id: newClientId(),
+          ...(replyTo ? { reply_to_id: replyTo.id } : {}),
+        });
+        handleSendResult(res);
+      }
+      setReplyTo(null);
+      setAttachOpen(false);
+    } catch (err) {
+      setError(errorText(err, "File could not be sent."));
+    } finally {
+      setUploading(false);
+    }
+  };
+
+  const react = async (msg: RealMessage, emoji: string) => {
+    setContextMenu(null);
+    // Optimistic toggle; the server/WS response reconciles.
+    setMessages((prev) =>
+      prev.map((m) => {
+        if (m.id !== msg.id) return m;
+        const reactions = [...(m.reactions ?? [])];
+        const idx = reactions.findIndex((r) => r.emoji === emoji);
+        if (idx >= 0 && reactions[idx].mine) {
+          const next = { ...reactions[idx], count: reactions[idx].count - 1, mine: false };
+          if (next.count <= 0) reactions.splice(idx, 1);
+          else reactions[idx] = next;
+        } else if (idx >= 0) {
+          reactions[idx] = { ...reactions[idx], count: reactions[idx].count + 1, mine: true };
+        } else {
+          reactions.push({ emoji, count: 1, mine: true, user_ids: realUser ? [realUser.id] : [] });
+        }
+        return { ...m, reactions };
+      }),
+    );
+    try {
+      const reactions = await realToggleReaction(id, msg.id, emoji);
+      setMessages((prev) => prev.map((m) => (m.id === msg.id ? { ...m, reactions } : m)));
+    } catch (err) {
+      setError(errorText(err, "Reaction could not be saved."));
+    }
+  };
+
+  const togglePin = async (msg: RealMessage) => {
+    const unpin = pinned?.id === msg.id;
+    try {
+      const next = await realPinMessage(id, unpin ? null : msg.id);
+      setPinned(unpin ? null : next ?? msg);
+      showNotice(unpin ? "Message unpinned" : "Message pinned");
+    } catch (err) {
+      setError(errorText(err, "Could not change the pinned message."));
+    }
+  };
+
+  const toggleMute = async () => {
+    const next = !muted;
+    setMuted(next);
+    try {
+      await realMuteConversation(id, next);
+      showNotice(next ? "Chat muted" : "Chat unmuted");
+    } catch (err) {
+      setMuted(!next);
+      setError(errorText(err, "Could not change mute."));
+    }
+  };
+
+  const openForward = async (msg: RealMessage) => {
+    setForwardMsg(msg);
+    try {
+      const list = await realListConversations();
+      setForwardTargets(
+        list.map((c) => ({
+          id: c.conversation_id,
+          title: conversationTitle(c),
+          subtitle:
+            c.kind === "group"
+              ? `${c.member_count ?? 0} members`
+              : c.kind === "channel"
+                ? `${c.member_count ?? 0} subscribers`
+                : c.other_username
+                  ? `@${c.other_username}`
+                  : undefined,
+          avatar: <KindTile c={c} size="sm" />,
+        })),
+      );
+    } catch (err) {
+      setError(errorText(err, "Could not load chats to forward to."));
+    }
+  };
+
+  const doForward = async (targetId: string) => {
+    if (!forwardMsg) return;
+    try {
+      const forwarded = await realForwardMessage(id, forwardMsg.id, targetId);
+      if (targetId === id) upsertMessage(forwarded);
+      showNotice("Message forwarded");
+    } catch (err) {
+      setError(errorText(err, "Could not forward that message."));
+    } finally {
+      setForwardMsg(null);
+    }
+  };
+
+  const hideForMe = (msg: RealMessage) => {
+    setHiddenIds((prev) => {
+      const next = [...prev, msg.id];
+      try {
+        window.localStorage.setItem(`dixlen-hidden-${id}`, JSON.stringify(next));
+      } catch {
+        /* device-local only */
+      }
+      return next;
+    });
+    showNotice("Hidden on this device only");
+  };
+
+  const runConfirm = async () => {
+    setConfirmBusy(true);
+    try {
+      if (deleteTarget) {
+        await realDeleteMessage(id, deleteTarget.id);
+        setMessages((prev) => prev.filter((m) => m.id !== deleteTarget.id));
+        if (pinned?.id === deleteTarget.id) setPinned(null);
+        setDeleteTarget(null);
+      } else if (confirmKind === "clear") {
+        await realClearHistory(id);
+        setMessages([]);
+        setPinned(null);
+        setConfirmKind(null);
+        showNotice("History cleared");
+      } else if (confirmKind === "delete") {
+        await realDeleteChat(id);
+        router.push("/messages");
+        return;
+      }
+    } catch (err) {
+      setError(errorText(err, "That could not be done."));
+    } finally {
+      setConfirmBusy(false);
+    }
+  };
+
+  const searchMatches = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) return [];
+    return visibleMessages.filter((m) => (m.body ?? "").toLowerCase().includes(q));
+  }, [visibleMessages, searchQuery]);
+
+  const jumpSearch = (dir: 1 | -1) => {
+    if (searchMatches.length === 0) return;
+    const next = (searchIdx + dir + searchMatches.length) % searchMatches.length;
+    setSearchIdx(next);
+    jumpToMessage(searchMatches[next].id);
+  };
+
+  const status = typingName
+    ? isGroup
+      ? `${typingName} is typing…`
+      : "typing…"
+    : isChannel
+      ? `${memberCount ?? 0} subscribers`
+      : isGroup
+        ? `${memberCount ?? 0} members${onlineIds.length > 1 ? `, ${onlineIds.length} online` : ""}`
+        : isBot
+          ? "bot"
+          : otherOnline
+            ? "online"
+            : lastSeenLabel(lastSeenAt);
+
+  const openContextMenu = (msg: RealMessage, x: number, y: number) =>
+    setContextMenu({ msg, x, y });
+
+  const contextActions = (msg: RealMessage): ContextMenuAction[] => {
+    const mine = msg.sender_id === realUser?.id;
+    const actions: ContextMenuAction[] = [
+      {
+        key: "reply",
+        label: "Reply",
+        icon: menuIcons.reply,
+        onClick: () => {
+          setReplyTo(msg);
+          setEditing(null);
+          composerRef.current?.focus();
+        },
+      },
+    ];
+    if (msg.body) {
+      actions.push({
+        key: "copy",
+        label: "Copy",
+        icon: menuIcons.copy,
+        onClick: () => {
+          void navigator.clipboard
+            ?.writeText(msg.body ?? "")
+            .then(() => showNotice("Copied"))
+            .catch(() => showNotice("Copy is not available here"));
+        },
+      });
+    }
+    actions.push(
+      {
+        key: "forward",
+        label: "Forward",
+        icon: menuIcons.forward,
+        onClick: () => void openForward(msg),
+      },
+      {
+        key: "pin",
+        label: pinned?.id === msg.id ? "Unpin" : "Pin",
+        icon: menuIcons.pin,
+        onClick: () => void togglePin(msg),
+      },
+    );
+    if (mine && msg.kind === "text") {
+      actions.push({
+        key: "edit",
+        label: "Edit",
+        icon: menuIcons.edit,
+        onClick: () => {
+          setEditing(msg);
+          setReplyTo(null);
+          setBody(msg.body ?? "");
+          composerRef.current?.focus();
+        },
+      });
+    }
+    if (mine) {
+      actions.push({
+        key: "delete",
+        label: "Delete",
+        icon: menuIcons.delete,
+        danger: true,
+        onClick: () => setDeleteTarget(msg),
+      });
+    } else {
+      actions.push({
+        key: "hide",
+        label: "Hide for me",
+        icon: menuIcons.delete,
+        danger: true,
+        onClick: () => hideForMe(msg),
+      });
+    }
+    return actions;
+  };
+
+  const renderMessage = (m: RealMessage, i: number) => {
+    const mine = m.sender_id === realUser?.id && !isChannel;
+    const prev = visibleMessages[i - 1];
+    const next = visibleMessages[i + 1];
+    const newDay = !prev || dayLabel(tsOf(prev.created_at)) !== dayLabel(tsOf(m.created_at));
+    const groupedWithPrev =
+      !newDay &&
+      prev?.sender_id === m.sender_id &&
+      tsOf(m.created_at) - tsOf(prev.created_at) < 120 * 60 * 1000;
+    const lastOfGroup =
+      !next ||
+      next.sender_id !== m.sender_id ||
+      dayLabel(tsOf(next.created_at)) !== dayLabel(tsOf(m.created_at));
+    const read = mine && !isGroup && otherReadAt >= tsOf(m.created_at);
+    const senderName =
+      m.sender?.display_name || m.sender?.username || m.sender_username || "Someone";
+    const sticker = m.kind === "sticker" ? parseSticker(m.sticker_id) : null;
+    const mediaUrl = realMediaUrl(m);
+    const animate = seenIdsRef.current !== null && !seenIdsRef.current.has(m.id);
+    const timeRow = (
+      <span
+        className={`inline-flex items-center gap-1 text-[11px] font-medium ${
+          mine ? "text-white/80" : "text-vk-text-alt2 dark:text-vk-dark-muted2"
+        }`}
+      >
+        {m.edited_at ? <span>edited</span> : null}
+        {clockTime(tsOf(m.created_at))}
+        {mine && (
+          <>
+            <Ticks read={read} />
+            <span className="sr-only">{read ? "Read" : "Sent"}</span>
+          </>
+        )}
+      </span>
+    );
+
+    let content: ReactNode;
+    if (m.deleted_at) {
+      content = (
+        <div className={`rounded-[20px] px-4 py-2.5 shadow-sm ${mine ? "bg-vk-violet/70 text-white" : "bg-white text-vk-text dark:bg-vk-dark-alt dark:text-vk-dark-text"}`}>
+          <p className="text-[15px] italic leading-6 opacity-80">Message deleted</p>
+        </div>
+      );
+    } else if (sticker) {
+      content = (
+        <div className="relative">
+          {sticker.type === "emoji" ? (
+            <span className="block text-[84px] leading-none" role="img" aria-label={`${sticker.emoji} sticker`}>
+              {sticker.emoji}
+            </span>
+          ) : (
+            <img
+              src={assetUrl(sticker.path)}
+              alt="Artwork sticker"
+              className="h-40 w-40 rounded-[24px] object-cover shadow-sm"
+            />
+          )}
+          <span className="absolute -bottom-1 right-0 rounded-full bg-black/45 px-2 py-0.5 text-white [&_span]:text-white">
+            {timeRow}
+          </span>
+        </div>
+      );
+    } else if (m.kind === "image" && mediaUrl) {
+      content = (
+        <div className={`overflow-hidden rounded-[20px] shadow-sm ${mine ? "rounded-br-md bg-vk-violet text-white" : "rounded-bl-md bg-white text-vk-text dark:bg-vk-dark-alt dark:text-vk-dark-text"}`}>
+          <button
+            type="button"
+            onClick={() => setLightbox(mediaUrl)}
+            aria-label="Open photo full screen"
+            className="relative block w-full"
+          >
+            <img src={mediaUrl} alt={m.body || m.media_name || "Photo"} className="max-h-80 w-full min-w-52 object-cover" loading="lazy" />
+            {!m.body && (
+              <span className="absolute bottom-2 right-2 rounded-full bg-black/45 px-2 py-0.5 text-white [&_span]:text-white">
+                {timeRow}
+              </span>
+            )}
+          </button>
+          {m.body && (
+            <div className="px-3.5 py-2">
+              <p className="whitespace-pre-wrap break-words text-[15px] leading-6">{m.body}</p>
+              <p className="mt-0.5 flex justify-end">{timeRow}</p>
+            </div>
+          )}
+        </div>
+      );
+    } else if (m.kind === "file") {
+      content = (
+        <div className={`flex items-center gap-3 rounded-[20px] px-3.5 py-3 shadow-sm ${mine ? "rounded-br-md bg-vk-violet text-white" : "rounded-bl-md bg-white text-vk-text dark:bg-vk-dark-alt dark:text-vk-dark-text"}`}>
+          <span className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-full ${mine ? "bg-white/20 text-white" : "bg-vk-violet-soft text-vk-violet dark:bg-vk-dark-card dark:text-vk-cyan-light"}`}>
+            <IconFileDoc className="h-5 w-5" />
+          </span>
+          <span className="min-w-0 flex-1">
+            <span className="block max-w-52 truncate text-[15px] font-semibold">
+              {m.media_name || "File"}
+            </span>
+            <span className={`block text-xs ${mine ? "text-white/80" : "text-vk-text-alt dark:text-vk-dark-muted"}`}>
+              {fileSize(m.media_size)}
+              {m.media_size ? " · " : ""}
+              {timeRow}
+            </span>
+          </span>
+          {mediaUrl && (
+            <a
+              href={mediaUrl}
+              download={m.media_name || undefined}
+              target="_blank"
+              rel="noreferrer"
+              aria-label={`Download ${m.media_name || "file"}`}
+              className={`dx-press flex h-10 w-10 shrink-0 items-center justify-center rounded-full ${mine ? "bg-white/20 text-white" : "bg-vk-highlight text-vk-text dark:bg-vk-dark-card dark:text-vk-dark-text"}`}
+            >
+              <IconDownload className="h-5 w-5" />
+            </a>
+          )}
+        </div>
+      );
+    } else {
+      content = (
+        <div
+          className={`px-4 py-2.5 shadow-sm ${
+            mine
+              ? `rounded-[20px] bg-vk-violet text-white ${lastOfGroup ? "rounded-br-md" : ""}`
+              : `rounded-[20px] bg-white text-vk-text dark:bg-vk-dark-alt dark:text-vk-dark-text ${lastOfGroup ? "rounded-bl-md" : ""}`
+          }`}
+        >
+          {m.forwarded_from_id && (
+            <p className={`text-xs font-semibold ${mine ? "text-white/85" : "text-vk-violet dark:text-vk-cyan-light"}`}>
+              Forwarded message
+            </p>
+          )}
+          {isGroup && !mine && !groupedWithPrev && (
+            <p className={`text-[13px] font-bold ${senderColor(m.sender?.username || senderName)}`}>
+              {senderName}
+            </p>
+          )}
+          {m.reply_to && (
+            <button
+              type="button"
+              onClick={() => jumpToMessage(m.reply_to!.id)}
+              className={`mb-1.5 block w-full rounded-xl border-l-[3px] px-2.5 py-1.5 text-left text-[13px] leading-5 ${
+                mine
+                  ? "border-white/70 bg-white/15 text-white/90"
+                  : "border-vk-violet bg-vk-violet-soft text-vk-text-alt dark:bg-vk-dark-card dark:text-vk-dark-muted"
+              }`}
+            >
+              <span className="block font-bold">{m.reply_to.sender_username || "Message"}</span>
+              <span className="line-clamp-2">
+                {m.reply_to.kind === "sticker"
+                  ? "Sticker"
+                  : m.reply_to.kind === "image"
+                    ? "Photo"
+                    : m.reply_to.kind === "file"
+                      ? "File"
+                      : m.reply_to.body}
+              </span>
+            </button>
+          )}
+          <p className="whitespace-pre-wrap break-words text-[15px] leading-6">{m.body}</p>
+          <p className="mt-1 flex justify-end">{timeRow}</p>
+        </div>
+      );
+    }
+
+    const reactions = m.reactions ?? [];
+    return (
+      <div key={m.id}>
+        {newDay && (
+          <div className="flex items-center gap-3 py-3" aria-label={dayLabel(tsOf(m.created_at))}>
+            <span className="h-px flex-1 bg-vk-border/70 dark:bg-vk-dark-border" aria-hidden="true" />
+            <span className="rounded-full bg-white/80 px-3 py-1 text-xs font-semibold text-vk-text-alt shadow-sm dark:bg-vk-dark-alt dark:text-vk-dark-muted">
+              {dayLabel(tsOf(m.created_at))}
+            </span>
+            <span className="h-px flex-1 bg-vk-border/70 dark:bg-vk-dark-border" aria-hidden="true" />
+          </div>
+        )}
+        <SwipeToReply
+          onReply={() => {
+            setReplyTo(m);
+            setEditing(null);
+            composerRef.current?.focus();
+          }}
+        >
+          <div
+            id={`msg-${m.id}`}
+            className={`relative flex items-end gap-2 ${mine ? "justify-end" : "justify-start"} ${groupedWithPrev ? "mt-1" : "mt-3"} ${animate ? `dx-msg-in ${mine ? "" : "dx-msg-in-left"}` : ""}`}
+          >
+            {!mine &&
+              !isChannel &&
+              (lastOfGroup ? (
+                <Avatar
+                  username={m.sender?.username || other?.username || "?"}
+                  displayName={senderName}
+                  avatarUrl={m.sender?.avatar_url ?? info?.other_avatar_url}
+                  size="sm"
+                  ring={false}
+                />
+              ) : (
+                <span className="w-11 shrink-0" aria-hidden="true" />
+              ))}
+            <div
+              onContextMenu={(e) => {
+                e.preventDefault();
+                openContextMenu(m, e.clientX, e.clientY);
+              }}
+              onPointerDown={(e) => {
+                if (e.pointerType === "mouse") return;
+                const { clientX, clientY } = e;
+                longPressRef.current = {
+                  x: clientX,
+                  y: clientY,
+                  timer: window.setTimeout(() => openContextMenu(m, clientX, clientY), 450),
+                };
+              }}
+              onPointerMove={(e) => {
+                const lp = longPressRef.current;
+                if (lp && Math.hypot(e.clientX - lp.x, e.clientY - lp.y) > 10) {
+                  window.clearTimeout(lp.timer);
+                  longPressRef.current = null;
+                }
+              }}
+              onPointerUp={() => {
+                if (longPressRef.current) window.clearTimeout(longPressRef.current.timer);
+                longPressRef.current = null;
+              }}
+              onPointerLeave={() => {
+                if (longPressRef.current) window.clearTimeout(longPressRef.current.timer);
+                longPressRef.current = null;
+              }}
+              className={`relative max-w-[80%] select-none sm:max-w-[70%] ${flashId === m.id ? "dx-flash rounded-[20px]" : ""}`}
+              style={{ WebkitTouchCallout: "none" }}
+            >
+              {content}
+              {reactions.length > 0 && (
+                <div className={`mt-1 flex flex-wrap gap-1 ${mine ? "justify-end" : "justify-start"}`}>
+                  {reactions.map((r) => (
+                    <button
+                      key={r.emoji}
+                      type="button"
+                      onClick={() => void react(m, r.emoji)}
+                      aria-label={`${r.emoji} reaction, ${r.count}${r.mine ? ", including you" : ""}`}
+                      aria-pressed={r.mine}
+                      className={`dx-reaction-pop dx-press flex h-7 items-center gap-1 rounded-full px-2 text-sm shadow-sm ring-1 ring-black/5 ${
+                        r.mine
+                          ? "bg-vk-violet text-white"
+                          : "bg-white text-vk-text dark:bg-vk-dark-card dark:text-vk-dark-text"
+                      }`}
+                    >
+                      {r.emoji}
+                      <span className="text-xs font-bold">{r.count}</span>
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+        </SwipeToReply>
+      </div>
+    );
+  };
+
+  const menuItem = (
+    label: string,
+    onClick: () => void,
+    opts?: { danger?: boolean; hint?: string },
+  ) => (
+    <button
+      key={label}
+      type="button"
+      role="menuitem"
+      onClick={() => {
+        onClick();
+        setMenuOpen(false);
+      }}
+      className={`dx-menu-item justify-between ${opts?.danger ? "text-vk-red" : ""}`}
+    >
+      <span>{label}</span>
+      {opts?.hint && (
+        <span className="text-xs font-medium text-vk-text-alt2 dark:text-vk-dark-muted2">{opts.hint}</span>
+      )}
+    </button>
+  );
 
   return (
     <div className="-mb-[calc(5.5rem+env(safe-area-inset-bottom))] flex h-[calc(100dvh-5rem-env(safe-area-inset-bottom))] min-w-0 max-w-full flex-col lg:-mb-12 lg:h-[calc(100dvh-5rem)]">
-      <div className="flex shrink-0 items-center gap-2 pb-3">
+      {/* Telegram pill header: back circle, identity pill, call+menu pill */}
+      <div className="flex shrink-0 items-center gap-2 pb-2">
         <Link
           href="/messages"
           aria-label="Back to messages"
@@ -629,198 +1578,469 @@ export function RealThread({
         >
           <IconChevronDown className="h-6 w-6 rotate-90" />
         </Link>
-        <span className="relative shrink-0">
-          <Avatar
-            username={other?.username ?? "?"}
-            displayName={other?.name}
-            size="sm"
-            ring={false}
-            online={otherOnline ? "online" : null}
-          />
-        </span>
-        <span className="min-w-0 flex-1">
-          <span className="block truncate text-[15px] font-semibold text-vk-text dark:text-vk-dark-text">
-            {other?.name ?? "Conversation"}
-          </span>
-          <span className="block truncate text-xs font-medium text-vk-text-alt dark:text-vk-dark-muted" role="status">
-            {status}
-            {!socketOnline && !loading ? " · reconnecting…" : ""}
-          </span>
-        </span>
-      </div>
-
-      <div
-        ref={scrollRef}
-        onScroll={(e) => {
-          const el = e.currentTarget;
-          nearBottomRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 120;
-        }}
-        className="dx-chat-wallpaper min-h-0 flex-1 overflow-y-auto overscroll-contain rounded-[24px] border border-vk-divider px-3 py-4 dark:border-vk-dark-border sm:px-4"
-      >
-        {loading ? (
-          <div className="space-y-3" aria-label="Loading messages">
-            <span className="dx-shimmer block h-10 w-3/5 rounded-[20px]" />
-            <span className="dx-shimmer ml-auto block h-10 w-2/5 rounded-[20px]" />
-            <span className="dx-shimmer block h-10 w-1/2 rounded-[20px]" />
-          </div>
-        ) : messages.length === 0 ? (
-          <div className="mx-auto flex max-w-sm flex-col items-center px-4 pb-2 pt-8 text-center">
-            <Avatar username={other?.username ?? "?"} displayName={other?.name} size="lg" ring={false} />
-            <h2 className="mt-3 text-lg font-bold text-vk-text dark:text-vk-dark-text">
-              {other?.name ?? "Conversation"}
-            </h2>
-            {other && (
-              <p className="text-sm text-vk-text-alt dark:text-vk-dark-muted">@{other.username}</p>
-            )}
-            <p className="mt-2 text-sm leading-6 text-vk-text-alt dark:text-vk-dark-muted">
-              This is the beginning of your real conversation. Messages are
-              stored on the Dixlen test server and delivered live. They are
-              not end-to-end encrypted.
-            </p>
-          </div>
-        ) : (
-          <>
-            {hasOlder && (
-              <div className="pb-2 text-center">
-                <button
-                  type="button"
-                  onClick={() => void loadOlder()}
-                  disabled={loadingOlder}
-                  className="dx-btn dx-btn-secondary min-h-11 px-4"
-                >
-                  {loadingOlder ? "Loading…" : "Load older messages"}
-                </button>
-              </div>
-            )}
-            {messages.map((m, i) => {
-              const mine = m.sender_id === realUser?.id;
-              const prev = messages[i - 1];
-              const next = messages[i + 1];
-              const newDay = !prev || dayLabel(prev.created_at) !== dayLabel(m.created_at);
-              const groupedWithPrev =
-                !newDay && prev?.sender_id === m.sender_id &&
-                m.created_at - prev.created_at < 120 * 60 * 1000;
-              const lastOfGroup =
-                !next || next.sender_id !== m.sender_id ||
-                dayLabel(next.created_at) !== dayLabel(m.created_at);
-              const read = mine && otherReadAt >= m.created_at;
-              return (
-                <div key={m.id}>
-                  {newDay && (
-                    <div className="my-4 flex items-center gap-3" aria-label={dayLabel(m.created_at)}>
-                      <span className="h-px flex-1 bg-vk-divider dark:bg-vk-dark-border" />
-                      <span className="text-xs font-semibold text-vk-text-alt dark:text-vk-dark-muted">
-                        {dayLabel(m.created_at)}
-                      </span>
-                      <span className="h-px flex-1 bg-vk-divider dark:bg-vk-dark-border" />
-                    </div>
-                  )}
-                  <div className={`flex items-end gap-2 ${mine ? "justify-end" : "justify-start"} ${groupedWithPrev ? "mt-1" : "mt-3"}`}>
-                    {!mine &&
-                      (lastOfGroup ? (
-                        <Avatar username={other?.username ?? "?"} displayName={other?.name} size="sm" ring={false} />
-                      ) : (
-                        <span className="w-11 shrink-0" aria-hidden="true" />
-                      ))}
-                    <div
-                      className={`relative max-w-[80%] px-4 py-2.5 shadow-sm sm:max-w-[70%] ${
-                        mine
-                          ? `rounded-[20px] bg-vk-violet text-white ${lastOfGroup ? "rounded-br-md" : ""}`
-                          : `rounded-[20px] bg-white text-vk-text dark:bg-vk-dark-alt dark:text-vk-dark-text ${lastOfGroup ? "rounded-bl-md" : ""}`
-                      }`}
-                    >
-                      <p className="whitespace-pre-wrap break-words text-[15px] leading-6">{m.body}</p>
-                      <p className={`mt-1 flex items-center justify-end gap-0.5 text-[11px] font-medium ${mine ? "text-white/80" : "text-vk-text-alt2 dark:text-vk-dark-muted2"}`}>
-                        {clockTime(m.created_at)}
-                        {mine && (
-                          <>
-                            <IconCheck className="h-3.5 w-3.5" />
-                            {read && <IconCheck className="-ml-2 h-3.5 w-3.5" />}
-                            <span className="sr-only">{read ? "Read" : "Sent"}</span>
-                          </>
-                        )}
-                      </p>
-                    </div>
-                  </div>
-                </div>
-              );
-            })}
-            {otherTyping && (
-              <div className="mt-3 flex items-end gap-2" role="status" aria-label={`${other?.name ?? "They"} is typing`}>
-                <Avatar username={other?.username ?? "?"} displayName={other?.name} size="sm" ring={false} />
-                <span className="flex items-center gap-1 rounded-[20px] rounded-bl-md bg-white px-4 py-3.5 shadow-sm dark:bg-vk-dark-alt">
-                  <span className="dx-typing-dot h-1.5 w-1.5 rounded-full bg-vk-text-alt2" />
-                  <span className="dx-typing-dot h-1.5 w-1.5 rounded-full bg-vk-text-alt2 [animation-delay:150ms]" />
-                  <span className="dx-typing-dot h-1.5 w-1.5 rounded-full bg-vk-text-alt2 [animation-delay:300ms]" />
+        <div className="flex min-w-0 flex-1 items-center gap-2.5 rounded-full bg-vk-highlight py-1 pl-1 pr-4 dark:bg-vk-dark-alt">
+          {isGroup || isChannel ? (
+            <span className="relative flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-vk-violet text-sm font-bold text-white" aria-hidden="true">
+              {title.charAt(0).toUpperCase()}
+              <span className="absolute -bottom-0.5 -right-0.5 flex h-5 w-5 items-center justify-center rounded-full border-2 border-vk-highlight bg-vk-violet text-white dark:border-vk-dark-alt">
+                {isGroup ? <IconUsers className="h-3 w-3" /> : <IconVolume className="h-3 w-3" />}
+              </span>
+            </span>
+          ) : (
+            <Avatar
+              username={other?.username ?? "?"}
+              displayName={other?.name}
+              avatarUrl={info?.other_avatar_url}
+              size="sm"
+              ring={false}
+              online={otherOnline ? "online" : null}
+            />
+          )}
+          <span className="min-w-0 flex-1">
+            <span className="flex items-center gap-1.5 truncate text-[15px] font-semibold text-vk-text dark:text-vk-dark-text">
+              <span className="min-w-0 truncate">{title}</span>
+              {isBot && (
+                <span className="shrink-0 rounded-full bg-vk-violet-soft px-1.5 py-0.5 text-[10px] font-bold text-vk-violet dark:bg-vk-dark-card dark:text-vk-cyan-light">
+                  BOT
                 </span>
+              )}
+              {muted && <IconMute className="h-4 w-4 shrink-0 text-vk-text-alt2" aria-label="Muted" />}
+            </span>
+            <span className="block truncate text-xs font-medium text-vk-text-alt dark:text-vk-dark-muted" role="status">
+              {status}
+              {!socketOnline && !loading ? " · reconnecting…" : ""}
+            </span>
+          </span>
+        </div>
+        <div className="relative flex shrink-0 items-center rounded-full bg-vk-highlight p-0.5 dark:bg-vk-dark-alt">
+          {!isChannel && (
+            <button
+              type="button"
+              onClick={() => showNotice("Calls are not connected yet. Nothing was started.")}
+              aria-label="Voice call (not connected yet)"
+              className="dx-press flex h-10 w-10 items-center justify-center rounded-full text-vk-text hover:bg-vk-hover dark:text-vk-dark-text dark:hover:bg-vk-dark-border"
+            >
+              <IconPhone className="h-5 w-5" />
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => setMenuOpen((v) => !v)}
+            aria-label="Conversation options"
+            aria-haspopup="menu"
+            aria-expanded={menuOpen}
+            className="dx-press flex h-10 w-10 items-center justify-center rounded-full text-vk-text hover:bg-vk-hover dark:text-vk-dark-text dark:hover:bg-vk-dark-border"
+          >
+            <IconDots className="h-5 w-5" />
+          </button>
+          {menuOpen && (
+            <>
+              <button
+                type="button"
+                aria-label="Close menu"
+                className="fixed inset-0 z-20 cursor-default"
+                onClick={() => setMenuOpen(false)}
+              />
+              <div role="menu" className="dx-menu absolute right-0 top-12 z-30 w-64">
+                {menuItem(muted ? "Unmute" : "Mute", () => void toggleMute())}
+                {menuItem("Search", () => setSearchOpen(true))}
+                {menuItem("Change Wallpaper", cycleWallpaper, { hint: wallpaper.name })}
+                <div className="my-1 border-t border-vk-divider dark:border-vk-dark-border" />
+                {menuItem("Clear History", () => setConfirmKind("clear"))}
+                {menuItem("Delete Chat", () => setConfirmKind("delete"), { danger: true })}
               </div>
-            )}
-          </>
-        )}
+            </>
+          )}
+        </div>
       </div>
 
-      {error && (
-        <p role="alert" className="mt-2 rounded-[10px] border border-vk-error/30 bg-red-50 px-4 py-2.5 text-sm font-medium text-vk-error dark:bg-red-950/40">
-          {error}
+      {pinned && (
+        <div className="dx-pop mb-2 flex shrink-0 items-center gap-1 rounded-2xl bg-vk-highlight py-1 pl-4 pr-1.5 dark:bg-vk-dark-alt">
+          <button
+            type="button"
+            onClick={() => {
+              if (visibleMessages.some((m) => m.id === pinned.id)) jumpToMessage(pinned.id);
+              else showNotice("The pinned message is further up. Load older messages to reach it.");
+            }}
+            className="flex min-w-0 flex-1 items-center gap-3 py-1.5 text-left"
+          >
+            <span className="h-9 w-1 shrink-0 rounded-full bg-vk-violet" aria-hidden="true" />
+            <span className="min-w-0 flex-1">
+              <span className="flex items-center gap-1.5 text-[13px] font-bold text-vk-violet dark:text-vk-cyan-light">
+                <IconThumbtack className="h-3.5 w-3.5" /> Pinned message
+              </span>
+              <span className="block truncate text-sm text-vk-text-alt dark:text-vk-dark-muted">
+                {messagePreview(pinned)}
+              </span>
+            </span>
+          </button>
+          <button
+            type="button"
+            onClick={() => void togglePin(pinned)}
+            aria-label="Unpin message"
+            className="dx-press flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-vk-text-alt hover:bg-vk-hover dark:text-vk-dark-muted dark:hover:bg-vk-dark-border"
+          >
+            <IconX className="h-5 w-5" />
+          </button>
+        </div>
+      )}
+
+      {searchOpen && (
+        <div className="dx-pop mb-2 flex shrink-0 items-center gap-1 rounded-full bg-vk-highlight py-1 pl-4 pr-1.5 focus-within:bg-white focus-within:ring-2 focus-within:ring-vk-violet dark:bg-vk-dark-alt dark:focus-within:bg-vk-dark-card">
+          <IconSearch className="h-5 w-5 shrink-0 text-vk-text-alt2 dark:text-vk-dark-muted" />
+          <input
+            type="search"
+            value={searchQuery}
+            onChange={(e) => {
+              setSearchQuery(e.target.value);
+              setSearchIdx(0);
+            }}
+            onKeyDown={(e) => {
+              if (e.key === "Escape") {
+                setSearchOpen(false);
+                setSearchQuery("");
+              }
+              if (e.key === "Enter") jumpSearch(1);
+            }}
+            placeholder="Search in conversation"
+            aria-label="Search in conversation"
+            autoFocus
+            className="min-w-0 flex-1 bg-transparent text-base text-vk-text outline-none placeholder:text-vk-text-alt2 dark:text-vk-dark-text dark:placeholder:text-vk-dark-muted2 [&::-webkit-search-cancel-button]:hidden"
+          />
+          {searchQuery.trim() && (
+            <span className="shrink-0 text-xs font-semibold text-vk-text-alt2 dark:text-vk-dark-muted2" role="status">
+              {searchMatches.length === 0 ? "0 found" : `${searchIdx + 1} of ${searchMatches.length}`}
+            </span>
+          )}
+          <button type="button" onClick={() => jumpSearch(-1)} aria-label="Previous match" className="dx-press flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-vk-text-alt hover:bg-vk-hover dark:text-vk-dark-muted dark:hover:bg-vk-dark-border">
+            <IconChevronDown className="h-5 w-5 rotate-180" />
+          </button>
+          <button type="button" onClick={() => jumpSearch(1)} aria-label="Next match" className="dx-press flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-vk-text-alt hover:bg-vk-hover dark:text-vk-dark-muted dark:hover:bg-vk-dark-border">
+            <IconChevronDown className="h-5 w-5" />
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setSearchOpen(false);
+              setSearchQuery("");
+            }}
+            aria-label="Close conversation search"
+            className="dx-press flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-vk-text-alt hover:bg-vk-hover dark:text-vk-dark-muted dark:hover:bg-vk-dark-border"
+          >
+            <IconX className="h-4 w-4" />
+          </button>
+        </div>
+      )}
+
+      {isBot && (
+        <p role="status" className="mb-2 shrink-0 rounded-2xl bg-vk-violet-soft px-4 py-2.5 text-sm font-medium text-vk-violet-dark dark:bg-vk-dark-alt dark:text-vk-cyan-light">
+          {systemNote || "This is a bot account."}
         </p>
       )}
 
-      <form
-        className="shrink-0 pt-3"
-        onSubmit={(e) => {
-          e.preventDefault();
-          void send();
-        }}
-      >
-        <div className="flex items-end gap-2">
-          <div className="flex min-w-0 flex-1 items-end gap-1 rounded-[26px] border border-vk-border bg-white py-1.5 pl-4 pr-1.5 focus-within:ring-2 focus-within:ring-vk-violet dark:border-vk-dark-border dark:bg-vk-dark-card">
-            <textarea
-              value={body}
-              onChange={(e) => updateBody(e.target.value)}
-              onKeyDown={(e) => {
-                if (
-                  e.key === "Enter" &&
-                  !e.shiftKey &&
-                  window.matchMedia("(pointer: fine)").matches
-                ) {
-                  e.preventDefault();
-                  void send();
-                }
-              }}
-              rows={1}
-              maxLength={4000}
-              placeholder={other ? `Message ${other.name}…` : "Message…"}
-              aria-label="Write a message"
-              className="max-h-32 min-h-10 min-w-0 flex-1 resize-none overflow-y-auto bg-transparent py-2 text-base leading-6 text-vk-text outline-none placeholder:text-vk-text-alt2 dark:text-vk-dark-text dark:placeholder:text-vk-dark-muted2"
-            />
-          </div>
-          <span className="relative h-12 w-12 shrink-0">
-            <button
-              type="button"
-              aria-label="Voice messages are not connected yet"
-              title="Voice messages are not connected yet"
-              aria-hidden={!!body.trim()}
-              tabIndex={body.trim() ? -1 : 0}
-              className={`dx-press absolute inset-0 flex items-center justify-center rounded-full bg-vk-violet text-white transition-all duration-300 ${body.trim() ? "pointer-events-none rotate-90 scale-50 opacity-0" : "rotate-0 scale-100 opacity-100"}`}
-            >
-              <IconMic className="h-6 w-6" />
-            </button>
-            <button
-              type="submit"
-              disabled={!body.trim() || sending}
-              aria-label="Send message"
-              aria-hidden={!body.trim()}
-              tabIndex={body.trim() ? 0 : -1}
-              className={`dx-press absolute inset-0 flex items-center justify-center rounded-full bg-vk-violet text-white transition-all duration-300 disabled:opacity-60 ${body.trim() ? "rotate-0 scale-100 opacity-100" : "pointer-events-none -rotate-90 scale-50 opacity-0"}`}
-            >
-              <IconSend className="h-5 w-5" />
-            </button>
-          </span>
+      <div className="relative min-h-0 flex-1 overflow-hidden rounded-[24px] border border-vk-divider dark:border-vk-dark-border">
+        <WallpaperLayer index={wallpaperIndex} />
+        <div
+          ref={scrollRef}
+          onScroll={(e) => {
+            const el = e.currentTarget;
+            nearBottomRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 120;
+          }}
+          className="relative h-full overflow-y-auto overscroll-contain px-3 py-4 sm:px-4"
+          aria-label="Messages"
+        >
+          {loading ? (
+            <div className="space-y-3" aria-label="Loading messages">
+              <span className="dx-skeleton block h-10 w-3/5 rounded-[20px]" />
+              <span className="dx-skeleton ml-auto block h-10 w-2/5 rounded-[20px]" />
+              <span className="dx-skeleton block h-10 w-1/2 rounded-[20px]" />
+            </div>
+          ) : visibleMessages.length === 0 ? (
+            <div className="mx-auto flex max-w-sm flex-col items-center px-4 pb-2 pt-8 text-center">
+              {isGroup || isChannel ? (
+                <span className="flex h-[100px] w-[100px] items-center justify-center rounded-full bg-vk-violet text-3xl font-bold text-white" aria-hidden="true">
+                  {title.charAt(0).toUpperCase()}
+                </span>
+              ) : (
+                <Avatar username={other?.username ?? "?"} displayName={other?.name} avatarUrl={info?.other_avatar_url} size="lg" ring={false} />
+              )}
+              <h2 className="mt-3 text-lg font-bold text-vk-text dark:text-vk-dark-text">{title}</h2>
+              <p className="text-sm text-vk-text-alt dark:text-vk-dark-muted">{status}</p>
+              <p className="mt-2 text-sm leading-6 text-vk-text-alt dark:text-vk-dark-muted">
+                This is the beginning of your real conversation. Messages are
+                stored on the Dixlen test server and delivered live. They are
+                not end-to-end encrypted.
+              </p>
+            </div>
+          ) : (
+            <>
+              {hasOlder && (
+                <div className="pb-2 text-center">
+                  <button
+                    type="button"
+                    onClick={() => void loadOlder()}
+                    disabled={loadingOlder}
+                    className="dx-btn dx-btn-secondary min-h-11 px-4"
+                  >
+                    {loadingOlder ? "Loading…" : "Load older messages"}
+                  </button>
+                </div>
+              )}
+              {visibleMessages.map((m, i) => renderMessage(m, i))}
+              {typingName && (
+                <div className="mt-3 flex items-end gap-2" role="status" aria-label={`${typingName} is typing`}>
+                  <Avatar username={typingName} displayName={typingName} size="sm" ring={false} />
+                  <span className="flex items-center gap-1 rounded-[20px] rounded-bl-md bg-white px-4 py-3.5 shadow-sm dark:bg-vk-dark-alt" aria-hidden="true">
+                    <span className="dx-typing-dot h-1.5 w-1.5 rounded-full bg-vk-text-alt2" />
+                    <span className="dx-typing-dot h-1.5 w-1.5 rounded-full bg-vk-text-alt2 [animation-delay:150ms]" />
+                    <span className="dx-typing-dot h-1.5 w-1.5 rounded-full bg-vk-text-alt2 [animation-delay:300ms]" />
+                  </span>
+                </div>
+              )}
+            </>
+          )}
         </div>
-        <p className="mt-1.5 hidden px-2 text-xs text-vk-text-alt2 dark:text-vk-dark-muted2 sm:block">
-          Enter to send. Shift+Enter for a new line.
+      </div>
+
+      {error && (
+        <p role="alert" className="mt-2 shrink-0 rounded-[10px] border border-vk-error/30 bg-red-50 px-4 py-2.5 text-sm font-medium text-vk-error dark:bg-red-950/40">
+          {error}
         </p>
-      </form>
+      )}
+      {notice && (
+        <p role="status" className="dx-pop mt-2 shrink-0 rounded-full bg-vk-text px-4 py-2 text-center text-sm font-medium text-white dark:bg-vk-dark-alt dark:text-vk-dark-text">
+          {notice}
+        </p>
+      )}
+
+      {!canPost ? (
+        <div className="shrink-0 pt-3">
+          <button
+            type="button"
+            onClick={() => void toggleMute()}
+            className="dx-press flex h-12 w-full items-center justify-center gap-2 rounded-full bg-vk-highlight text-[15px] font-semibold text-vk-text dark:bg-vk-dark-alt dark:text-vk-dark-text"
+          >
+            {muted ? <IconVolume className="h-5 w-5" /> : <IconMute className="h-5 w-5" />}
+            {muted ? "Unmute" : "Mute"}
+          </button>
+          <p className="mt-1.5 text-center text-xs text-vk-text-alt2 dark:text-vk-dark-muted2">
+            Only the channel owner and admins can post here.
+          </p>
+        </div>
+      ) : (
+        <form
+          className="relative shrink-0 pt-3"
+          onSubmit={(e) => {
+            e.preventDefault();
+            void send();
+          }}
+        >
+          {(replyTo || editing) && (
+            <div className="dx-pop mb-2 flex items-center gap-3 rounded-2xl bg-vk-highlight px-4 py-2.5 dark:bg-vk-dark-alt">
+              <span className="h-9 w-1 shrink-0 rounded-full bg-vk-violet" aria-hidden="true" />
+              <span className="min-w-0 flex-1">
+                <span className="block text-[13px] font-bold text-vk-violet dark:text-vk-cyan-light">
+                  {editing
+                    ? "Edit message"
+                    : `Reply to ${replyTo!.sender?.display_name || replyTo!.sender?.username || replyTo!.sender_username || title}`}
+                </span>
+                <span className="block truncate text-sm text-vk-text-alt dark:text-vk-dark-muted">
+                  {messagePreview(editing ?? replyTo)}
+                </span>
+              </span>
+              <button
+                type="button"
+                onClick={() => {
+                  setReplyTo(null);
+                  if (editing) {
+                    setEditing(null);
+                    updateBody("");
+                  }
+                }}
+                aria-label={editing ? "Cancel edit" : "Cancel reply"}
+                className="dx-icon-btn shrink-0"
+              >
+                <IconX className="h-5 w-5" />
+              </button>
+            </div>
+          )}
+
+          {panel !== "none" && (
+            <div>
+              <div className="mb-2 flex gap-1 rounded-full bg-vk-highlight p-1 dark:bg-vk-dark-alt" role="tablist" aria-label="Emoji and stickers">
+                {(["emoji", "sticker"] as const).map((tab) => (
+                  <button
+                    key={tab}
+                    type="button"
+                    role="tab"
+                    aria-selected={panel === tab}
+                    onClick={() => setPanel(tab)}
+                    className={`dx-press flex h-10 flex-1 items-center justify-center rounded-full text-sm font-semibold ${
+                      panel === tab
+                        ? "bg-vk-violet text-white"
+                        : "text-vk-text-alt hover:bg-vk-hover dark:text-vk-dark-muted dark:hover:bg-vk-dark-border"
+                    }`}
+                  >
+                    {tab === "emoji" ? "Emoji" : "Stickers"}
+                  </button>
+                ))}
+              </div>
+              {panel === "emoji" ? (
+                <EmojiPanel
+                  onPick={(emoji) => {
+                    updateBody(body + emoji);
+                    composerRef.current?.focus();
+                  }}
+                />
+              ) : (
+                <StickerPanel onPick={(stickerId) => void sendSticker(stickerId)} />
+              )}
+            </div>
+          )}
+
+          <div className="flex items-end gap-2">
+            <div className="flex min-w-0 flex-1 items-end gap-0.5 rounded-[26px] border border-vk-border bg-white py-1.5 pl-1.5 pr-1.5 focus-within:ring-2 focus-within:ring-vk-violet dark:border-vk-dark-border dark:bg-vk-dark-card">
+              <button
+                type="button"
+                onClick={() => setPanel((p) => (p === "none" ? "emoji" : "none"))}
+                aria-label="Emoji and stickers"
+                aria-expanded={panel !== "none"}
+                className={`dx-press flex h-10 w-10 shrink-0 items-center justify-center rounded-full hover:bg-vk-highlight dark:hover:bg-vk-dark-alt ${panel !== "none" ? "text-vk-violet dark:text-vk-cyan-light" : "text-vk-text-alt dark:text-vk-dark-muted"}`}
+              >
+                <IconSmile className="h-6 w-6" />
+              </button>
+              <textarea
+                ref={composerRef}
+                value={body}
+                onChange={(e) => updateBody(e.target.value)}
+                onKeyDown={(e) => {
+                  if (
+                    e.key === "Enter" &&
+                    !e.shiftKey &&
+                    window.matchMedia("(pointer: fine)").matches
+                  ) {
+                    e.preventDefault();
+                    void send();
+                  }
+                }}
+                rows={1}
+                maxLength={4000}
+                placeholder="Message"
+                aria-label="Write a message"
+                className="max-h-32 min-h-10 min-w-0 flex-1 resize-none overflow-y-auto bg-transparent py-2 text-base leading-6 text-vk-text outline-none placeholder:text-vk-text-alt2 dark:text-vk-dark-text dark:placeholder:text-vk-dark-muted2"
+              />
+              <button
+                type="button"
+                onClick={() => setAttachOpen(true)}
+                aria-label="Attach"
+                className="dx-press flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-vk-text-alt hover:bg-vk-highlight dark:text-vk-dark-muted dark:hover:bg-vk-dark-alt"
+              >
+                <IconAttach className="h-6 w-6" />
+              </button>
+            </div>
+            <span className="relative h-12 w-12 shrink-0">
+              <button
+                type="button"
+                onClick={() => showNotice("Voice messages are not connected yet.")}
+                aria-label="Voice messages are not connected yet"
+                aria-hidden={!!body.trim()}
+                tabIndex={body.trim() ? -1 : 0}
+                className={`dx-press absolute inset-0 flex items-center justify-center rounded-full bg-vk-violet text-white transition-all duration-300 ${body.trim() ? "pointer-events-none rotate-90 scale-50 opacity-0" : "rotate-0 scale-100 opacity-100"}`}
+              >
+                <IconMic className="h-6 w-6" />
+              </button>
+              <button
+                type="submit"
+                disabled={!body.trim() || sending}
+                aria-label={editing ? "Save edit" : "Send message"}
+                aria-hidden={!body.trim()}
+                tabIndex={body.trim() ? 0 : -1}
+                className={`dx-press absolute inset-0 flex items-center justify-center rounded-full bg-vk-violet text-white transition-all duration-300 disabled:opacity-60 ${body.trim() ? "rotate-0 scale-100 opacity-100" : "pointer-events-none -rotate-90 scale-50 opacity-0"}`}
+              >
+                {editing ? <IconCheck className="h-6 w-6" /> : <IconSend className="h-5 w-5" />}
+              </button>
+            </span>
+          </div>
+          <p className="mt-1.5 hidden px-2 text-xs text-vk-text-alt2 dark:text-vk-dark-muted2 sm:block">
+            Enter to send. Shift+Enter for a new line.
+          </p>
+        </form>
+      )}
+
+      <AttachSheet
+        open={attachOpen}
+        busy={uploading}
+        onClose={() => setAttachOpen(false)}
+        onSendImages={(files, caption) => void sendImages(files, caption)}
+        onSendFiles={(files) => void sendFiles(files)}
+      />
+
+      <ForwardPicker
+        open={forwardMsg !== null}
+        targets={forwardTargets}
+        onPick={(targetId) => void doForward(targetId)}
+        onClose={() => setForwardMsg(null)}
+      />
+
+      {contextMenu && (
+        <MessageContextMenu
+          x={contextMenu.x}
+          y={contextMenu.y}
+          myReactions={
+            new Set((contextMenu.msg.reactions ?? []).filter((r) => r.mine).map((r) => r.emoji))
+          }
+          actions={contextActions(contextMenu.msg)}
+          onReact={(emoji) => void react(contextMenu.msg, emoji)}
+          onClose={() => setContextMenu(null)}
+        />
+      )}
+
+      {(confirmKind || deleteTarget) && (
+        <ConfirmDialog
+          title={
+            deleteTarget
+              ? "Delete message?"
+              : confirmKind === "clear"
+                ? "Clear history?"
+                : "Delete chat?"
+          }
+          body={
+            deleteTarget
+              ? "This message will be deleted for everyone. This cannot be undone."
+              : confirmKind === "clear"
+                ? "All messages in this chat will be cleared for you. This cannot be undone."
+                : `“${title}” and its history will be deleted for you. This cannot be undone.`
+          }
+          confirmLabel={confirmKind === "clear" ? "Clear" : "Delete"}
+          danger
+          busy={confirmBusy}
+          onConfirm={() => void runConfirm()}
+          onClose={() => {
+            setConfirmKind(null);
+            setDeleteTarget(null);
+          }}
+        />
+      )}
+
+      {lightbox && (
+        <div className="fixed inset-0 z-[96] flex items-center justify-center bg-black/90 p-4" role="dialog" aria-modal="true" aria-label="Photo">
+          <button
+            type="button"
+            aria-label="Close photo"
+            onClick={() => setLightbox(null)}
+            className="absolute inset-0 cursor-default"
+          />
+          <img src={lightbox} alt="Photo, full screen" className="dx-fade-in relative max-h-full max-w-full rounded-2xl object-contain" />
+          <button
+            type="button"
+            onClick={() => setLightbox(null)}
+            aria-label="Close"
+            className="dx-press absolute right-4 top-4 flex h-11 w-11 items-center justify-center rounded-full bg-white/15 text-white"
+          >
+            <IconX className="h-6 w-6" />
+          </button>
+        </div>
+      )}
     </div>
   );
 }

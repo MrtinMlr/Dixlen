@@ -5,10 +5,9 @@ import { usePathname, useRouter } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
 import { useAuth } from "../lib/auth";
 import { normalizePathname } from "../lib/pathname";
-import { currentTheme, toggleTheme } from "../lib/theme";
 import { useUnread } from "../lib/useUnread";
 import {
-  IconBell,
+  IconArchive,
   IconChevronDown,
   IconChevronLeft,
   IconCompose,
@@ -17,10 +16,7 @@ import {
   IconIgSearch,
   IconLogout,
   IconMenu,
-  IconMoon,
   IconSettings,
-  IconSun,
-  IconUser,
 } from "./icons";
 
 // Instagram-style mobile header (Martin, 2026-12-12): no logo mark,
@@ -37,7 +33,7 @@ import {
 
 const TITLES: Record<string, string> = {
   notifications: "Notifications",
-  settings: "Settings",
+  settings: "Settings and activity",
   groups: "Groups",
   friends: "Friends",
   members: "Members",
@@ -71,12 +67,10 @@ export function MobileHeader() {
   const { user, logout } = useAuth();
   const { notifications } = useUnread();
   const [menuOpen, setMenuOpen] = useState(false);
-  const [theme, setThemeState] = useState<"dark" | "light">("light");
   const [query, setQuery] = useState("");
   const menuButtonRef = useRef<HTMLButtonElement>(null);
 
   useEffect(() => {
-    setThemeState(currentTheme());
     setMenuOpen(false);
     try {
       setQuery(new URLSearchParams(window.location.search).get("q") ?? "");
@@ -122,27 +116,10 @@ export function MobileHeader() {
             @{user.username}
           </p>
         </div>
-        <Link
-          href="/profile"
-          onClick={() => setMenuOpen(false)}
-          className="dx-menu-item"
-        >
-          <IconUser className="h-5 w-5 text-vk-text-alt dark:text-vk-dark-muted" />
-          My profile
-        </Link>
-        <Link
-          href="/notifications"
-          onClick={() => setMenuOpen(false)}
-          className="dx-menu-item"
-        >
-          <IconBell className="h-5 w-5 text-vk-text-alt dark:text-vk-dark-muted" />
-          Notifications
-          {notifications > 0 && (
-            <span className="ml-auto flex h-4 min-w-4 items-center justify-center rounded-full bg-vk-red px-1 text-[10px] font-bold leading-none text-white">
-              {notifications > 99 ? "99+" : notifications}
-            </span>
-          )}
-        </Link>
+        {/* Profile menu, cleaned up (Martin, 2026-12-12): only items
+            that go somewhere real. No My profile (you are on it), no
+            theme toggle (it lives in Settings), no Notifications
+            (the heart on home owns that). */}
         <Link
           href="/settings"
           onClick={() => setMenuOpen(false)}
@@ -151,21 +128,22 @@ export function MobileHeader() {
           <IconSettings className="h-5 w-5 text-vk-text-alt dark:text-vk-dark-muted" />
           Settings
         </Link>
-        <button
-          type="button"
-          onClick={() => {
-            setThemeState(toggleTheme());
-            setMenuOpen(false);
-          }}
-          className="dx-menu-item w-full text-left"
+        <Link
+          href="/search?saved=1"
+          onClick={() => setMenuOpen(false)}
+          className="dx-menu-item"
         >
-          {theme === "dark" ? (
-            <IconSun className="h-5 w-5 text-vk-text-alt dark:text-vk-dark-muted" />
-          ) : (
-            <IconMoon className="h-5 w-5 text-vk-text-alt dark:text-vk-dark-muted" />
-          )}
-          {theme === "dark" ? "Light mode" : "Dark mode"}
-        </button>
+          <IconIgBookmark className="h-5 w-5 text-vk-text-alt dark:text-vk-dark-muted" />
+          Saved
+        </Link>
+        <Link
+          href="/settings#archive"
+          onClick={() => setMenuOpen(false)}
+          className="dx-menu-item"
+        >
+          <IconArchive className="h-5 w-5 text-vk-text-alt dark:text-vk-dark-muted" />
+          Archive
+        </Link>
         <div className="border-t border-vk-divider dark:border-vk-dark-border">
           <button
             type="button"
@@ -177,7 +155,7 @@ export function MobileHeader() {
             className="dx-menu-item w-full text-left font-semibold text-vk-red"
           >
             <IconLogout className="h-5 w-5" />
-            Sign out
+            Log out
           </button>
         </div>
       </div>
@@ -203,7 +181,7 @@ export function MobileHeader() {
   if (pathname === "/" || pathname === "/feed") {
     content = (
       <>
-        <button type="button" onClick={create} aria-label="Create post" className={iconBtn}>
+        <button type="button" onClick={create} aria-label="Create" className={iconBtn}>
           <span aria-hidden="true" className="text-[28px] font-light leading-none">+</span>
         </button>
         <span className="min-w-0 flex-1 truncate text-center text-[22px] font-bold tracking-tight text-vk-text dark:text-vk-dark-text">
@@ -263,7 +241,7 @@ export function MobileHeader() {
   } else if (pathname === "/profile") {
     content = (
       <>
-        <button type="button" onClick={create} aria-label="Create post" className={iconBtn}>
+        <button type="button" onClick={create} aria-label="Create" className={iconBtn}>
           <span aria-hidden="true" className="text-[28px] font-light leading-none">+</span>
         </button>
         <span className="flex min-w-0 flex-1 justify-center">{usernameButton}</span>

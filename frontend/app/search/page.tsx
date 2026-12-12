@@ -10,6 +10,12 @@ import { useRouter, useSearchParams } from "next/navigation";
 import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Avatar } from "../../components/Avatar";
 import { PostCard } from "../../components/PostCard";
+import { RealPostDetail, RealPostTile } from "../../components/ProfileTabs";
+import {
+  hasActiveRealSession,
+  listRealPosts,
+  type RealPost,
+} from "../../lib/posts-api";
 import { rememberSearch } from "../../components/SearchBar";
 import {
   api,
@@ -215,10 +221,13 @@ function ExploreTileView({
           <IconIgPlay className="h-5 w-5" />
         </span>
       )}
-      {tile.kind === "stream" && (
-        <span className="pointer-events-none absolute left-2 top-2 flex items-center gap-1.5 rounded-md bg-vk-red px-2 py-1 text-xs font-semibold text-white">
-          <span className="h-2 w-2 rounded-full bg-white" />
+      {tile.kind === "stream" ? (
+        <span className="dx-live-badge pointer-events-none absolute left-2 top-2">
           Live
+        </span>
+      ) : (
+        <span className="pointer-events-none absolute left-2 top-2 rounded-md bg-black/55 px-1.5 py-0.5 text-[11px] font-semibold text-white">
+          Demo
         </span>
       )}
       {(tile.views !== undefined || tile.likes !== undefined || tile.price !== undefined) && (
@@ -270,7 +279,7 @@ function ExploreGrid({ children }: { children: React.ReactNode }) {
 }
 
 function SearchInner() {
-  const { token, user } = useAuth();
+  const { token, user, realUser } = useAuth();
   const router = useRouter();
   const searchParams = useSearchParams();
   const qParam = searchParams.get("q") ?? "";
@@ -286,10 +295,33 @@ function SearchInner() {
   const [showSaved, setShowSaved] = useState(false);
   const [saved, setSaved] = useState<Set<string>>(PRE_SAVED);
   const [followed, setFollowed] = useState<Set<string>>(new Set());
+  const [realPosts, setRealPosts] = useState<RealPost[]>([]);
+  const [realError, setRealError] = useState(false);
+  const [selectedReal, setSelectedReal] = useState<RealPost | null>(null);
   const [joined, setJoined] = useState<Record<string, boolean>>({});
   const inputRef = useRef<HTMLInputElement>(null);
 
   const tiles = useMemo(() => (IS_DEMO ? buildExploreTiles() : []), []);
+
+  // Real published posts lead the grid; demo tiles follow, badged.
+  // The endpoint needs a real session, so demo mode without one
+  // simply keeps the demo grid exactly as before.
+  const loadRealPosts = useCallback(async () => {
+    if (!hasActiveRealSession()) return;
+    try {
+      setRealPosts(await listRealPosts({ limit: 60 }));
+      setRealError(false);
+    } catch {
+      setRealError(true);
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadRealPosts();
+    const onPublished = () => void loadRealPosts();
+    window.addEventListener("dixlen:post-published", onPublished);
+    return () => window.removeEventListener("dixlen:post-published", onPublished);
+  }, [loadRealPosts, realUser]);
 
   const toggleSave = useCallback((id: string) => {
     setSaved((prev) => {
@@ -474,9 +506,29 @@ function SearchInner() {
                 ))}
               </ExploreGrid>
             )
-          ) : tiles.length > 0 ? (
+          ) : realPosts.length > 0 || tiles.length > 0 ? (
             <section aria-label="Explore">
+              {realError && (
+                <p role="status" className="mx-auto mb-3 max-w-2xl rounded-[10px] bg-vk-highlight px-4 py-3 text-sm font-medium text-vk-text dark:bg-vk-dark-alt dark:text-vk-dark-text">
+                  New posts could not be loaded.{" "}
+                  <button
+                    type="button"
+                    onClick={() => void loadRealPosts()}
+                    className="font-semibold text-vk-violet hover:underline"
+                  >
+                    Try again
+                  </button>
+                </p>
+              )}
               <ExploreGrid>
+                {realPosts.map((post, i) => (
+                  <RealPostTile
+                    key={post.id}
+                    post={post}
+                    tall={i === 0 && post.media_url !== null}
+                    onOpen={setSelectedReal}
+                  />
+                ))}
                 {tiles.map((t) => (
                   <ExploreTileView
                     key={t.id}
@@ -486,11 +538,31 @@ function SearchInner() {
                   />
                 ))}
               </ExploreGrid>
+              {realPosts.length > 0 && tiles.length > 0 && (
+                <p className="mx-auto mt-3 max-w-2xl px-1 text-[13px] text-vk-text-alt dark:text-vk-dark-muted">
+                  Real posts come first. Tiles marked Demo are sample content.
+                </p>
+              )}
             </section>
           ) : (
-            <p className="mt-10 text-center text-sm text-vk-text-alt dark:text-vk-dark-muted">
-              Search for people, groups and posts.
-            </p>
+            <div className="py-12 text-center">
+              <p className="text-sm text-vk-text-alt dark:text-vk-dark-muted">
+                {realError
+                  ? "Posts could not be loaded. Check your connection."
+                  : "Nothing published yet. Be the first."}
+              </p>
+              <button
+                type="button"
+                onClick={() =>
+                  realError
+                    ? void loadRealPosts()
+                    : window.dispatchEvent(new Event("dixlen:create"))
+                }
+                className="dx-btn dx-btn-primary mt-4 min-h-11 px-5"
+              >
+                {realError ? "Try again" : "Create with +"}
+              </button>
+            </div>
           )}
         </>
       )}
@@ -690,6 +762,14 @@ function SearchInner() {
           )}
         </div>
       )}
+
+      <RealPostDetail
+        post={selectedReal}
+        onClose={() => setSelectedReal(null)}
+        onDeleted={(id) =>
+          setRealPosts((prev) => prev.filter((p) => p.id !== id))
+        }
+      />
     </div>
   );
 }

@@ -24,6 +24,7 @@ import {
 import { assetUrl } from "../../lib/asset";
 import { useAuth } from "../../lib/auth";
 import { RealMessagesList } from "./RealChat";
+import { NewMessageSheet } from "@/components/NewMessageSheet";
 import { IS_DEMO } from "../../lib/demo";
 import {
   DEMO_CHAT_THREADS,
@@ -1215,47 +1216,18 @@ export default function MessagesPage() {
         <IconCompose className="h-6 w-6" />
       </button>
 
-      {composeOpen && (
-        <div className="fixed inset-0 z-[90]" role="dialog" aria-modal="true" aria-label="New message">
-          <button
-            type="button"
-            aria-label="Close new message"
-            onClick={() => setComposeOpen(false)}
-            className="dx-fade-in absolute inset-0 cursor-default bg-black/55"
-          />
-          <div className="dx-sheet-up absolute inset-x-0 bottom-0 max-h-[82dvh] overflow-y-auto rounded-t-[28px] bg-white px-5 pb-[calc(1.25rem+env(safe-area-inset-bottom))] pt-3 dark:bg-vk-dark-card sm:inset-x-auto sm:bottom-auto sm:left-1/2 sm:top-1/2 sm:w-full sm:max-w-[480px] sm:-translate-x-1/2 sm:-translate-y-1/2 sm:rounded-[28px]">
-            <div className="mx-auto mb-3 h-1.5 w-12 rounded-full bg-vk-border dark:bg-vk-dark-border sm:hidden" aria-hidden="true" />
-            <div className="flex items-center justify-between">
-              <h2 className="text-lg font-bold text-vk-text dark:text-vk-dark-text">New message</h2>
-              <button type="button" onClick={() => setComposeOpen(false)} aria-label="Close" className="dx-icon-btn -mr-2">
-                <IconX className="h-5 w-5" />
-              </button>
-            </div>
-            <ul className="mt-2 divide-y divide-vk-divider dark:divide-vk-dark-border">
-              {items
-                .filter((it) => it.kind === "dm" && it.other)
-                .map((it) => (
-                  <li key={it.id}>
-                    <Link
-                      href={it.href}
-                      onClick={() => setComposeOpen(false)}
-                      className="flex min-h-11 items-center gap-3 rounded-xl px-2 py-2.5 transition-colors hover:bg-vk-highlight dark:hover:bg-vk-dark-alt"
-                    >
-                      <ItemAvatar item={it} />
-                      <span className="min-w-0">
-                        <span className="block truncate text-[15px] font-semibold text-vk-text dark:text-vk-dark-text">{it.title}</span>
-                        <span className="block truncate text-sm text-vk-text-alt dark:text-vk-dark-muted">@{it.other?.username}</span>
-                      </span>
-                    </Link>
-                  </li>
-                ))}
-            </ul>
-            <Link href="/discover" onClick={() => setComposeOpen(false)} className="dx-btn dx-btn-secondary mt-4 w-full">
-              Find people
-            </Link>
-          </div>
-        </div>
-      )}
+      <NewMessageSheet
+        open={composeOpen}
+        onClose={() => setComposeOpen(false)}
+        onOpenConversation={(id) => {
+          setComposeOpen(false);
+          router.push(
+            /^(conv-|group-|channel-|ai-|gdm-)/.test(id)
+              ? `/messages/${id}`
+              : `/messages/thread?id=${encodeURIComponent(id)}`,
+          );
+        }}
+      />
     </div>
   );
 }
