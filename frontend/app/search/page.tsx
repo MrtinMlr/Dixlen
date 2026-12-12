@@ -306,6 +306,11 @@ function SearchInner() {
     [token],
   );
 
+  const savedParam = searchParams.get("saved");
+  useEffect(() => {
+    if (savedParam) setShowSaved(true);
+  }, [savedParam]);
+
   useEffect(() => {
     setInput(qParam);
     if (qParam.trim()) void run(qParam, tab);
@@ -386,7 +391,7 @@ function SearchInner() {
   return (
     <div className="mx-auto max-w-2xl">
       <h1 className="sr-only">Search</h1>
-      <div className="flex items-center justify-between gap-2">
+      <div className="hidden items-center justify-between gap-2 lg:flex">
         <div>
           <h2 className="text-[22px] font-bold leading-tight text-vk-text dark:text-vk-dark-text">
             Search

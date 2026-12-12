@@ -28,8 +28,13 @@ export function PageBanner({
   action?: ReactNode;
 }) {
   return (
-    <header className="flex flex-wrap items-end justify-between gap-x-4 gap-y-3 pb-4 pt-1">
-      <div className="min-w-0">
+    <header
+      className={`flex-wrap items-end justify-between gap-x-4 gap-y-3 pb-4 pt-1 ${
+        action ? "flex" : "hidden lg:flex"
+      }`}
+    >
+      {/* Mobile shows the title in the Instagram-style header instead. */}
+      <div className="hidden min-w-0 lg:block">
         <h1 className="text-[22px] font-bold leading-tight text-vk-text dark:text-vk-dark-text">
           {title}
         </h1>

@@ -252,3 +252,22 @@ verification, backend safety/OAuth/payment gaps.
 - Inline UI SVGs outside icons.tsx (chevrons, play, flame) now route
   through the family; the only inline SVG left is the Apple brand
   mark in AuthForms.
+
+## Mobile headers + own profile (2026-12-12)
+
+- Mobile (<lg) no longer has the global logo + search + bell +
+  avatar bar. `MobileHeader` is route-aware, Instagram-style:
+  home (+ / Dixlen wordmark / heart to notifications), messages
+  (centred username + chevron account menu / compose), search and
+  discover (search pill / bookmark to saved), profile (+ /
+  username + chevron / hamburger account menu), everything else a
+  quiet back + title. Threads and Reels keep their own chrome with
+  no double header. Desktop keeps TopBar + left rail.
+- PageBanner titles hide on mobile (the header carries the title);
+  a banner action still renders.
+- Own profile lives at the fixed `/profile` route. Bottom nav,
+  rail, account menus and settings link there. `/u/[username]`
+  remains for other people and is only prerendered for demo
+  usernames, which is why a real account's profile used to 404 in
+  the static export. Real-mode profile shows honest zero stats;
+  edit profile is labelled not connected (no backend endpoint).

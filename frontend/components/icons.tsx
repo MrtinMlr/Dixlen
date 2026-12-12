@@ -566,3 +566,11 @@ export function IconSmile(p: IconProps) {
 export function IconAttach(p: IconProps) {
   return base(p, <path d="m19.5 11.2-7.8 7.8a4.6 4.6 0 0 1-6.5-6.5l7.9-7.9a3.1 3.1 0 0 1 4.4 4.4l-7.8 7.8a1.6 1.6 0 0 1-2.3-2.3l7-7"/>);
 }
+
+export function IconMenu(p: IconProps) {
+  return igBase(p, <><path d="M4 7h16M4 12h16M4 17h16"/></>);
+}
+
+export function IconChevronLeft(p: IconProps) {
+  return igBase(p, <path d="m14.8 5.5-6.3 6.5 6.3 6.5"/>);
+}

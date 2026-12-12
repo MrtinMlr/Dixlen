@@ -179,6 +179,13 @@ export function RealMessagesList() {
   const [query, setQuery] = useState("");
   const [composeOpen, setComposeOpen] = useState(false);
 
+  // Mobile header compose icon opens the same new-message sheet.
+  useEffect(() => {
+    const open = () => setComposeOpen(true);
+    window.addEventListener("dixlen:compose-message", open);
+    return () => window.removeEventListener("dixlen:compose-message", open);
+  }, []);
+
   const load = useCallback(async () => {
     try {
       setConversations(await realListConversations());
@@ -224,7 +231,7 @@ export function RealMessagesList() {
 
   return (
     <div className="min-w-0">
-      <div className="flex items-center gap-2 pb-3">
+      <div className="hidden items-center gap-2 pb-3 lg:flex">
         <h1 className="min-w-0 flex-1 truncate text-[28px] font-bold leading-9 text-vk-text dark:text-vk-dark-text">
           Messages
         </h1>
@@ -237,7 +244,7 @@ export function RealMessagesList() {
           <IconCompose className="h-5 w-5" />
         </button>
       </div>
-      <p className="pb-3 text-sm text-vk-text-alt dark:text-vk-dark-muted">
+      <p className="hidden pb-3 text-sm text-vk-text-alt dark:text-vk-dark-muted lg:block">
         Signed in as @{realUser?.username}. These are your real conversations.
       </p>
 
@@ -613,7 +620,7 @@ export function RealThread({
         : "Real conversation";
 
   return (
-    <div className="-mb-[calc(5.5rem+env(safe-area-inset-bottom))] flex h-[calc(100dvh-8.5rem-env(safe-area-inset-bottom))] min-w-0 max-w-full flex-col lg:-mb-12 lg:h-[calc(100dvh-5rem)]">
+    <div className="-mb-[calc(5.5rem+env(safe-area-inset-bottom))] flex h-[calc(100dvh-5rem-env(safe-area-inset-bottom))] min-w-0 max-w-full flex-col lg:-mb-12 lg:h-[calc(100dvh-5rem)]">
       <div className="flex shrink-0 items-center gap-2 pb-3">
         <Link
           href="/messages"

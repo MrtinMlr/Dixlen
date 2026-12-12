@@ -2,6 +2,7 @@
 
 import { usePathname, useRouter } from "next/navigation";
 import { useEffect } from "react";
+import { MobileHeader } from "./MobileHeader";
 import { SideRail } from "./SideRail";
 import { TopBar } from "./TopBar";
 import { useAuth } from "../lib/auth";
@@ -84,11 +85,22 @@ export function Shell({ children }: { children: React.ReactNode }) {
     );
   }
 
+  // Threads own their chat header; the global bars stay out of the
+  // way on mobile so there is never a double header.
+  const isThread =
+    pathname === "/messages/thread" ||
+    (pathname.startsWith("/messages/") && pathname !== "/messages");
+
   return (
     <div className="min-h-full">
       <TopBar />
+      <MobileHeader />
       <SideRail />
-      <main className="w-full min-w-0 max-w-full pt-14 lg:pl-20 xl:pl-60">
+      <main
+        className={`w-full min-w-0 max-w-full lg:pl-20 lg:pt-14 xl:pl-60 ${
+          isThread ? "pt-0" : "pt-14"
+        }`}
+      >
         <div className="mx-auto w-full min-w-0 max-w-[1120px] overflow-x-clip px-4 pb-[calc(5.5rem+env(safe-area-inset-bottom))] pt-4 sm:px-6 lg:pb-12 lg:pt-6">
           <div key={pathname} className="dx-page-in min-w-0 max-w-full">
             {children}

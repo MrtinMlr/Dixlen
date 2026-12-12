@@ -189,7 +189,7 @@ export default function SettingsPage() {
               </p>
             </div>
             <Link
-              href={`/u/${user.username}`}
+              href="/profile"
               className="dx-btn dx-btn-secondary ml-auto shrink-0"
             >
               View profile

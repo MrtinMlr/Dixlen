@@ -127,7 +127,8 @@ export function SideRail() {
   const discoverActive = isActive("/discover") || isActive("/search");
   const reelsActive = isActive("/reels");
   const isProfileActive =
-    !!user && pathname === `/u/${user.username}`;
+    pathname === "/profile" ||
+    (!!user && pathname === `/u/${user.username}`);
   const moreActive = MORE_LINKS.some((l) => isActive(l.href));
 
   const primary = [
@@ -215,7 +216,7 @@ export function SideRail() {
 
           {user && (
             <RailItem
-              href={`/u/${user.username}`}
+              href="/profile"
               label="Profile"
               active={isProfileActive}
             >
@@ -342,7 +343,7 @@ export function SideRail() {
         </IgNavItem>
         {user ? (
           <Link
-            href={`/u/${user.username}`}
+            href="/profile"
             aria-label="Profile"
             aria-current={isProfileActive ? "page" : undefined}
             className={`flex h-11 w-16 items-center justify-center rounded-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-vk-violet ${

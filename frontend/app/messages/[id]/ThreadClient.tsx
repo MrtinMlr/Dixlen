@@ -596,7 +596,7 @@ export default function ThreadClient({ id }: { id: string }) {
   };
 
   return (
-    <div className="-mb-[calc(5.5rem+env(safe-area-inset-bottom))] grid h-[calc(100dvh-8.5rem-env(safe-area-inset-bottom))] min-w-0 max-w-full grid-cols-[minmax(0,1fr)] lg:-mb-12 lg:h-[calc(100dvh-5rem)] lg:grid-cols-[320px_minmax(0,1fr)] lg:gap-8">
+    <div className="-mb-[calc(5.5rem+env(safe-area-inset-bottom))] grid h-[calc(100dvh-5rem-env(safe-area-inset-bottom))] min-w-0 max-w-full grid-cols-[minmax(0,1fr)] lg:-mb-12 lg:h-[calc(100dvh-5rem)] lg:grid-cols-[320px_minmax(0,1fr)] lg:gap-8">
       <ConversationList currentId={id} token={token} />
       <div className="flex min-h-0 min-w-0 flex-1 flex-col">
       <div className="flex shrink-0 items-center gap-2 pb-3">

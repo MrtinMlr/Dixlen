@@ -72,8 +72,9 @@ export function TopBar() {
     router.push("/login");
   };
 
+  // Desktop only — mobile uses the Instagram-style MobileHeader.
   return (
-    <header className="fixed inset-x-0 top-0 z-50 h-14 border-b border-vk-divider bg-white dark:border-vk-dark-border dark:bg-vk-dark-card">
+    <header className="fixed inset-x-0 top-0 z-50 hidden h-14 border-b border-vk-divider bg-white dark:border-vk-dark-border dark:bg-vk-dark-card lg:block">
       <div className="mx-auto flex h-full w-full min-w-0 max-w-[1360px] items-center gap-2 px-3 sm:gap-3 sm:px-4">
         {/* Logo */}
         <Link
@@ -154,7 +155,7 @@ export function TopBar() {
                     </p>
                   </div>
                   <Link
-                    href={`/u/${user.username}`}
+                    href="/profile"
                     onClick={() => setMenuOpen(false)}
                     className="flex items-center gap-2.5 px-4 py-2.5 text-sm font-semibold text-vk-text hover:bg-vk-highlight dark:text-vk-dark-text dark:hover:bg-vk-dark-alt"
                   >

@@ -405,6 +405,14 @@ export default function MessagesPage() {
     if (!loading && !user) router.replace("/");
   }, [loading, user, router]);
 
+  // Mobile header compose icon opens the same new-message sheet.
+  useEffect(() => {
+    const open = () => setComposeOpen(true);
+    window.addEventListener("dixlen:compose-message", open);
+    return () => window.removeEventListener("dixlen:compose-message", open);
+  }, []);
+
+
   useEffect(() => {
     if (!menuOpen) return;
     const onKey = (e: KeyboardEvent) => {
@@ -676,16 +684,16 @@ export default function MessagesPage() {
 
   return (
     <div className="w-full min-w-0 max-w-full overflow-x-clip">
-      <div className="flex items-center justify-between gap-3 pb-3 pt-1">
-        <h1 className="text-[28px] font-extrabold leading-tight tracking-tight text-vk-text dark:text-vk-dark-text">
+      <div className="flex items-center justify-between gap-3 pb-2 pt-1 lg:pb-3">
+        <h1 className="hidden text-[28px] font-extrabold leading-tight tracking-tight text-vk-text dark:text-vk-dark-text lg:block">
           Messages
         </h1>
-        <div className="relative flex items-center gap-2">
+        <div className="relative ml-auto flex items-center gap-2 lg:ml-0">
           <button
             type="button"
             onClick={() => { setComposeOpen(true); setMenuOpen(false); }}
             aria-label="New message"
-            className="dx-press flex h-11 w-11 items-center justify-center rounded-full bg-vk-highlight text-vk-text hover:bg-vk-hover dark:bg-vk-dark-alt dark:text-vk-dark-text"
+            className="dx-press hidden h-11 w-11 items-center justify-center rounded-full bg-vk-highlight text-vk-text hover:bg-vk-hover dark:bg-vk-dark-alt dark:text-vk-dark-text lg:flex"
           >
             <IconCompose className="h-5 w-5" />
           </button>
