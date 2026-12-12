@@ -117,7 +117,16 @@ try {
   // Build the static export.
   run("npx", ["next", "build"], {
     cwd: root,
-    env: { ...process.env, NEXT_PUBLIC_DEMO: "1" },
+    env: {
+      ...process.env,
+      NEXT_PUBLIC_DEMO: "1",
+      // Real-account auth + messages talk to the Cloudflare test
+      // backend; baked here because CI cannot set it (the workflow
+      // file is not pushable through the API).
+      NEXT_PUBLIC_API_URL:
+        process.env.NEXT_PUBLIC_API_URL ??
+        "https://dixlen-api.dixlen.workers.dev",
+    },
   });
 
   if (!existsSync(join(outDir, "index.html"))) {

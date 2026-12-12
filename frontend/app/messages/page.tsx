@@ -23,6 +23,7 @@ import {
 } from "../../lib/api";
 import { assetUrl } from "../../lib/asset";
 import { useAuth } from "../../lib/auth";
+import { RealMessagesList } from "./RealChat";
 import { IS_DEMO } from "../../lib/demo";
 import {
   DEMO_CHAT_THREADS,
@@ -378,7 +379,7 @@ function Row({
 }
 
 export default function MessagesPage() {
-  const { token, user, loading } = useAuth();
+  const { token, user, loading, realUser } = useAuth();
   const router = useRouter();
   const [conversations, setConversations] = useState<ConversationView[]>([]);
   const [pageLoading, setPageLoading] = useState(true);
@@ -649,6 +650,9 @@ export default function MessagesPage() {
       </p>
     );
   }
+
+  // Real account: real conversations from the backend, no demo data.
+  if (realUser) return <RealMessagesList />;
 
   const menuItem = (
     label: string,

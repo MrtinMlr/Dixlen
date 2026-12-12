@@ -11,6 +11,7 @@ import {
 } from "react";
 import { ApiError } from "../lib/api";
 import { LAST_AUTH_KEY, useAuth } from "../lib/auth";
+import { RealApiError } from "../lib/real-api";
 import { FloatField } from "./FloatField";
 
 export type AuthActionState = { error: string } | null;
@@ -325,6 +326,102 @@ export function SignInForm({ action, next }: { action: AuthAction; next?: string
   );
 }
 
+
+// --- Real account (Cloudflare test backend) ------------------------
+// Real username + password accounts. Messages are real (stored on the
+// backend, delivered live); the rest of the site is still the demo
+// preview in this step, and the copy says so plainly.
+export function RealAccountForm() {
+  const { loginReal, registerReal } = useAuth();
+  const router = useRouter();
+  const [mode, setMode] = useState<"login" | "register">("login");
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+
+  const submit = async (e: FormEvent<HTMLFormElement>) => {
+    e.preventDefault();
+    if (busy) return;
+    const fd = new FormData(e.currentTarget);
+    const username = String(fd.get("real-username") ?? "").trim();
+    const password = String(fd.get("real-password") ?? "");
+    setError("");
+    if (!/^[a-z0-9_]{3,24}$/.test(username.toLowerCase())) {
+      setError("Username must be 3 to 24 characters: letters, numbers and underscores.");
+      return;
+    }
+    if (password.length < 8) {
+      setError("Password must be at least 8 characters.");
+      return;
+    }
+    setBusy(true);
+    try {
+      if (mode === "register") await registerReal(username, password);
+      else await loginReal(username, password);
+      router.replace("/messages");
+    } catch (err) {
+      setError(
+        err instanceof RealApiError
+          ? err.message
+          : "Could not reach the server. Check your connection and try again.",
+      );
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div>
+      <div className="dx-tabs" role="tablist" aria-label="Real account">
+        {(["login", "register"] as const).map((m) => (
+          <button
+            key={m}
+            type="button"
+            role="tab"
+            aria-selected={mode === m}
+            onClick={() => { setMode(m); setError(""); }}
+            className="dx-tab"
+          >
+            {m === "login" ? "Sign in" : "Create account"}
+          </button>
+        ))}
+      </div>
+      <form onSubmit={(e) => void submit(e)} className="mt-4 space-y-4">
+        <FloatField
+          id="real-username"
+          name="real-username"
+          label="Username"
+          type="text"
+          autoComplete="username"
+          required
+          maxLength={24}
+          minLength={3}
+          hint="3 to 24 characters. Letters, numbers and underscores."
+        />
+        <FloatField
+          id="real-password"
+          name="real-password"
+          label="Password"
+          type="password"
+          autoComplete={mode === "register" ? "new-password" : "current-password"}
+          required
+          minLength={8}
+          hint="At least 8 characters."
+        />
+        {error && <ErrorBox message={error} />}
+        <button type="submit" disabled={busy} className={SUBMIT_CLS}>
+          {busy
+            ? mode === "register" ? "Creating your account…" : "Signing in…"
+            : mode === "register" ? "Create real account" : "Sign in to real account"}
+        </button>
+        <p className="text-center text-[13px] leading-5 text-vk-text-alt dark:text-vk-dark-muted">
+          Real account: your messages are real and delivered live. The feed
+          and other pages are still the demo preview for now.
+        </p>
+      </form>
+    </div>
+  );
+}
+
 // --- Demo sign in --------------------------------------------------
 // Demo-only: no server action (a static export cannot have one) and no
 // no-JS path. Any credentials sign in as Marina, the demo persona; the
@@ -389,7 +486,7 @@ export function DemoSignInForm({ next }: { next?: string }) {
 
   return (
     <div>
-      <AuthHeading title="Sign in to Dixlen" sub="This is a static preview of Dixlen." />
+      <AuthHeading title="Sign in to Dixlen" sub="Enter the demo, or sign in with a real account to message real people." />
       <div className="mt-6">
         <button type="button" onClick={() => void enterDemo()} disabled={busy} className={SUBMIT_CLS}>
           {busy ? "Entering the demo…" : "Enter the demo as Marina"}
@@ -398,6 +495,11 @@ export function DemoSignInForm({ next }: { next?: string }) {
           One tap, no account needed. You can look around before posting anything.
         </p>
       </div>
+      {DIVIDER}
+      <h2 className="mb-3 text-base font-bold text-vk-text dark:text-vk-dark-text">
+        Real account
+      </h2>
+      <RealAccountForm />
       <div className="mt-6">
         <ProviderButtons />
       </div>

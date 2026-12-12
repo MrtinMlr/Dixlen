@@ -12,6 +12,16 @@ import {
 import { api, ApiError, type MeView } from "./api";
 import { IS_DEMO } from "./demo";
 import { DEMO_ME } from "./demo-data";
+import {
+  AUTH_MODE_KEY,
+  clearRealSession,
+  getAuthMode,
+  getRealToken,
+  getStoredRealUser,
+  realLogin,
+  realRegister,
+  type RealUser,
+} from "./real-api";
 
 const TOKEN_KEY = "dixlen_token";
 export const LAST_AUTH_KEY = "dixlen_last_auth_method";
@@ -41,6 +51,11 @@ interface AuthState {
   ) => Promise<void>;
   logout: () => void;
   refreshMe: () => Promise<void>;
+  /** Real account on the Cloudflare test backend, when that mode is
+      active. Null in demo mode even if a real session is stored. */
+  realUser: RealUser | null;
+  loginReal: (username: string, password: string) => Promise<void>;
+  registerReal: (username: string, password: string) => Promise<void>;
 }
 
 const AuthContext = createContext<AuthState | null>(null);
@@ -72,6 +87,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [user, setUser] = useState<MeView | null>(() => {
     if (!IS_DEMO) return null;
     try {
+      if (getAuthMode() === "real") return null;
       return localStorage.getItem(TOKEN_KEY) ? DEMO_ME : null;
     } catch {
       return null;
@@ -86,12 +102,26 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     }
   });
   const [loading, setLoading] = useState(true);
+  // Real session, restored synchronously like the demo one so the
+  // first paint knows the mode. Active only when the stored mode is
+  // "real" (or unset with a real token present); entering the demo
+  // flips the mode without deleting the real session.
+  const [realUser, setRealUser] = useState<RealUser | null>(() => {
+    try {
+      if (!getRealToken()) return null;
+      return getAuthMode() === "demo" ? null : getStoredRealUser();
+    } catch {
+      return null;
+    }
+  });
 
   const clearSession = useCallback(() => {
     localStorage.removeItem(TOKEN_KEY);
     writeCookieToken(null);
     setToken(null);
     setUser(null);
+    clearRealSession();
+    setRealUser(null);
   }, []);
 
   const refreshMe = useCallback(async () => {
@@ -118,7 +148,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     // false so the Shell guard can decide. It never clears a
     // synchronously-restored session.
     if (IS_DEMO) {
-      const t = localStorage.getItem(TOKEN_KEY);
+      const t = getAuthMode() === "real" ? null : localStorage.getItem(TOKEN_KEY);
       if (t) {
         setToken(t);
         setUser(DEMO_ME);
@@ -184,6 +214,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         localStorage.setItem(TOKEN_KEY, t);
         writeCookieToken(t);
         localStorage.setItem(LAST_AUTH_KEY, "email");
+        localStorage.setItem(AUTH_MODE_KEY, "demo");
+        setRealUser(null);
         setToken(t);
         setUser(await api.me(t));
         return;
@@ -210,14 +242,59 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     [login],
   );
 
+  const loginReal = useCallback(async (username: string, password: string) => {
+    const { user: real } = await realLogin(username, password);
+    setRealUser(real);
+  }, []);
+
+  const registerReal = useCallback(async (username: string, password: string) => {
+    const { user: real } = await realRegister(username, password);
+    setRealUser(real);
+  }, []);
+
   const logout = useCallback(() => {
     clearSession();
   }, [clearSession]);
 
-  const value = useMemo<AuthState>(
-    () => ({ user, token, loading, login, register, logout, refreshMe }),
-    [user, token, loading, login, register, logout, refreshMe],
-  );
+  const value = useMemo<AuthState>(() => {
+    // In real mode the shell still needs a user for the login gate and
+    // the account menu. The backend user has no profile fields yet, so
+    // they are honest zeros/nulls, never invented demo numbers. Feed
+    // and other pages keep showing demo content in this step; only
+    // auth + messages are real, and the login/messages copy says so.
+    const effectiveUser: MeView | null =
+      user ??
+      (realUser
+        ? {
+            id: realUser.id,
+            username: realUser.username,
+            display_name: realUser.display_name,
+            bio: null,
+            avatar_url: null,
+            cover_url: null,
+            location: null,
+            website: null,
+            points: 0,
+            followers_count: 0,
+            following_count: 0,
+            posts_count: 0,
+            created_at: new Date(realUser.created_at).toISOString(),
+            email: "",
+          }
+        : null);
+    return {
+      user: effectiveUser,
+      token,
+      loading,
+      login,
+      register,
+      logout,
+      refreshMe,
+      realUser,
+      loginReal,
+      registerReal,
+    };
+  }, [user, token, loading, login, register, logout, refreshMe, realUser, loginReal, registerReal]);
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
 }
