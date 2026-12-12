@@ -1,7 +1,15 @@
 "use client";
 
 import Link from "next/link";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useSearchParams } from "next/navigation";
+import {
+  Suspense,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import {
   IconCheckCircle,
   IconChevronDown,
@@ -25,9 +33,10 @@ import {
 } from "../../components/icons";
 import { assetUrl } from "../../lib/asset";
 import { useAuth } from "../../lib/auth";
-import { DEMO_USERS } from "../../lib/demo-data";
+import { DEMO_POSTS, DEMO_USERS } from "../../lib/demo-data";
 import { DEMO_REELS, type DemoReel, type ReelComment } from "../../lib/demo-reels";
 import {
+  deleteRealPost,
   listRealPosts,
   toggleLike,
   toggleRepost,
@@ -74,6 +83,29 @@ function realToReel(post: RealPost): ReelItem {
   };
 }
 
+// A demo photo/text post opened from a grid or the feed: construct
+// a viewer entry for it instead of ignoring the tap (Martin,
+// 2026-12-12). Counts come from the post's real demo reactions.
+function demoPostToReel(post: (typeof DEMO_POSTS)[number]): ReelItem {
+  return {
+    id: post.id,
+    author: post.author,
+    headline: "",
+    caption: post.body,
+    image: post.image_url ?? post.author.avatar_url ?? "",
+    duration: 30,
+    likes: Object.values(post.reaction_counts).reduce((a, b) => a + b, 0),
+    reposts: 0,
+    shares: post.shares_count ?? 0,
+    saves: 0,
+    friend: false,
+    comments: [],
+    demo: true,
+    mediaUrl: null,
+    mediaType: null,
+  };
+}
+
 type Sheet = "comments" | "more" | "share" | "playback" | "why" | "report" | null;
 
 const EMOJIS = ["❤️", "🙌", "🔥", "👏", "😢", "😍", "😮", "😂"];
@@ -92,19 +124,63 @@ function toggleIn(set: Set<string>, id: string): Set<string> {
 }
 
 export default function ReelsPage() {
+  return (
+    <Suspense
+      fallback={
+        <div className="flex h-dvh items-center justify-center bg-black text-white">
+          <p className="text-sm font-medium text-white/70">Loading reels…</p>
+        </div>
+      }
+    >
+      <ReelsInner />
+    </Suspense>
+  );
+}
+
+function ReelsInner() {
+  // Deep link: /reels?id=<postId> opens the viewer at that item —
+  // a real reel, a real photo post, a demo reel or a demo post.
+  const targetId = useSearchParams().get("id");
   const { user, realUser } = useAuth();
   const [friendsOnly, setFriendsOnly] = useState(false);
   const [realReels, setRealReels] = useState<ReelItem[]>([]);
-  const reels = useMemo<ReelItem[]>(
-    () =>
-      friendsOnly
-        ? DEMO_REELS.filter((r) => r.friend).map((r) => ({ ...r, demo: true }))
-        : [
-            ...realReels,
-            ...DEMO_REELS.map((r) => ({ ...r, demo: true })),
-          ],
-    [friendsOnly, realReels],
-  );
+  // The deep-linked item when it is not already a reel in the list
+  // (real photo post, demo post): constructed and shown first.
+  const [deepItem, setDeepItem] = useState<ReelItem | null>(() => {
+    if (!targetId) return null;
+    const demoPost = DEMO_POSTS.find((post) => post.id === targetId);
+    return demoPost ? demoPostToReel(demoPost) : null;
+  });
+  const [deepState, setDeepState] = useState<
+    "none" | "pending" | "found" | "missing"
+  >(() => {
+    if (!targetId) return "none";
+    if (
+      DEMO_REELS.some((r) => r.id === targetId) ||
+      DEMO_POSTS.some((post) => post.id === targetId)
+    )
+      return "found";
+    return "pending";
+  });
+  const reels = useMemo<ReelItem[]>(() => {
+    if (friendsOnly)
+      return DEMO_REELS.filter((r) => r.friend).map((r) => ({
+        ...r,
+        demo: true,
+      }));
+    const base: ReelItem[] = [
+      ...realReels,
+      ...DEMO_REELS.map((r) => ({ ...r, demo: true })),
+    ];
+    if (!targetId) return base;
+    if (deepItem)
+      return [deepItem, ...base.filter((r) => r.id !== deepItem.id)];
+    // Demo/real reel already in the list: move it to the front so
+    // the viewer opens on it, the rest of the feed follows.
+    const index = base.findIndex((r) => r.id === targetId);
+    if (index <= 0) return base;
+    return [base[index], ...base.filter((_, i) => i !== index)];
+  }, [friendsOnly, realReels, targetId, deepItem]);
 
   // Real reels first (Martin, 2026-12-12). Anonymous fetch is
   // attempted for signed-out/demo visitors; any failure falls back
@@ -144,6 +220,39 @@ export default function ReelsPage() {
       window.removeEventListener("dixlen:post-published", onPublished);
     };
   }, []);
+  // Resolve a real deep link: there is no get-one-post endpoint, so
+  // look the id up in the latest posts (any kind — photo posts open
+  // in the viewer too). Not found / offline: fall back to the
+  // normal reels list with a notice, never a dead screen.
+  useEffect(() => {
+    if (!targetId || deepState !== "pending") return;
+    let cancelled = false;
+    listRealPosts({ limit: 60 })
+      .then((posts) => {
+        if (cancelled) return;
+        const post = posts.find((candidate) => candidate.id === targetId);
+        if (!post) {
+          setDeepState("missing");
+          return;
+        }
+        setDeepItem(realToReel(post));
+        setDeepState("found");
+        if (post.liked_by_me)
+          setLiked((prev) => new Set(prev).add(post.id));
+        if (post.reposted_by_me)
+          setReposted((prev) => new Set(prev).add(post.id));
+      })
+      .catch(() => {
+        if (!cancelled) setDeepState("missing");
+      });
+    return () => {
+      cancelled = true;
+    };
+    // deepState is the trigger; re-running on its change is guarded
+    // by the pending check above.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [targetId]);
+
   const [active, setActive] = useState(0);
   const [playing, setPlaying] = useState(true);
   const [muted, setMuted] = useState(true);
@@ -172,6 +281,22 @@ export default function ReelsPage() {
     if (noticeTimerRef.current) window.clearTimeout(noticeTimerRef.current);
     noticeTimerRef.current = window.setTimeout(() => setNotice(""), 2600);
   }, []);
+
+  useEffect(() => {
+    if (deepState === "missing")
+      showNotice("That post could not be found. Showing reels instead.");
+  }, [deepState, showNotice]);
+
+  // The deep-linked item is first in the list; make sure the
+  // scroller is actually at the top when it arrives asynchronously.
+  const scrolledDeepIdRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!deepItem || scrolledDeepIdRef.current === deepItem.id) return;
+    scrolledDeepIdRef.current = deepItem.id;
+    setActive(0);
+    setElapsed(0);
+    scrollerRef.current?.scrollTo({ top: 0 });
+  }, [deepItem]);
 
   const goTo = useCallback(
     (index: number) => {
@@ -279,6 +404,17 @@ export default function ReelsPage() {
                   : r,
               ),
             );
+            setDeepItem((prev) =>
+              prev && prev.id === target.id
+                ? {
+                    ...prev,
+                    likes: Math.max(
+                      0,
+                      res.like_count - (res.liked ? 1 : 0),
+                    ),
+                  }
+                : prev,
+            );
           })
           .catch((err) => {
             setLiked((prev) => toggleIn(prev, target.id));
@@ -327,6 +463,17 @@ export default function ReelsPage() {
                 : r,
             ),
           );
+          setDeepItem((prev) =>
+            prev && prev.id === target.id
+              ? {
+                  ...prev,
+                  reposts: Math.max(
+                    0,
+                    res.repost_count - (res.reposted ? 1 : 0),
+                  ),
+                }
+              : prev,
+          );
           showNotice(res.reposted ? "Reposted" : "Repost removed");
         })
         .catch((err) => {
@@ -339,6 +486,26 @@ export default function ReelsPage() {
         });
     },
     [realUser, reposted, showNotice],
+  );
+
+  const deleteReel = useCallback(
+    async (target: ReelItem) => {
+      try {
+        await deleteRealPost(target.id);
+        setRealReels((prev) => prev.filter((r) => r.id !== target.id));
+        setDeepItem((prev) => (prev?.id === target.id ? null : prev));
+        window.dispatchEvent(new Event("dixlen:post-deleted"));
+        setSheet(null);
+        showNotice("Post deleted");
+      } catch (err) {
+        showNotice(
+          err instanceof RealApiError
+            ? err.message
+            : "Could not delete this post",
+        );
+      }
+    },
+    [showNotice],
   );
 
   const onMediaTap = (target: ReelItem, index: number) => {
@@ -356,6 +523,15 @@ export default function ReelsPage() {
     }, 280);
   };
 
+  if (deepState === "pending") {
+    return (
+      <div className="flex h-dvh items-center justify-center bg-black text-white">
+        <p className="text-sm font-medium text-white/70" role="status">
+          Opening post…
+        </p>
+      </div>
+    );
+  }
   if (!reel) return null;
 
   return (
@@ -464,6 +640,8 @@ export default function ReelsPage() {
           )}
           {sheet === "more" && (
             <MoreSheet
+              canDelete={!reel.demo && user?.username === reel.author.username}
+              onDelete={() => void deleteReel(reel)}
               onPlayback={() => setSheet("playback")}
               onWhy={() => setSheet("why")}
               onInterested={() => {
@@ -850,7 +1028,7 @@ function SheetShell(props: {
         onClick={props.onClose}
         className="dx-fade-in absolute inset-0 cursor-default bg-black/55"
       />
-      {props.kind === "comments" && (
+      {props.kind === "comments" && props.reel.image && (
         <div className="pointer-events-none relative z-10 mx-auto mb-3 w-52 shrink-0 overflow-hidden rounded-2xl shadow-2xl sm:w-60">
           <img
             src={assetUrl(props.reel.image)}
@@ -1071,7 +1249,7 @@ function ShareSheet(props: {
   );
 
   const reelUrl = () =>
-    `${window.location.origin}${window.location.pathname.replace(/\/$/, "")}/#${props.reel.id}`;
+    `${window.location.origin}${window.location.pathname}?id=${encodeURIComponent(props.reel.id)}`;
 
   const copyLink = async () => {
     try {
@@ -1237,12 +1415,15 @@ function ShareAction(props: {
 }
 
 function MoreSheet(props: {
+  canDelete: boolean;
+  onDelete: () => void;
   onPlayback: () => void;
   onWhy: () => void;
   onInterested: () => void;
   onNotInterested: () => void;
   onReport: () => void;
 }) {
+  const [confirmingDelete, setConfirmingDelete] = useState(false);
   const items = [
     { label: "Playback", icon: <IconPlayCircle className="h-7 w-7" />, onClick: props.onPlayback },
     { label: "Why you're seeing this post", icon: <IconInfoCircle className="h-7 w-7" />, onClick: props.onWhy },
@@ -1272,6 +1453,34 @@ function MoreSheet(props: {
         <IconReport className="h-7 w-7" />
         Report
       </button>
+      {props.canDelete &&
+        (confirmingDelete ? (
+          <div className="flex gap-3 px-5 pb-2 pt-3">
+            <button
+              type="button"
+              onClick={() => setConfirmingDelete(false)}
+              className="min-h-11 flex-1 rounded-full bg-white/10 px-4 font-semibold"
+            >
+              Keep it
+            </button>
+            <button
+              type="button"
+              onClick={props.onDelete}
+              className="min-h-11 flex-1 rounded-full bg-red-500 px-4 font-semibold text-white"
+            >
+              Delete post
+            </button>
+          </div>
+        ) : (
+          <button
+            type="button"
+            onClick={() => setConfirmingDelete(true)}
+            className="flex min-h-16 w-full items-center gap-5 px-5 text-left text-[17px] font-medium text-red-400"
+          >
+            <IconXCircle className="h-7 w-7" />
+            Delete post
+          </button>
+        ))}
     </div>
   );
 }

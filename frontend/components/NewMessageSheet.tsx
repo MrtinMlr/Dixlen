@@ -159,8 +159,14 @@ const cardClass =
   "overflow-hidden rounded-2xl bg-vk-card shadow-vk-card dark:bg-vk-dark-card";
 const sectionLabelClass =
   "px-4 pb-1.5 pt-5 text-[13px] font-semibold uppercase tracking-wide text-vk-text-alt2 dark:text-vk-dark-muted2";
+// Shared dx-input primitive (dark-aware via .dark .dx-input in
+// globals.css) instead of ad-hoc utilities: the member-search field
+// rendered white in dark theme, helped by Chrome autofill painting
+// its own light background over a "username" field. color-scheme
+// keeps native chrome (caret, autofill) in the active theme, and
+// every sheet input sets autoComplete="off" + a non-credential name.
 const inputClass =
-  "w-full rounded-xl bg-vk-card-alt px-3.5 py-2.5 text-[15px] text-vk-text outline-none placeholder:text-vk-text-alt2 focus:ring-2 focus:ring-vk-violet dark:bg-vk-dark-alt dark:text-vk-dark-text dark:placeholder:text-vk-dark-muted2";
+  "dx-input appearance-none [color-scheme:light] dark:[color-scheme:dark]";
 
 function errorText(err: unknown): string {
   if (err instanceof SocialApiError) {
@@ -188,6 +194,7 @@ function CreateFlow({
   const [results, setResults] = useState<SocialUser[]>([]);
   const [selected, setSelected] = useState<SocialUser[]>([]);
   const [searching, setSearching] = useState(false);
+  const [searchError, setSearchError] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const searchSeq = useRef(0);
@@ -200,14 +207,18 @@ function CreateFlow({
       return;
     }
     setSearching(true);
+    setSearchError(null);
     const seq = ++searchSeq.current;
     const timer = window.setTimeout(() => {
       searchUsers(q)
         .then((users) => {
           if (searchSeq.current === seq) setResults(users);
         })
-        .catch(() => {
-          if (searchSeq.current === seq) setResults([]);
+        .catch((err) => {
+          if (searchSeq.current === seq) {
+            setResults([]);
+            setSearchError(errorText(err));
+          }
         })
         .finally(() => {
           if (searchSeq.current === seq) setSearching(false);
@@ -224,6 +235,7 @@ function CreateFlow({
     );
 
   const create = async () => {
+    if (creating) return;
     const name = title.trim();
     if (!name) {
       setError(kind === "group" ? "Give the group a name first." : "Give the channel a name first.");
@@ -273,11 +285,15 @@ function CreateFlow({
         </label>
         <input
           id="nm-title"
+          name="dixlen-conversation-title"
+          type="text"
           value={title}
           onChange={(e) => setTitle(e.target.value)}
           maxLength={80}
           placeholder={isGroup ? "Group name" : "Channel name"}
           className={`${inputClass} mt-2`}
+          autoComplete="off"
+          autoCorrect="off"
           autoFocus
         />
         {!isGroup && (
@@ -314,12 +330,16 @@ function CreateFlow({
         </label>
         <input
           id="nm-member-search"
+          name="dixlen-member-picker"
+          type="text"
           value={query}
           onChange={(e) => setQuery(e.target.value)}
           placeholder="Search by username"
           className={inputClass}
+          autoComplete="off"
           autoCapitalize="none"
           autoCorrect="off"
+          spellCheck={false}
         />
 
         <div className={`${cardClass} mt-3`}>
@@ -328,7 +348,12 @@ function CreateFlow({
               Searching…
             </p>
           )}
-          {!searching && query.trim() && results.length === 0 && (
+          {!searching && searchError && (
+            <p role="alert" className="px-4 py-3 text-sm text-vk-error">
+              Search failed: {searchError}
+            </p>
+          )}
+          {!searching && !searchError && query.trim() && results.length === 0 && (
             <p className="px-4 py-3 text-sm text-vk-text-alt2 dark:text-vk-dark-muted2">
               No one found for “{query.trim()}”.
             </p>
@@ -357,7 +382,6 @@ function CreateFlow({
                   </span>
                   <span className="block truncate text-[13px] text-vk-text-alt2 dark:text-vk-dark-muted2">
                     @{u.username}
-                    {u.is_bot ? " · AI chat" : ""}
                   </span>
                 </span>
                 <span
@@ -375,14 +399,17 @@ function CreateFlow({
           })}
         </div>
 
+      </div>
+
+      {/* Error lives in the footer, always on screen: inside the
+          scroll area it could sit below the fold (or under the FAB),
+          making a failed create look like a silent no-op. */}
+      <div className="border-t border-vk-divider px-4 pb-[calc(0.75rem+env(safe-area-inset-bottom))] pt-3 dark:border-vk-dark-border">
         {error && (
-          <p role="alert" className="px-1 pt-3 text-sm text-vk-error">
+          <p role="alert" aria-live="assertive" className="px-1 pb-2.5 text-sm font-medium text-vk-error">
             {error}
           </p>
         )}
-      </div>
-
-      <div className="border-t border-vk-divider px-4 py-3 dark:border-vk-dark-border">
         <button
           type="button"
           onClick={create}
@@ -497,10 +524,11 @@ export function NewMessageSheet({
             setPeopleState("done");
           }
         })
-        .catch(() => {
+        .catch((err) => {
           if (peopleSeq.current === seq) {
             setPeople([]);
             setPeopleState("done");
+            setError(errorText(err));
           }
         });
     }, 300);
@@ -561,8 +589,13 @@ export function NewMessageSheet({
   if (!open) return null;
 
   return (
+    // z-[90]: above the mobile bottom nav (z-[80]) and the compose
+    // FAB (z-[85]). At z-50 both floated over the sheet and the nav
+    // covered the Create group/channel footer button on mobile,
+    // making creation look broken; the FAB was visible in Martin's
+    // screenshot sitting on top of the sheet.
     <div
-      className="fixed inset-0 z-50 flex items-stretch justify-center sm:items-center sm:p-6"
+      className="fixed inset-0 z-[90] flex items-stretch justify-center sm:items-center sm:p-6"
       role="dialog"
       aria-modal="true"
       aria-label="New Message"
@@ -616,13 +649,17 @@ export function NewMessageSheet({
                 </label>
                 <input
                   id="nm-search"
+                  name="dixlen-people-picker"
+                  type="text"
                   ref={searchInputRef}
                   value={query}
                   onChange={(e) => setQuery(e.target.value)}
                   placeholder="Search contacts and people"
                   className={inputClass}
+                  autoComplete="off"
                   autoCapitalize="none"
                   autoCorrect="off"
+                  spellCheck={false}
                 />
               </div>
             )}
@@ -826,9 +863,7 @@ export function NewMessageSheet({
                             {u.display_name || u.username}
                           </span>
                           <span className="block truncate text-[13px] text-vk-text-alt2 dark:text-vk-dark-muted2">
-                            {busy === u.username
-                              ? "Opening…"
-                              : `@${u.username}${u.is_bot ? " · AI chat" : ""}`}
+                            {busy === u.username ? "Opening…" : `@${u.username}`}
                           </span>
                         </span>
                       </button>

@@ -67,18 +67,28 @@ async function request<T>(
   const token = getRealToken();
   if (token) headers["Authorization"] = `Bearer ${token}`;
   let res: Response;
+  // A hung request (workers.dev can stall on some networks) must fail
+  // visibly instead of leaving a button stuck on "Creating…" forever.
+  const controller = new AbortController();
+  const timer = window.setTimeout(() => controller.abort(), 20_000);
   try {
     res = await fetch(`${REAL_API_URL}${path}`, {
       method: options.method ?? "GET",
       headers,
       body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
+      signal: controller.signal,
     });
-  } catch {
+  } catch (err) {
+    const timedOut = err instanceof DOMException && err.name === "AbortError";
     throw new SocialApiError(
-      "Could not reach the Dixlen server. Check your connection and try again.",
+      timedOut
+        ? "The Dixlen server took too long to answer. Try again."
+        : "Could not reach the Dixlen server. Check your connection and try again.",
       0,
-      "network",
+      timedOut ? "timeout" : "network",
     );
+  } finally {
+    window.clearTimeout(timer);
   }
   const data = (await res.json().catch(() => ({}))) as {
     error?: { code?: string; message?: string; missing?: unknown };
@@ -104,8 +114,26 @@ export async function listContacts(): Promise<Contact[]> {
 }
 
 /**
- * Find people by username (the backend matches usernames, bots
- * first). An empty query returns nobody without a request.
+ * Throwaway probe accounts (live checks, wiring tests). They must
+ * never appear in a member picker; the backend filters them too,
+ * this is the client-side belt to that braces.
+ */
+export function isTestUsername(username: string): boolean {
+  const u = username.toLowerCase();
+  return (
+    u.startsWith("wsd_") ||
+    u.startsWith("t_") ||
+    u.startsWith("wire_") ||
+    u.startsWith("lk2_") ||
+    u.includes("test")
+  );
+}
+
+/**
+ * Find people by username for picking (DM, group/channel members).
+ * Real humans only: AI bots are reached via the Suggested section
+ * (direct DM create), test-pattern accounts never surface. An empty
+ * query returns nobody without a request.
  */
 export async function searchUsers(query: string): Promise<SocialUser[]> {
   const q = query.trim().toLowerCase().replace(/^@/, "");
@@ -113,7 +141,7 @@ export async function searchUsers(query: string): Promise<SocialUser[]> {
   const res = await request<{ users: SocialUser[] }>(
     `/users/search?q=${encodeURIComponent(q)}`,
   );
-  return res.users ?? [];
+  return (res.users ?? []).filter((u) => !u.is_bot && !isTestUsername(u.username));
 }
 
 /** Open (or create) the DM with a username, e.g. an AI bot. */
@@ -122,6 +150,9 @@ export async function createDm(username: string): Promise<string> {
     method: "POST",
     body: { username: username.trim().toLowerCase().replace(/^@/, "") },
   });
+  if (!res.conversation_id) {
+    throw new SocialApiError("The server did not return a conversation. Try again.", 0, "bad_response");
+  }
   return res.conversation_id;
 }
 
@@ -130,13 +161,23 @@ async function createGroupLike(
   title: string,
   usernames: string[],
 ): Promise<CreatedConversation> {
-  return request<CreatedConversation>(`/conversations/${kind}`, {
+  const res = await request<CreatedConversation>(`/conversations/${kind}`, {
     method: "POST",
     body: {
       title: title.trim(),
       usernames: usernames.map((u) => u.trim().toLowerCase().replace(/^@/, "")),
     },
   });
+  // Never navigate to an undefined thread: a malformed success is an
+  // error the user must see, not a silent no-op.
+  if (!res.conversation_id) {
+    throw new SocialApiError(
+      `The server did not confirm the ${kind} was created. Try again.`,
+      0,
+      "bad_response",
+    );
+  }
+  return res;
 }
 
 /** Create a group chat. Title 1-80 chars; usernames may be empty. */
@@ -174,7 +215,10 @@ export async function searchAll(query: string): Promise<SearchResults> {
       `/search?q=${encodeURIComponent(q)}`,
     );
     return {
-      users: Array.isArray(res.users) ? res.users : [],
+      // Global search keeps bots discoverable; test throwaways go.
+      users: Array.isArray(res.users)
+        ? res.users.filter((u) => !isTestUsername(u.username))
+        : [],
       posts: Array.isArray(res.posts) ? res.posts : [],
     };
   } catch (err) {

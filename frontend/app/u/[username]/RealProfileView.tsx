@@ -7,7 +7,6 @@
 // button into the bot DM. Share copies the /@username link. Own
 // profile is reachable here too (/@ownname) with Edit profile.
 
-import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useState } from "react";
 import { Avatar } from "../../../components/Avatar";
@@ -19,7 +18,7 @@ import {
   ShopPanel,
   type ProfileTabKey,
 } from "../../../components/ProfileTabs";
-import { IconMessage, IconUser } from "../../../components/icons";
+import { IconMessage } from "../../../components/icons";
 import { useAuth } from "../../../lib/auth";
 import { AiBadge, BotAvatar } from "../../../lib/bot-avatar";
 import { botForUsername } from "../../../lib/bots";
@@ -205,13 +204,6 @@ export default function RealProfileView({
             >
               Share profile
             </button>
-            <Link
-              href="/search"
-              aria-label="Find people"
-              className="dx-btn dx-btn-secondary min-h-11 w-11 shrink-0 px-0"
-            >
-              <IconUser className="h-5 w-5" />
-            </Link>
           </>
         ) : (
           <>

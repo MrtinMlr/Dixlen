@@ -32,17 +32,13 @@ import {
   type ChatPrefs,
 } from "../../../lib/demo-gamification";
 import {
-  IconAttach,
   IconCheck,
   IconChevronDown,
   IconDots,
   IconIgEye,
-  IconMic,
   IconMute,
   IconPhone,
   IconSearch,
-  IconSend,
-  IconSmile,
   IconThumbtack,
   IconUsers,
   IconVolume,
@@ -60,6 +56,8 @@ import {
   ForwardPicker,
   IconDownload,
   IconFileDoc,
+  IgComposer,
+  LinkifiedText,
   MessageContextMenu,
   SwipeToReply,
   Ticks,
@@ -68,6 +66,7 @@ import {
   dayLabel,
   fileSize,
   menuIcons,
+  useThreadViewportStyle,
   useWallpaper,
   type ContextMenuAction,
   type ForwardTarget,
@@ -78,7 +77,6 @@ import {
   NotifyPrompt,
   extractLinks,
   useDoubleTapHeart,
-  useThreadViewportStyle,
   writeGroupHandoff,
   type ChatSharedLink,
   type ChatSharedMedia,
@@ -575,6 +573,12 @@ export default function ThreadClient({ id }: { id: string }) {
   const send = async () => {
     const text = body.trim();
     if (!text || sending) return;
+    // Sending must not close the keyboard (see IgComposer's
+    // pointerdown cancellation); refocus as belt-and-braces.
+    const hadFocus = document.activeElement === composerRef.current;
+    const refocus = () => {
+      if (hadFocus) composerRef.current?.focus({ preventScroll: true });
+    };
     if (editing) {
       updateLocal((prev) => ({
         ...prev,
@@ -583,6 +587,7 @@ export default function ThreadClient({ id }: { id: string }) {
       setEditing(null);
       updateBody("");
       showNotice("Edited on this device only (demo).");
+      refocus();
       return;
     }
     if (groupDm) {
@@ -610,6 +615,7 @@ export default function ThreadClient({ id }: { id: string }) {
       ]);
       updateBody("");
       setReplyTo(null);
+      refocus();
       return;
     }
     if (!token) return;
@@ -633,6 +639,7 @@ export default function ThreadClient({ id }: { id: string }) {
       setError(err instanceof ApiError ? err.message : "Could not send the message.");
     } finally {
       setSending(false);
+      refocus();
     }
   };
 
@@ -649,6 +656,8 @@ export default function ThreadClient({ id }: { id: string }) {
       created_at: new Date().toISOString(),
     });
     setReplyTo(null);
+    // Sticker insert keeps the keyboard up too.
+    composerRef.current?.focus({ preventScroll: true });
   };
 
   const sendImages = (files: File[], caption: string) => {
@@ -991,7 +1000,9 @@ export default function ThreadClient({ id }: { id: string }) {
           </button>
           {m.body && (
             <div className="px-3.5 py-2">
-              <p className="whitespace-pre-wrap break-words text-[15px] leading-6">{m.body}</p>
+              <p className="whitespace-pre-wrap break-words text-[15px] leading-6">
+                <LinkifiedText text={m.body ?? ""} mine={mine} />
+              </p>
               <p className="mt-0.5 flex justify-end">{timeRow}</p>
             </div>
           )}
@@ -1048,7 +1059,9 @@ export default function ThreadClient({ id }: { id: string }) {
               {m.sender?.display_name ?? m.sender?.username ?? "Someone"}
             </p>
           )}
-          <p className="whitespace-pre-wrap break-words text-[15px] leading-6">{m.body}</p>
+          <p className="whitespace-pre-wrap break-words text-[15px] leading-6">
+                <LinkifiedText text={m.body ?? ""} mine={mine} />
+              </p>
           <p className="mt-1 flex items-center justify-end gap-2">
             {m.views !== undefined && (
               <span className={`inline-flex items-center gap-1 text-[11px] font-medium ${mine ? "text-white/80" : "text-vk-text-alt2 dark:text-vk-dark-muted2"}`}>
@@ -1202,16 +1215,20 @@ export default function ThreadClient({ id }: { id: string }) {
 
   return (
     <div
-      className="grid h-[calc(100dvh-1rem)] min-w-0 max-w-full grid-cols-[minmax(0,1fr)] lg:-mb-12 lg:h-[calc(100dvh-5rem)] lg:grid-cols-[320px_minmax(0,1fr)] lg:gap-8"
+      // Edge-to-edge on mobile (negative margins cancel the shell
+      // padding; no black frame, no inner card). Desktop keeps the
+      // two-pane layout with a rounded wallpaper column.
+      className="-mx-4 -mt-4 grid h-[100dvh] min-w-0 max-w-none grid-cols-[minmax(0,1fr)] sm:-mx-6 lg:mx-0 lg:-mb-12 lg:mt-0 lg:h-[calc(100dvh-5rem)] lg:grid-cols-[320px_minmax(0,1fr)] lg:gap-8"
       style={threadStyle}
     >
       <ConversationList currentId={id} token={token} />
-      <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+      <div className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden lg:rounded-[24px]">
+        <WallpaperLayer index={wallpaperIndex} />
         {/* Telegram pill header: back left, identity pill CENTRED
             (tapping opens the profile sheet), call+menu right. On
             desktop the back circle hides, so a spacer keeps the
             pill centred in the thread column. */}
-        <div className="relative flex h-[52px] shrink-0 items-center justify-between gap-2">
+        <div className="relative z-10 flex shrink-0 items-center justify-between gap-2 px-3 pb-1 pt-[max(0.5rem,env(safe-area-inset-top))]">
           <Link
             href="/messages"
             aria-label="Back to messages"
@@ -1335,180 +1352,10 @@ export default function ThreadClient({ id }: { id: string }) {
           </div>
         </div>
 
-        <NotifyPrompt enabled={Boolean(realUser)} />
-
-        {pinnedMessage && (
-          <div className="dx-pop mb-2 flex shrink-0 items-center gap-1 rounded-2xl bg-vk-highlight py-1 pl-4 pr-1.5 dark:bg-vk-dark-alt">
-            <button
-              type="button"
-              onClick={() => jumpToMessage(pinnedMessage.messageId)}
-              className="flex min-w-0 flex-1 items-center gap-3 py-1.5 text-left"
-            >
-              <span className="h-9 w-1 shrink-0 rounded-full bg-vk-violet" aria-hidden="true" />
-              <span className="min-w-0 flex-1">
-                <span className="flex items-center gap-1.5 text-[13px] font-bold text-vk-violet dark:text-vk-cyan-light">
-                  <IconThumbtack className="h-3.5 w-3.5" /> Pinned message
-                </span>
-                <span className="block truncate text-sm text-vk-text-alt dark:text-vk-dark-muted">
-                  {pinnedMessage.body}
-                </span>
-              </span>
-            </button>
-            <button
-              type="button"
-              onClick={() => updateLocal((prev) => ({ ...prev, pinned: null }))}
-              aria-label="Unpin message"
-              className="dx-press flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-vk-text-alt hover:bg-vk-hover dark:text-vk-dark-muted dark:hover:bg-vk-dark-border"
-            >
-              <IconX className="h-5 w-5" />
-            </button>
-          </div>
-        )}
-
-        {searchOpen && (
-          <div className="dx-pop mb-2 flex shrink-0 items-center gap-1 rounded-full bg-vk-highlight py-1 pl-4 pr-1.5 focus-within:bg-white dark:bg-vk-dark-alt dark:focus-within:bg-vk-dark-card">
-            <IconSearch className="h-5 w-5 shrink-0 text-vk-text-alt2 dark:text-vk-dark-muted" />
-            <input
-              type="search"
-              value={searchQuery}
-              onChange={(e) => {
-                setSearchQuery(e.target.value);
-                setSearchIdx(0);
-              }}
-              onKeyDown={(e) => {
-                if (e.key === "Escape") {
-                  setSearchOpen(false);
-                  setSearchQuery("");
-                }
-                if (e.key === "Enter") jumpSearch(1);
-              }}
-              placeholder="Search in conversation"
-              aria-label="Search in conversation"
-              autoFocus
-              className="min-w-0 flex-1 bg-transparent text-base text-vk-text outline-none placeholder:text-vk-text-alt2 dark:text-vk-dark-text dark:placeholder:text-vk-dark-muted2 [&::-webkit-search-cancel-button]:hidden"
-            />
-            {searchQuery.trim() && (
-              <span className="shrink-0 text-xs font-semibold text-vk-text-alt2 dark:text-vk-dark-muted2" role="status">
-                {searchMatches.length === 0 ? "0 found" : `${searchIdx + 1} of ${searchMatches.length}`}
-              </span>
-            )}
-            <button type="button" onClick={() => jumpSearch(-1)} aria-label="Previous match" className="dx-press flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-vk-text-alt hover:bg-vk-hover dark:text-vk-dark-muted dark:hover:bg-vk-dark-border">
-              <IconChevronDown className="h-5 w-5 rotate-180" />
-            </button>
-            <button type="button" onClick={() => jumpSearch(1)} aria-label="Next match" className="dx-press flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-vk-text-alt hover:bg-vk-hover dark:text-vk-dark-muted dark:hover:bg-vk-dark-border">
-              <IconChevronDown className="h-5 w-5" />
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setSearchOpen(false);
-                setSearchQuery("");
-              }}
-              aria-label="Close conversation search"
-              className="dx-press flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-vk-text-alt hover:bg-vk-hover dark:text-vk-dark-muted dark:hover:bg-vk-dark-border"
-            >
-              <IconX className="h-4 w-4" />
-            </button>
-          </div>
-        )}
-
-        {notice && (
-          <div role="status" className="dx-pop mb-2 flex shrink-0 items-start justify-between gap-3 rounded-2xl bg-vk-highlight px-4 py-3 dark:bg-vk-dark-alt">
-            <p className="text-sm leading-6 text-vk-text dark:text-vk-dark-text">{notice}</p>
-            <button type="button" onClick={() => setNotice("")} aria-label="Dismiss" className="dx-icon-btn -mr-2 -mt-1 shrink-0">
-              <IconX className="h-5 w-5" />
-            </button>
-          </div>
-        )}
-
-        {infoOpen && (
-          <section className="dx-card mb-2 max-h-[45%] shrink-0 overflow-y-auto p-5">
-            <div className="flex items-center justify-between gap-3">
-              <h2 className="text-base font-semibold text-vk-text dark:text-vk-dark-text">Chat info</h2>
-              <button type="button" onClick={() => setInfoOpen(false)} aria-label="Close chat info" className="dx-icon-btn -mr-2">
-                <IconX className="h-5 w-5" />
-              </button>
-            </div>
-            {isDm && other && (
-              <p className="mt-2 text-sm font-medium leading-6 text-vk-text-alt">
-                <Link href={`/u/${other.username}`} className="font-semibold text-vk-violet hover:underline dark:text-vk-cyan-light">
-                  {other.display_name ?? other.username}
-                </Link>
-                {". "}
-                {otherPresence ? presenceLabel(otherPresence) : ""}
-                {streak && streak.optedIn && streak.days > 0 && (
-                  <> Streak: {streak.days} days. Only you two can see it.</>
-                )}
-              </p>
-            )}
-            {groupDm && (
-              <div className="mt-2">
-                <p className="text-sm font-medium leading-6 text-vk-text-alt">
-                  A group DM with {groupDm.members.length + 1} people, up to 10.
-                  Group DMs are DMs, not groups: a group chat lives inside its
-                  group, this lives in Messages.
-                </p>
-                <ul className="mt-3 space-y-2">
-                  {["marina", ...groupDm.members].map((username) => {
-                    let author: AuthorView | null = null;
-                    try {
-                      author = demoAuthor(username);
-                    } catch {
-                      author = null;
-                    }
-                    if (!author) return null;
-                    return (
-                      <li key={username} className="flex items-center gap-2">
-                        <Avatar username={author.username} displayName={author.display_name} avatarUrl={author.avatar_url} size="sm" ring={false} />
-                        <span className="text-sm font-bold text-vk-text dark:text-vk-dark-text">
-                          {author.display_name ?? author.username}
-                          {username === "marina" && (
-                            <span className="ml-2 text-xs font-bold text-vk-text-alt2">(you)</span>
-                          )}
-                        </span>
-                      </li>
-                    );
-                  })}
-                </ul>
-              </div>
-            )}
-            {meta?.kind === "ai" && (
-              <p className="mt-2 text-sm font-medium leading-6 text-vk-text-alt">
-                This is a demo chat. Replies are canned examples, not a live AI.
-              </p>
-            )}
-            {meta?.kind === "group" && (
-              <p className="mt-2 text-sm font-medium leading-6 text-vk-text-alt">
-                This is a group-channel chat. It lives inside its group, not in
-                your DMs. The full group (channels, members, roles) opens from
-                the group page.
-              </p>
-            )}
-            <div className="mt-5 border-t border-vk-divider pt-4 dark:border-vk-dark-border">
-              <h3 className="text-sm font-bold text-vk-text dark:text-vk-dark-text">
-                Encryption, stated plainly
-              </h3>
-              <p className="mt-1 text-sm font-medium leading-6 text-vk-text-alt">
-                This is a demo preview: these messages live on this device only,
-                and they are <strong>not end-to-end encrypted</strong>. In the
-                real Dixlen, messages will be encrypted in transit and stored
-                encrypted on Dixlen&apos;s servers. They will still not be
-                end-to-end encrypted, so reported messages can be reviewed and
-                abuse can be stopped. We will never claim encryption we
-                don&apos;t have.
-              </p>
-            </div>
-          </section>
-        )}
-
-        {error && (
-          <p role="alert" className="mb-2 shrink-0 rounded-xl border border-vk-error/30 bg-red-50 px-4 py-3 text-sm font-semibold text-vk-error dark:bg-red-950/40">
-            {error}
-          </p>
-        )}
-
-        <div className="relative min-h-0 flex-1 overflow-hidden rounded-[24px] border border-vk-divider dark:border-vk-dark-border">
-          <WallpaperLayer index={wallpaperIndex} />
+        {/* Scroll region only; wallpaper is the column layer.
+            Notify/pinned/search/notice/info/error overlay it below,
+            so none of them can shrink the thread. */}
+        <div className="relative min-h-0 flex-1">
           <div
             ref={scrollRef}
             onScroll={(e) => {
@@ -1516,7 +1363,7 @@ export default function ThreadClient({ id }: { id: string }) {
               nearBottomRef.current =
                 el.scrollHeight - el.scrollTop - el.clientHeight < 120;
             }}
-            className="relative h-full overflow-y-auto overscroll-contain px-3 py-4 sm:px-4"
+            className={`relative h-full overflow-y-auto overscroll-contain px-3 pb-4 sm:px-4 ${pinnedMessage || searchOpen ? "pt-[4.75rem]" : "pt-3"}`}
             aria-label="Messages"
           >
             {pageLoading ? (
@@ -1615,10 +1462,186 @@ export default function ThreadClient({ id }: { id: string }) {
               </div>
             )}
           </div>
+          <div className="pointer-events-none absolute inset-x-3 top-2 z-20 flex flex-col gap-2 [&>*]:pointer-events-auto">
+            <div className="[&>*]:mb-0 [&>*]:mt-0">
+              <NotifyPrompt enabled={Boolean(realUser)} />
+            </div>
+
+        {pinnedMessage && (
+          <div className="dx-pop flex shadow-lg items-center gap-1 rounded-2xl bg-vk-highlight py-1 pl-4 pr-1.5 dark:bg-vk-dark-alt">
+            <button
+              type="button"
+              onClick={() => jumpToMessage(pinnedMessage.messageId)}
+              className="flex min-w-0 flex-1 items-center gap-3 py-1.5 text-left"
+            >
+              <span className="h-9 w-1 shrink-0 rounded-full bg-vk-violet" aria-hidden="true" />
+              <span className="min-w-0 flex-1">
+                <span className="flex items-center gap-1.5 text-[13px] font-bold text-vk-violet dark:text-vk-cyan-light">
+                  <IconThumbtack className="h-3.5 w-3.5" /> Pinned message
+                </span>
+                <span className="block truncate text-sm text-vk-text-alt dark:text-vk-dark-muted">
+                  {pinnedMessage.body}
+                </span>
+              </span>
+            </button>
+            <button
+              type="button"
+              onClick={() => updateLocal((prev) => ({ ...prev, pinned: null }))}
+              aria-label="Unpin message"
+              className="dx-press flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-vk-text-alt hover:bg-vk-hover dark:text-vk-dark-muted dark:hover:bg-vk-dark-border"
+            >
+              <IconX className="h-5 w-5" />
+            </button>
+          </div>
+        )}
+
+        {searchOpen && (
+          <div className="dx-pop flex shadow-lg items-center gap-1 rounded-full bg-vk-highlight py-1 pl-4 pr-1.5 focus-within:bg-white dark:bg-vk-dark-alt dark:focus-within:bg-vk-dark-card">
+            <IconSearch className="h-5 w-5 shrink-0 text-vk-text-alt2 dark:text-vk-dark-muted" />
+            <input
+              type="search"
+              value={searchQuery}
+              onChange={(e) => {
+                setSearchQuery(e.target.value);
+                setSearchIdx(0);
+              }}
+              onKeyDown={(e) => {
+                if (e.key === "Escape") {
+                  setSearchOpen(false);
+                  setSearchQuery("");
+                }
+                if (e.key === "Enter") jumpSearch(1);
+              }}
+              placeholder="Search in conversation"
+              aria-label="Search in conversation"
+              autoFocus
+              className="min-w-0 flex-1 bg-transparent text-base text-vk-text outline-none placeholder:text-vk-text-alt2 dark:text-vk-dark-text dark:placeholder:text-vk-dark-muted2 [&::-webkit-search-cancel-button]:hidden"
+            />
+            {searchQuery.trim() && (
+              <span className="shrink-0 text-xs font-semibold text-vk-text-alt2 dark:text-vk-dark-muted2" role="status">
+                {searchMatches.length === 0 ? "0 found" : `${searchIdx + 1} of ${searchMatches.length}`}
+              </span>
+            )}
+            <button type="button" onClick={() => jumpSearch(-1)} aria-label="Previous match" className="dx-press flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-vk-text-alt hover:bg-vk-hover dark:text-vk-dark-muted dark:hover:bg-vk-dark-border">
+              <IconChevronDown className="h-5 w-5 rotate-180" />
+            </button>
+            <button type="button" onClick={() => jumpSearch(1)} aria-label="Next match" className="dx-press flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-vk-text-alt hover:bg-vk-hover dark:text-vk-dark-muted dark:hover:bg-vk-dark-border">
+              <IconChevronDown className="h-5 w-5" />
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setSearchOpen(false);
+                setSearchQuery("");
+              }}
+              aria-label="Close conversation search"
+              className="dx-press flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-vk-text-alt hover:bg-vk-hover dark:text-vk-dark-muted dark:hover:bg-vk-dark-border"
+            >
+              <IconX className="h-4 w-4" />
+            </button>
+          </div>
+        )}
+
+        {notice && (
+          <div role="status" className="dx-pop flex shadow-lg items-start justify-between gap-3 rounded-2xl bg-vk-highlight px-4 py-3 dark:bg-vk-dark-alt">
+            <p className="text-sm leading-6 text-vk-text dark:text-vk-dark-text">{notice}</p>
+            <button type="button" onClick={() => setNotice("")} aria-label="Dismiss" className="dx-icon-btn -mr-2 -mt-1 shrink-0">
+              <IconX className="h-5 w-5" />
+            </button>
+          </div>
+        )}
+
+        {infoOpen && (
+          <section className="dx-card max-h-[70dvh] overflow-y-auto p-5 shadow-lg">
+            <div className="flex items-center justify-between gap-3">
+              <h2 className="text-base font-semibold text-vk-text dark:text-vk-dark-text">Chat info</h2>
+              <button type="button" onClick={() => setInfoOpen(false)} aria-label="Close chat info" className="dx-icon-btn -mr-2">
+                <IconX className="h-5 w-5" />
+              </button>
+            </div>
+            {isDm && other && (
+              <p className="mt-2 text-sm font-medium leading-6 text-vk-text-alt">
+                <Link href={`/u/${other.username}`} className="font-semibold text-vk-violet hover:underline dark:text-vk-cyan-light">
+                  {other.display_name ?? other.username}
+                </Link>
+                {". "}
+                {otherPresence ? presenceLabel(otherPresence) : ""}
+                {streak && streak.optedIn && streak.days > 0 && (
+                  <> Streak: {streak.days} days. Only you two can see it.</>
+                )}
+              </p>
+            )}
+            {groupDm && (
+              <div className="mt-2">
+                <p className="text-sm font-medium leading-6 text-vk-text-alt">
+                  A group DM with {groupDm.members.length + 1} people, up to 10.
+                  Group DMs are DMs, not groups: a group chat lives inside its
+                  group, this lives in Messages.
+                </p>
+                <ul className="mt-3 space-y-2">
+                  {["marina", ...groupDm.members].map((username) => {
+                    let author: AuthorView | null = null;
+                    try {
+                      author = demoAuthor(username);
+                    } catch {
+                      author = null;
+                    }
+                    if (!author) return null;
+                    return (
+                      <li key={username} className="flex items-center gap-2">
+                        <Avatar username={author.username} displayName={author.display_name} avatarUrl={author.avatar_url} size="sm" ring={false} />
+                        <span className="text-sm font-bold text-vk-text dark:text-vk-dark-text">
+                          {author.display_name ?? author.username}
+                          {username === "marina" && (
+                            <span className="ml-2 text-xs font-bold text-vk-text-alt2">(you)</span>
+                          )}
+                        </span>
+                      </li>
+                    );
+                  })}
+                </ul>
+              </div>
+            )}
+            {meta?.kind === "ai" && (
+              <p className="mt-2 text-sm font-medium leading-6 text-vk-text-alt">
+                This is a demo chat. Replies are canned examples, not a live AI.
+              </p>
+            )}
+            {meta?.kind === "group" && (
+              <p className="mt-2 text-sm font-medium leading-6 text-vk-text-alt">
+                This is a group-channel chat. It lives inside its group, not in
+                your DMs. The full group (channels, members, roles) opens from
+                the group page.
+              </p>
+            )}
+            <div className="mt-5 border-t border-vk-divider pt-4 dark:border-vk-dark-border">
+              <h3 className="text-sm font-bold text-vk-text dark:text-vk-dark-text">
+                Encryption, stated plainly
+              </h3>
+              <p className="mt-1 text-sm font-medium leading-6 text-vk-text-alt">
+                This is a demo preview: these messages live on this device only,
+                and they are <strong>not end-to-end encrypted</strong>. In the
+                real Dixlen, messages will be encrypted in transit and stored
+                encrypted on Dixlen&apos;s servers. They will still not be
+                end-to-end encrypted, so reported messages can be reviewed and
+                abuse can be stopped. We will never claim encryption we
+                don&apos;t have.
+              </p>
+            </div>
+          </section>
+        )}
+
+        {error && (
+          <p role="alert" className="rounded-xl shadow-lg border border-vk-error/30 bg-red-50 px-4 py-3 text-sm font-semibold text-vk-error dark:bg-red-950/40">
+            {error}
+          </p>
+        )}
+
+          </div>
         </div>
 
         {meta?.kind === "channel" ? (
-          <div className="shrink-0 pb-[calc(0.75rem+env(safe-area-inset-bottom))] pt-3 lg:pb-4">
+          <div className="relative z-10 shrink-0 px-3 pb-[calc(0.75rem+env(safe-area-inset-bottom))] pt-2 lg:pb-3">
             <button
               type="button"
               onClick={() => toggleList("muted")}
@@ -1637,10 +1660,10 @@ export default function ThreadClient({ id }: { id: string }) {
               e.preventDefault();
               void send();
             }}
-            className="relative shrink-0 pb-[calc(0.75rem+env(safe-area-inset-bottom))] pt-3 lg:pb-4"
+            className="relative z-10 shrink-0 px-3 pb-[calc(0.75rem+env(safe-area-inset-bottom))] pt-2 lg:pb-3"
           >
             {(replyTo || editing) && (
-              <div className="dx-pop mb-2 flex items-center gap-3 rounded-2xl bg-vk-highlight px-4 py-2.5 dark:bg-vk-dark-alt">
+              <div className="dx-pop absolute inset-x-3 bottom-full z-20 mb-2 flex items-center gap-3 rounded-2xl bg-vk-highlight px-4 py-2.5 shadow-lg dark:bg-vk-dark-alt">
                 <span className="h-9 w-1 shrink-0 rounded-full bg-vk-violet" aria-hidden="true" />
                 <span className="min-w-0 flex-1">
                   <span className="block text-[13px] font-bold text-vk-violet dark:text-vk-cyan-light">
@@ -1670,7 +1693,9 @@ export default function ThreadClient({ id }: { id: string }) {
             )}
 
             {panel !== "none" && (
-              <div>
+              // mousedown cancelled: emoji/sticker picks never blur
+              // the composer, so the keyboard stays up.
+              <div onMouseDown={(e) => e.preventDefault()}>
                 <div className="mb-2 flex gap-1 rounded-full bg-vk-highlight p-1 dark:bg-vk-dark-alt" role="tablist" aria-label="Emoji and stickers">
                   {(["emoji", "sticker"] as const).map((tab) => (
                     <button
@@ -1702,69 +1727,23 @@ export default function ThreadClient({ id }: { id: string }) {
               </div>
             )}
 
-            <div className="flex items-end gap-2">
-              <div className="flex min-w-0 flex-1 items-end gap-0.5 rounded-[26px] border border-vk-border bg-white py-1.5 pl-1.5 pr-1.5 dark:border-vk-dark-border dark:bg-vk-dark-card">
-                <button
-                  type="button"
-                  onClick={() => setPanel((p) => (p === "none" ? "emoji" : "none"))}
-                  aria-label="Emoji and stickers"
-                  aria-expanded={panel !== "none"}
-                  className={`dx-press flex h-10 w-10 shrink-0 items-center justify-center rounded-full hover:bg-vk-highlight dark:hover:bg-vk-dark-alt ${panel !== "none" ? "text-vk-violet dark:text-vk-cyan-light" : "text-vk-text-alt dark:text-vk-dark-muted"}`}
-                >
-                  <IconSmile className="h-6 w-6" />
-                </button>
-                <textarea
-                  ref={composerRef}
-                  value={body}
-                  onChange={(e) => updateBody(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (
-                      e.key === "Enter" &&
-                      !e.shiftKey &&
-                      window.matchMedia("(pointer: fine)").matches
-                    ) {
-                      e.preventDefault();
-                      void send();
-                    }
-                  }}
-                  rows={1}
-                  maxLength={5000}
-                  placeholder="Message"
-                  aria-label="Write a message"
-                  className="max-h-32 min-h-10 min-w-0 flex-1 resize-none overflow-y-auto bg-transparent py-2 text-base leading-6 text-vk-text outline-none placeholder:text-vk-text-alt2 dark:text-vk-dark-text dark:placeholder:text-vk-dark-muted2"
-                />
-                <button
-                  type="button"
-                  onClick={() => setAttachOpen(true)}
-                  aria-label="Attach"
-                  className="dx-press flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-vk-text-alt hover:bg-vk-highlight dark:text-vk-dark-muted dark:hover:bg-vk-dark-alt"
-                >
-                  <IconAttach className="h-6 w-6" />
-                </button>
-              </div>
-              <span className="relative h-12 w-12 shrink-0">
-                <button
-                  type="button"
-                  onClick={() => notConnected("Voice messages")}
-                  aria-label="Voice message"
-                  aria-hidden={!!body.trim()}
-                  tabIndex={body.trim() ? -1 : 0}
-                  className={`dx-press absolute inset-0 flex items-center justify-center rounded-full bg-vk-violet text-white transition-all duration-300 ${body.trim() ? "pointer-events-none rotate-90 scale-50 opacity-0" : "rotate-0 scale-100 opacity-100"}`}
-                >
-                  <IconMic className="h-6 w-6" />
-                </button>
-                <button
-                  type="submit"
-                  disabled={!body.trim() || sending}
-                  aria-label={editing ? "Save edit" : "Send message"}
-                  aria-hidden={!body.trim()}
-                  tabIndex={body.trim() ? 0 : -1}
-                  className={`dx-press absolute inset-0 flex items-center justify-center rounded-full bg-vk-violet text-white transition-all duration-300 disabled:opacity-60 ${body.trim() ? "rotate-0 scale-100 opacity-100" : "pointer-events-none -rotate-90 scale-50 opacity-0"}`}
-                >
-                  {editing ? <IconCheck className="h-6 w-6" /> : <IconSend className="h-5 w-5" />}
-                </button>
-              </span>
-            </div>
+            <IgComposer
+              value={body}
+              onChange={updateBody}
+              textareaRef={composerRef}
+              editing={Boolean(editing)}
+              sending={sending}
+              maxLength={5000}
+              onEnterSend={() => void send()}
+              onPickImages={(files) => sendImages(files, "")}
+              onToggleStickers={() =>
+                setPanel((p) => (p === "none" ? "sticker" : "none"))
+              }
+              stickersOpen={panel !== "none"}
+              onAttach={() => setAttachOpen(true)}
+              onMic={() => notConnected("Voice messages")}
+              micLabel="Voice messages are not connected yet"
+            />
             <p className="mt-1.5 hidden px-2 text-xs text-vk-text-alt2 dark:text-vk-dark-muted2 sm:block">
               Enter to send. Shift+Enter for a new line.
             </p>

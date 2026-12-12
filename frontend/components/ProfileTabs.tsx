@@ -9,7 +9,6 @@
 // dressed as the user's own.
 import Link from "next/link";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Avatar } from "./Avatar";
 import { PostCard } from "./PostCard";
 import { money } from "./DemoSections";
 import {
@@ -19,21 +18,14 @@ import {
   IconIgPlay,
   IconIgRepost,
   IconReels,
-  IconX,
 } from "./icons";
 import {
-  deleteRealPost,
-  formatPostDate,
   getProfileBundle,
   isVideoPost,
   listUserPosts,
-  toggleRepost,
   type RealPost,
   type RealPostKind,
 } from "../lib/posts-api";
-import { profileHref } from "../lib/profile-link";
-import { RealApiError } from "../lib/real-api";
-import { useAuth } from "../lib/auth";
 import { fmtK } from "../lib/api";
 import { assetUrl } from "../lib/asset";
 import { IS_DEMO } from "../lib/demo";
@@ -181,7 +173,7 @@ export function ReelsPanel({ username, real }: { username: string; real?: boolea
       {reels.map((r) => (
         <MediaTile
           key={r.id}
-          href="/reels"
+          href={`/reels?id=${encodeURIComponent(r.id)}`}
           image={assetUrl(r.image)}
           label={`Reel by @${r.author.username}: ${r.headline}`}
           count={r.likes}
@@ -204,7 +196,6 @@ export function RepostsPanel({
 }) {
   const [fetched, setFetched] = useState<RealPost[] | null>(null);
   const [error, setError] = useState("");
-  const [selected, setSelected] = useState<RealPost | null>(null);
 
   useEffect(() => {
     if (!real || provided) return;
@@ -244,14 +235,11 @@ export function RepostsPanel({
       );
     }
     return (
-      <>
-        <div className="grid grid-cols-3 gap-[2px]">
-          {reposts.map((post) => (
-            <RealPostTile key={post.id} post={post} onOpen={setSelected} />
-          ))}
-        </div>
-        <RealPostDetail post={selected} onClose={() => setSelected(null)} />
-      </>
+      <div className="grid grid-cols-3 gap-[2px]">
+        {reposts.map((post) => (
+          <RealPostTile key={post.id} post={post} />
+        ))}
+      </div>
     );
   }
 
@@ -321,25 +309,26 @@ export function ShopPanel({ username, real }: { username: string; real?: boolean
 // ---------------------------------------------------------------------
 // Real published posts: grid tile, detail sheet and per-user panel.
 // Shared by the own profile (Posts/Reels tabs) and Explore, which
-// imports the tile + detail from here. Real posts always render
-// ahead of demo tiles and never wear a demo badge.
+// imports the tile from here. Tapping a tile opens the post in the
+// Reels viewer (/reels?id=…). Real posts always render ahead of
+// demo tiles and never wear a demo badge.
 // ---------------------------------------------------------------------
 
 export function RealPostTile({
   post,
   tall,
-  onOpen,
 }: {
   post: RealPost;
   tall?: boolean;
-  onOpen: (post: RealPost) => void;
 }) {
   const videoRef = useRef<HTMLVideoElement>(null);
   const video = isVideoPost(post);
+  // Tapping any post/reel tile opens it in the Reels viewer at that
+  // item (Martin, 2026-12-12) — photo posts included; the viewer
+  // constructs an entry for posts that are not reels.
   return (
-    <button
-      type="button"
-      onClick={() => onOpen(post)}
+    <Link
+      href={`/reels?id=${encodeURIComponent(post.id)}`}
       aria-label={`${post.kind} by @${post.author.username}${post.caption ? `: ${post.caption}` : ""}`}
       className={`group relative block w-full overflow-hidden bg-vk-highlight text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-vk-violet dark:bg-vk-dark-alt ${
         tall ? "row-span-2 h-full" : "aspect-[3/4]"
@@ -391,217 +380,7 @@ export function RealPostTile({
           @{post.author.username}
         </span>
       </span>
-    </button>
-  );
-}
-
-export function RealPostDetail({
-  post,
-  onClose,
-  onDeleted,
-}: {
-  post: RealPost | null;
-  onClose: () => void;
-  onDeleted?: (id: string) => void;
-}) {
-  const { realUser } = useAuth();
-  const [confirming, setConfirming] = useState(false);
-  const [deleting, setDeleting] = useState(false);
-  const [error, setError] = useState("");
-  const [reposted, setReposted] = useState(false);
-  const [repostCount, setRepostCount] = useState(0);
-  const [repostBusy, setRepostBusy] = useState(false);
-
-  useEffect(() => {
-    setReposted(Boolean(post?.reposted_by_me));
-    setRepostCount(post?.repost_count ?? 0);
-  }, [post]);
-
-  useEffect(() => {
-    setConfirming(false);
-    setError("");
-    if (!post) return;
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape") onClose();
-    };
-    document.addEventListener("keydown", onKey);
-    const previousOverflow = document.body.style.overflow;
-    document.body.style.overflow = "hidden";
-    return () => {
-      document.removeEventListener("keydown", onKey);
-      document.body.style.overflow = previousOverflow;
-    };
-  }, [post, onClose]);
-
-  if (!post) return null;
-  const own = realUser?.username === post.author.username;
-  const authorHref = profileHref(post.author.username);
-
-  const onRepost = async () => {
-    if (repostBusy) return;
-    if (!realUser) {
-      setError("Log in to repost.");
-      return;
-    }
-    const prevReposted = reposted;
-    const prevCount = repostCount;
-    setReposted(!prevReposted);
-    setRepostCount(Math.max(0, prevCount + (prevReposted ? -1 : 1)));
-    setRepostBusy(true);
-    setError("");
-    try {
-      const res = await toggleRepost(post.id);
-      setReposted(res.reposted);
-      setRepostCount(res.repost_count);
-    } catch (err) {
-      setReposted(prevReposted);
-      setRepostCount(prevCount);
-      setError(
-        err instanceof RealApiError ? err.message : "Could not repost. Try again.",
-      );
-    } finally {
-      setRepostBusy(false);
-    }
-  };
-
-  const remove = async () => {
-    setDeleting(true);
-    setError("");
-    try {
-      await deleteRealPost(post.id);
-      onDeleted?.(post.id);
-      onClose();
-    } catch {
-      setError("Could not delete this post. Try again.");
-      setDeleting(false);
-    }
-  };
-
-  return (
-    <div className="fixed inset-0 z-[90]" role="dialog" aria-modal="true" aria-label={`Post by @${post.author.username}`}>
-      <button
-        type="button"
-        aria-label="Close post"
-        onClick={onClose}
-        className="dx-fade-in absolute inset-0 cursor-default bg-black/70"
-      />
-      <div className="dx-sheet-up absolute inset-x-0 bottom-0 max-h-[94dvh] overflow-y-auto rounded-t-3xl bg-white pb-[calc(1rem+env(safe-area-inset-bottom))] shadow-vk-over-dark dark:bg-vk-dark-card sm:inset-x-auto sm:bottom-auto sm:left-1/2 sm:top-1/2 sm:w-full sm:max-w-[560px] sm:-translate-x-1/2 sm:-translate-y-1/2 sm:rounded-3xl sm:pb-5">
-        <div className="flex items-center gap-3 px-4 pb-3 pt-4">
-          <Link
-            href={authorHref}
-            onClick={onClose}
-            className="flex min-h-11 min-w-0 flex-1 items-center gap-3 rounded-[10px]"
-          >
-            <Avatar
-              username={post.author.username}
-              displayName={post.author.display_name}
-              avatarUrl={post.author.avatar_url}
-              size="sm"
-              ring={false}
-            />
-            <span className="min-w-0">
-              <span className="block truncate text-[15px] font-bold text-vk-text dark:text-vk-dark-text">
-                {post.author.display_name || post.author.username}
-              </span>
-              <span className="block truncate text-[13px] text-vk-text-alt dark:text-vk-dark-muted">
-                @{post.author.username} · {formatPostDate(post.created_at)}
-                {post.kind !== "post" ? ` · ${post.kind}` : ""}
-              </span>
-            </span>
-          </Link>
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label="Close"
-            className="dx-icon-btn shrink-0"
-          >
-            <IconX className="h-5 w-5" />
-          </button>
-        </div>
-
-        {post.media_url &&
-          (isVideoPost(post) ? (
-            <video
-              src={post.media_url}
-              controls
-              playsInline
-              className="max-h-[62dvh] w-full bg-black object-contain"
-            />
-          ) : (
-            <img
-              src={post.media_url}
-              alt={post.caption || `Photo by @${post.author.username}`}
-              className="max-h-[62dvh] w-full bg-vk-highlight object-contain dark:bg-vk-dark-alt"
-            />
-          ))}
-
-        {post.caption && (
-          <p className="whitespace-pre-wrap px-4 pt-3 text-[15px] leading-6 text-vk-text dark:text-vk-dark-text">
-            <Link
-              href={authorHref}
-              onClick={onClose}
-              className="font-bold hover:underline"
-            >
-              {post.author.username}
-            </Link>{" "}
-            {post.caption}
-          </p>
-        )}
-
-        {error && (
-          <p role="alert" className="mx-4 mt-3 rounded-[10px] border border-vk-error/30 bg-red-50 px-4 py-3 text-sm font-medium text-vk-error dark:bg-red-950/40">
-            {error}
-          </p>
-        )}
-
-        <div className="flex items-center gap-2 px-4 pt-4">
-          <button
-            type="button"
-            onClick={() => void onRepost()}
-            disabled={repostBusy}
-            aria-pressed={reposted}
-            className={`dx-btn min-h-11 flex-1 ${reposted ? "dx-btn-secondary text-emerald-600 dark:text-emerald-400" : "dx-btn-outline"}`}
-          >
-            <IconIgRepost className="h-5 w-5" />
-            {reposted ? "Reposted" : "Repost"}
-            {repostCount > 0 ? ` · ${fmtK(repostCount)}` : ""}
-          </button>
-        </div>
-
-        {own && (
-          <div className="px-4 pt-4">
-            {confirming ? (
-              <div className="flex gap-2">
-                <button
-                  type="button"
-                  onClick={() => void remove()}
-                  disabled={deleting}
-                  className="dx-btn min-h-11 flex-1 bg-vk-red font-semibold text-white hover:bg-vk-red-hover"
-                >
-                  {deleting ? "Deleting…" : "Delete this post"}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setConfirming(false)}
-                  disabled={deleting}
-                  className="dx-btn dx-btn-secondary min-h-11 flex-1"
-                >
-                  Keep it
-                </button>
-              </div>
-            ) : (
-              <button
-                type="button"
-                onClick={() => setConfirming(true)}
-                className="dx-btn dx-btn-danger min-h-11 w-full"
-              >
-                Delete post
-              </button>
-            )}
-          </div>
-        )}
-      </div>
-    </div>
+    </Link>
   );
 }
 
@@ -627,7 +406,6 @@ export function RealPostsPanel({
   const posts = provided ?? fetched;
   const setPosts = setFetched;
   const [error, setError] = useState("");
-  const [selected, setSelected] = useState<RealPost | null>(null);
 
   const load = useCallback(async () => {
     if (provided) {
@@ -651,7 +429,11 @@ export function RealPostsPanel({
     void load();
     const onPublished = () => void load();
     window.addEventListener("dixlen:post-published", onPublished);
-    return () => window.removeEventListener("dixlen:post-published", onPublished);
+    window.addEventListener("dixlen:post-deleted", onPublished);
+    return () => {
+      window.removeEventListener("dixlen:post-published", onPublished);
+      window.removeEventListener("dixlen:post-deleted", onPublished);
+    };
   }, [load]);
 
   if (posts === null) {
@@ -693,23 +475,10 @@ export function RealPostsPanel({
   }
 
   return (
-    <>
-      <div className="grid grid-cols-3 gap-[2px]">
-        {posts.map((post) => (
-          <RealPostTile key={post.id} post={post} onOpen={setSelected} />
-        ))}
-      </div>
-      <RealPostDetail
-        post={selected}
-        onClose={() => setSelected(null)}
-        onDeleted={(id) => {
-          setPosts((prev) => {
-            const next = (prev ?? []).filter((p) => p.id !== id);
-            onCount?.(next.length);
-            return next;
-          });
-        }}
-      />
-    </>
+    <div className="grid grid-cols-3 gap-[2px]">
+      {posts.map((post) => (
+        <RealPostTile key={post.id} post={post} />
+      ))}
+    </div>
   );
 }

@@ -95,8 +95,16 @@ export function TopBar() {
         </Link>
 
         {/* Search pill — tapping/focusing opens the IG-style search
-            view on /search (recents + live results), pill autofocused. */}
-        <div className="min-w-0 flex-1">
+            view on /search (recents + live results), pill autofocused.
+            Hidden on /search itself: the page pill is the only one. */}
+        <div
+          className={`min-w-0 flex-1 ${
+            pathname === "/search" || pathname === "/search/"
+              ? "invisible"
+              : ""
+          }`}
+          aria-hidden={pathname === "/search" || pathname === "/search/"}
+        >
           <button
             type="button"
             aria-label="Search Dixlen"

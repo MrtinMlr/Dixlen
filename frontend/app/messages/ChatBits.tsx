@@ -1,5 +1,7 @@
 "use client";
 
+import Link from "next/link";
+
 // Shared Telegram-style chat pieces used by both the real thread
 // (RealChat.tsx) and the Marina demo thread ([id]/ThreadClient.tsx):
 // wallpapers, ticks, the long-press context menu with its reaction
@@ -14,6 +16,7 @@ import {
   type CSSProperties,
   type PointerEvent as ReactPointerEvent,
   type ReactNode,
+  type RefObject,
 } from "react";
 import {
   IconAttach,
@@ -24,7 +27,10 @@ import {
   IconEdit,
   IconGallery,
   IconImage,
+  IconMic,
+  IconPlus,
   IconReply,
+  IconSticker,
   IconSearch,
   IconSend,
   IconThumbtack,
@@ -238,6 +244,189 @@ export function WallpaperLayer({ index }: { index: number }) {
       className={`dx-fade-in pointer-events-none absolute inset-0 ${wp.className}`}
       style={wp.style}
     />
+  );
+}
+
+/**
+ * Mobile thread height = the FULL visual viewport. The thread bleeds
+ * edge-to-edge (negative margins cancel the shell padding), so unlike
+ * the old ChatProfile copy there is no 1rem subtraction: the wallpaper
+ * runs from the very top of the screen to above the keyboard.
+ * Desktop keeps its class-based height (no inline style).
+ */
+export function useThreadViewportStyle(): CSSProperties | undefined {
+  const [height, setHeight] = useState<number | null>(null);
+  useEffect(() => {
+    const vv = window.visualViewport;
+    if (!vv) return;
+    const update = () => {
+      setHeight(window.innerWidth < 1024 ? Math.max(320, vv.height) : null);
+    };
+    update();
+    vv.addEventListener("resize", update);
+    window.addEventListener("resize", update);
+    return () => {
+      vv.removeEventListener("resize", update);
+      window.removeEventListener("resize", update);
+    };
+  }, []);
+  return height === null ? undefined : { height: `${height}px` };
+}
+
+// --- Instagram composer --------------------------------------------------
+// One pill, no separate circle button beside it: camera circle inside
+// on the left, the Message input, then mic / image / sticker / plus
+// inside the pill. As soon as there is text the right icons collapse
+// into Instagram's text "Send" button. Shared by the real thread and
+// the demo thread; each thread wires the callbacks to its own send
+// path (real upload vs device-local).
+//
+// Keyboard: Send / mic / sticker cancel pointerdown+mousedown so the
+// textarea never blurs and the on-screen keyboard stays up after
+// sending (touchstart is NOT cancelled: cancelling it suppresses the
+// click itself on mobile browsers, so the tap would never send).
+// Camera / gallery / plus deliberately let focus go: a file picker or
+// the attach sheet is taking over the screen anyway.
+
+const keepFocus = {
+  onPointerDown: (e: ReactPointerEvent) => e.preventDefault(),
+  onMouseDown: (e: { preventDefault: () => void }) => e.preventDefault(),
+};
+
+export function IgComposer({
+  value,
+  onChange,
+  textareaRef,
+  editing = false,
+  sending = false,
+  maxLength,
+  onEnterSend,
+  onPickImages,
+  onToggleStickers,
+  stickersOpen = false,
+  onAttach,
+  onMic,
+  micLabel,
+}: {
+  value: string;
+  onChange: (value: string) => void;
+  textareaRef: RefObject<HTMLTextAreaElement | null>;
+  editing?: boolean;
+  sending?: boolean;
+  maxLength: number;
+  onEnterSend: () => void;
+  /** Camera capture and gallery picks both land here as image files. */
+  onPickImages: (files: File[]) => void;
+  onToggleStickers: () => void;
+  stickersOpen?: boolean;
+  onAttach: () => void;
+  onMic: () => void;
+  micLabel: string;
+}) {
+  const cameraInput = useRef<HTMLInputElement>(null);
+  const galleryInput = useRef<HTMLInputElement>(null);
+  const hasText = value.trim().length > 0;
+  const iconBtn =
+    "dx-press flex h-10 w-9 shrink-0 items-center justify-center rounded-full text-vk-text hover:bg-vk-highlight dark:text-vk-dark-text dark:hover:bg-vk-dark-alt";
+  const pick = (list: FileList | null) => {
+    const files = list ? Array.from(list).filter((f) => f.type.startsWith("image/")) : [];
+    if (files.length > 0) onPickImages(files);
+  };
+  return (
+    <div className="flex min-w-0 items-end gap-0.5 rounded-[28px] border border-vk-border bg-white py-1 pl-1 pr-1.5 shadow-sm dark:border-vk-dark-border dark:bg-vk-dark-card">
+      <button
+        type="button"
+        onClick={() => cameraInput.current?.click()}
+        aria-label="Take a photo"
+        className="dx-press mb-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-vk-violet text-white"
+      >
+        <IconCamera className="h-5 w-5" />
+      </button>
+      <textarea
+        ref={textareaRef}
+        value={value}
+        onChange={(e) => onChange(e.target.value)}
+        onKeyDown={(e) => {
+          if (
+            e.key === "Enter" &&
+            !e.shiftKey &&
+            window.matchMedia("(pointer: fine)").matches
+          ) {
+            e.preventDefault();
+            onEnterSend();
+          }
+        }}
+        rows={1}
+        maxLength={maxLength}
+        placeholder="Message..."
+        aria-label="Write a message"
+        className="max-h-32 min-h-10 min-w-0 flex-1 resize-none overflow-y-auto bg-transparent py-2 pl-1.5 text-base leading-6 text-vk-text outline-none placeholder:text-vk-text-alt2 dark:text-vk-dark-text dark:placeholder:text-vk-dark-muted2"
+      />
+      {hasText ? (
+        <button
+          type="submit"
+          disabled={sending}
+          {...keepFocus}
+          aria-label={editing ? "Save edit" : "Send message"}
+          className="dx-press flex h-10 shrink-0 items-center rounded-full px-3 text-[15px] font-semibold text-vk-violet disabled:opacity-50 dark:text-vk-cyan-light"
+        >
+          {editing ? "Save" : "Send"}
+        </button>
+      ) : (
+        <>
+          <button type="button" onClick={onMic} {...keepFocus} aria-label={micLabel} className={iconBtn}>
+            <IconMic className="h-6 w-6" />
+          </button>
+          <button
+            type="button"
+            onClick={() => galleryInput.current?.click()}
+            aria-label="Send a photo from gallery"
+            className={iconBtn}
+          >
+            <IconImage className="h-6 w-6" />
+          </button>
+          <button
+            type="button"
+            onClick={onToggleStickers}
+            {...keepFocus}
+            aria-label="Emoji and stickers"
+            aria-expanded={stickersOpen}
+            className={`${iconBtn} ${stickersOpen ? "text-vk-violet dark:text-vk-cyan-light" : ""}`}
+          >
+            <IconSticker className="h-6 w-6" />
+          </button>
+          <button type="button" onClick={onAttach} aria-label="Attach" className={iconBtn}>
+            <IconPlus className="h-6 w-6" />
+          </button>
+        </>
+      )}
+      <input
+        ref={cameraInput}
+        type="file"
+        accept="image/*"
+        capture="environment"
+        className="hidden"
+        aria-hidden="true"
+        tabIndex={-1}
+        onChange={(e) => {
+          pick(e.target.files);
+          e.target.value = "";
+        }}
+      />
+      <input
+        ref={galleryInput}
+        type="file"
+        accept="image/*"
+        multiple
+        className="hidden"
+        aria-hidden="true"
+        tabIndex={-1}
+        onChange={(e) => {
+          pick(e.target.files);
+          e.target.value = "";
+        }}
+      />
+    </div>
   );
 }
 
@@ -860,4 +1049,115 @@ export function ForwardPicker({
       )}
     </Sheet>
   );
+}
+
+// --- Linkified message text --------------------------------------------
+// URLs and @mentions inside bubbles are tappable. Dixlen profile
+// links (dixlen.com/@name, .../u/name, the GitHub Pages demo host,
+// or same-origin) navigate in-app via <Link>; everything else opens
+// a new tab with rel="noopener noreferrer". Mentions and /@name
+// links go to /u/?username=name, the exported profile route (the
+// /@name form itself is served by the 404 redirect trick, which a
+// client-side <Link> would bypass into a prerender miss).
+// Reply quotes, forwarded labels and copy stay plain text: quotes
+// are <button>s (a nested <a> would be invalid) and copy reads the
+// raw body. Clicks stopPropagation so bubble gestures (long-press
+// menu, double-tap heart, swipe-to-reply) do not also fire.
+
+const LINK_TOKEN_RE =
+  /(https?:\/\/[^\s<>"')\]]+|www\.[^\s<>"')\]]+|(?:[a-z0-9-]+\.)+(?:com|ir|io|net|org|dev|app|me)(?:\/[^\s<>"')\]]*)?|@[a-zA-Z0-9_]{2,30})/gi;
+
+const DIXLEN_HOSTS = new Set([
+  "dixlen.com",
+  "www.dixlen.com",
+  "mrtinmlr.github.io",
+]);
+
+/** In-app path for a Dixlen URL, or null when it is external. */
+function internalPath(href: string): string | null {
+  let url: URL;
+  try {
+    url = new URL(href);
+  } catch {
+    return null;
+  }
+  const sameOrigin =
+    typeof window !== "undefined" && url.hostname === window.location.hostname;
+  if (!sameOrigin && !DIXLEN_HOSTS.has(url.hostname)) return null;
+  let path = url.pathname.replace(/^\/Dixlen(?=\/|$)/, "") || "/";
+  const profile = path.match(/^\/@([a-zA-Z0-9_]{2,30})\/?$/);
+  if (profile) path = `/u/?username=${profile[1].toLowerCase()}`;
+  return `${path}${url.search}${url.hash}`;
+}
+
+export function LinkifiedText({
+  text,
+  mine = false,
+}: {
+  text: string;
+  /** Own (violet) bubble: white underlined links. Peer: violet/cyan. */
+  mine?: boolean;
+}) {
+  const linkClass = mine
+    ? "font-medium text-white underline decoration-white/70 underline-offset-2 [overflow-wrap:anywhere]"
+    : "font-medium text-vk-violet underline decoration-vk-violet/50 underline-offset-2 [overflow-wrap:anywhere] dark:text-vk-cyan-light dark:decoration-vk-cyan-light/50";
+  const parts: ReactNode[] = [];
+  let last = 0;
+  for (const match of text.matchAll(LINK_TOKEN_RE)) {
+    const raw = match[0];
+    const at = match.index ?? 0;
+    // Trailing sentence punctuation is not part of the link.
+    const token = raw.replace(/[.,!?;:]+$/, "");
+    const before = at > 0 ? text[at - 1] : "";
+    const isMention = token.startsWith("@");
+    // Not a mention/domain when glued to a word or an email's @.
+    if (/[a-zA-Z0-9_.@]/.test(before)) continue;
+    if (at > last) parts.push(text.slice(last, at));
+    if (isMention) {
+      const username = token.slice(1);
+      parts.push(
+        <Link
+          key={at}
+          href={`/u/?username=${username.toLowerCase()}`}
+          className={linkClass}
+          draggable={false}
+          onClick={(e) => e.stopPropagation()}
+        >
+          {token}
+        </Link>,
+      );
+    } else {
+      const href = /^https?:\/\//i.test(token) ? token : `https://${token}`;
+      const internal = internalPath(href);
+      parts.push(
+        internal ? (
+          <Link
+            key={at}
+            href={internal}
+            className={linkClass}
+            draggable={false}
+            onClick={(e) => e.stopPropagation()}
+          >
+            {token}
+          </Link>
+        ) : (
+          <a
+            key={at}
+            href={href}
+            target="_blank"
+            rel="noopener noreferrer"
+            className={linkClass}
+            draggable={false}
+            onClick={(e) => e.stopPropagation()}
+          >
+            {token}
+          </a>
+        ),
+      );
+    }
+    last = at + token.length;
+  }
+  if (parts.length === 0) return <>{text}</>;
+  if (last < text.length) parts.push(text.slice(last));
+  return <>{parts}</>;
 }

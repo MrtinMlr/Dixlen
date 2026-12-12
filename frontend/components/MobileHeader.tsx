@@ -68,9 +68,20 @@ export function MobileHeader() {
   const { notifications } = useUnread();
   const [menuOpen, setMenuOpen] = useState(false);
   const menuButtonRef = useRef<HTMLButtonElement>(null);
+  // Own profile is usually NOT /profile: nav links use /@username,
+  // which the static export serves via the 404 redirect to
+  // /u/?username=name — so an exact "/profile" check missed it and
+  // the header fell back to back + "Profile" (Martin, 2026-12-12).
+  // Read ?username= from location (not useSearchParams: this header
+  // renders in the Shell on every page and must not force a Suspense
+  // bailout on all of them).
+  const [queryUsername, setQueryUsername] = useState<string | null>(null);
 
   useEffect(() => {
     setMenuOpen(false);
+    setQueryUsername(
+      new URLSearchParams(window.location.search).get("username"),
+    );
   }, [pathname]);
 
   useEffect(() => {
@@ -87,10 +98,29 @@ export function MobileHeader() {
   const isThread =
     pathname === "/messages/thread" ||
     (pathname.startsWith("/messages/") && pathname !== "/messages");
-  if (isThread || pathname === "/reels") return null;
+  // Search owns its pill + saved row; no second header above it.
+  if (isThread || pathname === "/reels" || pathname === "/search") return null;
 
   const username = user?.username ?? "";
   const create = () => window.dispatchEvent(new Event("dixlen:create"));
+
+  // Every route shape that lands on your own profile: /profile,
+  // /@me, /u/me and /u/?username=me (the /@me redirect target;
+  // usernames compare case-insensitively, the redirect lowercases).
+  const segments = pathname.split("/").filter(Boolean);
+  const profileRouteName =
+    segments.length === 1 && segments[0].startsWith("@")
+      ? segments[0].slice(1)
+      : segments.length === 2 && segments[0] === "u"
+        ? segments[1]
+        : pathname === "/u"
+          ? queryUsername
+          : null;
+  const isOwnProfile =
+    pathname === "/profile" ||
+    (!!username &&
+      !!profileRouteName &&
+      profileRouteName.toLowerCase() === username.toLowerCase());
 
   const accountMenu = menuOpen && user && (
     <>
@@ -206,19 +236,6 @@ export function MobileHeader() {
         </button>
       </>
     );
-  } else if (pathname === "/search") {
-    // The search page owns the pill (Explore grid + IG search view);
-    // the header stays a quiet wordmark + saved row.
-    content = (
-      <>
-        <span className="min-w-0 flex-1 truncate px-2 text-[22px] font-bold tracking-tight text-vk-text dark:text-vk-dark-text">
-          Dixlen
-        </span>
-        <Link href="/search?saved=1" aria-label="Saved" className={iconBtn}>
-          <IconIgBookmark className="h-6 w-6" />
-        </Link>
-      </>
-    );
   } else if (pathname === "/discover") {
     content = (
       <>
@@ -238,7 +255,7 @@ export function MobileHeader() {
         </Link>
       </>
     );
-  } else if (pathname === "/profile") {
+  } else if (isOwnProfile) {
     content = (
       <>
         <button type="button" onClick={create} aria-label="Create" className={iconBtn}>
@@ -258,10 +275,10 @@ export function MobileHeader() {
       </>
     );
   } else {
-    const segment = pathname.split("/").filter(Boolean)[0] ?? "";
+    const segment = segments[0] ?? "";
     const title =
-      segment === "u"
-        ? (pathname.split("/").filter(Boolean)[1] ?? "Profile")
+      segment === "u" || segment.startsWith("@")
+        ? (profileRouteName ?? "Profile")
         : (TITLES[segment] ??
           (segment ? segment[0].toUpperCase() + segment.slice(1) : "Dixlen"));
     content = (

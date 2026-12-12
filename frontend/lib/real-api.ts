@@ -17,6 +17,25 @@ export const REAL_API_URL = (
   process.env.NEXT_PUBLIC_API_URL ?? "https://dixlen-api.dixlen.workers.dev"
 ).replace(/\/$/, "");
 
+/**
+ * Avatar URLs must be absolute before they reach an <img>: the backend
+ * normally sends `${origin}/media/...`, but a relative `/media/...`
+ * (older payloads, a proxy rewriting the origin) would resolve against
+ * the static-export host and 404, leaving the initials disc. Anything
+ * already absolute (http/data/blob) passes through; empty stays null
+ * so initials only ever mean "this user truly has no photo".
+ */
+export function realAvatarUrl(url: string | null | undefined): string | null {
+  const value = url?.trim();
+  if (!value) return null;
+  if (/^(https?:|data:|blob:)/.test(value)) return value;
+  return `${REAL_API_URL}${value.startsWith("/") ? "" : "/"}${value}`;
+}
+
+function withAvatar<T extends { avatar_url?: string | null }>(user: T): T {
+  return { ...user, avatar_url: realAvatarUrl(user.avatar_url) };
+}
+
 export const REAL_TOKEN_KEY = "dixlen_real_token";
 export const REAL_USER_KEY = "dixlen_real_user";
 export const AUTH_MODE_KEY = "dixlen_auth_mode";
@@ -277,28 +296,35 @@ export async function realLogin(
 
 export async function realMe(): Promise<RealUser> {
   const res = await request<{ user: RealUser }>("/me");
-  return res.user;
+  return withAvatar(res.user);
 }
 
 export async function realSearchUsers(query: string): Promise<RealUser[]> {
   const res = await request<{ users: RealUser[] }>(
     `/users/search?q=${encodeURIComponent(query.trim().toLowerCase())}`,
   );
-  return res.users;
+  return res.users.map(withAvatar);
 }
 
 export async function realCreateDm(
   username: string,
 ): Promise<{ conversation_id: string; user: RealUser }> {
-  return request("/conversations/dm", {
-    method: "POST",
-    body: { username: username.trim().toLowerCase() },
-  });
+  const res = await request<{ conversation_id: string; user: RealUser }>(
+    "/conversations/dm",
+    {
+      method: "POST",
+      body: { username: username.trim().toLowerCase() },
+    },
+  );
+  return { ...res, user: withAvatar(res.user) };
 }
 
 export async function realListConversations(): Promise<RealConversation[]> {
   const res = await request<{ conversations: RealConversation[] }>("/conversations");
-  return res.conversations;
+  return res.conversations.map((c) => ({
+    ...c,
+    other_avatar_url: realAvatarUrl(c.other_avatar_url),
+  }));
 }
 
 export interface RealHistoryPage {
@@ -318,9 +344,18 @@ export async function realHistoryPage(
     `/conversations/${encodeURIComponent(conversationId)}/messages?${params}`,
   );
   return {
-    messages: res.messages ?? [],
+    messages: (res.messages ?? []).map((m) =>
+      m.sender
+        ? { ...m, sender: { ...m.sender, avatar_url: realAvatarUrl(m.sender.avatar_url) } }
+        : m,
+    ),
     pinned_message: res.pinned_message ?? null,
-    conversation: res.conversation ?? null,
+    conversation: res.conversation
+      ? {
+          ...res.conversation,
+          other_avatar_url: realAvatarUrl(res.conversation.other_avatar_url),
+        }
+      : null,
   };
 }
 

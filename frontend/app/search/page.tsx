@@ -6,14 +6,15 @@
 // searches (localStorage, per-item remove, See all, Clear all), and
 // typing runs a live search: real users + posts from the backend
 // /search first, demo results after, labelled Demo. Tapping a user
-// goes to /@username; tapping a post opens its detail (reels go to
-// /reels). Back returns to the grid. Successful searches are saved
+// goes to /@username; tapping any post/reel tile or result opens it
+// in the Reels viewer at that item (/reels?id=…). Back returns to
+// the grid. Successful searches are saved
 // to recents.
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Avatar } from "../../components/Avatar";
-import { RealPostDetail, RealPostTile } from "../../components/ProfileTabs";
+import { RealPostTile } from "../../components/ProfileTabs";
 import { RECENT_SEARCHES_KEY } from "../../components/SearchBar";
 import {
   api,
@@ -81,7 +82,7 @@ function buildExploreTiles(): ExploreTile[] {
       id: `tile-${r.id}`,
       kind: "reel",
       image: assetUrl(r.image),
-      href: "/reels",
+      href: `/reels?id=${encodeURIComponent(r.id)}`,
       title: `Reel by @${r.author.username}: ${r.headline}`,
       likes: r.likes,
       tall,
@@ -94,7 +95,7 @@ function buildExploreTiles(): ExploreTile[] {
       id: `tile-${post.id}`,
       kind: "photo",
       image: post.image_url,
-      href: `/posts/${post.id}`,
+      href: `/reels?id=${encodeURIComponent(post.id)}`,
       title: `Post by @${post.author.username}`,
       tall,
     });
@@ -150,7 +151,7 @@ function buildExploreTiles(): ExploreTile[] {
       id: `tile-${videoPost.id}`,
       kind: "video",
       image: videoPost.author.avatar_url ?? undefined,
-      href: `/posts/${videoPost.id}`,
+      href: `/reels?id=${encodeURIComponent(videoPost.id)}`,
       title: videoPost.media?.title ?? "Video post",
       tall: true,
     });
@@ -327,7 +328,6 @@ function SearchInner() {
   const [saved, setSaved] = useState<Set<string>>(PRE_SAVED);
   const [exploreRealPosts, setExploreRealPosts] = useState<RealPost[]>([]);
   const [exploreError, setExploreError] = useState(false);
-  const [selectedReal, setSelectedReal] = useState<RealPost | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const pendingSaveRef = useRef(false);
   const runSeqRef = useRef(0);
@@ -669,7 +669,6 @@ function SearchInner() {
                   key={post.id}
                   post={post}
                   tall={i === 0 && post.media_url !== null}
-                  onOpen={setSelectedReal}
                 />
               ))}
               {tiles.map((t) => (
@@ -839,8 +838,9 @@ function SearchInner() {
                         type="button"
                         onClick={() => {
                           saveRecent(trimmed);
-                          if (post.kind === "reel") router.push("/reels");
-                          else setSelectedReal(post);
+                          router.push(
+                            `/reels?id=${encodeURIComponent(post.id)}`,
+                          );
                         }}
                         className="flex min-h-14 w-full items-center gap-3 rounded-xl px-2 py-2 text-left transition-colors hover:bg-vk-highlight dark:hover:bg-vk-dark-alt"
                       >
@@ -916,7 +916,7 @@ function SearchInner() {
                 {demoPosts.map((post) => (
                   <li key={`demo-post-${post.id}`}>
                     <Link
-                      href={`/posts/${post.id}`}
+                      href={`/reels?id=${encodeURIComponent(post.id)}`}
                       onClick={() => saveRecent(trimmed)}
                       className="flex min-h-14 items-center gap-3 rounded-xl px-2 py-2 transition-colors hover:bg-vk-highlight dark:hover:bg-vk-dark-alt"
                     >
@@ -944,13 +944,6 @@ function SearchInner() {
         </div>
       )}
 
-      <RealPostDetail
-        post={selectedReal}
-        onClose={() => setSelectedReal(null)}
-        onDeleted={(id) =>
-          setExploreRealPosts((prev) => prev.filter((p) => p.id !== id))
-        }
-      />
     </div>
   );
 }

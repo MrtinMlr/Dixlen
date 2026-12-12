@@ -30,6 +30,16 @@ export interface Env {
   ALLOWED_ORIGINS: string;
 }
 
+// Throwaway accounts created by live checks / wiring probes. They must
+// never surface in people picking or search results (Martin's picker
+// showed wsd_* rows), but they stay fully usable accounts otherwise:
+// DM/group creation by exact username is unaffected.
+function testUsernameSql(col: string): string {
+  return `(${col} LIKE 'wsd\\_%' ESCAPE '\\' OR ${col} LIKE 't\\_%' ESCAPE '\\' ` +
+    `OR ${col} LIKE 'wire\\_%' ESCAPE '\\' OR ${col} LIKE 'lk2\\_%' ESCAPE '\\' ` +
+    `OR ${col} LIKE '%test%')`;
+}
+
 const MAX_MEDIA_BYTES = 25 * 1024 * 1024;
 const MAX_AVATAR_BYTES = 5 * 1024 * 1024;
 const MEDIA_CHUNK_BYTES = 512 * 1024;
@@ -788,6 +798,10 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
     }
 
     if (path === "/users/search" && method === "GET") {
+      // People-picker endpoint (New Message sheet, add-member): real
+      // humans only. AI bots are reached through the Suggested section
+      // (direct DM create, not search) and test-pattern accounts are
+      // probe throwaways, so neither belongs in a member picker.
       const q = (url.searchParams.get("q") ?? "").toLowerCase().replace(/([%_\\])/g, "\\$1");
       if (q.length < 1) return json(request, env, { users: [] });
       const { results } = await env.DB.prepare(
@@ -795,7 +809,8 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
                 (SELECT COUNT(*) FROM posts WHERE author_id = users.id AND kind IN ('post', 'reel')) AS post_count
          FROM users
          WHERE username LIKE ? ESCAPE '\\' AND id != ?
-         ORDER BY is_bot DESC, username LIMIT 20`,
+           AND is_bot = 0 AND NOT ${testUsernameSql("username")}
+         ORDER BY username LIMIT 20`,
       ).bind(`%${q}%`, me).all<UserRow & { post_count: number }>();
       return json(request, env, {
         users: results.map((u) => ({
@@ -809,16 +824,19 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
       if (rawQ.length < 1) return json(request, env, { users: [], posts: [] });
       const q = rawQ.replace(/([%_\\])/g, "\\$1");
       const like = `%${q}%`;
+      // Global search keeps AI bots discoverable, but test-pattern
+      // throwaways (and their posts) never surface here either.
       const { results: userRows } = await env.DB.prepare(
         `SELECT id, username, display_name, bio, avatar_key, is_bot, created_at,
                 (SELECT COUNT(*) FROM posts WHERE author_id = users.id AND kind IN ('post', 'reel')) AS post_count
          FROM users
          WHERE (username LIKE ? ESCAPE '\\' OR LOWER(display_name) LIKE ? ESCAPE '\\') AND id != ?
+           AND NOT ${testUsernameSql("username")}
          ORDER BY is_bot DESC, username LIMIT 20`,
       ).bind(like, like, me).all<UserRow & { post_count: number }>();
       const posts = await fetchPosts(
         env, origin, me,
-        "(LOWER(p.caption) LIKE ? ESCAPE '\\' OR u.username LIKE ? ESCAPE '\\' OR LOWER(u.display_name) LIKE ? ESCAPE '\\')",
+        `(LOWER(p.caption) LIKE ? ESCAPE '\\' OR u.username LIKE ? ESCAPE '\\' OR LOWER(u.display_name) LIKE ? ESCAPE '\\') AND NOT ${testUsernameSql("u.username")}`,
         [like, like, like], 30,
       );
       return json(request, env, {

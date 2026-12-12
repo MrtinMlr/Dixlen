@@ -1,10 +1,8 @@
 "use client";
 
-import Link from "next/link";
 import { useCallback, useEffect, useState } from "react";
 import { Avatar } from "../../components/Avatar";
 import { EditProfile } from "../../components/EditProfile";
-import { IconUser } from "../../components/icons";
 import {
   ProfileTabBar,
   RealPostsPanel,
@@ -171,13 +169,6 @@ function RealProfile() {
         >
           Share profile
         </button>
-        <Link
-          href="/search"
-          aria-label="Find people"
-          className="dx-btn dx-btn-secondary min-h-11 w-11 shrink-0 px-0"
-        >
-          <IconUser className="h-5 w-5" />
-        </Link>
       </div>
 
       {notice && (

@@ -93,7 +93,14 @@ function youtubeId(url: string | null | undefined): string | null {
 // Full-bleed media inside the card padding (px-4 / sm:px-5).
 const BLEED = "mt-3 -mx-4 w-[calc(100%+2rem)] sm:-mx-5 sm:w-[calc(100%+2.5rem)]";
 
-function MediaTile({ media }: { media: NonNullable<PostView["media"]> }) {
+function MediaTile({
+  media,
+  href,
+}: {
+  media: NonNullable<PostView["media"]>;
+  /** Reels deep link for this post; tapping media opens the viewer. */
+  href: string;
+}) {
   const [failed, setFailed] = useState(false);
   const darkTile = (
     <div className="flex aspect-video w-full flex-col items-center justify-center bg-vk-text px-4 dark:bg-vk-dark-alt">
@@ -129,26 +136,24 @@ function MediaTile({ media }: { media: NonNullable<PostView["media"]> }) {
     }
     return (
       <div className={BLEED}>
-        {media.url ? (
-          <a
-            href={media.url}
-            target="_blank"
-            rel="noreferrer"
-            aria-label={`Watch video: ${media.title}`}
-            className="block"
-          >
-            {darkTile}
-          </a>
-        ) : (
-          darkTile
-        )}
+        <Link
+          href={href}
+          aria-label={`Open in Reels: ${media.title}`}
+          className="block"
+        >
+          {darkTile}
+        </Link>
       </div>
     );
   }
 
   if (media.kind === "gif") {
     return (
-      <div className={`relative ${BLEED}`}>
+      <Link
+        href={href}
+        aria-label={`Open in Reels: ${media.title}`}
+        className={`relative block ${BLEED}`}
+      >
         <div className="flex aspect-video w-full flex-col items-center justify-center bg-vk-text px-4 dark:bg-vk-dark-alt">
           {media.url && !failed ? (
             <img
@@ -169,24 +174,28 @@ function MediaTile({ media }: { media: NonNullable<PostView["media"]> }) {
         <span className="absolute bottom-3 left-3 rounded-md bg-black/60 px-2 py-1 text-[11px] font-bold text-white">
           GIF
         </span>
-      </div>
+      </Link>
     );
   }
 
   // photo
   if (media.url && !failed) {
     return (
-      <div className={BLEED}>
+      <Link href={href} aria-label={`Open in Reels: ${media.title}`} className={`block ${BLEED}`}>
         <img
           src={media.url}
           alt={media.title}
           className="block h-auto max-h-[560px] w-full object-cover"
           onError={() => setFailed(true)}
         />
-      </div>
+      </Link>
     );
   }
-  return <div className={BLEED}>{darkTile}</div>;
+  return (
+    <Link href={href} aria-label={`Open in Reels: ${media.title}`} className={`block ${BLEED}`}>
+      {darkTile}
+    </Link>
+  );
 }
 
 // Poll: a quiet bordered box inside the card. Voting is local state
@@ -382,6 +391,9 @@ export function PostCard({
   const pickerRef = useRef<HTMLDivElement>(null);
 
   const author = displayNameOf(post.author);
+  // Tapping feed media opens the post in the Reels viewer at that
+  // item (Martin, 2026-12-12); real posts deep-link by backend id.
+  const reelsHref = `/reels?id=${encodeURIComponent(realPost?.id ?? post.id)}`;
   const isOwnPost = me?.username === post.author.username;
 
   // Keep the card in sync when the feed refreshes the post (the
@@ -1010,45 +1022,60 @@ export function PostCard({
         </p>
       )}
 
-      {post.media && <MediaTile media={post.media} />}
+      {post.media && <MediaTile media={post.media} href={reelsHref} />}
 
       {post.poll && <PollBox poll={post.poll} />}
 
       {realPost?.media_url && realPost.media_type?.startsWith("video/") && (
-        <div className={BLEED}>
+        <Link
+          href={reelsHref}
+          aria-label="Open video in Reels"
+          className={`relative block ${BLEED}`}
+        >
           <video
             src={realPost.media_url}
-            controls
+            muted
             playsInline
             preload="metadata"
             className="block max-h-[560px] w-full bg-black object-contain"
           />
-        </div>
+          <span className="absolute inset-0 flex items-center justify-center" aria-hidden="true">
+            <span className="flex h-14 w-14 items-center justify-center rounded-full bg-black/45">
+              <IconIgPlay className="ml-1 h-7 w-7 text-white" />
+            </span>
+          </span>
+        </Link>
       )}
 
       {post.image_url && !imageFailed && !realPost?.media_type?.startsWith("video/") && (
-        <div className={BLEED}>
+        <Link href={reelsHref} aria-label="Open photo in Reels" className={`block ${BLEED}`}>
           <img
             src={post.image_url}
             alt="Post image"
             className="block h-auto max-h-[560px] w-full object-cover"
             onError={() => setImageFailed(true)}
           />
-        </div>
+        </Link>
       )}
 
       {carouselExtras.length > 0 && (
         <div className="mt-2 flex gap-2 overflow-x-auto pb-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
           {carouselExtras.map((url, i) => (
-            <img
+            <Link
               key={`${post.id}-extra-${i}`}
-              src={assetUrl(url)}
-              alt={`Photo ${i + 2} of ${carouselExtras.length + 1}`}
-              className="h-40 w-auto max-w-[85%] shrink-0 rounded-lg object-cover"
-              onError={(e) => {
-                (e.target as HTMLImageElement).style.display = "none";
-              }}
-            />
+              href={reelsHref}
+              aria-label={`Open photo ${i + 2} in Reels`}
+              className="shrink-0"
+            >
+              <img
+                src={assetUrl(url)}
+                alt={`Photo ${i + 2} of ${carouselExtras.length + 1}`}
+                className="h-40 w-auto max-w-[85%] rounded-lg object-cover"
+                onError={(e) => {
+                  (e.target as HTMLImageElement).style.display = "none";
+                }}
+              />
+            </Link>
           ))}
         </div>
       )}

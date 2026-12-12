@@ -40,6 +40,13 @@ async function register(name) {
 const a = await register("a");
 const b = await register("b");
 const c = await register("c");
+// Real-looking peer: t_* throwaways are excluded from picker/search,
+// so positive search checks run against this account.
+const peerReg = await api("POST", "/auth/register", {
+  json: { username: `peer${suffix}`, password: "test-password-1", display_name: "Peer Person" },
+});
+check("register peer", peerReg.status === 201, JSON.stringify(peerReg.data));
+const peer = { username: `peer${suffix}`, token: peerReg.data.token, id: peerReg.data.user.id };
 
 // Profile edit + avatar + public profile + search
 let r = await api("PATCH", "/me", { token: a.token, json: { display_name: "Alice A", bio: "hello bio" } });
@@ -52,8 +59,18 @@ let mediaRes = await fetch(avatarUrl);
 check("avatar GET", mediaRes.status === 200 && mediaRes.headers.get("content-type") === "image/png");
 r = await api("GET", `/users/${a.username}`, { token: b.token });
 check("public profile", r.status === 200 && r.data.user.avatar_url === avatarUrl && r.data.user.bio === "hello bio" && !!r.data.user.joined_at);
+r = await api("GET", `/users/search?q=${peer.username}`, { token: b.token });
+check("picker search finds real user", r.data.users[0]?.username === peer.username && r.data.users[0]?.display_name === "Peer Person", JSON.stringify(r.data.users));
 r = await api("GET", `/users/search?q=${a.username}`, { token: b.token });
-check("search has avatar/display_name", r.data.users[0]?.avatar_url === avatarUrl && r.data.users[0]?.display_name === "Alice A");
+check("picker search excludes t_* throwaway", !r.data.users.some((u) => u.username === a.username), JSON.stringify(r.data.users.map((u) => u.username)));
+for (const q of ["claude", "chatgpt", "wsd_", "t_", "wire_", "lk2_", "test"]) {
+  r = await api("GET", `/users/search?q=${encodeURIComponent(q)}`, { token: b.token });
+  check(`picker search excludes bots/test for q=${q}`,
+    r.data.users.every((u) => !u.is_bot && !/^(wsd_|t_|wire_|lk2_)/.test(u.username) && !u.username.includes("test")),
+    JSON.stringify(r.data.users.map((u) => u.username)));
+}
+r = await api("POST", "/conversations/dm", { token: b.token, json: { username: peer.username } });
+check("DM to real user found via picker search", r.status === 200 && r.data.user.username === peer.username);
 
 // Media upload + serve
 r = await api("POST", "/media", { token: a.token, raw: Buffer.from("hello media bytes"), headers: { "Content-Type": "text/plain", "X-Filename": "note.txt" } });
@@ -128,6 +145,8 @@ r = await api("POST", `/conversations/${channel}/messages`, { token: b.token, js
 check("channel member post = 403", r.status === 403 && r.data.error.code === "channel_read_only", JSON.stringify(r.data));
 r = await api("POST", `/conversations/${channel}/messages`, { token: a.token, json: { body: "owner post", client_id: `ch2-${suffix}` } });
 check("channel owner post = 201", r.status === 201);
+r = await api("GET", `/conversations/${channel}/messages`, { token: b.token });
+check("channel member can read owner post", r.status === 200 && r.data.messages.some((m) => m.body === "owner post"));
 r = await api("GET", "/conversations", { token: b.token });
 const chanRow = r.data.conversations.find((x) => x.conversation_id === channel);
 const groupRow = r.data.conversations.find((x) => x.conversation_id === group);
@@ -172,9 +191,10 @@ check("delete other's post = 403", r.status === 403);
 r = await api("DELETE", `/posts/${postId}`, { token: a.token });
 check("delete own post", r.status === 200);
 
-// Bots: search, DM, offline note, cannot log in
+// Bots: excluded from picker search, DM via Suggested still works,
+// offline note, cannot log in
 r = await api("GET", "/users/search?q=claude", { token: a.token });
-check("bot in search", r.data.users.some((u) => u.username === "claude" && u.is_bot === true));
+check("bot not in picker search", !r.data.users.some((u) => u.username === "claude" || u.is_bot));
 r = await api("POST", "/conversations/dm", { token: a.token, json: { username: "claude" } });
 check("bot dm create", r.status === 200 && r.data.user.is_bot === true);
 const botDm = `/conversations/${encodeURIComponent(r.data.conversation_id)}`;
@@ -226,13 +246,25 @@ check("repost toggle off", r.data.reposted === false && r.data.repost_count === 
 r = await api("POST", `/posts/${post2}/repost`, { token: b.token, json: {} });
 check("repost toggle back on", r.data.reposted === true && r.data.repost_count === 1);
 
+// Global search: real users/posts in, test throwaways (a is t_*) out,
+// bots still discoverable here (only the picker excludes them).
+r = await api("POST", "/posts", { token: peer.token, json: { kind: "post", caption: `peer ${tokenWord} post` } });
+check("peer post create", r.status === 201, JSON.stringify(r.data));
+const peerPostId = r.data.post.id;
 r = await api("GET", `/search?q=${tokenWord}`, { token: b.token });
-check("search posts by caption", r.data.posts.some((p) => p.id === post2) && Array.isArray(r.data.users), JSON.stringify(r.data).slice(0, 200));
+check("search posts by caption (real author in, t_* author out)",
+  r.data.posts.some((p) => p.id === peerPostId) && !r.data.posts.some((p) => p.id === post2) && Array.isArray(r.data.users),
+  JSON.stringify(r.data).slice(0, 200));
 r = await api("GET", `/search?q=${a.username}`, { token: b.token });
-const searchA = r.data.users.find((u) => u.username === a.username);
-check("search users counts", !!searchA && searchA.post_count >= 2 && searchA.follower_count === 0 && r.data.posts.some((p) => p.author_username === a.username), JSON.stringify(searchA));
-r = await api("GET", `/users/search?q=${a.username}`, { token: b.token });
-check("/users/search still works + counts", r.data.users[0]?.username === a.username && r.data.users[0].post_count >= 2);
+check("search excludes t_* user and their posts",
+  !r.data.users.some((u) => u.username === a.username) && !r.data.posts.some((p) => p.author_username === a.username));
+r = await api("GET", `/search?q=${peer.username}`, { token: b.token });
+const searchPeer = r.data.users.find((u) => u.username === peer.username);
+check("search real user counts", !!searchPeer && searchPeer.post_count >= 1 && searchPeer.follower_count === 0 && r.data.posts.some((p) => p.author_username === peer.username), JSON.stringify(searchPeer));
+r = await api("GET", "/search?q=claude", { token: b.token });
+check("bot still discoverable in global search", r.data.users.some((u) => u.username === "claude" && u.is_bot === true));
+r = await api("GET", `/users/search?q=${peer.username}`, { token: b.token });
+check("/users/search still works + counts", r.data.users[0]?.username === peer.username && r.data.users[0].post_count >= 1);
 
 // Nicknames (private to setter)
 let pre = await fetch(BASE + dmPath, { method: "OPTIONS", headers: { Origin: "https://mrtinmlr.github.io", "Access-Control-Request-Method": "PUT", "Access-Control-Request-Headers": "authorization,content-type" } });

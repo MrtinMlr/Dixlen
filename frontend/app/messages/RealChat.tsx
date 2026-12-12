@@ -24,17 +24,13 @@ import {
 import { Avatar } from "../../components/Avatar";
 import {
   IconArchive,
-  IconAttach,
   IconCheck,
   IconChevronDown,
   IconCompose,
   IconDots,
-  IconMic,
   IconMute,
   IconPhone,
   IconSearch,
-  IconSend,
-  IconSmile,
   IconThumbtack,
   IconUsers,
   IconVolume,
@@ -78,6 +74,8 @@ import {
   ForwardPicker,
   IconDownload,
   IconFileDoc,
+  IgComposer,
+  LinkifiedText,
   MessageContextMenu,
   SwipeToReply,
   Ticks,
@@ -89,6 +87,7 @@ import {
   listTime,
   menuIcons,
   tsOf,
+  useThreadViewportStyle,
   useWallpaper,
   type ContextMenuAction,
   type ForwardTarget,
@@ -106,7 +105,6 @@ import {
   toggleBlockUser,
   useDoubleTapHeart,
   useGroupHandoff,
-  useThreadViewportStyle,
   writeGroupHandoff,
   type ChatSharedLink,
   type ChatSharedMedia,
@@ -673,6 +671,16 @@ export function RealThread({
     : peerNickname || other?.name || "Conversation";
   peerNameRef.current = title;
   const memberCount = info?.member_count ?? null;
+  // Header/profile avatar: conversation info first, then the peer's
+  // own messages (their sender payload carries avatar_url), so the
+  // photo shows even before the list fallback lands. Initials only
+  // when neither source has one.
+  const peerAvatarUrl =
+    info?.other_avatar_url ??
+    messages.find(
+      (m) => m.sender_id !== realUser?.id && m.sender?.avatar_url,
+    )?.sender?.avatar_url ??
+    null;
   const otherOnline = onlineIds.some((uid) => uid !== realUser?.id);
 
   const showNotice = useCallback((text: string) => {
@@ -712,7 +720,21 @@ export function RealThread({
       });
       setPinned(page.pinned_message);
       if (page.conversation) {
-        setInfo(page.conversation);
+        // Merge, never replace: GET .../messages' conversationMeta has
+        // no other_* fields (backend), so replacing would wipe the
+        // peer avatar the list fallback supplied and the header would
+        // fall back to the initials disc.
+        setInfo((prev) => ({
+          ...prev,
+          ...page.conversation,
+          other_username:
+            page.conversation?.other_username ?? prev?.other_username ?? null,
+          other_display_name:
+            page.conversation?.other_display_name ?? prev?.other_display_name ?? null,
+          other_avatar_url:
+            page.conversation?.other_avatar_url ?? prev?.other_avatar_url ?? null,
+          other_is_bot: page.conversation?.other_is_bot ?? prev?.other_is_bot,
+        }));
         if (typeof page.conversation.muted === "boolean") setMuted(page.conversation.muted);
         if (page.conversation.other_username) {
           setOther({
@@ -753,7 +775,13 @@ export function RealThread({
         applyPage(page, false);
         setHasOlder(page.messages.length >= 50);
         markRead();
-        if (!page.conversation?.other_username && !username) {
+        // The thread payload carries no peer avatar (see applyPage),
+        // so whenever it is missing, borrow identity + avatar from the
+        // conversation list, which does include other_avatar_url.
+        // This must run on the normal path too: navigating from the
+        // list passes ?u=, and gating on !username skipped it exactly
+        // then, leaving the header on initials.
+        if (!page.conversation?.other_avatar_url || !page.conversation?.other_username) {
           realListConversations()
             .then((list) => {
               const found = list.find((c) => c.conversation_id === id);
@@ -771,16 +799,18 @@ export function RealThread({
                 setDisappearingSeconds(foundExtra.disappearing_seconds);
               }
               if (typeof foundExtra.blocked === "boolean") setBlocked(foundExtra.blocked);
-              setInfo((prev) => prev ?? {
+              setInfo((prev) => ({
                 kind: found.kind,
                 title: found.title,
                 role: found.role,
                 member_count: found.member_count,
-                other_username: found.other_username,
-                other_display_name: found.other_display_name,
-                other_avatar_url: found.other_avatar_url,
-                other_is_bot: found.other_is_bot,
-              });
+                ...prev,
+                other_username: prev?.other_username ?? found.other_username,
+                other_display_name:
+                  prev?.other_display_name ?? found.other_display_name,
+                other_avatar_url: prev?.other_avatar_url ?? found.other_avatar_url,
+                other_is_bot: prev?.other_is_bot ?? found.other_is_bot,
+              }));
               if (found.other_username) {
                 setOther({
                   username: found.other_username,
@@ -1042,6 +1072,14 @@ export function RealThread({
   const send = async () => {
     const text = body.trim();
     if (!text || sending) return;
+    // Sending must not close the keyboard: the Send button cancels
+    // pointerdown/mousedown (IgComposer) so focus never leaves the
+    // textarea, and we refocus here as a belt-and-braces for paths
+    // that did blur (e.g. a browser ignoring the cancellation).
+    const hadFocus = document.activeElement === composerRef.current;
+    const refocus = () => {
+      if (hadFocus) composerRef.current?.focus({ preventScroll: true });
+    };
     setError("");
     if (editing) {
       setSending(true);
@@ -1054,6 +1092,7 @@ export function RealThread({
         setError(errorText(err, "Could not edit that message."));
       } finally {
         setSending(false);
+        refocus();
       }
       return;
     }
@@ -1108,6 +1147,7 @@ export function RealThread({
       setError(errorText(err, "Message could not be sent. Your draft is kept."));
     } finally {
       setSending(false);
+      refocus();
     }
   };
 
@@ -1124,6 +1164,9 @@ export function RealThread({
       setReplyTo(null);
     } catch (err) {
       setError(errorText(err, "Sticker could not be sent."));
+    } finally {
+      // Sticker insert keeps the keyboard up too.
+      composerRef.current?.focus({ preventScroll: true });
     }
   };
 
@@ -1533,7 +1576,9 @@ export function RealThread({
           </button>
           {m.body && (
             <div className="px-3.5 py-2">
-              <p className="whitespace-pre-wrap break-words text-[15px] leading-6">{m.body}</p>
+              <p className="whitespace-pre-wrap break-words text-[15px] leading-6">
+                <LinkifiedText text={m.body ?? ""} mine={mine} />
+              </p>
               <p className="mt-0.5 flex justify-end">{timeRow}</p>
             </div>
           )}
@@ -1610,7 +1655,9 @@ export function RealThread({
               </span>
             </button>
           )}
-          <p className="whitespace-pre-wrap break-words text-[15px] leading-6">{m.body}</p>
+          <p className="whitespace-pre-wrap break-words text-[15px] leading-6">
+                <LinkifiedText text={m.body ?? ""} mine={mine} />
+              </p>
           <p className="mt-1 flex justify-end">{timeRow}</p>
         </div>
       );
@@ -1728,14 +1775,20 @@ export function RealThread({
 
   return (
     <div
-      className="flex h-[calc(100dvh-1rem)] min-w-0 max-w-full flex-col lg:-mb-12 lg:h-[calc(100dvh-5rem)]"
+      // Edge-to-edge: negative margins cancel the shell's px-4/pt-4
+      // (sm:px-6) so there is no black frame around the chat; the
+      // wallpaper layer below covers the whole thread, header to
+      // composer, and bubbles float on it. Desktop keeps the shell
+      // padding and just rounds the wallpaper column.
+      className="relative -mx-4 -mt-4 flex h-[100dvh] min-w-0 max-w-none flex-col overflow-hidden sm:-mx-6 lg:mx-0 lg:-mb-12 lg:mt-0 lg:h-[calc(100dvh-5rem)] lg:rounded-[24px]"
       style={threadStyle}
     >
+      <WallpaperLayer index={wallpaperIndex} />
       {/* Telegram pill header: back circle left, identity pill
           CENTRED (tapping it opens the profile sheet), call+menu
           pill right. The pill always shows the peer: query params
           first, then conversation info, then the list fallback. */}
-      <div className="relative flex h-[52px] shrink-0 items-center justify-between gap-2">
+      <div className="relative z-10 flex shrink-0 items-center justify-between gap-2 px-3 pb-1 pt-[max(0.5rem,env(safe-area-inset-top))]">
         <Link
           href="/messages"
           aria-label="Back to messages"
@@ -1761,7 +1814,7 @@ export function RealThread({
             <Avatar
               username={other?.username ?? "?"}
               displayName={other?.name}
-              avatarUrl={info?.other_avatar_url}
+              avatarUrl={peerAvatarUrl}
               size="sm"
               ring={false}
               online={otherOnline ? "online" : null}
@@ -1826,10 +1879,77 @@ export function RealThread({
         </div>
       </div>
 
-      <NotifyPrompt enabled={Boolean(realUser)} />
+      {/* Message area: wallpaper is the root layer, so this is just
+          the scroll region. Pinned/search/notify/bot/error/notice
+          render as overlays on top of it (below), never in flow, so
+          pinning a message cannot shrink the thread. */}
+      <div className="relative min-h-0 flex-1">
+        <div
+          ref={scrollRef}
+          onScroll={(e) => {
+            const el = e.currentTarget;
+            nearBottomRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 120;
+          }}
+          className={`relative h-full overflow-y-auto overscroll-contain px-3 pb-4 sm:px-4 ${pinned || searchOpen ? "pt-[4.75rem]" : "pt-3"}`}
+          aria-label="Messages"
+        >
+          {loading ? (
+            <div className="space-y-3" aria-label="Loading messages">
+              <span className="dx-skeleton block h-10 w-3/5 rounded-[20px]" />
+              <span className="dx-skeleton ml-auto block h-10 w-2/5 rounded-[20px]" />
+              <span className="dx-skeleton block h-10 w-1/2 rounded-[20px]" />
+            </div>
+          ) : visibleMessages.length === 0 ? (
+            <div className="mx-auto flex max-w-sm flex-col items-center px-4 pb-2 pt-8 text-center">
+              {isGroup || isChannel ? (
+                <span className="flex h-[100px] w-[100px] items-center justify-center rounded-full bg-vk-violet text-3xl font-bold text-white" aria-hidden="true">
+                  {title.charAt(0).toUpperCase()}
+                </span>
+              ) : (
+                <Avatar username={other?.username ?? "?"} displayName={other?.name} avatarUrl={peerAvatarUrl} size="lg" ring={false} />
+              )}
+              <h2 className="mt-3 text-lg font-bold text-vk-text dark:text-vk-dark-text">{title}</h2>
+              <p className="text-sm text-vk-text-alt dark:text-vk-dark-muted">{status}</p>
+              <p className="mt-2 text-sm leading-6 text-vk-text-alt dark:text-vk-dark-muted">
+                This is the beginning of your real conversation. Messages are
+                stored on the Dixlen test server and delivered live. They are
+                not end-to-end encrypted.
+              </p>
+            </div>
+          ) : (
+            <>
+              {hasOlder && (
+                <div className="pb-2 text-center">
+                  <button
+                    type="button"
+                    onClick={() => void loadOlder()}
+                    disabled={loadingOlder}
+                    className="dx-btn dx-btn-secondary min-h-11 px-4"
+                  >
+                    {loadingOlder ? "Loading…" : "Load older messages"}
+                  </button>
+                </div>
+              )}
+              {visibleMessages.map((m, i) => renderMessage(m, i))}
+              {typingName && (
+                <div className="mt-3 flex items-end gap-2" role="status" aria-label={`${typingName} is typing`}>
+                  <span className="flex items-center gap-1 rounded-[20px] rounded-bl-md bg-white px-4 py-3.5 shadow-sm dark:bg-vk-dark-alt" aria-hidden="true">
+                    <span className="dx-typing-dot h-1.5 w-1.5 rounded-full bg-vk-text-alt2" />
+                    <span className="dx-typing-dot h-1.5 w-1.5 rounded-full bg-vk-text-alt2 [animation-delay:150ms]" />
+                    <span className="dx-typing-dot h-1.5 w-1.5 rounded-full bg-vk-text-alt2 [animation-delay:300ms]" />
+                  </span>
+                </div>
+              )}
+            </>
+          )}
+        </div>
+        <div className="pointer-events-none absolute inset-x-3 top-2 z-20 flex flex-col gap-2 [&>*]:pointer-events-auto">
+          <div className="[&>*]:mb-0 [&>*]:mt-0">
+            <NotifyPrompt enabled={Boolean(realUser)} />
+          </div>
 
       {pinned && (
-        <div className="dx-pop mb-2 flex shrink-0 items-center gap-1 rounded-2xl bg-vk-highlight py-1 pl-4 pr-1.5 dark:bg-vk-dark-alt">
+        <div className="dx-pop flex shadow-lg items-center gap-1 rounded-2xl bg-vk-highlight py-1 pl-4 pr-1.5 dark:bg-vk-dark-alt">
           <button
             type="button"
             onClick={() => {
@@ -1860,7 +1980,7 @@ export function RealThread({
       )}
 
       {searchOpen && (
-        <div className="dx-pop mb-2 flex shrink-0 items-center gap-1 rounded-full bg-vk-highlight py-1 pl-4 pr-1.5 focus-within:bg-white dark:bg-vk-dark-alt dark:focus-within:bg-vk-dark-card">
+        <div className="dx-pop flex shadow-lg items-center gap-1 rounded-full bg-vk-highlight py-1 pl-4 pr-1.5 focus-within:bg-white dark:bg-vk-dark-alt dark:focus-within:bg-vk-dark-card">
           <IconSearch className="h-5 w-5 shrink-0 text-vk-text-alt2 dark:text-vk-dark-muted" />
           <input
             type="search"
@@ -1907,87 +2027,27 @@ export function RealThread({
       )}
 
       {isBot && (
-        <p role="status" className="mb-2 shrink-0 rounded-2xl bg-vk-violet-soft px-4 py-2.5 text-sm font-medium text-vk-violet-dark dark:bg-vk-dark-alt dark:text-vk-cyan-light">
+        <p role="status" className="rounded-2xl shadow-lg bg-vk-violet-soft px-4 py-2.5 text-sm font-medium text-vk-violet-dark dark:bg-vk-dark-alt dark:text-vk-cyan-light">
           {systemNote || "This is a bot account."}
         </p>
       )}
 
-      <div className="relative min-h-0 flex-1 overflow-hidden rounded-[24px] border border-vk-divider dark:border-vk-dark-border">
-        <WallpaperLayer index={wallpaperIndex} />
-        <div
-          ref={scrollRef}
-          onScroll={(e) => {
-            const el = e.currentTarget;
-            nearBottomRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 120;
-          }}
-          className="relative h-full overflow-y-auto overscroll-contain px-3 py-4 sm:px-4"
-          aria-label="Messages"
-        >
-          {loading ? (
-            <div className="space-y-3" aria-label="Loading messages">
-              <span className="dx-skeleton block h-10 w-3/5 rounded-[20px]" />
-              <span className="dx-skeleton ml-auto block h-10 w-2/5 rounded-[20px]" />
-              <span className="dx-skeleton block h-10 w-1/2 rounded-[20px]" />
-            </div>
-          ) : visibleMessages.length === 0 ? (
-            <div className="mx-auto flex max-w-sm flex-col items-center px-4 pb-2 pt-8 text-center">
-              {isGroup || isChannel ? (
-                <span className="flex h-[100px] w-[100px] items-center justify-center rounded-full bg-vk-violet text-3xl font-bold text-white" aria-hidden="true">
-                  {title.charAt(0).toUpperCase()}
-                </span>
-              ) : (
-                <Avatar username={other?.username ?? "?"} displayName={other?.name} avatarUrl={info?.other_avatar_url} size="lg" ring={false} />
-              )}
-              <h2 className="mt-3 text-lg font-bold text-vk-text dark:text-vk-dark-text">{title}</h2>
-              <p className="text-sm text-vk-text-alt dark:text-vk-dark-muted">{status}</p>
-              <p className="mt-2 text-sm leading-6 text-vk-text-alt dark:text-vk-dark-muted">
-                This is the beginning of your real conversation. Messages are
-                stored on the Dixlen test server and delivered live. They are
-                not end-to-end encrypted.
-              </p>
-            </div>
-          ) : (
-            <>
-              {hasOlder && (
-                <div className="pb-2 text-center">
-                  <button
-                    type="button"
-                    onClick={() => void loadOlder()}
-                    disabled={loadingOlder}
-                    className="dx-btn dx-btn-secondary min-h-11 px-4"
-                  >
-                    {loadingOlder ? "Loading…" : "Load older messages"}
-                  </button>
-                </div>
-              )}
-              {visibleMessages.map((m, i) => renderMessage(m, i))}
-              {typingName && (
-                <div className="mt-3 flex items-end gap-2" role="status" aria-label={`${typingName} is typing`}>
-                  <span className="flex items-center gap-1 rounded-[20px] rounded-bl-md bg-white px-4 py-3.5 shadow-sm dark:bg-vk-dark-alt" aria-hidden="true">
-                    <span className="dx-typing-dot h-1.5 w-1.5 rounded-full bg-vk-text-alt2" />
-                    <span className="dx-typing-dot h-1.5 w-1.5 rounded-full bg-vk-text-alt2 [animation-delay:150ms]" />
-                    <span className="dx-typing-dot h-1.5 w-1.5 rounded-full bg-vk-text-alt2 [animation-delay:300ms]" />
-                  </span>
-                </div>
-              )}
-            </>
-          )}
-        </div>
-      </div>
-
       {error && (
-        <p role="alert" className="mt-2 shrink-0 rounded-[10px] border border-vk-error/30 bg-red-50 px-4 py-2.5 text-sm font-medium text-vk-error dark:bg-red-950/40">
+        <p role="alert" className="rounded-[10px] shadow-lg border border-vk-error/30 bg-red-50 px-4 py-2.5 text-sm font-medium text-vk-error dark:bg-red-950/40">
           {error}
         </p>
       )}
       {notice && (
-        <p role="status" className="dx-pop mt-2 shrink-0 rounded-full bg-vk-text px-4 py-2 text-center text-sm font-medium text-white dark:bg-vk-dark-alt dark:text-vk-dark-text">
+        <p role="status" className="dx-pop rounded-full shadow-lg bg-vk-text px-4 py-2 text-center text-sm font-medium text-white dark:bg-vk-dark-alt dark:text-vk-dark-text">
           {notice}
         </p>
       )}
 
+        </div>
+      </div>
+
       {!canPost ? (
-        <div className="shrink-0 pb-[calc(0.75rem+env(safe-area-inset-bottom))] pt-3 lg:pb-0">
+        <div className="relative z-10 shrink-0 px-3 pb-[calc(0.75rem+env(safe-area-inset-bottom))] pt-2 lg:pb-3">
           <button
             type="button"
             onClick={() => void toggleMute()}
@@ -2002,14 +2062,14 @@ export function RealThread({
         </div>
       ) : (
         <form
-          className="relative shrink-0 pb-[calc(0.75rem+env(safe-area-inset-bottom))] pt-3 lg:pb-0"
+          className="relative z-10 shrink-0 px-3 pb-[calc(0.75rem+env(safe-area-inset-bottom))] pt-2 lg:pb-3"
           onSubmit={(e) => {
             e.preventDefault();
             void send();
           }}
         >
           {(replyTo || editing) && (
-            <div className="dx-pop mb-2 flex items-center gap-3 rounded-2xl bg-vk-highlight px-4 py-2.5 dark:bg-vk-dark-alt">
+            <div className="dx-pop absolute inset-x-3 bottom-full z-20 mb-2 flex items-center gap-3 rounded-2xl bg-vk-highlight px-4 py-2.5 shadow-lg dark:bg-vk-dark-alt">
               <span className="h-9 w-1 shrink-0 rounded-full bg-vk-violet" aria-hidden="true" />
               <span className="min-w-0 flex-1">
                 <span className="block text-[13px] font-bold text-vk-violet dark:text-vk-cyan-light">
@@ -2039,7 +2099,9 @@ export function RealThread({
           )}
 
           {panel !== "none" && (
-            <div>
+            // mousedown cancelled so picking emoji/stickers never
+            // blurs the composer (keyboard stays up); clicks still fire.
+            <div onMouseDown={(e) => e.preventDefault()}>
               <div className="mb-2 flex gap-1 rounded-full bg-vk-highlight p-1 dark:bg-vk-dark-alt" role="tablist" aria-label="Emoji and stickers">
                 {(["emoji", "sticker"] as const).map((tab) => (
                   <button
@@ -2071,69 +2133,23 @@ export function RealThread({
             </div>
           )}
 
-          <div className="flex items-end gap-2">
-            <div className="flex min-w-0 flex-1 items-end gap-0.5 rounded-[26px] border border-vk-border bg-white py-1.5 pl-1.5 pr-1.5 dark:border-vk-dark-border dark:bg-vk-dark-card">
-              <button
-                type="button"
-                onClick={() => setPanel((p) => (p === "none" ? "emoji" : "none"))}
-                aria-label="Emoji and stickers"
-                aria-expanded={panel !== "none"}
-                className={`dx-press flex h-10 w-10 shrink-0 items-center justify-center rounded-full hover:bg-vk-highlight dark:hover:bg-vk-dark-alt ${panel !== "none" ? "text-vk-violet dark:text-vk-cyan-light" : "text-vk-text-alt dark:text-vk-dark-muted"}`}
-              >
-                <IconSmile className="h-6 w-6" />
-              </button>
-              <textarea
-                ref={composerRef}
-                value={body}
-                onChange={(e) => updateBody(e.target.value)}
-                onKeyDown={(e) => {
-                  if (
-                    e.key === "Enter" &&
-                    !e.shiftKey &&
-                    window.matchMedia("(pointer: fine)").matches
-                  ) {
-                    e.preventDefault();
-                    void send();
-                  }
-                }}
-                rows={1}
-                maxLength={4000}
-                placeholder="Message"
-                aria-label="Write a message"
-                className="max-h-32 min-h-10 min-w-0 flex-1 resize-none overflow-y-auto bg-transparent py-2 text-base leading-6 text-vk-text outline-none placeholder:text-vk-text-alt2 dark:text-vk-dark-text dark:placeholder:text-vk-dark-muted2"
-              />
-              <button
-                type="button"
-                onClick={() => setAttachOpen(true)}
-                aria-label="Attach"
-                className="dx-press flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-vk-text-alt hover:bg-vk-highlight dark:text-vk-dark-muted dark:hover:bg-vk-dark-alt"
-              >
-                <IconAttach className="h-6 w-6" />
-              </button>
-            </div>
-            <span className="relative h-12 w-12 shrink-0">
-              <button
-                type="button"
-                onClick={() => showNotice("Voice messages are not connected yet.")}
-                aria-label="Voice messages are not connected yet"
-                aria-hidden={!!body.trim()}
-                tabIndex={body.trim() ? -1 : 0}
-                className={`dx-press absolute inset-0 flex items-center justify-center rounded-full bg-vk-violet text-white transition-all duration-300 ${body.trim() ? "pointer-events-none rotate-90 scale-50 opacity-0" : "rotate-0 scale-100 opacity-100"}`}
-              >
-                <IconMic className="h-6 w-6" />
-              </button>
-              <button
-                type="submit"
-                disabled={!body.trim() || sending}
-                aria-label={editing ? "Save edit" : "Send message"}
-                aria-hidden={!body.trim()}
-                tabIndex={body.trim() ? 0 : -1}
-                className={`dx-press absolute inset-0 flex items-center justify-center rounded-full bg-vk-violet text-white transition-all duration-300 disabled:opacity-60 ${body.trim() ? "rotate-0 scale-100 opacity-100" : "pointer-events-none -rotate-90 scale-50 opacity-0"}`}
-              >
-                {editing ? <IconCheck className="h-6 w-6" /> : <IconSend className="h-5 w-5" />}
-              </button>
-            </span>
-          </div>
+          <IgComposer
+            value={body}
+            onChange={updateBody}
+            textareaRef={composerRef}
+            editing={Boolean(editing)}
+            sending={sending}
+            maxLength={4000}
+            onEnterSend={() => void send()}
+            onPickImages={(files) => void sendImages(files, "")}
+            onToggleStickers={() =>
+              setPanel((p) => (p === "none" ? "sticker" : "none"))
+            }
+            stickersOpen={panel !== "none"}
+            onAttach={() => setAttachOpen(true)}
+            onMic={() => showNotice("Voice messages are not connected yet.")}
+            micLabel="Voice messages are not connected yet"
+          />
           <p className="mt-1.5 hidden px-2 text-xs text-vk-text-alt2 dark:text-vk-dark-muted2 sm:block">
             Enter to send. Shift+Enter for a new line.
           </p>
@@ -2146,7 +2162,7 @@ export function RealThread({
         mode="real"
         title={title}
         username={isGroup || isChannel ? null : other?.username ?? null}
-        avatarUrl={info?.other_avatar_url}
+        avatarUrl={peerAvatarUrl}
         avatarNode={
           isGroup || isChannel ? (
             <span className="relative flex h-[100px] w-[100px] items-center justify-center rounded-full bg-vk-violet text-3xl font-bold text-white" aria-hidden="true">

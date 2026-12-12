@@ -90,6 +90,9 @@ export function Shell({ children }: { children: React.ReactNode }) {
   const isThread =
     pathname === "/messages/thread" ||
     (pathname.startsWith("/messages/") && pathname !== "/messages");
+  // Search has no mobile header (its pill row is the header), so no
+  // top offset for one below lg; desktop TopBar offset stays.
+  const noMobileHeader = isThread || pathname === "/search";
 
   return (
     <div className="min-h-full">
@@ -104,7 +107,7 @@ export function Shell({ children }: { children: React.ReactNode }) {
       </div>
       <main
         className={`w-full min-w-0 max-w-full lg:pl-20 lg:pt-14 xl:pl-60 ${
-          isThread ? "pt-0" : "pt-14"
+          noMobileHeader ? "pt-0" : "pt-14"
         }`}
       >
         <div
