@@ -9,6 +9,13 @@ import { CollectionsTab } from "../../../components/Collections";
 import { Highlights } from "../../../components/Highlights";
 import { PostCard } from "../../../components/PostCard";
 import {
+  ProfileTabBar,
+  ReelsPanel,
+  RepostsPanel,
+  ShopPanel,
+  type ProfileTabKey,
+} from "../../../components/ProfileTabs";
+import {
   api,
   ApiError,
   fmtK,
@@ -41,16 +48,9 @@ import {
   IconUsers,
 } from "../../../components/icons";
 
-// Four tabs max (Hick). Saved collections, badges and Close Friends
-// are secondary and live inside About, reached from the More menu.
-type ProfileTab = "posts" | "media" | "groups" | "about";
-
-const TABS: { key: ProfileTab; label: string }[] = [
-  { key: "posts", label: "Posts" },
-  { key: "media", label: "Media" },
-  { key: "groups", label: "Groups" },
-  { key: "about", label: "About" },
-];
+// Exactly four tabs (Martin, 2026-12-12): Posts, Reels, Reposts,
+// Shop. Groups/About/badges/collections/Close Friends are secondary
+// and open below the tabs from the More menu, never as extra tabs.
 
 export default function ProfileClient({ username }: { username: string }) {
   const { user: me, token, refreshMe } = useAuth();
@@ -75,8 +75,8 @@ export default function ProfileClient({ username }: { username: string }) {
   const [userPosts, setUserPosts] = useState<PostView[]>([]);
   // All feed posts, for resolving saved-post ids in the Saved tab.
   const [allPosts, setAllPosts] = useState<PostView[]>([]);
-  // Posts / Media / Groups / About.
-  const [tab, setTab] = useState<ProfileTab>("posts");
+  const [tab, setTab] = useState<ProfileTabKey>("posts");
+  const [aboutOpen, setAboutOpen] = useState(false);
   // Close Friends manager lives in About (own profile only).
   const [closeFriendCandidates, setCloseFriendCandidates] = useState<
     ProfileView[]
@@ -332,7 +332,6 @@ export default function ProfileClient({ username }: { username: string }) {
     : null;
 
   const orderedPosts = pinnedFirst(username, userPosts);
-  const mediaPosts = userPosts.filter((p) => p.image_url || p.media);
   const memberGroups = IS_DEMO
     ? groupsForUser(username)
     : isOwn
@@ -378,7 +377,7 @@ export default function ProfileClient({ username }: { username: string }) {
 
   const goToAboutSection = (id: string) => {
     setMenuOpen(false);
-    setTab("about");
+    setAboutOpen(true);
     window.setTimeout(() => {
       document.getElementById(id)?.scrollIntoView({ behavior: "smooth" });
     }, 50);
@@ -720,23 +719,8 @@ export default function ProfileClient({ username }: { username: string }) {
       {/* Highlights: saved stories, circles above the tabs (Instagram). */}
       <Highlights username={username} isOwn={isOwn} />
 
-      <div
-        role="tablist"
-        aria-label="Profile sections"
-        className="dx-tabs mt-2"
-      >
-        {TABS.map((t) => (
-          <button
-            key={t.key}
-            type="button"
-            role="tab"
-            aria-selected={tab === t.key}
-            onClick={() => setTab(t.key)}
-            className="dx-tab"
-          >
-            {t.label}
-          </button>
-        ))}
+      <div className="mt-2">
+        <ProfileTabBar tab={tab} onChange={setTab} />
       </div>
 
       {/* Posts, pinned first (up to 3), then newest. */}
@@ -801,60 +785,25 @@ export default function ProfileClient({ username }: { username: string }) {
         </section>
       )}
 
-      {/* Media, photo/video posts in a tight grid. */}
-      {tab === "media" && (
-        <section className="mt-4">
-          {mediaPosts.length === 0 ? (
-            <div className="dx-card px-6 py-10 text-center">
-              <h2 className="text-base font-semibold text-vk-text dark:text-vk-dark-text">
-                No photos or videos yet
-              </h2>
-              <p className="mx-auto mt-1 max-w-sm text-sm leading-6 text-vk-text-alt dark:text-vk-dark-muted">
-                {isOwn
-                  ? "Posts with photos or videos will collect here."
-                  : `@${username} has not shared photos or videos yet.`}
-              </p>
-            </div>
-          ) : (
-            <div className="grid grid-cols-3 gap-1">
-              {mediaPosts.map((p) => {
-                const thumb =
-                  p.image_url ??
-                  (p.media?.kind !== "video" ? p.media?.url : null) ??
-                  null;
-                return (
-                  <Link
-                    key={p.id}
-                    href={`/posts/${p.id}`}
-                    className="relative block aspect-square overflow-hidden rounded-lg bg-vk-highlight focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-vk-violet dark:bg-vk-dark-alt"
-                    aria-label={`Open post by ${p.author.display_name ?? p.author.username}`}
-                  >
-                    {thumb ? (
-                      <img
-                        src={assetUrl(thumb)}
-                        alt=""
-                        aria-hidden="true"
-                        className="h-full w-full object-cover"
-                      />
-                    ) : (
-                      <span className="flex h-full w-full items-center justify-center bg-vk-text text-sm font-bold text-white dark:bg-vk-dark-alt">
-                        ▶ Video
-                      </span>
-                    )}
-                    {p.media?.kind === "video" && (
-                      <span className="absolute bottom-2 right-2 flex h-7 w-7 items-center justify-center rounded-full bg-black/60 text-white">
-                        <span className="text-[11px] font-bold">Play</span>
-                      </span>
-                    )}
-                  </Link>
-                );
-              })}
-            </div>
-          )}
+      {tab === "reels" && (
+        <section className="mt-0">
+          <ReelsPanel username={username} />
         </section>
       )}
 
-      {tab === "groups" && (
+      {tab === "reposts" && (
+        <section className="mt-0">
+          <RepostsPanel username={username} />
+        </section>
+      )}
+
+      {tab === "shop" && (
+        <section className="mt-0">
+          <ShopPanel username={username} />
+        </section>
+      )}
+
+      {aboutOpen && (
         <section className="mt-4">
           {memberGroups.length === 0 ? (
             <div className="dx-card px-6 py-10 text-center">
@@ -905,7 +854,7 @@ export default function ProfileClient({ username }: { username: string }) {
       {/* About: details first, then the secondary sections (badges,
           saved collections, Close Friends) that used to compete as
           top-level tabs. */}
-      {tab === "about" && (
+      {aboutOpen && (
         <div className="mt-4 space-y-4">
           <section className="dx-card p-5">
             <h2 className="text-base font-semibold text-vk-text dark:text-vk-dark-text">

@@ -3,7 +3,15 @@
 import Link from "next/link";
 import { useState } from "react";
 import { Avatar } from "../../components/Avatar";
-import { IconGrid, IconReels, IconUser } from "../../components/icons";
+import { IconUser } from "../../components/icons";
+import {
+  ProfileEmpty,
+  ProfileTabBar,
+  ReelsPanel,
+  RepostsPanel,
+  ShopPanel,
+  type ProfileTabKey,
+} from "../../components/ProfileTabs";
 import { useAuth } from "../../lib/auth";
 import ProfileClient from "../u/[username]/ProfileClient";
 
@@ -23,7 +31,7 @@ export default function OwnProfilePage() {
 
 function RealProfile() {
   const { realUser } = useAuth();
-  const [tab, setTab] = useState<"posts" | "reels" | "tagged">("posts");
+  const [tab, setTab] = useState<ProfileTabKey>("posts");
   const [notice, setNotice] = useState("");
   if (!realUser) return null;
 
@@ -50,11 +58,6 @@ function RealProfile() {
     }
   };
 
-  const tabs = [
-    { key: "posts" as const, label: "Posts", icon: <IconGrid className="h-6 w-6" /> },
-    { key: "reels" as const, label: "Reels", icon: <IconReels className="h-6 w-6" /> },
-    { key: "tagged" as const, label: "Tagged", icon: <IconUser className="h-6 w-6" /> },
-  ];
 
   return (
     <div className="mx-auto w-full min-w-0 max-w-2xl">
@@ -130,47 +133,24 @@ function RealProfile() {
         </p>
       )}
 
-      <div
-        className="mt-6 grid grid-cols-3 border-t border-vk-divider dark:border-vk-dark-border"
-        role="tablist"
-        aria-label="Profile sections"
-      >
-        {tabs.map((t) => (
-          <button
-            key={t.key}
-            type="button"
-            role="tab"
-            aria-selected={tab === t.key}
-            aria-label={t.label}
-            onClick={() => setTab(t.key)}
-            className={`flex min-h-12 items-center justify-center border-t-2 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-vk-violet ${
-              tab === t.key
-                ? "-mt-px border-vk-text text-vk-text dark:border-vk-dark-text dark:text-vk-dark-text"
-                : "border-transparent text-vk-text-alt2 dark:text-vk-dark-muted2"
-            }`}
-          >
-            {t.icon}
-          </button>
-        ))}
+      <div className="mt-6">
+        <ProfileTabBar tab={tab} onChange={setTab} />
       </div>
 
-      <div className="px-6 py-14 text-center">
-        <p className="text-base font-bold text-vk-text dark:text-vk-dark-text">
-          {tab === "posts"
-            ? "No posts yet"
-            : tab === "reels"
-              ? "No reels yet"
-              : "No tagged posts yet"}
-        </p>
-        <p className="mx-auto mt-1 max-w-xs text-sm leading-6 text-vk-text-alt dark:text-vk-dark-muted">
-          {tab === "tagged"
-            ? "Posts you are tagged in will show up here."
-            : "Posting from a real account is not connected yet. Messages already work."}
-        </p>
-        <Link href="/messages" className="dx-btn dx-btn-primary mt-5 min-h-11 px-5">
-          Open messages
-        </Link>
-      </div>
+      {tab === "posts" && (
+        <ProfileEmpty
+          title="No posts yet"
+          body="Posting from a real account is not connected yet. Messages already work."
+          action={
+            <Link href="/messages" className="dx-btn dx-btn-primary mt-5 min-h-11 px-5">
+              Open messages
+            </Link>
+          }
+        />
+      )}
+      {tab === "reels" && <ReelsPanel username={realUser.username} real />}
+      {tab === "reposts" && <RepostsPanel username={realUser.username} real />}
+      {tab === "shop" && <ShopPanel username={realUser.username} real />}
     </div>
   );
 }

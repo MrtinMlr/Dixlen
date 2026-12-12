@@ -1,18 +1,16 @@
 "use client";
 
-// Search and Explore in one familiar place. The search field comes
-// first. With no query it offers recent searches, trending topics and
-// the Explore media grid (with a quiet Saved view). With a query it
-// shows results under three tabs: All, People, Groups. Posts live in
-// All, so nobody has to choose between four near-identical tabs.
-// Escape clears the field. People and group rows carry their follow
-// or join action on the row itself.
+// Search is Instagram Explore (Martin, 2026-12-12): search pill +
+// bookmark in the header, then an edge-to-edge media grid and
+// nothing else. Typing a query replaces the grid with results under
+// three tabs: All, People, Groups. The bookmark opens the Saved
+// grid. No headings, no recent/trending clutter over the grid.
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Avatar } from "../../components/Avatar";
 import { PostCard } from "../../components/PostCard";
-import { RECENT_SEARCHES_KEY, rememberSearch } from "../../components/SearchBar";
+import { rememberSearch } from "../../components/SearchBar";
 import {
   api,
   ApiError,
@@ -26,15 +24,14 @@ import { useAuth } from "../../lib/auth";
 import { assetUrl } from "../../lib/asset";
 import { IS_DEMO } from "../../lib/demo";
 import { DEMO_POSTS, DEMO_PRODUCTS, DEMO_STREAMS, demoAuthor } from "../../lib/demo-data";
-import { DEMO_TRENDING_TOPICS } from "../../lib/demo-discovery";
 import { money } from "../../components/DemoSections";
 import {
-  IconFilm,
   IconIgBookmark,
   IconIgEye,
+  IconIgHeart,
   IconIgPlay,
-  IconIgSearch,
 } from "../../components/icons";
+import { DEMO_REELS } from "../../lib/demo-reels";
 
 type Tab = "all" | "users" | "groups";
 
@@ -46,60 +43,78 @@ const TABS: { key: Tab; label: string }[] = [
 
 type ExploreTile = {
   id: string;
-  kind: "photo" | "video" | "stream" | "product";
+  kind: "photo" | "reel" | "video" | "stream" | "product";
   href: string;
   title: string;
   image?: string;
-  initials?: string;
+  // Eye + count only where the demo data really carries a view
+  // count (live stream viewers). Reel tiles show heart + likes,
+  // which is what the data has; no view counts are invented.
   views?: number;
-  viewers?: number;
+  likes?: number;
   price?: number;
+  tall?: boolean;
 };
 
-function initials(name: string): string {
-  return name
-    .split(/\s+/)
-    .filter(Boolean)
-    .slice(0, 2)
-    .map((w) => w.charAt(0))
-    .join("")
-    .toUpperCase();
-}
-
-// The Explore grid in a fixed mixed order: photos, video, streams and
-// products interleaved. Demo-only; the normal app has no demo world,
-// so the grid is empty and the page is search plus recent searches.
+// The Explore grid: reels, photo posts, live streams, products and
+// member photos interleaved in a fixed mixed order, with an
+// occasional two-row tall tile like Instagram Explore. Demo-only;
+// the normal app has no demo world, so the grid is empty there.
 function buildExploreTiles(): ExploreTile[] {
   const tiles: ExploreTile[] = [];
-  const photoPost = DEMO_POSTS.find((p) => p.id === "p5");
-  const skyPost = DEMO_POSTS.find((p) => p.id === "p19");
+  const photoPosts = DEMO_POSTS.filter((p) => p.image_url);
   const videoPost = DEMO_POSTS.find((p) => p.media?.kind === "video");
   const live = DEMO_STREAMS.filter((s) => s.live);
-  const avatarUsers = ["neko", "sarah", "dex", "tim", "bearded", "goo", "alice", "bob"];
+  const avatarUsers = ["neko", "sarah", "dex", "tim", "bearded", "goo", "alice", "bob", "marina", "nick"];
 
-  const pushPhoto = (id: string, image: string, href: string, title: string) =>
-    tiles.push({ id, kind: "photo", image, href, title });
-  const pushProduct = (i: number) => {
-    const p = DEMO_PRODUCTS[i];
-    if (!p) return;
+  const pushReel = (i: number, tall = false) => {
+    const r = DEMO_REELS[i];
+    if (!r) return;
     tiles.push({
-      id: `tile-prod-${p.id}`,
-      kind: "product",
-      href: `/marketplace/${p.slug}`,
-      title: p.name,
-      initials: initials(p.name),
-      price: p.price,
+      id: `tile-${r.id}`,
+      kind: "reel",
+      image: assetUrl(r.image),
+      href: "/reels",
+      title: `Reel by @${r.author.username}: ${r.headline}`,
+      likes: r.likes,
+      tall,
     });
   };
-  const pushStream = (i: number) => {
-    const s = live[i];
-    if (!s) return;
+  const pushPhotoPost = (i: number, tall = false) => {
+    const post = photoPosts[i];
+    if (!post?.image_url) return;
     tiles.push({
-      id: `tile-stream-${s.id}`,
+      id: `tile-${post.id}`,
+      kind: "photo",
+      image: post.image_url,
+      href: `/posts/${post.id}`,
+      title: `Post by @${post.author.username}`,
+      tall,
+    });
+  };
+  const pushProduct = (i: number) => {
+    const prod = DEMO_PRODUCTS[i];
+    if (!prod) return;
+    tiles.push({
+      id: `tile-prod-${prod.id}`,
+      kind: "product",
+      image: demoAuthor(prod.seller_username).avatar_url ?? undefined,
+      href: `/marketplace/${prod.slug}`,
+      title: prod.name,
+      price: prod.price,
+    });
+  };
+  const pushStream = (i: number, tall = false) => {
+    const stream = live[i];
+    if (!stream) return;
+    tiles.push({
+      id: `tile-stream-${stream.id}`,
       kind: "stream",
-      href: `/u/${s.username}`,
-      title: `${demoAuthor(s.username).display_name}'s stream: ${s.title}`,
-      viewers: s.viewers,
+      image: demoAuthor(stream.username).avatar_url ?? undefined,
+      href: `/u/${stream.username}`,
+      title: `${demoAuthor(stream.username).display_name}'s stream: ${stream.title}`,
+      views: stream.viewers,
+      tall,
     });
   };
   const pushAvatar = (i: number) => {
@@ -115,45 +130,57 @@ function buildExploreTiles(): ExploreTile[] {
     });
   };
 
-  if (photoPost?.image_url)
-    pushPhoto("tile-p5", photoPost.image_url, `/posts/${photoPost.id}`, "Marina's cosplay photo");
+  pushReel(0, true);
+  pushPhotoPost(0);
+  pushStream(0);
+  pushAvatar(0);
+  pushReel(1);
+  pushProduct(0);
+  pushAvatar(1);
+  pushPhotoPost(1);
   if (videoPost) {
     tiles.push({
-      id: "tile-p1",
+      id: `tile-${videoPost.id}`,
       kind: "video",
       image: videoPost.author.avatar_url ?? undefined,
       href: `/posts/${videoPost.id}`,
-      title: videoPost.media?.title ?? "Video",
-      views: 48200,
+      title: videoPost.media?.title ?? "Video post",
+      tall: true,
     });
   }
-  pushProduct(0);
-  pushStream(0);
-  pushAvatar(0);
-  pushProduct(1);
+  pushReel(2);
   pushStream(1);
-  pushAvatar(1);
-  pushProduct(2);
-  if (skyPost?.image_url)
-    pushPhoto("tile-p19", skyPost.image_url, `/posts/${skyPost.id}`, "Clear skies over the city");
-  pushStream(2);
+  pushProduct(1);
   pushAvatar(2);
-  pushProduct(3);
+  pushReel(3);
   pushAvatar(3);
+  pushProduct(2);
+  pushStream(2, true);
+  pushReel(4);
+  pushAvatar(4);
+  pushProduct(3);
+  pushAvatar(5);
+  pushReel(5);
   pushStream(3);
   pushProduct(4);
-  pushAvatar(4);
-  pushPhoto("tile-cover", assetUrl("/vk/default-cover.png"), "/u/marina", "Marina's cover photo");
-  pushProduct(5);
-  pushAvatar(5);
-  pushProduct(6);
   pushAvatar(6);
-  pushProduct(7);
+  tiles.push({
+    id: "tile-cover",
+    kind: "photo",
+    image: assetUrl("/vk/default-cover.png"),
+    href: "/u/marina",
+    title: "Marina's cover photo",
+  });
+  pushProduct(5);
   pushAvatar(7);
+  pushProduct(6);
+  pushAvatar(8);
+  pushProduct(7);
+  pushAvatar(9);
   return tiles;
 }
 
-const PRE_SAVED = new Set(["tile-p5", "tile-stream-st1", "tile-prod-prod-3", "tile-neko"]);
+const PRE_SAVED = new Set(["tile-reel-marina-cosplay", "tile-prod-prod-3", "tile-neko"]);
 
 function ExploreTileView({
   tile,
@@ -167,9 +194,13 @@ function ExploreTileView({
   showSaveButton?: boolean;
 }) {
   return (
-    <div className="relative aspect-square overflow-hidden bg-vk-highlight dark:bg-vk-dark-alt">
+    <div
+      className={`relative overflow-hidden bg-vk-highlight dark:bg-vk-dark-alt ${
+        tile.tall ? "row-span-2 h-full" : "aspect-[3/4]"
+      }`}
+    >
       <Link href={tile.href} aria-label={tile.title} className="absolute inset-0">
-        {tile.image ? (
+        {tile.image && (
           <img
             src={tile.image}
             alt=""
@@ -177,42 +208,36 @@ function ExploreTileView({
             loading="lazy"
             className="absolute inset-0 h-full w-full object-cover"
           />
-        ) : (
-          <span className="absolute inset-0 flex items-center justify-center bg-vk-highlight text-vk-text-alt2 dark:bg-vk-dark-alt dark:text-vk-dark-muted2">
-            {tile.kind === "stream" ? (
-              <IconFilm className="h-10 w-10" />
-            ) : (
-              <span className="px-2 text-center text-2xl font-bold">{tile.initials}</span>
-            )}
-          </span>
         )}
       </Link>
-      {tile.kind === "video" && (
-        <>
-          <span className="pointer-events-none absolute right-2 top-2 text-white drop-shadow-[0_1px_2px_rgba(0,0,0,0.6)]">
-            <IconIgPlay className="h-5 w-5" />
-          </span>
-          <span className="pointer-events-none absolute bottom-2 left-2 flex items-center gap-1 text-xs font-semibold text-white drop-shadow-[0_1px_2px_rgba(0,0,0,0.6)]">
-            <IconIgEye className="h-4 w-4" />
-            {fmtK(tile.views ?? 0)}
-          </span>
-        </>
+      {(tile.kind === "reel" || tile.kind === "video") && (
+        <span className="pointer-events-none absolute right-2 top-2 text-white drop-shadow-[0_1px_2px_rgba(0,0,0,0.6)]">
+          <IconIgPlay className="h-5 w-5" />
+        </span>
       )}
       {tile.kind === "stream" && (
-        <>
-          <span className="pointer-events-none absolute left-2 top-2 flex items-center gap-1.5 rounded-md bg-vk-red px-2 py-1 text-xs font-semibold text-white">
-            <span className="h-2 w-2 rounded-full bg-white" />
-            Live
-          </span>
-          <span className="pointer-events-none absolute bottom-2 left-2 flex items-center gap-1 rounded-md bg-black/60 px-2 py-0.5 text-xs font-semibold text-white">
-            <IconIgEye className="h-4 w-4" />
-            {fmtK(tile.viewers ?? 0)} watching
-          </span>
-        </>
+        <span className="pointer-events-none absolute left-2 top-2 flex items-center gap-1.5 rounded-md bg-vk-red px-2 py-1 text-xs font-semibold text-white">
+          <span className="h-2 w-2 rounded-full bg-white" />
+          Live
+        </span>
       )}
-      {tile.kind === "product" && (
-        <span className="pointer-events-none absolute bottom-2 left-2 rounded-md bg-black/55 px-2 py-0.5 text-xs font-semibold text-white">
-          {money(tile.price ?? 0)}
+      {(tile.views !== undefined || tile.likes !== undefined || tile.price !== undefined) && (
+        <span className="pointer-events-none absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/55 to-transparent px-2 pb-1.5 pt-6 text-xs font-semibold text-white">
+          <span className="flex items-center gap-1 drop-shadow-[0_1px_2px_rgba(0,0,0,0.6)]">
+            {tile.views !== undefined ? (
+              <>
+                <IconIgEye className="h-4 w-4" />
+                {fmtK(tile.views)}
+              </>
+            ) : tile.likes !== undefined ? (
+              <>
+                <IconIgHeart filled className="h-4 w-4" />
+                {fmtK(tile.likes)}
+              </>
+            ) : (
+              money(tile.price ?? 0)
+            )}
+          </span>
         </span>
       )}
       {showSaveButton && (
@@ -227,6 +252,19 @@ function ExploreTileView({
           </span>
         </button>
       )}
+    </div>
+  );
+}
+
+// Edge-to-edge on mobile (cancels the Shell container padding),
+// centered with more columns on desktop. 2px gaps, dense flow so
+// tall tiles pack like Instagram Explore.
+function ExploreGrid({ children }: { children: React.ReactNode }) {
+  return (
+    <div className="-mx-4 sm:-mx-6 lg:mx-auto lg:max-w-5xl">
+      <div className="grid grid-flow-dense grid-cols-3 gap-[2px] lg:grid-cols-4 xl:grid-cols-5">
+        {children}
+      </div>
     </div>
   );
 }
@@ -247,13 +285,11 @@ function SearchInner() {
   const [unavailable, setUnavailable] = useState(false);
   const [showSaved, setShowSaved] = useState(false);
   const [saved, setSaved] = useState<Set<string>>(PRE_SAVED);
-  const [recent, setRecent] = useState<string[]>([]);
   const [followed, setFollowed] = useState<Set<string>>(new Set());
   const [joined, setJoined] = useState<Record<string, boolean>>({});
   const inputRef = useRef<HTMLInputElement>(null);
 
   const tiles = useMemo(() => (IS_DEMO ? buildExploreTiles() : []), []);
-  const trending = IS_DEMO ? DEMO_TRENDING_TOPICS : [];
 
   const toggleSave = useCallback((id: string) => {
     setSaved((prev) => {
@@ -262,15 +298,6 @@ function SearchInner() {
       else next.add(id);
       return next;
     });
-  }, []);
-
-  useEffect(() => {
-    try {
-      const raw = window.localStorage.getItem(RECENT_SEARCHES_KEY);
-      if (raw) setRecent((JSON.parse(raw) as string[]).slice(0, 6));
-    } catch {
-      /* no recent searches on this device */
-    }
   }, []);
 
   const run = useCallback(
@@ -327,11 +354,6 @@ function SearchInner() {
     const q = raw.trim();
     setShowSaved(false);
     rememberSearch(q);
-    if (q) {
-      setRecent((prev) =>
-        [q, ...prev.filter((x) => x.toLowerCase() !== q.toLowerCase())].slice(0, 6),
-      );
-    }
     router.push(q ? `/search?q=${encodeURIComponent(q)}` : "/search");
     if (q) void run(q, tab);
   };
@@ -389,9 +411,9 @@ function SearchInner() {
   const showPosts = tab === "all";
 
   return (
-    <div className="mx-auto max-w-2xl">
+    <div>
       <h1 className="sr-only">Search</h1>
-      <div className="hidden items-center justify-between gap-2 lg:flex">
+      <div className="mx-auto hidden max-w-5xl items-center justify-between gap-2 pb-4 lg:flex">
         <div>
           <h2 className="text-[22px] font-bold leading-tight text-vk-text dark:text-vk-dark-text">
             Search
@@ -417,7 +439,7 @@ function SearchInner() {
       {error && (
         <p
           role="alert"
-          className="mt-4 rounded-xl border border-vk-error/30 bg-red-50 px-4 py-3 text-sm font-medium text-vk-error dark:bg-red-950/40"
+          className="mx-auto mt-4 max-w-2xl rounded-xl border border-vk-error/30 bg-red-50 px-4 py-3 text-sm font-medium text-vk-error dark:bg-red-950/40"
         >
           {error}
         </p>
@@ -426,144 +448,55 @@ function SearchInner() {
       {!searched && !loading && (
         <>
           {showSaved ? (
-            <>
-              <h2 className="mt-6 text-base font-semibold text-vk-text dark:text-vk-dark-text">
-                Saved
-              </h2>
-              {savedTiles.length === 0 ? (
-                <div className="py-12 text-center">
-                  <p className="text-sm text-vk-text-alt dark:text-vk-dark-muted">
-                    Nothing saved yet.
-                  </p>
-                  <button
-                    type="button"
-                    onClick={() => setShowSaved(false)}
-                    className="dx-btn dx-btn-primary mt-4"
-                  >
-                    Explore Dixlen
-                  </button>
-                </div>
-              ) : (
-                <div className="mt-3 grid grid-cols-3 gap-[2px]">
-                  {savedTiles.map((t) => (
-                    <ExploreTileView
-                      key={t.id}
-                      tile={t}
-                      saved={saved.has(t.id)}
-                      onToggleSave={toggleSave}
-                      showSaveButton
-                    />
-                  ))}
-                </div>
-              )}
-            </>
+            savedTiles.length === 0 ? (
+              <div className="py-12 text-center">
+                <p className="text-sm text-vk-text-alt dark:text-vk-dark-muted">
+                  Nothing saved yet.
+                </p>
+                <button
+                  type="button"
+                  onClick={() => setShowSaved(false)}
+                  className="dx-btn dx-btn-primary mt-4"
+                >
+                  Explore Dixlen
+                </button>
+              </div>
+            ) : (
+              <ExploreGrid>
+                {savedTiles.map((t) => (
+                  <ExploreTileView
+                    key={t.id}
+                    tile={t}
+                    saved={saved.has(t.id)}
+                    onToggleSave={toggleSave}
+                    showSaveButton
+                  />
+                ))}
+              </ExploreGrid>
+            )
+          ) : tiles.length > 0 ? (
+            <section aria-label="Explore">
+              <ExploreGrid>
+                {tiles.map((t) => (
+                  <ExploreTileView
+                    key={t.id}
+                    tile={t}
+                    saved={saved.has(t.id)}
+                    onToggleSave={toggleSave}
+                  />
+                ))}
+              </ExploreGrid>
+            </section>
           ) : (
-            <>
-              {recent.length > 0 && (
-                <section className="mt-6" aria-labelledby="search-recent">
-                  <div className="flex items-center justify-between gap-3">
-                    <h2
-                      id="search-recent"
-                      className="text-base font-semibold text-vk-text dark:text-vk-dark-text"
-                    >
-                      Recent searches
-                    </h2>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setRecent([]);
-                        try {
-                          window.localStorage.removeItem(RECENT_SEARCHES_KEY);
-                        } catch {
-                          /* already gone */
-                        }
-                      }}
-                      className="flex min-h-11 items-center px-2 text-sm font-semibold text-vk-violet hover:underline dark:text-vk-cyan-light"
-                    >
-                      Clear
-                    </button>
-                  </div>
-                  <ul className="divide-y divide-vk-divider dark:divide-vk-dark-border">
-                    {recent.map((q) => (
-                      <li key={q}>
-                        <button
-                          type="button"
-                          onClick={() => goSearch(q)}
-                          className="flex min-h-11 w-full items-center gap-3 rounded-lg px-2 py-2 text-left text-[15px] text-vk-text transition-colors hover:bg-vk-highlight dark:text-vk-dark-text dark:hover:bg-vk-dark-alt"
-                        >
-                          <IconIgSearch className="h-5 w-5 shrink-0 text-vk-text-alt2 dark:text-vk-dark-muted2" />
-                          <span className="min-w-0 truncate">{q}</span>
-                        </button>
-                      </li>
-                    ))}
-                  </ul>
-                </section>
-              )}
-
-              {trending.length > 0 && (
-                <section className="mt-6" aria-labelledby="search-trending">
-                  <h2
-                    id="search-trending"
-                    className="text-base font-semibold text-vk-text dark:text-vk-dark-text"
-                  >
-                    Trending topics
-                  </h2>
-                  <ul className="mt-3 flex flex-wrap gap-2">
-                    {trending.map((t) => (
-                      <li key={t.id}>
-                        <button
-                          type="button"
-                          onClick={() => goSearch(t.label)}
-                          title={t.reason}
-                          className="dx-chip min-h-11 px-4"
-                        >
-                          <span className="font-semibold text-vk-text dark:text-vk-dark-text">
-                            #{t.label}
-                          </span>
-                          <span className="text-vk-text-alt2 dark:text-vk-dark-muted2">
-                            {t.posts} post{t.posts === 1 ? "" : "s"}
-                          </span>
-                        </button>
-                      </li>
-                    ))}
-                  </ul>
-                </section>
-              )}
-
-              {tiles.length > 0 ? (
-                <section className="mt-8" aria-labelledby="search-explore">
-                  <h2
-                    id="search-explore"
-                    className="text-base font-semibold text-vk-text dark:text-vk-dark-text"
-                  >
-                    Explore
-                  </h2>
-                  <div className="mt-3 grid grid-cols-3 gap-[2px]">
-                    {tiles.map((t) => (
-                      <ExploreTileView
-                        key={t.id}
-                        tile={t}
-                        saved={saved.has(t.id)}
-                        onToggleSave={toggleSave}
-                      />
-                    ))}
-                  </div>
-                </section>
-              ) : (
-                recent.length === 0 &&
-                trending.length === 0 && (
-                  <p className="mt-10 text-center text-sm text-vk-text-alt dark:text-vk-dark-muted">
-                    Search for people, groups and posts.
-                  </p>
-                )
-              )}
-            </>
+            <p className="mt-10 text-center text-sm text-vk-text-alt dark:text-vk-dark-muted">
+              Search for people, groups and posts.
+            </p>
           )}
         </>
       )}
 
       {searched && (
-        <div className="dx-tabs mt-4" role="tablist" aria-label="Search results">
+        <div className="dx-tabs mx-auto mt-4 max-w-2xl" role="tablist" aria-label="Search results">
           {TABS.map((t) => (
             <button
               key={t.key}
@@ -580,7 +513,7 @@ function SearchInner() {
       )}
 
       {loading && (
-        <div className="mt-6 space-y-4" aria-busy="true" aria-label="Searching">
+        <div className="mx-auto mt-6 max-w-2xl space-y-4" aria-busy="true" aria-label="Searching">
           {[0, 1, 2].map((i) => (
             <div key={i} className="flex items-center gap-3">
               <span className="h-11 w-11 shrink-0 rounded-full bg-vk-highlight dark:bg-vk-dark-alt" />
@@ -619,7 +552,7 @@ function SearchInner() {
       )}
 
       {!loading && !unavailable && searched && anyResults && (
-        <div className="mt-2 space-y-8">
+        <div className="mx-auto mt-2 max-w-2xl space-y-8">
           {showPeople && users.length > 0 && (
             <section aria-labelledby="search-people">
               <h2
