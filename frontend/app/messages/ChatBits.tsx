@@ -389,7 +389,12 @@ export function TelegramComposer({
             if (
               e.key === "Enter" &&
               !e.shiftKey &&
-              window.matchMedia("(pointer: fine)").matches
+              !e.nativeEvent.isComposing &&
+              // Desktop sends on Enter (Shift+Enter = newline);
+              // touch keyboards keep Enter as newline. Width OR
+              // fine pointer, so desktop touchscreens still send.
+              (window.matchMedia("(pointer: fine)").matches ||
+                window.innerWidth >= 1024)
             ) {
               e.preventDefault();
               onEnterSend();

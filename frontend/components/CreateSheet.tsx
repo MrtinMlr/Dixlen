@@ -27,6 +27,7 @@ import {
   type RealPostKind,
 } from "../lib/posts-api";
 import { RealApiError } from "../lib/real-api";
+import { StoryViewer, realToViewerStory } from "./Stories";
 import {
   IconBroadcast,
   IconCamera,
@@ -306,6 +307,7 @@ function PublishedView({
   onAnother: () => void;
 }) {
   const router = useRouter();
+  const [viewingStory, setViewingStory] = useState(false);
   const go = (href: string) => {
     onClose();
     router.push(href);
@@ -339,10 +341,10 @@ function PublishedView({
         ) : post.kind === "story" ? (
           <button
             type="button"
-            onClick={() => go("/")}
+            onClick={() => setViewingStory(true)}
             className="dx-btn dx-btn-primary min-h-11 flex-1"
           >
-            View in feed
+            View story
           </button>
         ) : (
           <button
@@ -372,6 +374,18 @@ function PublishedView({
       >
         Create another
       </button>
+      {viewingStory && post.kind === "story" && (
+        <StoryViewer
+          stories={[realToViewerStory(post)]}
+          startIndex={0}
+          onClose={() => setViewingStory(false)}
+          onViewed={() => {}}
+          onDeleted={() => {
+            setViewingStory(false);
+            onClose();
+          }}
+        />
+      )}
     </div>
   );
 }

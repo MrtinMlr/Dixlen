@@ -312,6 +312,39 @@ export function peekStaleCache<T>(
   }
 }
 
+/** Drop stale-cache entries (mutation invalidation). */
+export function invalidateStaleCache(keys: string[]) {
+  for (const key of keys) {
+    try {
+      staleStore("local")?.removeItem(STALE_PREFIX + key);
+      staleStore("session")?.removeItem(STALE_PREFIX + key);
+    } catch {
+      /* cache is a nicety */
+    }
+  }
+}
+
+/**
+ * Patch a stale-cache payload in place (e.g. a post's counts after
+ * a like in Reels, so the feed's first paint from cache can never
+ * resurrect the old zero). No-op when nothing is cached.
+ */
+export function updateStaleCache<T>(
+  key: string,
+  updater: (data: T) => T,
+) {
+  const cached = peekStaleCache<T>(key);
+  if (!cached) return;
+  try {
+    staleStore("local")?.setItem(
+      STALE_PREFIX + key,
+      JSON.stringify({ at: cached.cachedAt, data: updater(cached.data) }),
+    );
+  } catch {
+    /* cache is a nicety */
+  }
+}
+
 function writeStaleCache(
   key: string,
   data: unknown,
@@ -453,7 +486,19 @@ export async function realRegister(
   username: string,
   password: string,
   displayName?: string,
+  invitedBy?: string,
 ): Promise<RealRegisterResult> {
+  // Invite link: /register/?ref=<username>. Read it here so every
+  // register entry point passes it without page changes; an
+  // explicit argument wins. The server stores it as invited_by
+  // (attribution only) and ignores unknown refs.
+  let ref = invitedBy?.trim().toLowerCase().replace(/^@/, "") ?? "";
+  if (!ref && typeof window !== "undefined") {
+    ref = (new URLSearchParams(window.location.search).get("ref") ?? "")
+      .trim()
+      .toLowerCase()
+      .replace(/^@/, "");
+  }
   const res = await request<RealRegisterResult>("/auth/register", {
     method: "POST",
     auth: false,
@@ -461,6 +506,7 @@ export async function realRegister(
       username: username.trim().toLowerCase(),
       password,
       ...(displayName?.trim() ? { display_name: displayName.trim() } : {}),
+      ...(ref ? { ref } : {}),
     },
   });
   storeRealSession(res.token, res.user);

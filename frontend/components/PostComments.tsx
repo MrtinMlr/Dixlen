@@ -321,17 +321,20 @@ export function PostComments({
                 }`}
               />
             </label>
-            {draft.trim() && (
-              <button
-                type="submit"
-                disabled={posting}
-                className={`min-h-11 shrink-0 px-2 font-bold disabled:opacity-50 ${
-                  dark ? "text-sky-400" : "text-vk-violet"
-                }`}
-              >
-                {posting ? "Posting…" : "Post"}
-              </button>
-            )}
+            {/* Send is always visible (disabled until there is
+                text), never appearing only after typing starts. */}
+            <button
+              type="submit"
+              disabled={posting || !draft.trim()}
+              aria-label="Send comment"
+              className={`min-h-11 shrink-0 rounded-full px-4 font-bold transition-opacity disabled:opacity-40 ${
+                dark
+                  ? "bg-sky-500 text-white"
+                  : "bg-vk-violet text-white"
+              }`}
+            >
+              {posting ? "Posting…" : "Post"}
+            </button>
           </form>
         ) : (
           <p className={`pb-1 text-sm ${muted}`}>

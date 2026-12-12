@@ -2,6 +2,13 @@
 // ladder and no invented points.
 import { NotOpenYet } from "../../components/NotOpenYet";
 
+export const metadata = {
+  title: "Ranks | Dixlen",
+  description: "Ranks are not connected on Dixlen yet.",
+  robots: { index: false, follow: false },
+};
+
+
 export default function RanksPage() {
   return (
     <NotOpenYet

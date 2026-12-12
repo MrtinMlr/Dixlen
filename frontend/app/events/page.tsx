@@ -1,6 +1,13 @@
 // Events have no backend yet. Honest empty state, no sample events.
 import { NotOpenYet } from "../../components/NotOpenYet";
 
+export const metadata = {
+  title: "Events | Dixlen",
+  description: "Events are not connected on Dixlen yet.",
+  robots: { index: false, follow: false },
+};
+
+
 export default function EventsPage() {
   return (
     <NotOpenYet

@@ -2,6 +2,13 @@
 // quests, streaks or XP numbers.
 import { NotOpenYet } from "../../components/NotOpenYet";
 
+export const metadata = {
+  title: "Quests | Dixlen",
+  description: "Quests are not connected on Dixlen yet.",
+  robots: { index: false, follow: false },
+};
+
+
 export default function QuestsPage() {
   return (
     <NotOpenYet

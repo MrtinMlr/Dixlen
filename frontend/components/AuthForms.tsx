@@ -33,6 +33,7 @@ function ErrorBox({ message }: { message: string }) {
   return (
     <p
       role="alert"
+      aria-live="assertive"
       className="rounded-[10px] border border-vk-error/30 bg-red-50 px-4 py-3 text-sm font-medium text-vk-error dark:bg-red-950/40 dark:text-vk-error-light"
     >
       {message}
@@ -44,6 +45,148 @@ const SUBMIT_CLS = "dx-btn dx-btn-primary min-h-12 w-full text-[15px]";
 
 function safeNextPath(raw: string | null | undefined, fallback = "/"): string {
   return raw && raw.startsWith("/") && !raw.startsWith("//") ? raw : fallback;
+}
+
+/** After signup (and after the recovery code is saved) new accounts
+ *  land on onboarding first; it forwards to the original destination. */
+function onboardingHref(destination: string): string {
+  return destination === "/"
+    ? "/onboarding"
+    : `/onboarding?next=${encodeURIComponent(destination)}`;
+}
+
+// --- Live validation + password strength ------------------------------
+// Client-side checks mirror the server rules so mistakes are caught
+// while typing. They never ask the server whether a username exists:
+// availability is only decided by the register request itself, and
+// its failure message stays generic (see authErrorMessage).
+
+export function usernameFieldError(value: string, max = 24): string {
+  const v = value.trim().replace(/^@/, "");
+  if (!v) return "Enter a username.";
+  if (v.length < 3) return `Username needs at least 3 characters (you have ${v.length}).`;
+  if (v.length > max) return `Username can be at most ${max} characters.`;
+  if (!/^[a-zA-Z0-9_]+$/.test(v))
+    return "Use only letters, numbers and underscores, with no spaces.";
+  return "";
+}
+
+export function emailFieldError(value: string): string {
+  const v = value.trim();
+  if (!v) return "Enter your email address.";
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v))
+    return "That email address does not look complete. Check for a missing @ or domain.";
+  return "";
+}
+
+export function passwordFieldError(value: string): string {
+  if (!value) return "Enter a password.";
+  if (value.length < 8)
+    return `Password needs at least 8 characters (you have ${value.length}).`;
+  return "";
+}
+
+export interface PasswordStrength {
+  score: 0 | 1 | 2 | 3 | 4;
+  label: string;
+  tip: string;
+}
+
+export function passwordStrength(password: string): PasswordStrength {
+  if (!password) return { score: 0, label: "", tip: "" };
+  let score = 0;
+  if (password.length >= 8) score += 1;
+  if (password.length >= 12) score += 1;
+  if (/[a-z]/.test(password) && /[A-Z]/.test(password)) score += 1;
+  if (/\d/.test(password) && /[^a-zA-Z0-9]/.test(password)) score += 1;
+  else if (/\d/.test(password) && password.length >= 10) score += 1;
+  const labels = ["Too short", "Weak", "Fair", "Good", "Strong"];
+  const tip =
+    password.length < 8
+      ? "Use at least 8 characters."
+      : password.length < 12
+        ? "Longer is stronger: 12 or more characters helps most."
+        : !/\d/.test(password)
+          ? "Add a number to make it harder to guess."
+          : !/[^a-zA-Z0-9]/.test(password)
+            ? "Add a symbol, like ! or -, for extra strength."
+            : "This looks hard to guess. Do not reuse it on other sites.";
+  return { score: score as PasswordStrength["score"], label: labels[score], tip };
+}
+
+const METER_COLORS = [
+  "bg-vk-highlight dark:bg-vk-dark-alt",
+  "bg-red-500",
+  "bg-amber-500",
+  "bg-lime-600",
+  "bg-emerald-600",
+];
+
+export function PasswordStrengthMeter({ password }: { password: string }) {
+  if (!password) return null;
+  const { score, label, tip } = passwordStrength(password);
+  const checks: Array<[boolean, string]> = [
+    [password.length >= 8, "At least 8 characters"],
+    [password.length >= 12, "12 or more characters"],
+    [/[a-zA-Z]/.test(password) && /\d/.test(password), "Letters and numbers"],
+  ];
+  return (
+    <div className="mt-2">
+      <div
+        className="flex gap-1.5"
+        role="meter"
+        aria-label="Password strength"
+        aria-valuemin={0}
+        aria-valuemax={4}
+        aria-valuenow={score}
+        aria-valuetext={label}
+      >
+        {[1, 2, 3, 4].map((i) => (
+          <span
+            key={i}
+            aria-hidden="true"
+            className={`h-1.5 flex-1 rounded-full ${i <= score ? METER_COLORS[score] : METER_COLORS[0]}`}
+          />
+        ))}
+      </div>
+      <p aria-live="polite" className="mt-1.5 text-[13px] leading-5 text-vk-text-alt dark:text-vk-dark-muted">
+        <span className="font-semibold text-vk-text dark:text-vk-dark-text">{label}.</span>{" "}
+        {tip}
+      </p>
+      <ul className="mt-1 space-y-0.5 text-[13px] leading-5">
+        {checks.map(([ok, text]) => (
+          <li
+            key={text}
+            className={ok ? "text-emerald-700 dark:text-emerald-400" : "text-vk-text-alt dark:text-vk-dark-muted"}
+          >
+            <span aria-hidden="true">{ok ? "\u2713 " : "\u2022 "}</span>
+            {text}
+            <span className="sr-only">{ok ? " (done)" : " (not yet)"}</span>
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
+/**
+ * Specific guidance without account enumeration: a failed sign-in
+ * never says whether the username exists, and a failed sign-up never
+ * says which detail is taken. Format problems are caught earlier by
+ * the field validators, so what is left can stay generic.
+ */
+export function authErrorMessage(err: unknown, mode: "login" | "register"): string {
+  const status =
+    err instanceof RealApiError || err instanceof ApiError ? err.status : 0;
+  if (status === 429)
+    return "Too many attempts. Wait a few minutes, then try again.";
+  if (mode === "login" && (status === 400 || status === 401 || status === 403 || status === 404))
+    return "That username and password do not match. Check for typos and Caps Lock, or use Forgot password with your recovery code.";
+  if (mode === "register" && (status === 400 || status === 409 || status === 422))
+    return "We could not create an account with those details. If you already have an account, log in instead. Otherwise check the fields above and try a different username.";
+  if (status >= 500)
+    return "Dixlen had a problem on our side. Wait a moment and try again.";
+  return "Could not reach the server. Check your connection and try again.";
 }
 
 /** Centered wordmark + tagline, the top of the IG-style landing. */
@@ -104,7 +247,8 @@ export function recoveryErrorMessage(err: unknown): string {
   if (status === 400 || status === 401 || status === 403 || status === 404) {
     return "That username and recovery code do not match. Check both and try again.";
   }
-  if (err instanceof RealApiError || err instanceof ApiError) return err.message;
+  if (status >= 500)
+    return "Dixlen had a problem on our side. Wait a moment and try again.";
   return "Could not reach the server. Check your connection and try again.";
 }
 
@@ -182,10 +326,29 @@ function RecoveryResetForm({
 }) {
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  const [values, setValues] = useState({ username: "", code: "", password: "", repeat: "" });
+  const [touched, setTouched] = useState<Record<string, boolean>>({});
+  const fieldError = (key: string): string => {
+    if (!touched[key]) return "";
+    if (key === "username") return usernameFieldError(values.username, 30);
+    if (key === "code") return values.code.trim() ? "" : "Enter the recovery code you saved at signup.";
+    if (key === "password") return passwordFieldError(values.password);
+    if (key === "repeat")
+      return values.repeat && values.repeat !== values.password
+        ? "Passwords do not match yet. Type the same password twice."
+        : "";
+    return "";
+  };
+  const track = (key: keyof typeof values) => ({
+    onChange: (e: { target: { value: string } }) =>
+      setValues((v) => ({ ...v, [key]: e.target.value })),
+    onBlur: () => setTouched((t) => ({ ...t, [key]: true })),
+  });
 
   const submit = async (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
     if (busy) return;
+    setTouched({ username: true, code: true, password: true, repeat: true });
     const fd = new FormData(e.currentTarget);
     const username = String(fd.get("reset-username") ?? "")
       .trim()
@@ -224,7 +387,7 @@ function RecoveryResetForm({
   };
 
   return (
-    <form onSubmit={(e) => void submit(e)} className="space-y-4">
+    <form onSubmit={(e) => void submit(e)} noValidate className="space-y-4">
       <p className="text-sm leading-6 text-vk-text-alt dark:text-vk-dark-muted">
         Dixlen has no email password reset. Use the recovery code you saved
         when you created your account. It stops working after this reset
@@ -238,6 +401,11 @@ function RecoveryResetForm({
         autoComplete="username"
         required
         maxLength={30}
+        placeholder="your_handle"
+        autoCapitalize="none"
+        spellCheck={false}
+        error={fieldError("username")}
+        {...track("username")}
       />
       <FloatField
         id="reset-code"
@@ -246,17 +414,28 @@ function RecoveryResetForm({
         type="text"
         autoComplete="one-time-code"
         required
+        placeholder="The code you saved at signup"
+        autoCapitalize="none"
+        spellCheck={false}
+        error={fieldError("code")}
+        {...track("code")}
       />
-      <FloatField
-        id="reset-password"
-        name="reset-password"
-        label="New password"
-        type="password"
-        autoComplete="new-password"
-        required
-        minLength={8}
-        hint="At least 8 characters."
-      />
+      <div>
+        <FloatField
+          id="reset-password"
+          name="reset-password"
+          label="New password"
+          type="password"
+          autoComplete="new-password"
+          required
+          minLength={8}
+          placeholder="At least 8 characters"
+          hint="At least 8 characters. Longer is stronger."
+          error={fieldError("password")}
+          {...track("password")}
+        />
+        <PasswordStrengthMeter password={values.password} />
+      </div>
       <FloatField
         id="reset-password-repeat"
         name="reset-password-repeat"
@@ -265,6 +444,9 @@ function RecoveryResetForm({
         autoComplete="new-password"
         required
         minLength={8}
+        placeholder="Type it again"
+        error={fieldError("repeat")}
+        {...track("repeat")}
       />
       {error && <ErrorBox message={error} />}
       <button type="submit" disabled={busy} className={SUBMIT_CLS}>
@@ -307,7 +489,20 @@ export function RealAccountForm({
   const [notice, setNotice] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  const [values, setValues] = useState({ username: "", password: "" });
+  const [touched, setTouched] = useState<Record<string, boolean>>({});
   const destination = safeNextPath(next);
+  const fieldError = (key: "username" | "password"): string => {
+    if (!touched[key]) return "";
+    return key === "username"
+      ? usernameFieldError(values.username)
+      : passwordFieldError(values.password);
+  };
+  const track = (key: keyof typeof values) => ({
+    onChange: (e: { target: { value: string } }) =>
+      setValues((v) => ({ ...v, [key]: e.target.value })),
+    onBlur: () => setTouched((t) => ({ ...t, [key]: true })),
+  });
 
   const submit = async (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
@@ -318,12 +513,13 @@ export function RealAccountForm({
       .replace(/^@/, "");
     const password = String(fd.get("real-password") ?? "");
     setError("");
-    if (!/^[a-z0-9_]{3,24}$/.test(username.toLowerCase())) {
-      setError("Username must be 3 to 24 characters: letters, numbers and underscores.");
+    setTouched({ username: true, password: true });
+    if (usernameFieldError(username)) {
+      setError(usernameFieldError(username));
       return;
     }
-    if (password.length < 8) {
-      setError("Password must be at least 8 characters.");
+    if (passwordFieldError(password)) {
+      setError(passwordFieldError(password));
       return;
     }
     setBusy(true);
@@ -337,18 +533,13 @@ export function RealAccountForm({
           setView("code");
           return;
         }
-      } else {
-        await loginReal(username, password);
+        router.replace(onboardingHref(destination));
+        return;
       }
+      await loginReal(username, password);
       router.replace(destination);
     } catch (err) {
-      setError(
-        err instanceof RealApiError && err.status === 429
-          ? "Too many attempts. Wait a few minutes, then try again."
-          : err instanceof RealApiError
-            ? err.message
-            : "Could not reach the server. Check your connection and try again.",
-      );
+      setError(authErrorMessage(err, mode));
     } finally {
       setBusy(false);
     }
@@ -358,11 +549,13 @@ export function RealAccountForm({
     return (
       <RecoveryCodePanel
         code={code}
-        continueLabel={codeAfter === "app" ? "Continue to Dixlen" : "Continue to log in"}
+        continueLabel={codeAfter === "app" ? "Continue" : "Continue to log in"}
         onContinue={() => {
           setCode("");
           if (codeAfter === "app") {
-            router.replace(destination);
+            // Recovery code first, onboarding second: this order is
+            // the gate, onboarding never jumps ahead of the code.
+            router.replace(onboardingHref(destination));
           } else {
             setMode("login");
             setNotice("Password changed. Log in with your new password.");
@@ -387,7 +580,7 @@ export function RealAccountForm({
   }
 
   return (
-    <form onSubmit={(e) => void submit(e)} className="space-y-4">
+    <form onSubmit={(e) => void submit(e)} noValidate className="space-y-4">
       <FloatField
         id="real-username"
         name="real-username"
@@ -397,18 +590,29 @@ export function RealAccountForm({
         required
         maxLength={24}
         minLength={3}
+        placeholder="your_handle"
+        autoCapitalize="none"
+        spellCheck={false}
+        error={fieldError("username")}
         hint={mode === "register" ? "3 to 24 characters. Letters, numbers and underscores. This is your @handle." : undefined}
+        {...track("username")}
       />
-      <FloatField
-        id="real-password"
-        name="real-password"
-        label="Password"
-        type="password"
-        autoComplete={mode === "register" ? "new-password" : "current-password"}
-        required
-        minLength={8}
-        hint={mode === "register" ? "At least 8 characters. You will get a recovery code to save; there is no email reset." : undefined}
-      />
+      <div>
+        <FloatField
+          id="real-password"
+          name="real-password"
+          label="Password"
+          type="password"
+          autoComplete={mode === "register" ? "new-password" : "current-password"}
+          required
+          minLength={8}
+          placeholder={mode === "register" ? "At least 8 characters" : "Your password"}
+          error={fieldError("password")}
+          hint={mode === "register" ? "You will get a recovery code to save; there is no email reset." : undefined}
+          {...track("password")}
+        />
+        {mode === "register" && <PasswordStrengthMeter password={values.password} />}
+      </div>
       {notice && (
         <p role="status" className="rounded-[10px] border border-vk-border bg-vk-card-alt px-4 py-3 text-sm font-medium text-vk-text dark:border-vk-dark-border dark:bg-vk-dark-alt dark:text-vk-dark-text">
           {notice}
@@ -541,7 +745,18 @@ export function DemoRegisterForm() {
 // handler signs in through the API client; without JS the form posts
 // to the server action (httpOnly cookie + redirect).
 
-function SignInFields() {
+type TrackProps = {
+  onChange: (e: { target: { value: string } }) => void;
+  onBlur: () => void;
+};
+
+function SignInFields({
+  errors,
+  track,
+}: {
+  errors: Record<string, string>;
+  track: (key: string) => TrackProps;
+}) {
   return (
     <>
       <FloatField
@@ -551,6 +766,11 @@ function SignInFields() {
         type="text"
         autoComplete="username"
         required
+        placeholder="your_handle or you@example.com"
+        autoCapitalize="none"
+        spellCheck={false}
+        error={errors.login}
+        {...track("login")}
       />
       <FloatField
         id="password"
@@ -559,15 +779,39 @@ function SignInFields() {
         type="password"
         autoComplete="current-password"
         required
+        placeholder="Your password"
+        error={errors.password}
+        {...track("password")}
       />
     </>
   );
 }
 
-function RegisterFields() {
+function RegisterFields({
+  errors,
+  track,
+  password,
+}: {
+  errors: Record<string, string>;
+  track: (key: string) => TrackProps;
+  password: string;
+}) {
   return (
     <>
-      <FloatField id="email" name="email" label="Email" type="email" autoComplete="email" required />
+      <FloatField
+        id="email"
+        name="email"
+        label="Email"
+        type="email"
+        autoComplete="email"
+        required
+        placeholder="you@example.com"
+        autoCapitalize="none"
+        spellCheck={false}
+        inputMode="email"
+        error={errors.email}
+        {...track("email")}
+      />
       <FloatField
         id="username"
         name="username"
@@ -577,18 +821,29 @@ function RegisterFields() {
         required
         maxLength={30}
         minLength={3}
+        placeholder="your_handle"
+        autoCapitalize="none"
+        spellCheck={false}
+        error={errors.username}
         hint="3 to 30 characters, starting with a letter. Letters, numbers and underscores."
+        {...track("username")}
       />
-      <FloatField
-        id="password"
-        name="password"
-        label="Password"
-        type="password"
-        autoComplete="new-password"
-        required
-        minLength={8}
-        hint="At least 8 characters."
-      />
+      <div>
+        <FloatField
+          id="password"
+          name="password"
+          label="Password"
+          type="password"
+          autoComplete="new-password"
+          required
+          minLength={8}
+          placeholder="At least 8 characters"
+          error={errors.password}
+          hint="At least 8 characters. Longer is stronger."
+          {...track("password")}
+        />
+        <PasswordStrengthMeter password={password} />
+      </div>
       <FloatField
         id="password-repeat"
         name="password-repeat"
@@ -597,6 +852,9 @@ function RegisterFields() {
         autoComplete="new-password"
         required
         minLength={8}
+        placeholder="Type it again"
+        error={errors.repeat}
+        {...track("repeat")}
       />
     </>
   );
@@ -612,7 +870,17 @@ export function SignInForm({ action, next }: { action: AuthAction; next?: string
   const [view, setView] = useState<"form" | "forgot" | "code">("form");
   const [code, setCode] = useState("");
   const [notice, setNotice] = useState("");
+  const [values, setValues] = useState<Record<string, string>>({});
+  const [touched, setTouched] = useState<Record<string, boolean>>({});
   const destination = safeNextPath(next);
+  const track = (key: string): TrackProps => ({
+    onChange: (e) => setValues((v) => ({ ...v, [key]: e.target.value })),
+    onBlur: () => setTouched((t) => ({ ...t, [key]: true })),
+  });
+  const fieldErrors: Record<string, string> = {
+    login: touched.login && !values.login?.trim() ? "Enter your username or email." : "",
+    password: touched.password ? passwordFieldError(values.password ?? "") : "",
+  };
 
   useEffect(() => {
     if (!loading && user) router.replace(destination);
@@ -625,20 +893,21 @@ export function SignInForm({ action, next }: { action: AuthAction; next?: string
     const loginName = String(fd.get("login") ?? "").trim();
     const password = String(fd.get("password") ?? "");
     setError("");
+    setTouched({ login: true, password: true });
+    if (!loginName) {
+      setError("Enter your username or email.");
+      return;
+    }
+    if (passwordFieldError(password)) {
+      setError(passwordFieldError(password));
+      return;
+    }
     setBusy(true);
     try {
       await login(loginName, password);
       window.location.href = destination;
     } catch (err) {
-      if (err instanceof ApiError && err.status === 429) {
-        setError("Too many attempts. Wait a few minutes, then try again.");
-      } else if (err instanceof ApiError && err.status === 401) {
-        setError("Incorrect username, email or password. Check them and try again.");
-      } else if (err instanceof ApiError) {
-        setError(err.message);
-      } else {
-        setError("Could not reach the server. Check your connection and try again.");
-      }
+      setError(authErrorMessage(err, "login"));
     } finally {
       setBusy(false);
     }
@@ -707,10 +976,11 @@ export function SignInForm({ action, next }: { action: AuthAction; next?: string
       <form
         action={formAction}
         onSubmit={(e) => void submit(e)}
+        noValidate
         className="mt-8 space-y-4"
       >
         <input type="hidden" name="next" value={next ?? ""} />
-        <SignInFields />
+        <SignInFields errors={fieldErrors} track={track} />
         {notice && (
           <p role="status" className="rounded-[10px] border border-vk-border bg-vk-card-alt px-4 py-3 text-sm font-medium text-vk-text dark:border-vk-dark-border dark:bg-vk-dark-alt dark:text-vk-dark-text">
             {notice}
@@ -754,6 +1024,21 @@ export function RegisterForm({ action }: { action: AuthAction }) {
   const [busy, setBusy] = useState(false);
   const [code, setCode] = useState("");
   const [registering, setRegistering] = useState(false);
+  const [values, setValues] = useState<Record<string, string>>({});
+  const [touched, setTouched] = useState<Record<string, boolean>>({});
+  const track = (key: string): TrackProps => ({
+    onChange: (e) => setValues((v) => ({ ...v, [key]: e.target.value })),
+    onBlur: () => setTouched((t) => ({ ...t, [key]: true })),
+  });
+  const fieldErrors: Record<string, string> = {
+    email: touched.email ? emailFieldError(values.email ?? "") : "",
+    username: touched.username ? usernameFieldError(values.username ?? "", 30) : "",
+    password: touched.password ? passwordFieldError(values.password ?? "") : "",
+    repeat:
+      touched.repeat && values.repeat && values.repeat !== values.password
+        ? "Passwords do not match yet. Type the same password twice."
+        : "",
+  };
 
   useEffect(() => {
     if (!loading && user && !registering) router.replace("/");
@@ -768,8 +1053,17 @@ export function RegisterForm({ action }: { action: AuthAction }) {
     const password = String(fd.get("password") ?? "");
     const passwordRepeat = String(fd.get("password-repeat") ?? "");
     setError("");
-    if (password.length < 8) {
-      setError("Password must be at least 8 characters.");
+    setTouched({ email: true, username: true, password: true, repeat: true });
+    if (emailFieldError(email)) {
+      setError(emailFieldError(email));
+      return;
+    }
+    if (usernameFieldError(username, 30)) {
+      setError(usernameFieldError(username, 30));
+      return;
+    }
+    if (passwordFieldError(password)) {
+      setError(passwordFieldError(password));
       return;
     }
     if (password !== passwordRepeat) {
@@ -784,18 +1078,10 @@ export function RegisterForm({ action }: { action: AuthAction }) {
         setCode(recoveryCode);
         return;
       }
-      router.push("/");
+      router.push("/onboarding");
     } catch (err) {
       setRegistering(false);
-      if (err instanceof ApiError && err.status === 429) {
-        setError("Too many attempts. Wait a few minutes, then try again.");
-      } else if (err instanceof ApiError && err.status === 409) {
-        setError("That username or email is already taken. Try another one.");
-      } else if (err instanceof ApiError) {
-        setError(err.message);
-      } else {
-        setError("Could not create your account. Please try again.");
-      }
+      setError(authErrorMessage(err, "register"));
     } finally {
       setBusy(false);
     }
@@ -809,8 +1095,8 @@ export function RegisterForm({ action }: { action: AuthAction }) {
         <div className="mt-8">
           <RecoveryCodePanel
             code={shownCode}
-            continueLabel="Continue to Dixlen"
-            onContinue={() => router.push("/")}
+            continueLabel="Continue"
+            onContinue={() => router.push("/onboarding")}
           />
         </div>
       </div>
@@ -826,9 +1112,10 @@ export function RegisterForm({ action }: { action: AuthAction }) {
       <form
         action={formAction}
         onSubmit={(e) => void submit(e)}
+        noValidate
         className="mt-8 space-y-4"
       >
-        <RegisterFields />
+        <RegisterFields errors={fieldErrors} track={track} password={values.password ?? ""} />
         {(error || serverState?.error) && (
           <ErrorBox message={error || serverState?.error || ""} />
         )}

@@ -37,6 +37,7 @@ import { useAuth } from "../../lib/auth";
 import { AiBadge, BotAvatar } from "../../lib/bot-avatar";
 import { botForUsername } from "../../lib/bots";
 import {
+  changePostReaction,
   deleteRealPost,
   getRealPost,
   listRealPosts,
@@ -44,9 +45,8 @@ import {
   reactionCountsOf,
   recordPostShare,
   recordPostView,
-  setPostReaction,
-  toggleLike,
   toggleRepost,
+  visiblePosts,
   type ReactionKey,
   type RealPost,
 } from "../../lib/posts-api";
@@ -65,8 +65,14 @@ import {
 } from "../../lib/social-api";
 import { profileHref, shareReelUrl } from "../../lib/profile-link";
 import {
+  isPostSaved,
+  toggleSavedPost,
+  useCollections,
+} from "../../lib/local-social";
+import {
   MediaErrorState,
   SafeImage,
+  SafeVideo,
   mediaRetryUrl,
 } from "../../components/SafeMedia";
 import { EditCaptionDialog } from "../../components/OwnPostMenu";
@@ -194,6 +200,10 @@ function ReelsInner() {
     searchParams.get("post") ??
     searchParams.get("reel");
   const { user, realUser } = useAuth();
+  const userRef = useRef(user);
+  userRef.current = user;
+  const realUserRef = useRef(realUser);
+  realUserRef.current = realUser;
   const [friendsOnly, setFriendsOnly] = useState(false);
   const [realReels, setRealReels] = useState<ReelItem[]>([]);
   const [reelsLoading, setReelsLoading] = useState(true);
@@ -231,7 +241,10 @@ function ReelsInner() {
           if (cancelled) return;
           setReelsLoading(false);
           setReelsError("");
-          const mapped = posts.map(realToReel);
+          const mapped = visiblePosts(
+            posts,
+            realUserRef.current?.username ?? userRef.current?.username,
+          ).map(realToReel);
           setRealReels(mapped);
           // Server truth per post id: replace this batch's entries
           // wholesale so a like can never leak onto another reel
@@ -414,7 +427,11 @@ function ReelsInner() {
   const [notice, setNotice] = useState("");
   const [burst, setBurst] = useState<{ id: string; n: number } | null>(null);
   const [liked, setLiked] = useState<Set<string>>(new Set());
-  const [saved, setSaved] = useState<Set<string>>(new Set());
+  // Saved is the shared device store (lib/local-social): the same
+  // one the feed bookmark and the Saved page read, so saving a
+  // reel here really lands in Saved.
+  const meUsername = realUser?.username ?? user?.username ?? null;
+  useCollections(meUsername);
   const [reposted, setReposted] = useState<Set<string>>(new Set());
   const [following, setFollowing] = useState<Set<string>>(new Set());
   // Real comments (backend migration 0015): counts ride on the
@@ -753,8 +770,7 @@ function ReelsInner() {
     [reactionCounts],
   );
 
-  // Real reactions (POST /posts/:id/reaction; plain Like keeps the
-  // like endpoint): optimistic, reconciled with the server
+  // Real reactions for every key: optimistic, reconciled with the server
   // response, rolled back exactly on error. Logged-out taps never
   // move the heart.
   const reactReel = useCallback(
@@ -816,64 +832,39 @@ function ReelsInner() {
         );
       };
       const settle = () => reactionBusyRef.current.delete(target.id);
-      if (
-        reaction === "like" &&
-        (previousReaction === null || previousReaction === "like")
-      ) {
-        toggleLike(target.id)
-          .then((res) => {
-            setMyReactions((prev) => ({
+      // Sequenced like/reaction move (lib/posts-api): Like->Love
+      // and Love->Like both work and never double-count.
+      changePostReaction(target.id, previousReaction, nextReaction)
+        .then((res) => {
+          setMyReactions((prev) => ({
+            ...prev,
+            [target.id]: res.my_reaction,
+          }));
+          if (res.has_summary) {
+            setReactionCounts((prev) => ({
               ...prev,
-              [target.id]: res.liked ? "like" : null,
+              [target.id]: res.reaction_counts,
             }));
+          } else if (res.like_count !== null) {
             setReactionCounts((prev) => {
               const counts = { ...(prev[target.id] ?? optimisticCounts) };
-              if (res.like_count > 0) counts.like = res.like_count;
-              else delete counts.like;
+              if (res.like_count && res.like_count > 0) {
+                counts.like = res.like_count;
+              } else {
+                delete counts.like;
+              }
               return { ...prev, [target.id]: counts };
             });
-            setLiked((prev) => {
-              const next = new Set(prev);
-              if (res.liked) next.add(target.id);
-              else next.delete(target.id);
-              return next;
-            });
-          })
-          .catch(rollback)
-          .finally(settle);
-      } else {
-        setPostReaction(target.id, reaction)
-          .then((res) => {
-            setMyReactions((prev) => ({
-              ...prev,
-              [target.id]: res.my_reaction,
-            }));
-            if (res.has_summary) {
-              setReactionCounts((prev) => ({
-                ...prev,
-                [target.id]: res.reaction_counts,
-              }));
-            } else if (res.like_count !== null) {
-              setReactionCounts((prev) => {
-                const counts = { ...(prev[target.id] ?? optimisticCounts) };
-                if (res.like_count && res.like_count > 0) {
-                  counts.like = res.like_count;
-                } else {
-                  delete counts.like;
-                }
-                return { ...prev, [target.id]: counts };
-              });
-            }
-            setLiked((prev) => {
-              const next = new Set(prev);
-              if (res.my_reaction) next.add(target.id);
-              else next.delete(target.id);
-              return next;
-            });
-          })
-          .catch(rollback)
-          .finally(settle);
-      }
+          }
+          setLiked((prev) => {
+            const next = new Set(prev);
+            if (res.my_reaction) next.add(target.id);
+            else next.delete(target.id);
+            return next;
+          });
+        })
+        .catch(rollback)
+        .finally(settle);
     },
     [realUser, showNotice, myReactionFor, reactionCountsFor],
   );
@@ -1141,7 +1132,7 @@ function ReelsInner() {
               0,
             )}
             onReact={(reaction) => reactReel(item, reaction)}
-            saved={saved.has(item.id)}
+            saved={meUsername ? isPostSaved(meUsername, item.id) : false}
             reposted={reposted.has(item.id)}
             following={following.has(item.author.username)}
             isOwn={
@@ -1157,8 +1148,12 @@ function ReelsInner() {
             onRepost={() => repostReel(item)}
             onShare={() => setSheet("share")}
             onSave={() => {
-              setSaved((prev) => toggleIn(prev, item.id));
-              showNotice(saved.has(item.id) ? "Removed from saved" : "Saved");
+              if (!meUsername) {
+                showNotice("Log in to save");
+                return;
+              }
+              const nowSaved = toggleSavedPost(meUsername, item.id);
+              showNotice(nowSaved ? "Saved" : "Removed from saved");
             }}
             onMore={() => setSheet("more")}
             onFollow={() => {
@@ -1959,13 +1954,22 @@ function SheetShell(props: {
         className="dx-fade-in absolute inset-0 cursor-default bg-black/55"
       />
       {props.kind === "comments" && props.reel.image && (
-        <div className="pointer-events-none relative z-10 mx-auto mb-3 w-52 shrink-0 overflow-hidden rounded-2xl shadow-2xl sm:w-60">
-          <img
-            src={assetUrl(props.reel.image)}
-            alt=""
-            aria-hidden="true"
-            className="aspect-[4/3] w-full object-cover"
-          />
+        <div className="pointer-events-none relative z-10 mx-auto mb-3 w-52 shrink-0 overflow-hidden rounded-2xl bg-neutral-900 shadow-2xl sm:w-60">
+          {props.reel.mediaType?.startsWith("video/") ? (
+            <SafeVideo
+              src={assetUrl(props.reel.image)}
+              caption={props.reel.caption}
+              compact
+              className="aspect-[4/3] w-full object-cover"
+            />
+          ) : (
+            <SafeImage
+              src={assetUrl(props.reel.image)}
+              caption={props.reel.caption}
+              compact
+              className="aspect-[4/3] w-full object-cover"
+            />
+          )}
         </div>
       )}
       <div
@@ -2216,7 +2220,7 @@ function ShareSheet(props: {
         <ShareAction
           label="Add to story"
           onClick={() =>
-            props.onNotice("Stories are not connected yet")
+            props.onNotice("Adding a reel to your story is not connected yet")
           }
         >
           <span className="flex h-14 w-14 items-center justify-center rounded-full bg-white/10">
@@ -2324,14 +2328,16 @@ function MoreSheet(props: {
           {item.label}
         </button>
       ))}
-      <button
-        type="button"
-        onClick={props.onReport}
-        className="flex min-h-16 w-full items-center gap-5 px-5 text-left text-[17px] font-medium text-red-400"
-      >
-        <IconReport className="h-7 w-7" />
-        Report
-      </button>
+      {!props.canDelete && (
+        <button
+          type="button"
+          onClick={props.onReport}
+          className="flex min-h-16 w-full items-center gap-5 px-5 text-left text-[17px] font-medium text-red-400"
+        >
+          <IconReport className="h-7 w-7" />
+          Report
+        </button>
+      )}
       {props.canDelete &&
         (confirmingDelete ? (
           <div className="flex gap-3 px-5 pb-2 pt-3">

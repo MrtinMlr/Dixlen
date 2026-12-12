@@ -110,10 +110,40 @@ function loadCollections(): Record<string, LocalCollection[]> {
     typeof window === "undefined"
       ? {}
       : readJson<Record<string, LocalCollection[]>>(COLLECTIONS_KEY, {});
-  cache.collections =
+  const raw =
     parsed && typeof parsed === "object" && !Array.isArray(parsed)
       ? parsed
       : {};
+  // Username keys are case-insensitive everywhere else in the app;
+  // merge any case variants saved by older builds so the bookmark
+  // in the feed and the Saved page always read the same store.
+  const merged: Record<string, LocalCollection[]> = {};
+  for (const [name, list] of Object.entries(raw)) {
+    if (!Array.isArray(list)) continue;
+    const key = name.toLowerCase();
+    const existing = merged[key] ?? [];
+    for (const collection of list) {
+      if (!collection || typeof collection.id !== "string") continue;
+      const postIds = Array.isArray(collection.postIds)
+        ? collection.postIds.filter((id) => typeof id === "string")
+        : [];
+      const twin = existing.find((c) => c.id === collection.id);
+      if (twin) {
+        twin.postIds = [...new Set([...twin.postIds, ...postIds])];
+      } else {
+        existing.push({
+          id: collection.id,
+          name:
+            typeof collection.name === "string" && collection.name
+              ? collection.name
+              : "Saved posts",
+          postIds: [...new Set(postIds)],
+        });
+      }
+    }
+    merged[key] = existing;
+  }
+  cache.collections = merged;
   return cache.collections;
 }
 
@@ -124,7 +154,7 @@ function saveCollections(next: Record<string, LocalCollection[]>) {
 }
 
 export function collectionsFor(username: string): LocalCollection[] {
-  return loadCollections()[username] ?? [];
+  return loadCollections()[username.toLowerCase()] ?? [];
 }
 
 export function createCollection(
@@ -136,10 +166,11 @@ export function createCollection(
     name: name.trim() || "Saved posts",
     postIds: [],
   };
+  const key = username.toLowerCase();
   const all = loadCollections();
   saveCollections({
     ...all,
-    [username]: [...(all[username] ?? []), collection],
+    [key]: [...(all[key] ?? []), collection],
   });
   return collection;
 }
@@ -149,10 +180,11 @@ export function savePostToCollection(
   postId: string,
   collectionId: string,
 ) {
+  const key = username.toLowerCase();
   const all = loadCollections();
   saveCollections({
     ...all,
-    [username]: (all[username] ?? []).map((c) =>
+    [key]: (all[key] ?? []).map((c) =>
       c.id === collectionId && !c.postIds.includes(postId)
         ? { ...c, postIds: [...c.postIds, postId] }
         : c,
@@ -165,10 +197,11 @@ export function removePostFromCollection(
   postId: string,
   collectionId: string,
 ) {
+  const key = username.toLowerCase();
   const all = loadCollections();
   saveCollections({
     ...all,
-    [username]: (all[username] ?? []).map((c) =>
+    [key]: (all[key] ?? []).map((c) =>
       c.id === collectionId
         ? { ...c, postIds: c.postIds.filter((id) => id !== postId) }
         : c,
@@ -187,4 +220,51 @@ export function collectionsContaining(
 
 export function isPostSaved(username: string, postId: string): boolean {
   return collectionsContaining(username, postId).length > 0;
+}
+
+const EMPTY_COLLECTIONS: LocalCollection[] = [];
+
+/** Reactive collections for one user: every bookmark surface
+ *  (feed card, reels rail, Saved page) subscribes to the same
+ *  store, so a save anywhere fills/unfills everywhere at once. */
+export function useCollections(
+  username: string | null | undefined,
+): LocalCollection[] {
+  return useSyncExternalStore(
+    subscribe,
+    () =>
+      username
+        ? (loadCollections()[username.toLowerCase()] ?? EMPTY_COLLECTIONS)
+        : EMPTY_COLLECTIONS,
+    () => EMPTY_COLLECTIONS,
+  );
+}
+
+/** Every saved post id for a user, newest collection last. */
+export function savedPostIds(username: string): string[] {
+  const ids: string[] = [];
+  for (const collection of collectionsFor(username)) {
+    for (const id of collection.postIds) {
+      if (!ids.includes(id)) ids.push(id);
+    }
+  }
+  return ids;
+}
+
+/**
+ * One-tap save/unsave shared by feed, reels and Saved: saves into
+ * the first collection (creating "Saved posts"), unsaves from
+ * everywhere. Returns the new saved state.
+ */
+export function toggleSavedPost(username: string, postId: string): boolean {
+  if (isPostSaved(username, postId)) {
+    for (const id of collectionsContaining(username, postId)) {
+      removePostFromCollection(username, postId, id);
+    }
+    return false;
+  }
+  const target =
+    collectionsFor(username)[0] ?? createCollection(username, "Saved posts");
+  savePostToCollection(username, postId, target.id);
+  return true;
 }

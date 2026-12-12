@@ -328,6 +328,13 @@ function parsePublicKey(text: string | null | undefined): unknown {
   try { return JSON.parse(text); } catch { return null; }
 }
 
+// Personal invite link (migration 0018): the public register page
+// with ?ref=<username>; the register handler stores it as
+// users.invited_by. Attribution only, no rewards.
+function inviteLinkFor(username: string): string {
+  return `https://mrtinmlr.github.io/Dixlen/register/?ref=${encodeURIComponent(username)}`;
+}
+
 function publicUser(row: UserRow, origin: string) {
   return {
     id: row.id,
@@ -1559,6 +1566,20 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
         return error(request, env, 400, "bad_password", "Password must be 8-128 characters.");
       }
       const displayName = validDisplayName(body.display_name) ? (body.display_name as string).trim() : username;
+      // Invite attribution (migration 0018): the register page
+      // passes ?ref=<username> through as ref (invited_by /
+      // invite_ref accepted as aliases). Attribution only — no
+      // rewards, no gate. An unknown, malformed, bot or self ref
+      // is ignored, never a signup failure.
+      const refRaw = body.ref ?? body.invited_by ?? body.invite_ref;
+      const refUsername = typeof refRaw === "string"
+        ? refRaw.trim().toLowerCase().replace(/^@/, "") : "";
+      let invitedBy: { id: string; username: string } | null = null;
+      if (validUsername(refUsername) && refUsername !== username) {
+        invitedBy = await env.DB.prepare(
+          "SELECT id, username FROM users WHERE username = ? AND is_bot = 0",
+        ).bind(refUsername).first<{ id: string; username: string }>();
+      }
       const hashed = await hashPassword(body.password);
       // Recovery code: shown once in this response, only its
       // hash is stored. There is no email on file, so this code
@@ -1575,14 +1596,15 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
       };
       try {
         await env.DB.prepare(
-          "INSERT INTO users (id, username, display_name, password_hash, password_salt, password_iterations, recovery_code_hash, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-        ).bind(user.id, user.username, user.display_name, hashed.hash, hashed.salt, hashed.iterations, recoveryCodeHash, user.created_at).run();
+          "INSERT INTO users (id, username, display_name, password_hash, password_salt, password_iterations, recovery_code_hash, invited_by, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        ).bind(user.id, user.username, user.display_name, hashed.hash, hashed.salt, hashed.iterations, recoveryCodeHash, invitedBy?.id ?? null, user.created_at).run();
       } catch {
         return error(request, env, 409, "username_taken", "That username is taken.");
       }
       const token = await signJwt(user.id, user.username, env.JWT_SECRET);
       return json(request, env, {
         token, user: publicUser(user, origin), recovery_code: recoveryCode,
+        invited_by: invitedBy?.username ?? null,
       }, 201);
     }
 
@@ -2049,10 +2071,15 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
       // Badge count rides along so a client that already fetches
       // /me needs no second call (GET /notifications also returns
       // it, and GET /notifications/unread-count is the cheap poll).
+      const inviteCount = await env.DB.prepare(
+        "SELECT COUNT(*) AS n FROM users WHERE invited_by = ?",
+      ).bind(me).first<{ n: number }>();
       return json(request, env, {
         ...payload,
         notifications_unread_count: await unreadNotificationCount(env, me),
         notification_prefs: await notificationPrefsFor(env, me),
+        invite_count: inviteCount?.n ?? 0,
+        invite_link: inviteLinkFor(row.username),
       });
     }
 
@@ -2088,6 +2115,497 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
       return json(request, env, { user: publicUser(row!, origin) });
     }
 
+
+    // --- Invites (migration 0018) -----------------------------------
+    // GET /me/invites -> {invite_count, count, invite_link, ref,
+    // invited:[publicUser + joined_at]}. Attribution only: no
+    // rewards, and the list is my invitees' public profiles (the
+    // same fields a profile page shows anyone).
+    if (path === "/me/invites" && method === "GET") {
+      const limit = Math.min(Math.max(parseInt(url.searchParams.get("limit") ?? "500", 10) || 500, 1), 500);
+      const { results } = await env.DB.prepare(
+        `SELECT id, username, display_name, bio, avatar_key, is_bot,
+                is_private, public_key, created_at
+         FROM users WHERE invited_by = ?
+         ORDER BY created_at DESC, id DESC LIMIT ?`,
+      ).bind(me, limit).all<UserRow>();
+      const count = await env.DB.prepare(
+        "SELECT COUNT(*) AS n FROM users WHERE invited_by = ?",
+      ).bind(me).first<{ n: number }>();
+      return json(request, env, {
+        invite_count: count?.n ?? 0,
+        count: count?.n ?? 0,
+        ref: auth.username,
+        invite_link: inviteLinkFor(auth.username),
+        invited: results.map((u) => publicUser(u, origin)),
+      });
+    }
+
+    // --- Data export --------------------------------------------------
+    // GET /me/export -> one JSON document with everything the
+    // server holds about me: profile, posts, comments, likes /
+    // reposts / reactions (post ids), followers / following,
+    // blocked / Close Friends, saved GIFs, note, notification
+    // prefs, highlights, uploaded-media metadata (keys + URLs, not
+    // bytes), conversation metadata and my own messages.
+    // E2E honesty: encrypted DM text (enc=1) is exported as the
+    // ciphertext + IV the server stores, flagged encrypted:true —
+    // the server cannot decrypt it, so no plaintext exists to
+    // export. Plaintext messages (group/channel, media captions,
+    // legacy) export as stored. Other people's messages are not
+    // included; conversation participants are usernames only.
+    // Rate-limited 5/min per user: an export is a full-table scan
+    // of my rows, not a poll endpoint. Lists are capped and the
+    // caps/truncation are stated in the document itself.
+    if (path === "/me/export" && method === "GET") {
+      const limit = await checkRateLimit(env.DB, `export:${me}`, 5);
+      if (!limit.allowed) return rateLimited(request, env, limit);
+      const row = await myRow();
+      if (!row) return error(request, env, 404, "not_found", "User not found.");
+      const CAPS = {
+        posts: 5000, comments: 5000, messages: 10000,
+        conversations: 1000, follows: 5000, media: 5000,
+      };
+      const [
+        invitedByRow, inviteCountRow, postsRes, commentsRes,
+        likesRes, repostsRes, reactionsRes, followersRes,
+        followingRes, blockedRes, closeFriendsRes, gifsRes,
+        noteRow, highlightsRes, highlightItemsRes, mediaRes,
+        conversationsRes, participantsRes, messagesRes,
+      ] = await Promise.all([
+        env.DB.prepare(
+          `SELECT u.username AS username FROM users me
+           JOIN users u ON u.id = me.invited_by WHERE me.id = ?`,
+        ).bind(me).first<{ username: string }>(),
+        env.DB.prepare(
+          "SELECT COUNT(*) AS n FROM users WHERE invited_by = ?",
+        ).bind(me).first<{ n: number }>(),
+        env.DB.prepare(
+          `SELECT id, kind, caption, media_key, media_type, views,
+                  publish_at, external_share_count, created_at
+           FROM posts WHERE author_id = ?
+           ORDER BY created_at DESC, id DESC LIMIT ?`,
+        ).bind(me, CAPS.posts + 1).all<Record<string, unknown>>(),
+        env.DB.prepare(
+          `SELECT id, post_id, body, created_at FROM post_comments
+           WHERE author_id = ? ORDER BY created_at DESC, id DESC LIMIT ?`,
+        ).bind(me, CAPS.comments + 1).all<Record<string, unknown>>(),
+        env.DB.prepare(
+          "SELECT post_id, created_at FROM post_likes WHERE user_id = ? ORDER BY created_at DESC LIMIT ?",
+        ).bind(me, CAPS.posts + 1).all<Record<string, unknown>>(),
+        env.DB.prepare(
+          "SELECT post_id, created_at FROM reposts WHERE user_id = ? ORDER BY created_at DESC LIMIT ?",
+        ).bind(me, CAPS.posts + 1).all<Record<string, unknown>>(),
+        env.DB.prepare(
+          "SELECT post_id, reaction, created_at, updated_at FROM post_reactions WHERE user_id = ? ORDER BY created_at DESC LIMIT ?",
+        ).bind(me, CAPS.posts + 1).all<Record<string, unknown>>(),
+        env.DB.prepare(
+          `SELECT u.username AS username, f.created_at AS created_at
+           FROM follows f JOIN users u ON u.id = f.follower_id
+           WHERE f.followee_id = ? ORDER BY f.created_at DESC LIMIT ?`,
+        ).bind(me, CAPS.follows + 1).all<Record<string, unknown>>(),
+        env.DB.prepare(
+          `SELECT u.username AS username, f.created_at AS created_at
+           FROM follows f JOIN users u ON u.id = f.followee_id
+           WHERE f.follower_id = ? ORDER BY f.created_at DESC LIMIT ?`,
+        ).bind(me, CAPS.follows + 1).all<Record<string, unknown>>(),
+        env.DB.prepare(
+          `SELECT u.username AS username, b.created_at AS created_at
+           FROM blocks b JOIN users u ON u.id = b.blocked_id
+           WHERE b.blocker_id = ? ORDER BY b.created_at DESC LIMIT 500`,
+        ).bind(me).all<Record<string, unknown>>(),
+        env.DB.prepare(
+          `SELECT u.username AS username, cf.created_at AS created_at
+           FROM close_friends cf JOIN users u ON u.id = cf.friend_id
+           WHERE cf.user_id = ? ORDER BY cf.created_at ASC LIMIT 500`,
+        ).bind(me).all<Record<string, unknown>>(),
+        env.DB.prepare(
+          "SELECT gif_url, created_at FROM saved_gifs WHERE user_id = ? ORDER BY created_at DESC LIMIT 500",
+        ).bind(me).all<Record<string, unknown>>(),
+        env.DB.prepare(
+          "SELECT body, created_at, expires_at FROM notes WHERE user_id = ?",
+        ).bind(me).first<Record<string, unknown>>(),
+        env.DB.prepare(
+          "SELECT id, title, cover_post_id, created_at FROM highlights WHERE user_id = ? ORDER BY created_at ASC LIMIT 500",
+        ).bind(me).all<Record<string, unknown>>(),
+        env.DB.prepare(
+          `SELECT hi.highlight_id AS highlight_id, hi.post_id AS post_id,
+                  hi.created_at AS created_at
+           FROM highlight_items hi JOIN highlights h ON h.id = hi.highlight_id
+           WHERE h.user_id = ? ORDER BY hi.created_at ASC LIMIT 5000`,
+        ).bind(me).all<Record<string, unknown>>(),
+        env.DB.prepare(
+          `SELECT key, content_type, size, name, storage, created_at
+           FROM media_objects WHERE owner_id = ?
+           ORDER BY created_at DESC LIMIT ?`,
+        ).bind(me, CAPS.media + 1).all<Record<string, unknown>>(),
+        env.DB.prepare(
+          `SELECT c.id AS id, c.kind AS kind, c.title AS title,
+                  c.avatar_key AS avatar_key, c.created_at AS created_at,
+                  p.role AS my_role, p.last_read_at AS last_read_at
+           FROM participants p JOIN conversations c ON c.id = p.conversation_id
+           WHERE p.user_id = ? ORDER BY c.created_at DESC LIMIT ?`,
+        ).bind(me, CAPS.conversations + 1).all<Record<string, unknown>>(),
+        env.DB.prepare(
+          `SELECT p.conversation_id AS conversation_id,
+                  u.username AS username, p.role AS role
+           FROM participants p
+           JOIN users u ON u.id = p.user_id
+           WHERE p.conversation_id IN (
+             SELECT conversation_id FROM participants WHERE user_id = ?)
+           ORDER BY p.conversation_id, u.username LIMIT 20000`,
+        ).bind(me).all<Record<string, unknown>>(),
+        env.DB.prepare(
+          `SELECT id, conversation_id, kind, body, enc, iv, media_key,
+                  media_url, media_name, media_mime, media_size,
+                  sticker_id, post_id, duration_ms, reply_to_id,
+                  edited_at, deleted_at, expires_at, created_at
+           FROM messages WHERE sender_id = ?
+           ORDER BY created_at DESC, id DESC LIMIT ?`,
+        ).bind(me, CAPS.messages + 1).all<Record<string, unknown>>(),
+      ]);
+      const capped = <T,>(rows: T[], cap: number) => ({
+        items: rows.slice(0, cap),
+        truncated: rows.length > cap,
+      });
+      const posts = capped(postsRes.results, CAPS.posts);
+      const comments = capped(commentsRes.results, CAPS.comments);
+      const media = capped(mediaRes.results, CAPS.media);
+      const conversations = capped(conversationsRes.results, CAPS.conversations);
+      const messages = capped(messagesRes.results, CAPS.messages);
+      const participantsByConversation = new Map<string, unknown[]>();
+      for (const p of participantsRes.results) {
+        const list = participantsByConversation.get(p.conversation_id as string) ?? [];
+        list.push({ username: p.username, role: p.role });
+        participantsByConversation.set(p.conversation_id as string, list);
+      }
+      const highlightItems = new Map<string, unknown[]>();
+      for (const item of highlightItemsRes.results) {
+        const list = highlightItems.get(item.highlight_id as string) ?? [];
+        list.push({ post_id: item.post_id, created_at: item.created_at });
+        highlightItems.set(item.highlight_id as string, list);
+      }
+      return json(request, env, {
+        export_version: 1,
+        exported_at: Date.now(),
+        notes: [
+          "Encrypted messages (encrypted:true) are end-to-end encrypted: body is ciphertext and iv its IV, exactly as stored. The server cannot decrypt them, so no plaintext exists to export.",
+          "Media entries are metadata + URLs, not file bytes. Download the files from their URLs before deleting the account.",
+          "Other people's messages are not included; conversations list participant usernames and my own messages only.",
+          "Password hashes and recovery-code hashes are never exported.",
+        ],
+        caps: CAPS,
+        profile: {
+          ...publicUser(row, origin),
+          invited_by: invitedByRow?.username ?? null,
+          invite_count: inviteCountRow?.n ?? 0,
+          invite_link: inviteLinkFor(row.username),
+        },
+        posts: posts.items.map((p) => ({
+          ...p, media_url: mediaUrl(origin, (p.media_key as string | null) ?? null),
+        })),
+        posts_truncated: posts.truncated,
+        comments: comments.items,
+        comments_truncated: comments.truncated,
+        likes: capped(likesRes.results, CAPS.posts).items,
+        reposts: capped(repostsRes.results, CAPS.posts).items,
+        post_reactions: capped(reactionsRes.results, CAPS.posts).items,
+        followers: capped(followersRes.results, CAPS.follows).items,
+        following: capped(followingRes.results, CAPS.follows).items,
+        blocked: blockedRes.results,
+        close_friends: closeFriendsRes.results,
+        saved_gifs: gifsRes.results,
+        note: noteRow ?? null,
+        notification_prefs: await notificationPrefsFor(env, me),
+        highlights: highlightsRes.results.map((h) => ({
+          ...h, items: highlightItems.get(h.id as string) ?? [],
+        })),
+        media: media.items.map((m) => ({
+          ...m, url: mediaUrl(origin, m.key as string),
+        })),
+        media_truncated: media.truncated,
+        conversations: conversations.items.map((c) => ({
+          ...c,
+          avatar_url: mediaUrl(origin, (c.avatar_key as string | null) ?? null),
+          participants: participantsByConversation.get(c.id as string) ?? [],
+        })),
+        conversations_truncated: conversations.truncated,
+        messages: messages.items.map((m) => ({
+          ...m,
+          encrypted: m.enc === 1,
+          ...(m.enc === 1
+            ? { ciphertext: m.body, body: null }
+            : { ciphertext: null }),
+        })),
+        messages_truncated: messages.truncated,
+      }, 200, {
+        "Content-Disposition":
+          `attachment; filename="dixlen-export-${row.username}.json"`,
+      });
+    }
+
+    // --- Account deletion ---------------------------------------------
+    // DELETE /me {password} — permanent, password-confirmed,
+    // rate-limited 5/min per user (a stolen token alone cannot
+    // delete the account, and guessing is throttled).
+    //
+    // What happens to the data (one D1 batch, FK-safe order):
+    // - My posts/reels/stories, comments, likes, reposts and post
+    //   reactions are deleted, with other people's comments/likes/
+    //   reactions/reposts on my posts. Shares of my posts in chats
+    //   keep their message row with the post summary nulled (same
+    //   as deleting a post by hand).
+    // - My messages are deleted outright, in DMs, groups and
+    //   channels alike — the other side keeps their own messages
+    //   and sees mine gone, with reply/forward/pin references to
+    //   them nulled and story/note-reply context snapshots naming
+    //   me scrubbed. (Anonymizing the sender instead would keep
+    //   the content, which is the opposite of deleting an account.)
+    // - Follows, blocks, Close Friends, saved GIFs, note,
+    //   notification prefs, notifications (mine and ones I caused),
+    //   reports (by and about me), highlights, WS tickets and my
+    //   participant rows are deleted. Groups/channels I owned keep
+    //   existing for their members with owner_id nulled; a
+    //   conversation left with no participants is deleted.
+    // - Uploaded media I own is deleted (D1 chunks, and R2 objects
+    //   when R2 is on), except media still referenced by someone
+    //   else's post/message/avatar or a surviving conversation
+    //   avatar — ownership of that transfers to the referencing
+    //   user so their content does not break.
+    // - Accounts I invited keep existing; their invited_by is
+    //   nulled. My username is freed for re-registration.
+    // Sessions: JWTs are stateless, but every authenticated route
+    // re-checks that the account still exists (see authUser above),
+    // so deleting the user row invalidates all outstanding tokens
+    // immediately — no token-version column needed.
+    if (path === "/me" && method === "DELETE") {
+      const limit = await checkRateLimit(env.DB, `account_delete:${me}`, 5);
+      if (!limit.allowed) return rateLimited(request, env, limit);
+      const body = await readJson(request);
+      if (!body) return error(request, env, 400, "bad_json", "Invalid JSON body.");
+      const row = await env.DB.prepare(
+        `SELECT username, password_hash, password_salt, password_iterations
+         FROM users WHERE id = ?`,
+      ).bind(me).first<{
+        username: string; password_hash: string | null;
+        password_salt: string | null; password_iterations: number | null;
+      }>();
+      if (!row) return error(request, env, 404, "not_found", "User not found.");
+      const passwordOk = validPassword(body.password);
+      let verified = false;
+      if (row.password_hash && row.password_salt &&
+          row.password_iterations && passwordOk) {
+        verified = await verifyPassword(
+          body.password as string, row.password_hash,
+          row.password_salt, row.password_iterations,
+        );
+      } else {
+        // Same PBKDF2 cost as a real check (no timing oracle).
+        await hashPassword(
+          passwordOk ? (body.password as string) : "dummy-password-for-timing",
+          "AAAAAAAAAAAAAAAAAAAAAA",
+        );
+      }
+      if (!verified) {
+        return error(request, env, 401, "bad_password",
+          "Wrong password. Your account was not deleted.");
+      }
+      // Captured before the batch: conversations I am in (to reap
+      // the ones left empty) and media keys I own (to delete the
+      // R2 objects the batch removes from D1).
+      const myConversations = await env.DB.prepare(
+        "SELECT conversation_id FROM participants WHERE user_id = ?",
+      ).bind(me).all<{ conversation_id: string }>();
+      const myMedia = await env.DB.prepare(
+        "SELECT key, storage FROM media_objects WHERE owner_id = ?",
+      ).bind(me).all<{ key: string; storage: string }>();
+      const myPosts = "SELECT id FROM posts WHERE author_id = ?";
+      const myMessages = "SELECT id FROM messages WHERE sender_id = ?";
+      await env.DB.batch([
+        // Invitees keep their accounts, lose the attribution.
+        env.DB.prepare("UPDATE users SET invited_by = NULL WHERE invited_by = ?").bind(me),
+        // Notifications, prefs, note, GIFs, social lists, reports.
+        env.DB.prepare("DELETE FROM notifications WHERE user_id = ? OR actor_id = ?").bind(me, me),
+        env.DB.prepare("DELETE FROM notification_prefs WHERE user_id = ?").bind(me),
+        env.DB.prepare("DELETE FROM notes WHERE user_id = ?").bind(me),
+        env.DB.prepare("DELETE FROM saved_gifs WHERE user_id = ?").bind(me),
+        env.DB.prepare("DELETE FROM close_friends WHERE user_id = ? OR friend_id = ?").bind(me, me),
+        env.DB.prepare("DELETE FROM blocks WHERE blocker_id = ? OR blocked_id = ?").bind(me, me),
+        env.DB.prepare("DELETE FROM reports WHERE reporter_id = ? OR reported_id = ?").bind(me, me),
+        env.DB.prepare("DELETE FROM follows WHERE follower_id = ? OR followee_id = ?").bind(me, me),
+        env.DB.prepare("DELETE FROM ws_tickets WHERE user_id = ?").bind(me),
+        // Highlights (mine, plus my posts saved in anyone's).
+        env.DB.prepare(
+          `DELETE FROM highlight_items WHERE post_id IN (${myPosts})
+             OR highlight_id IN (SELECT id FROM highlights WHERE user_id = ?)`,
+        ).bind(me, me),
+        env.DB.prepare(
+          `UPDATE highlights SET cover_post_id = NULL
+           WHERE cover_post_id IN (${myPosts})`,
+        ).bind(me),
+        env.DB.prepare("DELETE FROM highlights WHERE user_id = ?").bind(me),
+        // Posts and everything hanging off them (mine or others').
+        env.DB.prepare(`DELETE FROM reposts WHERE user_id = ? OR post_id IN (${myPosts})`).bind(me, me),
+        env.DB.prepare(`DELETE FROM post_likes WHERE user_id = ? OR post_id IN (${myPosts})`).bind(me, me),
+        env.DB.prepare(`DELETE FROM post_reactions WHERE user_id = ? OR post_id IN (${myPosts})`).bind(me, me),
+        env.DB.prepare(`DELETE FROM post_comments WHERE author_id = ? OR post_id IN (${myPosts})`).bind(me, me),
+        env.DB.prepare(
+          `UPDATE messages SET post_id = NULL
+           WHERE post_id IN (${myPosts}) AND kind != 'story_reply'`,
+        ).bind(me),
+        env.DB.prepare("DELETE FROM posts WHERE author_id = ?").bind(me),
+        // Messages: reactions/refs first, then the rows. Context
+        // snapshots on other people's story/note replies that name
+        // me are scrubbed so my username/text do not linger there.
+        env.DB.prepare(
+          `DELETE FROM message_reactions WHERE user_id = ?
+             OR message_id IN (${myMessages})`,
+        ).bind(me, me),
+        env.DB.prepare(
+          `UPDATE conversations SET pinned_message_id = NULL
+           WHERE pinned_message_id IN (${myMessages})`,
+        ).bind(me),
+        env.DB.prepare(
+          `UPDATE messages SET reply_to_id = NULL
+           WHERE reply_to_id IN (${myMessages})`,
+        ).bind(me),
+        env.DB.prepare(
+          `UPDATE messages SET forwarded_from_id = NULL
+           WHERE forwarded_from_id IN (${myMessages})`,
+        ).bind(me),
+        env.DB.prepare(
+          `UPDATE messages SET context_username = NULL, context_text = NULL
+           WHERE context_username = ? AND sender_id != ?`,
+        ).bind(row.username, me),
+        env.DB.prepare("DELETE FROM messages WHERE sender_id = ?").bind(me),
+        // Conversations: my nicknames/prefs/participation go, owned
+        // groups/channels survive ownerless for their members.
+        env.DB.prepare(
+          "DELETE FROM conversation_nicknames WHERE setter_id = ? OR target_id = ?",
+        ).bind(me, me),
+        env.DB.prepare("DELETE FROM conversation_prefs WHERE user_id = ?").bind(me),
+        env.DB.prepare("UPDATE conversations SET owner_id = NULL WHERE owner_id = ?").bind(me),
+        env.DB.prepare("DELETE FROM participants WHERE user_id = ?").bind(me),
+        // Media: transfer ownership of anything someone else still
+        // references, delete the rest (chunks first).
+        env.DB.prepare(
+          `UPDATE media_objects SET owner_id = (
+             SELECT m.sender_id FROM messages m
+             WHERE m.media_key = media_objects.key AND m.sender_id != ?
+             LIMIT 1)
+           WHERE owner_id = ? AND EXISTS (
+             SELECT 1 FROM messages m
+             WHERE m.media_key = media_objects.key AND m.sender_id != ?)`,
+        ).bind(me, me, me),
+        env.DB.prepare(
+          `UPDATE media_objects SET owner_id = (
+             SELECT p.author_id FROM posts p
+             WHERE p.media_key = media_objects.key AND p.author_id != ?
+             LIMIT 1)
+           WHERE owner_id = ? AND EXISTS (
+             SELECT 1 FROM posts p
+             WHERE p.media_key = media_objects.key AND p.author_id != ?)`,
+        ).bind(me, me, me),
+        env.DB.prepare(
+          `UPDATE media_objects SET owner_id = (
+             SELECT u.id FROM users u
+             WHERE u.avatar_key = media_objects.key AND u.id != ?
+             LIMIT 1)
+           WHERE owner_id = ? AND EXISTS (
+             SELECT 1 FROM users u
+             WHERE u.avatar_key = media_objects.key AND u.id != ?)`,
+        ).bind(me, me, me),
+        env.DB.prepare(
+          `UPDATE media_objects SET owner_id = (
+             SELECT COALESCE(c.owner_id, (
+               SELECT p.user_id FROM participants p
+               WHERE p.conversation_id = c.id AND p.user_id != ?
+               LIMIT 1))
+             FROM conversations c
+             WHERE c.avatar_key = media_objects.key
+             LIMIT 1)
+           WHERE owner_id = ? AND EXISTS (
+             SELECT 1 FROM conversations c
+             WHERE c.avatar_key = media_objects.key
+               AND COALESCE(c.owner_id, (
+                 SELECT p.user_id FROM participants p
+                 WHERE p.conversation_id = c.id AND p.user_id != ?
+                 LIMIT 1)) IS NOT NULL)`,
+        ).bind(me, me, me),
+        env.DB.prepare(
+          `DELETE FROM media_chunks WHERE key IN (
+             SELECT key FROM media_objects WHERE owner_id = ?)`,
+        ).bind(me),
+        env.DB.prepare("DELETE FROM media_objects WHERE owner_id = ?").bind(me),
+        // The account itself. From here every outstanding JWT for
+        // this user fails the account-exists check.
+        env.DB.prepare("DELETE FROM users WHERE id = ?").bind(me),
+      ]);
+      // Reap conversations left with no participants (my solo
+      // groups/channels, DMs whose other side already left).
+      // Best-effort after the account is gone: an orphaned empty
+      // conversation is invisible to everyone either way.
+      const conversationIds = myConversations.results.map((c) => c.conversation_id);
+      if (conversationIds.length > 0) {
+        const placeholders = conversationIds.map(() => "?").join(",");
+        const empty = await env.DB.prepare(
+          `SELECT c.id AS id FROM conversations c
+           WHERE c.id IN (${placeholders})
+             AND NOT EXISTS (
+               SELECT 1 FROM participants p WHERE p.conversation_id = c.id)`,
+        ).bind(...conversationIds).all<{ id: string }>().catch(() => null);
+        const emptyIds = empty?.results.map((c) => c.id) ?? [];
+        if (emptyIds.length > 0) {
+          const emptyPlaceholders = emptyIds.map(() => "?").join(",");
+          await env.DB.batch([
+            env.DB.prepare(
+              `DELETE FROM message_reactions WHERE message_id IN (
+                 SELECT id FROM messages WHERE conversation_id IN (${emptyPlaceholders}))`,
+            ).bind(...emptyIds),
+            env.DB.prepare(
+              `UPDATE messages SET reply_to_id = NULL WHERE reply_to_id IN (
+                 SELECT id FROM messages WHERE conversation_id IN (${emptyPlaceholders}))`,
+            ).bind(...emptyIds),
+            env.DB.prepare(
+              `DELETE FROM messages WHERE conversation_id IN (${emptyPlaceholders})`,
+            ).bind(...emptyIds),
+            env.DB.prepare(
+              `DELETE FROM notifications WHERE conversation_id IN (${emptyPlaceholders})`,
+            ).bind(...emptyIds),
+            env.DB.prepare(
+              `DELETE FROM conversation_nicknames WHERE conversation_id IN (${emptyPlaceholders})`,
+            ).bind(...emptyIds),
+            env.DB.prepare(
+              `DELETE FROM conversation_prefs WHERE conversation_id IN (${emptyPlaceholders})`,
+            ).bind(...emptyIds),
+            env.DB.prepare(
+              `DELETE FROM ws_tickets WHERE conversation_id IN (${emptyPlaceholders})`,
+            ).bind(...emptyIds),
+            env.DB.prepare(
+              `DELETE FROM conversations WHERE id IN (${emptyPlaceholders})`,
+            ).bind(...emptyIds),
+          ]).catch((err) => {
+            console.error("account_delete_reap_failed",
+              err instanceof Error ? err.message : String(err));
+          });
+        }
+      }
+      // R2 bytes for media the batch deleted from D1 (transferred
+      // media keeps its row, so it is skipped). R2 is off today;
+      // this keeps deletion complete when it is enabled.
+      if (env.MEDIA) {
+        for (const media of myMedia.results) {
+          if (media.storage !== "r2") continue;
+          const stillThere = await env.DB.prepare(
+            "SELECT 1 AS ok FROM media_objects WHERE key = ?",
+          ).bind(media.key).first().catch(() => null);
+          if (!stillThere) {
+            await env.MEDIA.delete(media.key).catch(() => {});
+          }
+        }
+      }
+      return json(request, env, { ok: true, deleted: true, username: row.username });
+    }
 
     // --- Settings lists (migration 0016) -----------------------------
     // Blocked accounts I manage, my Close Friends list, and my muted

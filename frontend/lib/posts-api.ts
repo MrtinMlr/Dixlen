@@ -16,6 +16,7 @@ import {
   getAuthMode,
   getRealToken,
   getStoredRealUser,
+  updateStaleCache,
   type RealNote,
   type RealUser,
 } from "./real-api";
@@ -184,6 +185,59 @@ export function dedupePosts(posts: RealPost[]): RealPost[] {
     seen.add(post.id);
     return true;
   });
+}
+
+/**
+ * Throwaway probe accounts (same patterns the backend filters in
+ * visibleAuthorSql). Client-side belt: stale caches written before
+ * the server filter existed must never paint a test author's post
+ * for a frame and then vanish when the fresh list lands.
+ */
+export function isTestUsername(username: string): boolean {
+  const u = username.toLowerCase();
+  return (
+    u.startsWith("wsd_") ||
+    u.startsWith("t_") ||
+    u.startsWith("wire_") ||
+    u.startsWith("lk2_") ||
+    u.includes("test")
+  );
+}
+
+/** Posts that may surface in feed/explore/reels/story row. Bots and
+ *  your own posts always stay; other test-pattern authors never do. */
+export function visiblePosts(
+  posts: RealPost[],
+  meUsername?: string | null,
+): RealPost[] {
+  const me = meUsername?.toLowerCase();
+  return dedupePosts(posts).filter(
+    (post) =>
+      post.author.is_bot ||
+      post.author.username.toLowerCase() === me ||
+      !isTestUsername(post.author.username),
+  );
+}
+
+const POST_CACHE_KEYS = ["feed-posts", "explore-posts", "stories"];
+
+/** Keep cached post lists' counts in step with a mutation, so a
+ *  cache-first paint never shows pre-like zeroes. */
+function patchPostCaches(
+  postId: string,
+  patch: Partial<RealPost> | null,
+) {
+  for (const key of POST_CACHE_KEYS) {
+    updateStaleCache<RealPost[]>(key, (data) =>
+      Array.isArray(data)
+        ? patch === null
+          ? data.filter((post) => post.id !== postId)
+          : data.map((post) =>
+              post.id === postId ? { ...post, ...patch } : post,
+            )
+        : data,
+    );
+  }
 }
 
 /** Stories live only in the story row/viewer, never in grids or feeds. */
@@ -571,9 +625,10 @@ export async function listRealPosts(
   // lists never carry stories; an explicit kind filters to it.
   // Expiry for kind=story is enforced by the story surfaces via
   // activeStories() so management lists can still see old stories.
+  const visible = visiblePosts(posts, getStoredRealUser()?.username);
   return options.kind
-    ? dedupePosts(posts).filter((post) => post.kind === options.kind)
-    : nonStoryPosts(posts);
+    ? visible.filter((post) => post.kind === options.kind)
+    : nonStoryPosts(visible);
 }
 
 export async function listUserPosts(
@@ -623,6 +678,7 @@ export async function recordPostView(id: string): Promise<number> {
 
 export async function deleteRealPost(id: string): Promise<void> {
   await request(`/posts/${encodeURIComponent(id)}`, { method: "DELETE" });
+  patchPostCaches(id, null);
   try {
     window.dispatchEvent(
       new CustomEvent("dixlen:post-deleted", { detail: { id } }),
@@ -702,6 +758,9 @@ export async function createPostComment(
     method: "POST",
     body: { body },
   });
+  if (typeof res.comment_count === "number") {
+    patchPostCaches(postId, { comment_count: res.comment_count });
+  }
   return {
     comment: res.comment,
     // Null when the backend did not send a count: the caller keeps
@@ -719,10 +778,10 @@ export async function deletePostComment(
     `/posts/${encodeURIComponent(postId)}/comments/${encodeURIComponent(commentId)}`,
     { method: "DELETE" },
   );
-  return {
-    comment_count:
-      typeof res.comment_count === "number" ? res.comment_count : null,
-  };
+  const comment_count =
+    typeof res.comment_count === "number" ? res.comment_count : null;
+  if (comment_count !== null) patchPostCaches(postId, { comment_count });
+  return { comment_count };
 }
 
 export async function getPublicProfile(username: string): Promise<RealProfile> {
@@ -781,10 +840,15 @@ export async function toggleRepost(postId: string): Promise<RepostResult> {
     `/posts/${encodeURIComponent(postId)}/repost`,
     { method: "POST", body: {} },
   );
-  return {
+  const result = {
     reposted: Boolean(res.reposted),
     repost_count: typeof res.repost_count === "number" ? res.repost_count : 0,
   };
+  patchPostCaches(postId, {
+    reposted_by_me: result.reposted,
+    repost_count: result.repost_count,
+  });
+  return result;
 }
 
 export interface LikeResult {
@@ -797,10 +861,15 @@ export async function toggleLike(postId: string): Promise<LikeResult> {
     `/posts/${encodeURIComponent(postId)}/like`,
     { method: "POST", body: {} },
   );
-  return {
+  const result = {
     liked: Boolean(res.liked ?? res.liked_by_me),
     like_count: typeof res.like_count === "number" ? res.like_count : 0,
   };
+  patchPostCaches(postId, {
+    liked_by_me: result.liked,
+    like_count: result.like_count,
+  });
+  return result;
 }
 
 export interface ReactionResult {
@@ -813,15 +882,17 @@ export interface ReactionResult {
 }
 
 /**
- * POST /posts/:id/reaction {reaction}. Sending the reaction I
- * already have toggles it off (same contract as like); sending a
- * different one replaces it. The response is the authority:
- * my_reaction plus the reactions summary (and like_count when the
- * backend includes it) reconcile the optimistic UI.
+ * POST /posts/:id/reaction {reaction} for the non-like reactions
+ * (love/haha/wow/sad/angry, or null to clear). The backend stores
+ * the heart like separately (POST /posts/:id/like) and rejects
+ * "like" here, so callers go through changePostReaction below,
+ * which sequences the two endpoints into the single-reaction
+ * model the UI shows. The response is the authority: my_reaction
+ * plus the reactions summary reconcile the optimistic UI.
  */
 export async function setPostReaction(
   postId: string,
-  reaction: ReactionKey,
+  reaction: Exclude<ReactionKey, "like"> | null,
 ): Promise<ReactionResult> {
   const res = await request<{
     my_reaction?: string | null;
@@ -830,6 +901,7 @@ export async function setPostReaction(
     reaction_counts?: Partial<Record<ReactionKey, number>> | null;
     like_count?: number;
     liked?: boolean;
+    liked_by_me?: boolean;
     post?: RealPost;
   }>(`/posts/${encodeURIComponent(postId)}/reaction`, {
     method: "POST",
@@ -840,7 +912,7 @@ export async function setPostReaction(
     ? source.my_reaction
     : isReactionKey(res.reaction)
       ? res.reaction
-      : res.liked
+      : res.liked || res.liked_by_me || source.liked_by_me
         ? ("like" as ReactionKey)
         : null;
   const likeCount =
@@ -849,7 +921,7 @@ export async function setPostReaction(
       : typeof res.like_count === "number"
         ? res.like_count
         : null;
-  return {
+  const result: ReactionResult = {
     my_reaction: myReaction,
     has_summary: Boolean(
       source.reactions ?? res.reactions ?? source.reaction_counts ??
@@ -862,6 +934,91 @@ export async function setPostReaction(
     }),
     like_count: likeCount,
   };
+  patchPostCaches(postId, {
+    my_reaction: result.my_reaction,
+    reactions: source.reactions ?? res.reactions ?? undefined,
+    ...(likeCount !== null ? { like_count: likeCount } : {}),
+    liked_by_me: result.my_reaction === "like",
+  });
+  return result;
+}
+
+/**
+ * Move my single UI reaction from `current` to `next` (null =
+ * remove) on the real backend, whatever the pair is:
+ *  - like lives on POST /posts/:id/like (a toggle),
+ *  - love/haha/wow/sad/angry live on POST /posts/:id/reaction
+ *    (set semantics; null clears),
+ * and the two must never coexist, or the total double-counts me.
+ * So switching kinds first clears the old store, then sets the
+ * new one; if the second call fails the first is rolled back
+ * best-effort before the error surfaces.
+ */
+export async function changePostReaction(
+  postId: string,
+  current: ReactionKey | null,
+  next: ReactionKey | null,
+): Promise<ReactionResult> {
+  if (current === next) {
+    // Nothing to move; still answer with a summary-shaped result
+    // the caller can reconcile against (has_summary false keeps
+    // its optimistic counts).
+    return {
+      my_reaction: next,
+      reaction_counts: {},
+      has_summary: false,
+      like_count: null,
+    };
+  }
+  const clearCurrent = async (): Promise<ReactionResult | LikeResult> =>
+    current === "like"
+      ? toggleLike(postId)
+      : setPostReaction(postId, null);
+  const setNext = async (): Promise<ReactionResult | LikeResult> =>
+    next === "like"
+      ? toggleLike(postId)
+      : setPostReaction(postId, next as Exclude<ReactionKey, "like">);
+
+  let cleared: ReactionResult | LikeResult | null = null;
+  if (current !== null && next !== null && (current === "like") !== (next === "like")) {
+    cleared = await clearCurrent();
+  }
+  try {
+    const res =
+      next === null ? await clearCurrent() : await setNext();
+    if ("my_reaction" in res) return res;
+    // Like endpoint answered: fold it into the reaction shape.
+    // A leftover non-like summary cannot exist here (cleared
+    // above when switching), so counts are the like count alone
+    // plus whatever the clear step reported.
+    const base =
+      cleared && "reaction_counts" in cleared ? cleared.reaction_counts : {};
+    const counts = { ...base };
+    if (res.like_count > 0) counts.like = res.like_count;
+    else delete counts.like;
+    return {
+      my_reaction: res.liked ? "like" : null,
+      reaction_counts: counts,
+      has_summary: Boolean(cleared && "has_summary" in cleared && cleared.has_summary),
+      like_count: res.like_count,
+    };
+  } catch (err) {
+    // Roll the clear back so server state matches the UI rollback.
+    if (cleared) {
+      try {
+        if (current === "like") await toggleLike(postId);
+        else if (current) {
+          await setPostReaction(
+            postId,
+            current as Exclude<ReactionKey, "like">,
+          );
+        }
+      } catch {
+        /* best effort; the original error is the one to show */
+      }
+    }
+    throw err;
+  }
 }
 
 // --- Public profile bundle ---------------------------------------------

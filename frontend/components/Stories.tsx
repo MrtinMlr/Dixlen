@@ -15,8 +15,10 @@ import { AiBadge } from "../lib/bot-avatar";
 import { Avatar } from "./Avatar";
 import {
   activeStories,
+  deleteRealPost,
   listRealPosts,
   listUserPosts,
+  visiblePosts,
   type RealPost,
 } from "../lib/posts-api";
 import { IconDots, IconPlus, IconSend, IconX } from "./icons";
@@ -131,6 +133,7 @@ export function StoryViewer({
   menuItems,
   headerLabel,
   onIndexChange,
+  onDeleted,
 }: {
   stories: ViewerStory[];
   startIndex: number;
@@ -141,6 +144,8 @@ export function StoryViewer({
   /** Shown next to the author instead of just the age (highlight title). */
   headerLabel?: string;
   onIndexChange?: (index: number) => void;
+  /** Own story deleted in the viewer; parent drops it from its list. */
+  onDeleted?: (id: string) => void;
 }) {
   const { realUser } = useAuth();
   const router = useRouter();
@@ -154,10 +159,20 @@ export function StoryViewer({
   const [holding, setHolding] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
   const [pickerOpen, setPickerOpen] = useState(false);
+  const [confirmingDelete, setConfirmingDelete] = useState(false);
+  const [deleting, setDeleting] = useState(false);
+  const [deleteError, setDeleteError] = useState("");
+  // Media must actually be on screen before the clock runs: the
+  // first view used to sit black while the 5s timer burned.
+  const [mediaLoaded, setMediaLoaded] = useState(false);
+  const [mediaFailed, setMediaFailed] = useState(false);
+  const [mediaAttempt, setMediaAttempt] = useState(0);
   const indexRef = useRef(index);
   indexRef.current = index;
   const pausedRef = useRef(false);
-  pausedRef.current = paused || holding || menuOpen || pickerOpen || replyFocused || replySending;
+  pausedRef.current =
+    paused || holding || menuOpen || pickerOpen || replyFocused ||
+    replySending || confirmingDelete || deleting;
   const videoRef = useRef<HTMLVideoElement>(null);
   const holdStartRef = useRef(0);
 
@@ -197,6 +212,29 @@ export function StoryViewer({
     onIndexChange?.(index);
   }, [index, onIndexChange]);
 
+  // Parent dropped a deleted story: stay on the next one, or
+  // close when none are left.
+  useEffect(() => {
+    if (stories.length === 0) onClose();
+    else if (index >= stories.length) setIndex(stories.length - 1);
+  }, [stories.length, index, onClose]);
+
+  // Reset load state per story; text stories are ready instantly.
+  // Preload the next story's image so tap-through is not black.
+  useEffect(() => {
+    setMediaLoaded(!story?.image);
+    setMediaFailed(false);
+    setMediaAttempt(0);
+    setConfirmingDelete(false);
+    setDeleteError("");
+    const next = stories[index + 1];
+    if (next?.image && !next.mediaType?.startsWith("video/")) {
+      const img = new Image();
+      img.src = assetUrl(next.image);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [index, story?.id]);
+
   // Viewing a story marks its ring viewed, however you leave it.
   useEffect(() => {
     if (story) onViewed(story.id);
@@ -215,7 +253,7 @@ export function StoryViewer({
   useEffect(() => {
     progressRef.current = 0;
     setProgress(0);
-    if (isVideo) return;
+    if (isVideo || !mediaLoaded) return;
     const t = window.setInterval(() => {
       if (pausedRef.current) return;
       progressRef.current += 2;
@@ -226,7 +264,7 @@ export function StoryViewer({
       setProgress(progressRef.current);
     }, 100);
     return () => window.clearInterval(t);
-  }, [index, go, isVideo]);
+  }, [index, go, isVideo, mediaLoaded]);
 
   useEffect(() => {
     const video = videoRef.current;
@@ -282,6 +320,27 @@ export function StoryViewer({
     }
   };
 
+  const deleteOwnStory = async () => {
+    if (deleting || !isOwnStory) return;
+    setDeleting(true);
+    setDeleteError("");
+    try {
+      await deleteRealPost(story.id);
+      setConfirmingDelete(false);
+      setMenuOpen(false);
+      onDeleted?.(story.id);
+      if (!onDeleted) onClose();
+    } catch (err) {
+      setDeleteError(
+        err instanceof RealApiError
+          ? err.message
+          : "Could not delete that story. Try again.",
+      );
+    } finally {
+      setDeleting(false);
+    }
+  };
+
   // Press-and-hold pauses (Instagram); a quick tap still navigates.
   const holdProps = (dir: 1 | -1) => ({
     onPointerDown: () => {
@@ -302,7 +361,7 @@ export function StoryViewer({
       role="dialog"
       aria-modal="true"
       aria-label={`${authorName}'s story`}
-      className="fixed inset-0 z-[70] flex flex-col bg-black"
+      className="fixed inset-0 z-[95] flex flex-col bg-black"
     >
       {/* Progress segments: this author's stories */}
       <div className="flex gap-1 px-3 pt-3" aria-hidden="true">
@@ -353,9 +412,10 @@ export function StoryViewer({
         {isOwnStory && (
           <button
             type="button"
-            onClick={() => setMenuOpen(true)}
+            onClick={() => setMenuOpen((v) => !v)}
             aria-label="Story options"
             aria-haspopup="menu"
+            aria-expanded={menuOpen}
             className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full text-white transition-colors hover:bg-white/10"
           >
             <IconDots className="h-6 w-6" />
@@ -375,14 +435,21 @@ export function StoryViewer({
       <div className="relative flex min-h-0 flex-1 items-center justify-center p-4">
         {isVideo ? (
           <video
-            key={story.id}
+            key={`${story.id}-${mediaAttempt}`}
             ref={videoRef}
-            src={assetUrl(story.image)}
+            src={`${assetUrl(story.image)}${mediaAttempt ? `${assetUrl(story.image).includes("?") ? "&" : "?"}retry=${mediaAttempt}` : ""}`}
             autoPlay
             muted
             playsInline
+            preload="auto"
             aria-label={`${authorName}'s story`}
-            className="max-h-full max-w-full rounded-lg object-contain"
+            className={`max-h-full max-w-full rounded-lg object-contain transition-opacity ${mediaLoaded ? "opacity-100" : "opacity-0"}`}
+            onLoadedData={() => setMediaLoaded(true)}
+            onCanPlay={() => setMediaLoaded(true)}
+            onError={() => {
+              setMediaFailed(true);
+              setMediaLoaded(true);
+            }}
             onTimeUpdate={(e) => {
               const v = e.currentTarget;
               if (v.duration > 0) setProgress((v.currentTime / v.duration) * 100);
@@ -391,9 +458,15 @@ export function StoryViewer({
           />
         ) : story.image ? (
           <img
-            src={assetUrl(story.image)}
+            key={`${story.id}-${mediaAttempt}`}
+            src={`${assetUrl(story.image)}${mediaAttempt ? `${assetUrl(story.image).includes("?") ? "&" : "?"}retry=${mediaAttempt}` : ""}`}
             alt={`${authorName}'s story`}
-            className="max-h-full max-w-full rounded-lg object-contain"
+            onLoad={() => setMediaLoaded(true)}
+            onError={() => {
+              setMediaFailed(true);
+              setMediaLoaded(true);
+            }}
+            className={`max-h-full max-w-full rounded-lg object-contain transition-opacity ${mediaLoaded ? "opacity-100" : "opacity-0"}`}
           />
         ) : (
           // Full text, never clipped mid-sentence: long captions
@@ -402,6 +475,39 @@ export function StoryViewer({
           <p className="relative z-10 max-h-full max-w-sm overflow-y-auto whitespace-pre-wrap break-words px-2 text-center text-xl font-semibold leading-8 text-white">
             {story.caption}
           </p>
+        )}
+        {!mediaLoaded && story.image && (
+          <span
+            role="status"
+            aria-label="Loading story"
+            className="absolute inset-0 flex flex-col items-center justify-center gap-3"
+          >
+            <span
+              aria-hidden="true"
+              className="h-8 w-8 animate-spin rounded-full border-[3px] border-white/25 border-t-white"
+            />
+            <span className="text-sm font-medium text-white/70">
+              Loading story…
+            </span>
+          </span>
+        )}
+        {mediaFailed && (
+          <span className="absolute inset-0 z-10 flex flex-col items-center justify-center gap-3 px-6 text-center">
+            <span className="text-[15px] font-semibold text-white">
+              This story could not load
+            </span>
+            <button
+              type="button"
+              onClick={() => {
+                setMediaFailed(false);
+                setMediaLoaded(false);
+                setMediaAttempt((n) => n + 1);
+              }}
+              className="flex min-h-11 items-center rounded-full bg-white px-5 text-sm font-bold text-black"
+            >
+              Retry
+            </button>
+          </span>
         )}
         <button
           type="button"
@@ -496,7 +602,7 @@ export function StoryViewer({
             onClick={() => setMenuOpen(false)}
             className="absolute inset-0 cursor-default bg-black/50"
           />
-          <div className="dx-sheet-up absolute inset-x-3 bottom-[calc(0.75rem+env(safe-area-inset-bottom))] overflow-hidden rounded-3xl bg-white p-2 dark:bg-vk-dark-card sm:inset-x-auto sm:right-4 sm:w-80">
+          <div className="dx-sheet-up absolute inset-x-3 bottom-[calc(0.75rem+env(safe-area-inset-bottom))] max-h-[80dvh] overflow-y-auto rounded-3xl bg-white p-2 dark:bg-vk-dark-card sm:inset-x-auto sm:right-4 sm:w-80">
             <button
               type="button"
               role="menuitem"
@@ -508,6 +614,49 @@ export function StoryViewer({
             >
               Add to highlight
             </button>
+            {confirmingDelete ? (
+              <div className="px-4 py-3">
+                <p className="text-[15px] font-bold text-vk-text dark:text-vk-dark-text">
+                  Delete this story?
+                </p>
+                <p className="mt-1 text-sm leading-6 text-vk-text-alt dark:text-vk-dark-muted">
+                  It will be removed for everyone right away, including
+                  from any highlight it is saved in.
+                </p>
+                {deleteError && (
+                  <p role="alert" className="mt-2 text-sm font-semibold text-vk-error">
+                    {deleteError}
+                  </p>
+                )}
+                <div className="mt-3 flex gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setConfirmingDelete(false)}
+                    disabled={deleting}
+                    className="dx-btn dx-btn-secondary min-h-11 flex-1"
+                  >
+                    Keep it
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void deleteOwnStory()}
+                    disabled={deleting}
+                    className="dx-btn min-h-11 flex-1 bg-vk-error text-white hover:bg-vk-red-hover disabled:opacity-50"
+                  >
+                    {deleting ? "Deleting…" : "Delete story"}
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => setConfirmingDelete(true)}
+                className="flex min-h-12 w-full items-center rounded-2xl px-4 text-left text-[15px] font-semibold text-vk-error transition-colors hover:bg-vk-highlight dark:hover:bg-vk-dark-alt"
+              >
+                Delete story
+              </button>
+            )}
             {(menuItems ?? []).map((item) => (
               <button
                 key={item.label}
@@ -528,7 +677,10 @@ export function StoryViewer({
             ))}
             <button
               type="button"
-              onClick={() => setMenuOpen(false)}
+              onClick={() => {
+                setMenuOpen(false);
+                setConfirmingDelete(false);
+              }}
               className="flex min-h-12 w-full items-center justify-center rounded-2xl px-4 text-[15px] font-semibold text-vk-text-alt transition-colors hover:bg-vk-highlight dark:text-vk-dark-muted dark:hover:bg-vk-dark-alt"
             >
               Cancel
@@ -569,14 +721,23 @@ export function StoriesRow() {
   useEffect(() => {
     let cancelled = false;
     const cached = peekStaleCache<RealPost[]>("stories");
-    if (cached) setPosts(activeStories(cached.data));
+    if (cached)
+      setPosts(
+        activeStories(
+          visiblePosts(cached.data, realUser?.username ?? user?.username),
+        ),
+      );
     const load = () => {
       resilientLoad("stories", () =>
         listRealPosts({ kind: "story", limit: 60 }),
       )
         .then(({ data, stale: fromCache }) => {
           if (cancelled) return;
-          setPosts(activeStories(data));
+          setPosts(
+            activeStories(
+              visiblePosts(data, realUser?.username ?? user?.username),
+            ),
+          );
           setStale(fromCache);
         })
         .catch(() => {
@@ -759,6 +920,9 @@ export function StoriesRow() {
           startIndex={Math.min(openIndex, flatStories.length - 1)}
           onClose={() => setOpenIndex(null)}
           onViewed={markViewed}
+          onDeleted={(id) =>
+            setPosts((prev) => prev.filter((post) => post.id !== id))
+          }
         />
       )}
     </>
@@ -878,22 +1042,36 @@ export function ProfileStoryAvatar({
       ) : (
         ringed
       )}
-      {isOwn && (
-        <button
-          type="button"
-          onClick={openCreateStory}
-          aria-label={hasStory ? "Add another story" : "Add a story"}
-          className="absolute bottom-1 right-1 flex h-7 w-7 items-center justify-center rounded-full border-2 border-white bg-vk-violet text-white after:absolute after:-inset-2 after:content-[''] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-vk-violet dark:border-vk-dark-bg"
-        >
-          <IconPlus className="h-4 w-4" />
-        </button>
-      )}
+      {isOwn &&
+        (hasStory ? (
+          <button
+            type="button"
+            onClick={openCreateStory}
+            aria-label="Add another story"
+            className="absolute bottom-1 right-1 flex h-7 w-7 items-center justify-center rounded-full border-2 border-white bg-vk-violet text-white after:absolute after:-inset-2 after:content-[''] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-vk-violet dark:border-vk-dark-bg"
+          >
+            <IconPlus className="h-4 w-4" />
+          </button>
+        ) : (
+          // No story yet: the avatar itself is the Add button, so
+          // the badge is visual only (not a second duplicate tap
+          // target with the same label).
+          <span
+            aria-hidden="true"
+            className="pointer-events-none absolute bottom-1 right-1 flex h-7 w-7 items-center justify-center rounded-full border-2 border-white bg-vk-violet text-white dark:border-vk-dark-bg"
+          >
+            <IconPlus className="h-4 w-4" />
+          </span>
+        ))}
       {open && hasStory && (
         <StoryViewer
           stories={chronological.map(realToViewerStory)}
           startIndex={0}
           onClose={() => setOpen(false)}
           onViewed={markViewed}
+          onDeleted={(id) =>
+            setStories((prev) => prev.filter((post) => post.id !== id))
+          }
         />
       )}
     </span>

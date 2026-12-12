@@ -325,7 +325,7 @@ export function SideRail() {
         </IgNavItem>
         <IgNavItem
           href="/search"
-          label="Explore"
+          label="Search"
           active={searchActive}
           dark={reelsActive}
         >

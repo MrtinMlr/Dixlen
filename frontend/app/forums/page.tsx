@@ -2,6 +2,13 @@
 // group conversation lives in Messages today.
 import { NotOpenYet } from "../../components/NotOpenYet";
 
+export const metadata = {
+  title: "Forums | Dixlen",
+  description: "Forums are not connected on Dixlen yet; group conversation lives in Messages.",
+  robots: { index: false, follow: false },
+};
+
+
 export default function ForumsPage() {
   return (
     <NotOpenYet

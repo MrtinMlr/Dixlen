@@ -1,5 +1,6 @@
 import Link from "next/link";
 import { IS_DEMO } from "../../lib/demo";
+import { PublicFooter } from "../../components/PublicPage";
 
 export const metadata = {
   title: "Terms | Dixlen",
@@ -86,6 +87,7 @@ export default function TermsPage() {
           </p>
         </section>
       </div>
+      <PublicFooter current="/terms" />
     </div>
   );
 }

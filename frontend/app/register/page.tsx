@@ -44,12 +44,13 @@ async function registerAction(
       ? ((await reg.json().catch(() => ({}))) as { recovery_code?: string })
       : {};
     if (!reg.ok) {
-      const data: unknown = await reg.json().catch(() => ({}));
-      const msg =
-        typeof data === "object" && data !== null && "error" in data
-          ? String((data as { error: unknown }).error)
-          : "Could not create your account.";
-      return { error: reg.status === 409 ? "That username or email is already taken." : msg };
+      // Generic on purpose: never reveal which detail is taken.
+      return {
+        error:
+          reg.status === 429
+            ? "Too many attempts. Wait a few minutes, then try again."
+            : "We could not create an account with those details. If you already have an account, log in instead. Otherwise check the fields and try a different username.",
+      };
     }
     // Register returns no token — sign in right away.
     const loginRes = await fetch(`${API_BASE}/auth/login`, {
@@ -76,7 +77,7 @@ async function registerAction(
   } catch {
     return { error: "Could not reach the server. Try again." };
   }
-  redirect("/");
+  redirect("/onboarding");
 }
 
 export default async function RegisterPage() {

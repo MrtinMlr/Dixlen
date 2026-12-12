@@ -318,7 +318,7 @@ export function RealPostTile({
     <Link
       href={`/reels?id=${encodeURIComponent(post.id)}`}
       aria-label={`${post.kind} by @${post.author.username}${post.caption ? `: ${post.caption}` : ""}`}
-      className={`group relative block w-full overflow-hidden bg-vk-highlight text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-vk-violet dark:bg-vk-dark-alt ${
+      className={`group relative block w-full overflow-hidden bg-gradient-to-br from-vk-violet-soft to-vk-highlight text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-vk-violet dark:bg-vk-dark-alt ${
         tall ? "row-span-2 h-full" : "aspect-[3/4]"
       }`}
       onMouseEnter={() => {
@@ -397,6 +397,7 @@ export function RealPostsPanel({
   emptyTitle,
   emptyBody,
   onCount,
+  onDeleted,
   posts: provided,
   hideCreateAction = false,
 }: {
@@ -405,6 +406,8 @@ export function RealPostsPanel({
   emptyTitle: string;
   emptyBody: string;
   onCount?: (count: number) => void;
+  /** A tile was deleted here; header counts decrement at once. */
+  onDeleted?: (id: string) => void;
   /** Posts from an already-loaded profile bundle, when available. */
   posts?: RealPost[];
   hideCreateAction?: boolean;
@@ -508,9 +511,10 @@ export function RealPostsPanel({
         <RealPostTile
           key={post.id}
           post={post}
-          onDeleted={(id) =>
-            setDeletedIds((prev) => new Set(prev).add(id))
-          }
+          onDeleted={(id) => {
+            setDeletedIds((prev) => new Set(prev).add(id));
+            onDeleted?.(id);
+          }}
           onCaptionSaved={(id, caption) =>
             setCaptionOverrides((prev) => ({ ...prev, [id]: caption }))
           }

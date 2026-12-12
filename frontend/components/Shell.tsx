@@ -19,28 +19,42 @@ import { normalizePathname } from "../lib/pathname";
 // own internal layout inside the 1184px container — the feed's own
 // 3-column grid and the right rail live there, untouched.
 // No footer — removed entirely (Martin, 2026-12-05).
-// /login, /register, /privacy and /terms are bare — no chrome. Every
+// /login, /register, the public pages (/about, /contact, /faq,
+// /guidelines, /changelog, /privacy, /terms) are bare — no chrome,
+// and guests may read them. /onboarding is bare too but signed-in
+// only: it is the step right after signup. Every
 // other page is signed-in only (Martin, 2026-12-01): the guard below
 // renders a loading state until auth is known and sends guests to
 // /login?next=<path> before any app content renders, so a guest never
 // sees the feed or any app page, even for a frame. (The / feed page has
 // the same gate on the server, via the session cookie, so guests never
 // receive post HTML at all.)
-const PUBLIC_PATHS = ["/login", "/register", "/privacy", "/terms"];
+const PUBLIC_PATHS = [
+  "/login",
+  "/register",
+  "/about",
+  "/contact",
+  "/faq",
+  "/guidelines",
+  "/changelog",
+  "/privacy",
+  "/terms",
+];
 
 export function Shell({ children }: { children: React.ReactNode }) {
   const pathname = normalizePathname(usePathname());
   const router = useRouter();
   const { user, loading } = useAuth();
-  const bare = PUBLIC_PATHS.includes(pathname);
+  const isPublic = PUBLIC_PATHS.includes(pathname);
+  const bare = isPublic || pathname === "/onboarding";
   const immersive = pathname === "/reels";
 
   useEffect(() => {
-    if (bare || loading || user) return;
+    if (isPublic || loading || user) return;
     router.replace(`/login?next=${encodeURIComponent(pathname)}`);
-  }, [bare, loading, user, pathname, router]);
+  }, [isPublic, loading, user, pathname, router]);
 
-  if (bare) {
+  if (isPublic) {
     return <div className="min-h-full">{children}</div>;
   }
 
@@ -56,7 +70,7 @@ export function Shell({ children }: { children: React.ReactNode }) {
   // is baked in at build time with the demo basePath (assetUrl()).
   if (loading || !user) {
     return (
-      <div className="flex min-h-screen flex-col items-center justify-center gap-4 bg-vk-bg px-4 dark:bg-vk-dark-bg">
+      <div id="main-content" tabIndex={-1} className="flex min-h-screen flex-col items-center justify-center gap-4 bg-vk-bg px-4 outline-none dark:bg-vk-dark-bg">
         <img
           src={assetUrl("/vk/logo.png")}
           alt="Dixlen"
@@ -76,11 +90,17 @@ export function Shell({ children }: { children: React.ReactNode }) {
     );
   }
 
+  if (bare) {
+    // Signed-in onboarding: no chrome, but the login gate above has
+    // already run, so guests never see it.
+    return <div className="min-h-full">{children}</div>;
+  }
+
   if (immersive) {
     return (
       <div className="min-h-full bg-black">
         <SideRail />
-        <main className="lg:pl-20 xl:pl-60">{children}</main>
+        <main id="main-content" tabIndex={-1} className="outline-none lg:pl-20 xl:pl-60">{children}</main>
       </div>
     );
   }
@@ -98,15 +118,15 @@ export function Shell({ children }: { children: React.ReactNode }) {
     <div className="min-h-full">
       <TopBar />
       <MobileHeader />
-      {/* Inside a thread the mobile bottom nav hides (IG/Telegram):
-          the wrapper class lets globals.css drop SideRail's mobile
-          <nav> (its direct child) below lg while the desktop rail
-          and create sheet keep working. */}
-      <div className={isThread ? "dx-thread-shell" : undefined}>
-        <SideRail />
-      </div>
+      {/* Bottom nav is stable on every surface, threads included
+          (audit-4): Home / Search / Reels / Messages / Profile
+          never disappear. The thread column reserves space for it
+          on mobile (RealChat root height). */}
+      <SideRail />
       <main
-        className={`w-full min-w-0 max-w-full lg:pl-20 lg:pt-14 xl:pl-60 ${
+        id="main-content"
+        tabIndex={-1}
+        className={`w-full min-w-0 max-w-full outline-none lg:pl-20 lg:pt-14 xl:pl-60 ${
           noMobileHeader ? "pt-0" : "pt-14"
         }`}
       >

@@ -2,6 +2,13 @@
 // balance or ledger.
 import { NotOpenYet } from "../../components/NotOpenYet";
 
+export const metadata = {
+  title: "Credits | Dixlen",
+  description: "Credits are not connected on Dixlen yet.",
+  robots: { index: false, follow: false },
+};
+
+
 export default function CreditsPage() {
   return (
     <NotOpenYet

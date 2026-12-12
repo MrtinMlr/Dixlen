@@ -4,7 +4,9 @@ import { cookies } from "next/headers";
 import { Suspense } from "react";
 import "./globals.css";
 import { Shell } from "../components/Shell";
+import { ServiceWorkerRegister } from "../components/ServiceWorkerRegister";
 import { TokenSync } from "../components/TokenSync";
+import { assetUrl } from "../lib/asset";
 import { AuthProvider } from "../lib/auth";
 import { IS_DEMO } from "../lib/demo";
 
@@ -16,6 +18,10 @@ const inter = Inter({
   variable: "--font-inter",
   subsets: ["latin"],
   weight: ["400", "500", "600", "700", "800", "900"],
+  // Explicit: text renders in the fallback immediately and swaps to
+  // Inter when it arrives (next/font's default, pinned so a future
+  // config change cannot silently regress it to block/optional).
+  display: "swap",
 });
 
 // Chat (and every composer) needs the layout viewport to shrink when
@@ -28,11 +34,70 @@ export const viewport: Viewport = {
   initialScale: 1,
   viewportFit: "cover",
   interactiveWidget: "resizes-content",
+  // Browser chrome follows the app background in each scheme
+  // (vk-bg #fafafa / vk-dark-bg #0c0c0f in globals.css).
+  themeColor: [
+    { media: "(prefers-color-scheme: light)", color: "#fafafa" },
+    { media: "(prefers-color-scheme: dark)", color: "#0c0c0f" },
+  ],
 };
 
+// Canonical origin for the current deployment (GitHub Pages subpath).
+// Absolute URLs below are deliberate: relative metadata URLs resolve
+// against metadataBase, and a root-relative path would drop /Dixlen.
+const SITE_URL = "https://mrtinmlr.github.io/Dixlen/";
+const SITE_DESCRIPTION =
+  "Dixlen social community: profiles, feed, groups, and messages.";
+const OG_IMAGE = {
+  url: "https://mrtinmlr.github.io/Dixlen/landing-community.jpg",
+  width: 1920,
+  height: 1280,
+  alt: "People talking together in a community space",
+};
+
+// No title.template: public pages already carry full titles
+// ("Privacy | Dixlen"), so a template would double the suffix.
+// Routes set their own full "X | Dixlen" title (page metadata or a
+// segment layout for client pages); signed-in routes also set
+// robots noindex there. This root block is the fallback + social card.
 export const metadata: Metadata = {
+  metadataBase: new URL(SITE_URL),
   title: "Dixlen",
-  description: "Dixlen social community: profiles, feed, groups, and messages.",
+  description: SITE_DESCRIPTION,
+  applicationName: "Dixlen",
+  alternates: { canonical: SITE_URL },
+  openGraph: {
+    type: "website",
+    siteName: "Dixlen",
+    title: "Dixlen",
+    description: SITE_DESCRIPTION,
+    url: SITE_URL,
+    images: [OG_IMAGE],
+  },
+  twitter: {
+    card: "summary_large_image",
+    title: "Dixlen",
+    description: SITE_DESCRIPTION,
+    images: [OG_IMAGE],
+  },
+  appleWebApp: {
+    capable: true,
+    title: "Dixlen",
+    statusBarStyle: "default",
+  },
+};
+
+// Structured data: what Dixlen is, nothing it is not (no ratings, no
+// price, no user counts). Kept in sync with the metadata above.
+const JSON_LD = {
+  "@context": "https://schema.org",
+  "@type": "SoftwareApplication",
+  name: "Dixlen",
+  description: SITE_DESCRIPTION,
+  url: SITE_URL,
+  applicationCategory: "SocialNetworkingApplication",
+  operatingSystem: "Web",
+  image: OG_IMAGE.url,
 };
 
 // Sets the initial theme class before first paint (no flash). Reads the
@@ -49,8 +114,31 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
     >
       <head>
         <script dangerouslySetInnerHTML={{ __html: THEME_INIT_SCRIPT }} />
+        {/* PWA manifest: manual link via assetUrl() so the href
+            carries the /Dixlen basePath in the static export and is
+            root-relative at a domain root. The manifest's own URLs
+            are relative, so they resolve correctly under either. */}
+        <link rel="manifest" href={assetUrl("/manifest.webmanifest")} />
+        {/* The API is a separate origin; warm the connection before
+            the first feed/messages fetch needs it. */}
+        <link
+          rel="preconnect"
+          href="https://dixlen-api.dixlen.workers.dev"
+          crossOrigin="anonymous"
+        />
+        <link rel="dns-prefetch" href="https://dixlen-api.dixlen.workers.dev" />
+        <script
+          type="application/ld+json"
+          dangerouslySetInnerHTML={{ __html: JSON.stringify(JSON_LD) }}
+        />
       </head>
       <body className="min-h-full bg-vk-bg text-vk-text dark:bg-vk-dark-bg dark:text-vk-dark-text">
+        {/* First focusable element on every page: keyboard users skip
+            the header/rail straight to <main id="main-content">. */}
+        <a href="#main-content" className="dx-skip-link">
+          Skip to content
+        </a>
+        <ServiceWorkerRegister />
         <AuthProvider>
           <Suspense fallback={null}>
             <TokenSyncServer />

@@ -3,6 +3,12 @@ import { FeedClient } from "../components/FeedClient";
 import { IS_DEMO } from "../lib/demo";
 import { validSessionToken } from "../lib/server-auth";
 
+export const metadata = {
+  title: "Dixlen",
+  description: "Dixlen social community: profiles, feed, groups, and messages.",
+};
+
+
 // The feed is signed-in only (Martin, 2026-12-01). In the static
 // export there is no server gate: the Shell guard sends signed-out
 // visitors to /login and FeedClient loads the latest real posts

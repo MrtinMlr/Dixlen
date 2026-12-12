@@ -1,6 +1,13 @@
 // Blog has no backend yet. Honest empty state, no sample articles.
 import { NotOpenYet } from "../../components/NotOpenYet";
 
+export const metadata = {
+  title: "Blog | Dixlen",
+  description: "The Dixlen blog is not connected yet.",
+  robots: { index: false, follow: false },
+};
+
+
 export default function BlogPage() {
   return (
     <NotOpenYet

@@ -19,11 +19,10 @@ import { useAuth } from "../../lib/auth";
 import { AiBadge, BotAvatar } from "../../lib/bot-avatar";
 import { botForUsername } from "../../lib/bots";
 import {
-  collectionsFor,
-  createCollection,
   isPostSaved,
-  removePostFromCollection,
-  savePostToCollection,
+  savedPostIds,
+  toggleSavedPost,
+  useCollections,
 } from "../../lib/local-social";
 import {
   IconChevronLeft,
@@ -31,13 +30,16 @@ import {
   IconIgBookmark,
   IconIgPlay,
   IconIgSearch,
+  IconPlus,
   IconX,
 } from "../../components/icons";
 import {
   dedupePosts,
+  getRealPost,
   listRealPosts,
   nonStoryPosts,
   sortPostsNewest,
+  visiblePosts,
   type RealPost,
 } from "../../lib/posts-api";
 import { profileHref } from "../../lib/profile-link";
@@ -119,6 +121,8 @@ function SearchInner() {
   const [followBusy, setFollowBusy] = useState<string | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const pendingSaveRef = useRef(false);
+  const meUsernameRef = useRef<string | null>(null);
+  meUsernameRef.current = realUser?.username ?? user?.username ?? null;
   const runSeqRef = useRef(0);
 
 
@@ -160,7 +164,11 @@ function SearchInner() {
   const loadExplore = useCallback(async () => {
     const cached = peekStaleCache<RealPost[]>("explore-posts");
     if (cached) {
-      setExploreRealPosts(sortPostsNewest(nonStoryPosts(cached.data)));
+      setExploreRealPosts(
+        sortPostsNewest(
+          nonStoryPosts(visiblePosts(cached.data, meUsernameRef.current)),
+        ),
+      );
       setExploreLoading(false);
     }
     try {
@@ -168,7 +176,11 @@ function SearchInner() {
         listRealPosts({ limit: 60 }),
       );
       // Explore is posts/reels only: stories excluded, deduped by id.
-      setExploreRealPosts(sortPostsNewest(nonStoryPosts(data)));
+      setExploreRealPosts(
+        sortPostsNewest(
+          nonStoryPosts(visiblePosts(data, meUsernameRef.current)),
+        ),
+      );
       setExploreError(false);
       setExploreStale(stale);
     } catch {
@@ -256,7 +268,9 @@ function SearchInner() {
       if (seq !== runSeqRef.current) return;
       const users = real.users ?? [];
       // Search results never carry stories; dedupe by post id.
-      const posts = nonStoryPosts(real.posts ?? []);
+      const posts = nonStoryPosts(
+        visiblePosts(real.posts ?? [], meUsernameRef.current),
+      );
       setRealUsers(users);
       setRealPostResults(posts);
       setSearchedQuery(q);
@@ -337,24 +351,57 @@ function SearchInner() {
   };
 
   const meUsername = realUser?.username ?? user?.username ?? null;
+  // Saved reads the same device store every bookmark writes
+  // (lib/local-social), reactively. Saved posts are fetched by id
+  // when they are outside the Explore window: filtering Explore
+  // alone made older/reel saves vanish from this page.
+  useCollections(meUsername);
+  const savedIds = meUsername ? savedPostIds(meUsername) : [];
+  const [fetchedSaved, setFetchedSaved] = useState<RealPost[]>([]);
+  const [savedLoading, setSavedLoading] = useState(false);
+  const savedIdsKey = savedIds.join(",");
+  useEffect(() => {
+    if (!showSaved || !meUsername) return;
+    const ids = savedIdsKey ? savedIdsKey.split(",") : [];
+    const known = new Set(exploreRealPosts.map((post) => post.id));
+    const missing = ids.filter((id) => !known.has(id)).slice(0, 100);
+    if (missing.length === 0) {
+      setFetchedSaved([]);
+      return;
+    }
+    let cancelled = false;
+    setSavedLoading(true);
+    Promise.all(
+      missing.map((id) => getRealPost(id).catch(() => null)),
+    )
+      .then((posts) => {
+        if (!cancelled) {
+          setFetchedSaved(
+            posts.filter((post): post is RealPost => post !== null),
+          );
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setSavedLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+    // exploreRealPosts identity changes on load; ids are the input.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [showSaved, meUsername, savedIdsKey]);
   const savedPosts = meUsername
-    ? dedupePosts(exploreRealPosts).filter(
-        (post) => post.kind !== "story" && isPostSaved(meUsername, post.id),
+    ? sortPostsNewest(
+        dedupePosts([...exploreRealPosts, ...fetchedSaved]).filter(
+          (post) =>
+            post.kind !== "story" && isPostSaved(meUsername, post.id),
+        ),
       )
     : [];
   const toggleSave = useCallback(
     (id: string) => {
       if (!meUsername) return;
-      if (isPostSaved(meUsername, id)) {
-        for (const c of collectionsFor(meUsername)) {
-          removePostFromCollection(meUsername, id, c.id);
-        }
-      } else {
-        const target =
-          collectionsFor(meUsername)[0] ??
-          createCollection(meUsername, "Saved posts");
-        savePostToCollection(meUsername, id, target.id);
-      }
+      toggleSavedPost(meUsername, id);
       setSaveTick((v) => v + 1);
     },
     [meUsername],
@@ -424,7 +471,14 @@ function SearchInner() {
             <IconChevronLeft className="h-6 w-6" />
           </button>
         ) : (
-          <span className="h-11 w-11 shrink-0" aria-hidden="true" />
+          <button
+            type="button"
+            onClick={() => window.dispatchEvent(new Event("dixlen:create"))}
+            aria-label="Create"
+            className="dx-icon-btn shrink-0"
+          >
+            <IconPlus className="h-6 w-6" />
+          </button>
         )}
         <form
           role="search"
@@ -537,7 +591,11 @@ function SearchInner() {
           savedPosts.length === 0 ? (
             <div className="py-12 text-center">
               <p className="text-sm text-vk-text-alt dark:text-vk-dark-muted">
-                Nothing saved yet.
+                {savedLoading
+                  ? "Loading your saved posts…"
+                  : savedIds.length > 0
+                    ? "Your saved posts could not be loaded. They may have been deleted."
+                    : "Nothing saved yet. Tap the bookmark on any post or reel and it will show up here."}
               </p>
               <button
                 type="button"

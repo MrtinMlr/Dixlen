@@ -49,12 +49,13 @@ async function signInAction(
     return { error: "Could not reach the server. Try again." };
   }
   if (!res.ok) {
-    const data: unknown = await res.json().catch(() => ({}));
-    const msg =
-      typeof data === "object" && data !== null && "error" in data
-        ? String((data as { error: unknown }).error)
-        : "Incorrect email/username or password.";
-    return { error: msg };
+    // Generic on purpose: never reveal whether the account exists.
+    return {
+      error:
+        res.status === 429
+          ? "Too many attempts. Wait a few minutes, then try again."
+          : "That username and password do not match. Check for typos and Caps Lock, or use Forgot password with your recovery code.",
+    };
   }
   const data = (await res.json()) as { token: string };
   (await cookies()).set("dixlen_token", data.token, {

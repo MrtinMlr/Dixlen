@@ -60,8 +60,15 @@ export default function RealProfileView({
   const bio = profile.bio || bot?.bio || "";
   // Header "posts" = posts + reels (backend post_count, normalized
   // to posts_count); the Posts tab shows that same combined grid.
-  const postsTotal =
-    profile.posts_count ?? bundle.posts.length + bundle.reels.length;
+  const [deletedIds, setDeletedIds] = useState<Set<string>>(new Set());
+  const deletedCount = deletedIds.size;
+  const noteDeleted = (id: string) =>
+    setDeletedIds((prev) => new Set(prev).add(id));
+  const postsTotal = Math.max(
+    0,
+    (profile.posts_count ?? bundle.posts.length + bundle.reels.length) -
+      deletedCount,
+  );
   const followingCount = profile.following_count ?? 0;
   const isPrivateLocked =
     Boolean(profile.is_private) && profile.can_view_content === false && !isOwn;
@@ -296,7 +303,10 @@ export default function RealProfileView({
         <RealPostsPanel
           username={username}
           kind="all"
-          posts={[...bundle.posts, ...bundle.reels]}
+          onDeleted={noteDeleted}
+          posts={[...bundle.posts, ...bundle.reels].filter(
+            (post) => !deletedIds.has(post.id),
+          )}
           hideCreateAction={!isOwn}
           emptyTitle={isPrivateLocked ? "This account is private" : "No posts yet"}
           emptyBody={
@@ -312,7 +322,8 @@ export default function RealProfileView({
         <RealPostsPanel
           username={username}
           kind="reel"
-          posts={bundle.reels}
+          onDeleted={noteDeleted}
+          posts={bundle.reels.filter((post) => !deletedIds.has(post.id))}
           hideCreateAction={!isOwn}
           emptyTitle="No reels yet"
           emptyBody={

@@ -167,19 +167,35 @@ select:focus {
 }
 a:focus-visible,
 button:focus-visible,
+summary:focus-visible,
+select:focus-visible,
+[role="button"]:focus-visible,
+[contenteditable]:focus-visible,
 [tabindex]:focus-visible {
   outline: 2px solid #615dfa;
   outline-offset: 2px;
 }
 
-/* Thread routes hide the mobile bottom nav (IG/Telegram): Shell
-   wraps SideRail in .dx-thread-shell there, and the mobile nav is
-   its direct-child <nav>. Desktop rail (an <aside>) is untouched,
-   so other routes and lg layouts cannot break. */
-@media (max-width: 1023.98px) {
-  .dx-thread-shell > nav {
-    display: none !important;
-  }
+/* Skip-to-content (layout.tsx): visually hidden until keyboard
+   focus, then a solid pill above the fixed header (z-50). */
+.dx-skip-link {
+  position: fixed;
+  top: -100px;
+  left: 16px;
+  z-index: 100;
+  padding: 10px 18px;
+  border-radius: 999px;
+  background: #615dfa;
+  color: #fff;
+  font-size: 14px;
+  font-weight: 600;
+  text-decoration: none;
+  transition: top 0.15s ease;
+}
+.dx-skip-link:focus-visible {
+  top: calc(12px + env(safe-area-inset-top));
+  outline: 2px solid #fff;
+  outline-offset: 2px;
 }
 
 @media (prefers-reduced-motion: reduce) {

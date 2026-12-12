@@ -1,0 +1,22 @@
+# Dixlen is served from the /Dixlen subpath on GitHub Pages.
+# NOTE: crawlers only read robots.txt at the domain root
+# (mrtinmlr.github.io/robots.txt), which this repo does not control.
+# This file takes effect when Dixlen is served from its own domain
+# root, or if the Pages root ever forwards to it. Paths below are
+# written for the current /Dixlen deployment.
+User-agent: *
+Allow: /Dixlen/$
+Allow: /Dixlen/login/
+Allow: /Dixlen/register/
+Allow: /Dixlen/privacy/
+Allow: /Dixlen/terms/
+Allow: /Dixlen/about/
+Allow: /Dixlen/contact/
+Allow: /Dixlen/faq/
+Allow: /Dixlen/guidelines/
+Allow: /Dixlen/changelog/
+Allow: /Dixlen/_next/
+Allow: /Dixlen/icons/
+Disallow: /Dixlen/
+
+Sitemap: https://mrtinmlr.github.io/Dixlen/sitemap.xml

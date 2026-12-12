@@ -183,3 +183,62 @@ export async function setNotificationPrefs(
     }),
   );
 }
+
+// --- Invites, data export, account deletion ---------------------------
+// GET /me/invites, GET /me/export, DELETE /me {password}.
+// Invite link is the public register page with ?ref=<username>;
+// lib/real-api.ts realRegister() reads that param and passes it to
+// the server, which stores it as invited_by (attribution only).
+
+export interface MyInvites {
+  invite_count: number;
+  invite_link: string;
+  ref: string;
+  invited: SettingsUser[];
+}
+
+export function inviteLinkFor(username: string): string {
+  return `https://mrtinmlr.github.io/Dixlen/register/?ref=${encodeURIComponent(username)}`;
+}
+
+export async function getMyInvites(): Promise<MyInvites> {
+  const res = await request<{
+    invite_count?: number;
+    count?: number;
+    invite_link?: string;
+    ref?: string;
+    invited?: SettingsUser[];
+  }>("/me/invites");
+  return {
+    invite_count: res.invite_count ?? res.count ?? 0,
+    invite_link: res.invite_link ?? "",
+    ref: res.ref ?? "",
+    invited: (res.invited ?? []).map(withAvatar),
+  };
+}
+
+/** Download GET /me/export as a JSON file. Encrypted DM text is
+ * ciphertext in the export; the server cannot decrypt it. */
+export async function downloadMyExport(username: string): Promise<void> {
+  const data = await request<Record<string, unknown>>("/me/export");
+  const blob = new Blob([JSON.stringify(data, null, 2)], {
+    type: "application/json",
+  });
+  const url = URL.createObjectURL(blob);
+  try {
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `dixlen-export-${username}.json`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+  } finally {
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
+}
+
+/** Permanent account deletion. The server requires the current
+ * password; a wrong password deletes nothing. */
+export async function deleteMyAccount(password: string): Promise<void> {
+  await request("/me", { method: "DELETE", body: { password } });
+}

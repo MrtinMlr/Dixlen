@@ -11,6 +11,7 @@ import { profileHref } from "../lib/profile-link";
 import { Avatar } from "./Avatar";
 import {
   IconBell,
+  IconPlus,
   IconIgSearch,
   IconLogout,
   IconMoon,
@@ -123,6 +124,16 @@ export function TopBar() {
           </button>
           )}
         </div>
+
+        {/* Create: always visible in the header, every page. */}
+        <button
+          type="button"
+          aria-label="Create"
+          onClick={() => window.dispatchEvent(new Event("dixlen:create"))}
+          className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-vk-violet text-white transition-colors hover:bg-vk-violet-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-vk-violet"
+        >
+          <IconPlus className="h-6 w-6" />
+        </button>
 
         {/* Notifications bell */}
         <Link

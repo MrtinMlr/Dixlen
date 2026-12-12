@@ -1,5 +1,6 @@
 import Link from "next/link";
 import { IS_DEMO } from "../../lib/demo";
+import { PublicFooter } from "../../components/PublicPage";
 
 export const metadata = {
   title: "Privacy | Dixlen",
@@ -87,6 +88,7 @@ export default function PrivacyPage() {
           </p>
         </section>
       </div>
+      <PublicFooter current="/privacy" />
     </div>
   );
 }

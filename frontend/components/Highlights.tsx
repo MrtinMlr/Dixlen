@@ -270,6 +270,11 @@ export function Highlights({
           }}
           onClose={() => setOpenId(null)}
           onViewed={() => {}}
+          onDeleted={() => {
+            setOpenId(null);
+            setNotice("Story deleted.");
+            load();
+          }}
           menuItems={
             isOwn
               ? [

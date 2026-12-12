@@ -34,15 +34,18 @@ import {
   IconClock,
   IconEdit,
   IconEyeOff,
+  IconDelete,
   IconHelpCircle,
   IconIgBookmark,
   IconIgEye,
   IconInfoCircle,
   IconKickBan,
+  IconList,
   IconLock,
   IconLogout,
   IconMoon,
   IconSearch,
+  IconSendInvites,
   IconTranslate,
   IconUserCheck,
 } from "../../components/icons";
@@ -55,7 +58,11 @@ import {
 import {
   addCloseFriend,
   DEFAULT_NOTIFICATION_PREFS,
+  deleteMyAccount,
+  downloadMyExport,
+  getMyInvites,
   getMyPrivacy,
+  inviteLinkFor,
   getNotificationPrefs,
   listBlocked,
   listCloseFriends,
@@ -66,6 +73,7 @@ import {
   unblockUser,
   unmuteChat,
   type MutedChat,
+  type MyInvites,
   type NotificationPrefs,
   type SettingsUser,
 } from "../../lib/settings-api";
@@ -225,6 +233,15 @@ export default function SettingsPage() {
     muted: [],
     archived: [],
   });
+  const [invites, setInvites] = useState<MyInvites | null>(null);
+  const [inviteCopied, setInviteCopied] = useState(false);
+  const [exportBusy, setExportBusy] = useState(false);
+  const [exportError, setExportError] = useState("");
+  const [exportDone, setExportDone] = useState(false);
+  const [deletePassword, setDeletePassword] = useState("");
+  const [deleteConfirming, setDeleteConfirming] = useState(false);
+  const [deleteBusy, setDeleteBusy] = useState(false);
+  const [deleteError, setDeleteError] = useState("");
 
   useEffect(() => {
     if (!loading && !user) router.replace("/login");
@@ -269,12 +286,14 @@ export default function SettingsPage() {
       listCloseFriends(),
       listMutedChats(),
       getNotificationPrefs(),
-    ]).then(([privacy, blockedRes, closeRes, mutedRes, prefsRes]) => {
+      getMyInvites(),
+    ]).then(([privacy, blockedRes, closeRes, mutedRes, prefsRes, invitesRes]) => {
       if (cancelled) return;
       if (privacy.status === "fulfilled") setIsPrivate(privacy.value);
       if (blockedRes.status === "fulfilled") setBlocked(blockedRes.value);
       if (closeRes.status === "fulfilled") setCloseFriends(closeRes.value);
       if (mutedRes.status === "fulfilled") setMutedChats(mutedRes.value);
+      if (invitesRes.status === "fulfilled") setInvites(invitesRes.value);
       if (prefsRes.status === "fulfilled") {
         setPrefs(prefsRes.value);
         savePrefsCache(prefsRes.value);
@@ -478,6 +497,57 @@ export default function SettingsPage() {
     }
   };
 
+  const copyInviteLink = async () => {
+    if (!user) return;
+    const link = invites?.invite_link || inviteLinkFor(user.username);
+    try {
+      await navigator.clipboard.writeText(link);
+      setInviteCopied(true);
+      window.setTimeout(() => setInviteCopied(false), 2000);
+    } catch {
+      setInviteCopied(false);
+    }
+  };
+
+  const doExport = async () => {
+    if (!realUser || exportBusy) return;
+    setExportError("");
+    setExportDone(false);
+    setExportBusy(true);
+    try {
+      await downloadMyExport(realUser.username);
+      setExportDone(true);
+    } catch (err) {
+      setExportError(
+        err instanceof Error
+          ? err.message
+          : "Your data could not be exported. Try again.",
+      );
+    } finally {
+      setExportBusy(false);
+    }
+  };
+
+  const doDeleteAccount = async () => {
+    if (!realUser || deleteBusy || !deletePassword) return;
+    setDeleteError("");
+    setDeleteBusy(true);
+    try {
+      await deleteMyAccount(deletePassword);
+      // The account and every session for it are gone server-side;
+      // clear this device and land on the login page.
+      logout();
+      router.replace("/login");
+    } catch (err) {
+      setDeleteError(
+        err instanceof Error
+          ? err.message
+          : "Your account could not be deleted. Try again.",
+      );
+      setDeleteBusy(false);
+    }
+  };
+
   const sections: { title: string; rows: Row[] }[] = useMemo(() => {
     if (!user) return [];
     const iconCls = "h-5 w-5";
@@ -511,6 +581,26 @@ export default function SettingsPage() {
             icon: <IconLock className={iconCls} />,
             keywords: "recovery code password forgot reset security",
             panel: "recovery-code",
+          },
+          {
+            id: "invite",
+            label: "Invite friends",
+            sub: "Your personal invite link",
+            value:
+              realUser && invites && invites.invite_count > 0
+                ? `${invites.invite_count} joined`
+                : undefined,
+            icon: <IconSendInvites className={iconCls} />,
+            keywords: "invite friends link referral ref share join",
+            panel: "invite",
+          },
+          {
+            id: "export-data",
+            label: "Download your data",
+            sub: "Export your account as JSON",
+            icon: <IconList className={iconCls} />,
+            keywords: "download export data json backup copy account",
+            panel: "export-data",
           },
         ],
       },
@@ -664,6 +754,20 @@ export default function SettingsPage() {
         ],
       },
       {
+        title: "Danger zone",
+        rows: [
+          {
+            id: "delete-account",
+            label: "Delete account",
+            sub: "Permanently delete your account and data",
+            icon: <IconDelete className={iconCls} />,
+            keywords: "delete account remove erase danger permanent close",
+            danger: true,
+            panel: "delete-account",
+          },
+        ],
+      },
+      {
         title: "",
         rows: [
           {
@@ -680,7 +784,7 @@ export default function SettingsPage() {
         ],
       },
     ];
-  }, [user, realUser, theme, chatLists, isPrivate, blocked, closeFriends, mutedChats, logout, router]);
+  }, [user, realUser, theme, chatLists, isPrivate, blocked, closeFriends, mutedChats, invites, logout, router]);
 
   const q = query.trim().toLowerCase();
   const visibleSections = sections
@@ -837,6 +941,180 @@ export default function SettingsPage() {
               {recoveryBusy ? "Generating…" : "Generate new recovery code"}
             </button>
           </div>
+        );
+      case "invite":
+        return realUser ? (
+          <div className="space-y-3">
+            <p className="text-sm leading-6 text-vk-text-alt dark:text-vk-dark-muted">
+              Share your link. Anyone who registers through it is
+              counted as invited by you
+              {invites
+                ? ` — ${invites.invite_count} ${invites.invite_count === 1 ? "person has" : "people have"} joined so far.`
+                : "."}
+            </p>
+            <div className="flex flex-wrap items-center gap-2">
+              <input
+                readOnly
+                value={invites?.invite_link || inviteLinkFor(user.username)}
+                aria-label="Your invite link"
+                onFocus={(e) => e.target.select()}
+                className="dx-input min-w-0 flex-1"
+              />
+              <button
+                type="button"
+                onClick={() => void copyInviteLink()}
+                className="dx-btn dx-btn-primary min-h-11 shrink-0 px-4"
+              >
+                {inviteCopied ? "Copied" : "Copy link"}
+              </button>
+            </div>
+            {invites && invites.invited.length > 0 && (
+              <ul className="divide-y divide-vk-divider dark:divide-vk-dark-border">
+                {invites.invited.map((person) => (
+                  <li
+                    key={person.id}
+                    className="flex min-h-11 items-center gap-3 py-1 text-sm"
+                  >
+                    <Avatar
+                      username={person.username}
+                      displayName={person.display_name}
+                      avatarUrl={person.avatar_url}
+                      size="sm"
+                      ring={false}
+                    />
+                    <span className="min-w-0 truncate font-medium text-vk-text dark:text-vk-dark-text">
+                      {person.display_name}{" "}
+                      <span className="text-vk-text-alt dark:text-vk-dark-muted">
+                        @{person.username}
+                      </span>
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+        ) : (
+          <p className="text-sm leading-6 text-vk-text-alt dark:text-vk-dark-muted">
+            Log in with a real account to get your invite link.
+          </p>
+        );
+      case "export-data":
+        return realUser ? (
+          <div className="space-y-3">
+            <p className="text-sm leading-6 text-vk-text-alt dark:text-vk-dark-muted">
+              One JSON file with your profile, posts, comments,
+              followers, conversations and your own messages.
+              End-to-end encrypted messages stay encrypted in the
+              export — the server cannot decrypt them, so there is no
+              plaintext to include. Media is listed with links, not
+              file bytes.
+            </p>
+            {exportError && (
+              <p role="alert" className="rounded-[10px] border border-vk-error/30 bg-red-50 px-4 py-3 text-sm font-medium text-vk-error dark:bg-red-950/40 dark:text-vk-error-light">
+                {exportError}
+              </p>
+            )}
+            {exportDone && (
+              <p role="status" className="text-sm font-medium text-vk-text-alt dark:text-vk-dark-muted">
+                Your export downloaded as dixlen-export-{user.username}.json.
+              </p>
+            )}
+            <button
+              type="button"
+              disabled={exportBusy}
+              onClick={() => void doExport()}
+              className="dx-btn dx-btn-primary min-h-11"
+            >
+              {exportBusy ? "Preparing…" : "Download my data"}
+            </button>
+          </div>
+        ) : (
+          <p className="text-sm leading-6 text-vk-text-alt dark:text-vk-dark-muted">
+            Log in with a real account to download your data.
+          </p>
+        );
+      case "delete-account":
+        return realUser ? (
+          <div className="space-y-3">
+            <p className="text-sm leading-6 text-vk-text-alt dark:text-vk-dark-muted">
+              This permanently deletes your account, your posts and
+              your messages, and signs you out everywhere. People you
+              invited keep their accounts. This cannot be undone —
+              download your data first if you want a copy.
+            </p>
+            {deleteError && (
+              <p role="alert" className="rounded-[10px] border border-vk-error/30 bg-red-50 px-4 py-3 text-sm font-medium text-vk-error dark:bg-red-950/40 dark:text-vk-error-light">
+                {deleteError}
+              </p>
+            )}
+            {!deleteConfirming ? (
+              <form
+                className="space-y-3"
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  if (deletePassword) setDeleteConfirming(true);
+                }}
+              >
+                <div>
+                  <label htmlFor="delete-password" className="dx-label">
+                    Confirm with your password
+                  </label>
+                  <input
+                    id="delete-password"
+                    type="password"
+                    autoComplete="current-password"
+                    value={deletePassword}
+                    onChange={(e) => setDeletePassword(e.target.value)}
+                    className="dx-input"
+                  />
+                </div>
+                <button
+                  type="submit"
+                  disabled={!deletePassword}
+                  className="dx-btn min-h-11 border border-vk-error/40 bg-red-50 font-semibold text-vk-error dark:bg-red-950/40 dark:text-vk-error-light"
+                >
+                  Delete my account…
+                </button>
+              </form>
+            ) : (
+              <div
+                role="alertdialog"
+                aria-label="Confirm account deletion"
+                className="space-y-3 rounded-[10px] border border-vk-error/30 bg-red-50 px-4 py-3 dark:bg-red-950/40"
+              >
+                <p className="text-sm font-medium leading-6 text-vk-error dark:text-vk-error-light">
+                  Delete @{user.username} forever? Your posts and
+                  messages will be removed and you will be signed out.
+                  There is no undo.
+                </p>
+                <div className="flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    disabled={deleteBusy}
+                    onClick={() => void doDeleteAccount()}
+                    className="dx-btn min-h-11 bg-vk-error px-4 font-semibold text-white"
+                  >
+                    {deleteBusy ? "Deleting…" : "Yes, delete my account"}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={deleteBusy}
+                    onClick={() => {
+                      setDeleteConfirming(false);
+                      setDeletePassword("");
+                    }}
+                    className="dx-btn dx-btn-secondary min-h-11 px-4"
+                  >
+                    Cancel
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+        ) : (
+          <p className="text-sm leading-6 text-vk-text-alt dark:text-vk-dark-muted">
+            Log in with a real account to delete it.
+          </p>
         );
       case "archive":
         return (
@@ -1277,7 +1555,7 @@ export default function SettingsPage() {
         );
       case "help":
         return (
-          <div className="space-y-1 text-sm leading-6 text-vk-text-alt dark:text-vk-dark-muted">
+          <div className="space-y-3 text-sm leading-6 text-vk-text-alt dark:text-vk-dark-muted">
             <p>
               Reporting and a help centre are not connected yet. Until
               they are, the rules and data details live on these pages:
@@ -1294,7 +1572,7 @@ export default function SettingsPage() {
         );
       case "about":
         return (
-          <div className="space-y-1 text-sm leading-6 text-vk-text-alt dark:text-vk-dark-muted">
+          <div className="space-y-3 text-sm leading-6 text-vk-text-alt dark:text-vk-dark-muted">
             <p>
               Dixlen, a small community being built in the open.
               {realUser

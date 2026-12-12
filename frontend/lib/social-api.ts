@@ -9,7 +9,9 @@
 // of firing requests that can only 401.
 
 import { REAL_API_URL, getRealToken, realAvatarUrl } from "./real-api";
-import { nonStoryPosts, type RealPost } from "./posts-api";
+import { isTestUsername, nonStoryPosts, type RealPost } from "./posts-api";
+
+export { isTestUsername };
 
 export interface SocialUser {
   id: string;
@@ -115,22 +117,6 @@ async function request<T>(
 export async function listContacts(): Promise<Contact[]> {
   const res = await request<{ contacts: Contact[] }>("/contacts");
   return res.contacts ?? [];
-}
-
-/**
- * Throwaway probe accounts (live checks, wiring tests). They must
- * never appear in a member picker; the backend filters them too,
- * this is the client-side belt to that braces.
- */
-export function isTestUsername(username: string): boolean {
-  const u = username.toLowerCase();
-  return (
-    u.startsWith("wsd_") ||
-    u.startsWith("t_") ||
-    u.startsWith("wire_") ||
-    u.startsWith("lk2_") ||
-    u.includes("test")
-  );
 }
 
 /**

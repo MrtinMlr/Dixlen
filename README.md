@@ -1,149 +1,117 @@
 # Dixlen
 
 [![License: AGPL v3](https://img.shields.io/badge/License-AGPL_v3-blue.svg)](https://www.gnu.org/licenses/agpl-3.0)
-[![Live demo](https://img.shields.io/badge/demo-live-brightgreen)](https://mrtinmlr.github.io/Dixlen/)
-[![Backend: Rust](https://img.shields.io/badge/backend-Rust-orange)](backend/)
+[![Live](https://img.shields.io/badge/live-mrtinmlr.github.io%2FDixlen-brightgreen)](https://mrtinmlr.github.io/Dixlen/)
+[![Backend: Cloudflare Workers](https://img.shields.io/badge/backend-Cloudflare_Workers-orange)](backend-cloudflare/)
 [![Frontend: Next.js 16](https://img.shields.io/badge/frontend-Next.js_16-black)](frontend/)
-[![PostgreSQL 16](https://img.shields.io/badge/database-PostgreSQL_16-blue)](docs/schema-draft.sql)
+[![Database: D1](https://img.shields.io/badge/database-Cloudflare_D1-blue)](backend-cloudflare/migrations/)
 
 ## Dixlen — a community for people who share what they love
 
-[Dixlen](https://dixlen.com) is a social community — profiles, activity feed, friends, groups, direct messages, notifications, gamification-lite — built from scratch (not WordPress) in Rust + React. The whole project, API server included, is open source, so anyone can read, run, and audit it.
+[Dixlen](https://dixlen.com) is a social community — profiles, feed, reels, stories, groups, channels, direct messages, notifications — built from scratch (not WordPress). The whole project, API server included, is open source, so anyone can read, run, and audit it.
 
-**Live demo:** [mrtinmlr.github.io/Dixlen](https://mrtinmlr.github.io/Dixlen/) — the feed, groups, and members pages as a static preview. No login, no posting there; that needs the live server (see below).
+**Live:** [mrtinmlr.github.io/Dixlen](https://mrtinmlr.github.io/Dixlen/) — the frontend is a Next.js static export on GitHub Pages, built and deployed by GitHub Actions (`.github/workflows/deploy-pages.yml`) on every push to `frontend/**`. It is **not** a static demo: it talks to the live backend below, and accounts, posts and messages are real.
+
+**Backend (live):** [dixlen-api.dixlen.workers.dev](https://dixlen-api.dixlen.workers.dev) — a Cloudflare Worker (`backend-cloudflare/`) with D1 (SQLite) for data and one Durable Object per conversation for realtime WebSocket fan-out (messages, typing, presence, read receipts). `GET /health` reports the API version and media storage mode. See [backend-cloudflare/README.md](backend-cloudflare/README.md) for the full API and deploy notes.
 
 **Language: English-first, LTR.** Other languages (including Persian) come later, not at launch.
 
-**Login-gated:** the site entry is the sign-in page; guests are redirected to `/login` and the feed appears only after sign-in.
+**Login-gated, intentionally:** the site entry is the sign-in page; guests are redirected to `/login` and the feed appears only after sign-in. There are no demo personas and no one-tap demo entry — the only way in is a real account. (Public profile and post links render logged-out; everything else needs an account.)
 
-**Status:** in active development. No real users yet, no releases yet. Direct messages are currently stored unencrypted in PostgreSQL; end-to-end encryption is a planned feature, not a present one. Google/Apple sign-in buttons exist in the UI but are not connected — they need real OAuth setup.
+**Status:** in active development, small real user base, no releases yet. Direct-message text is end-to-end encrypted (see below). Google/Apple sign-in is not connected — there is no OAuth and no email on file; accounts are username + password with a one-time recovery code.
+
+## What is built
+
+- **Accounts:** register/login (PBKDF2-SHA256 password hashing, HS256 JWT, 7 days), recovery codes instead of email reset, private accounts, Close Friends, invite links (`/register/?ref=<username>`, attribution only), data export (`GET /me/export`, JSON), and password-confirmed account deletion (`DELETE /me`) that removes your posts and messages and invalidates every session.
+- **Feed:** posts, reels and 24-hour stories, likes, post reactions, one-level comments, reposts, shares, scheduled posts, view counts, highlights, notes, search (people + posts).
+- **Chat:** 1:1 DMs, groups and channels over REST + WebSocket, reactions, pins, replies, forwards, voice notes, GIFs and saved GIFs, disappearing messages, nicknames, mute/archive, read receipts, typing and presence.
+- **End-to-end encrypted DM text:** clients generate an EC P-256 keypair on-device, publish only the public key, and derive a shared key per peer (ECDH + AES-GCM). The server stores ciphertext and cannot read, search or forward those messages. Honest limits: media bytes (images, voice, files) are **not** end-to-end encrypted, metadata (who messaged whom, when) is visible to the server, and group/channel key distribution is not solved by the key directory alone.
+- **Safety:** block and report, blocked/muted management in Settings, and D1-backed rate limiting on auth and write endpoints (register, login, reset, messages, likes, follows, comments, export, account deletion, …).
+- **Notifications:** in-app list + unread badge for likes, reactions, comments, follows, reposts and DMs, with per-type preferences. No push notifications yet.
+- **Media:** uploads up to 25 MB. R2 is not enabled on the account yet, so bytes are stored chunked in D1 behind the same API (`media_storage: "d1"` in `/health`); enabling R2 is a binding change, not a code change. Upload speed is D1-bound until then.
+- **Design:** light default with first-class dark mode, violet `#615DFA`, Inter, mobile bottom bar + desktop rail.
+
+Not yet built: Google/Apple OAuth, email (no addresses are collected at all), push notifications, live streaming, long-form video, payments. The Rust + PostgreSQL backend in `backend/` is the earlier local-dev implementation and the planned VPS path; it is **not** what serves production today — the Cloudflare backend is. The schema and API were kept portable so that move stays possible.
 
 ## Creating your Dixlen application
 
 We welcome all developers to use our API and source code to run their own Dixlen instance. There are a few things we require from **all developers** for the moment.
 
-1. **Bring your own secrets.** Copy `.env.example` to `.env` and set a long random `JWT_SECRET` and your own `DATABASE_URL`. Never commit `.env`.
+1. **Bring your own secrets.** Set your own long random `JWT_SECRET` (a Worker secret, never a var or a commit). Never commit `.env` or any secret.
 2. Please **do not** present your instance as the official Dixlen — or make sure your users understand that it is your own deployment.
 3. Please remember to publish **your** code too in order to comply with the AGPLv3.
 
 ### API documentation
 
-Base URL: `http://127.0.0.1:3001` (local). Authenticated requests send `Authorization: Bearer <jwt>`. The frontend reaches the same API through its `/api` proxy.
+Base URL: `https://dixlen-api.dixlen.workers.dev` (live) or your own Worker. Authenticated requests send `Authorization: Bearer <jwt>`. The full surface is documented in [backend-cloudflare/README.md](backend-cloudflare/README.md); the essentials:
 
 | Method | Path | Auth | Description |
 | ------ | ---- | ---- | ----------- |
-| GET | `/health` | — | Liveness + DB status (`{"ok":true,"db":"ok"}`) |
-| POST | `/auth/register` | — | Register: `{username, email, password}` (Argon2id hash). 201, 409 if taken |
-| POST | `/auth/login` | — | Login: `{login, password}` (email or username). Returns `{token, user}` |
-| GET | `/me` | ✅ | Own profile + email + points/counts |
-| GET | `/profiles/:username` | — | Public profile + points/counts |
-| PATCH | `/me/profile` | ✅ | Update `display_name, bio, avatar_url, cover_url, location, website` (empty string clears a field) |
-| POST | `/posts` | ✅ | Create a post: `{body, image_url?}`. Awards 10 points |
-| GET | `/feed` | — | Latest public posts, newest first. `?limit=20&before=<rfc3339>&before_id=<uuid>` (keyset pagination) |
-| GET | `/posts/:id` | — | Post + its comments (flat, oldest first) |
-| POST | `/posts/:id/reactions` | ✅ | Set/change my reaction: `{reaction}` — one of `like, love, haha, wow, sad, angry` |
-| POST | `/posts/:id/comments` | ✅ | Comment: `{body, parent_id?}` (one-level replies). Awards 2 points |
-| GET | `/groups` | — | List groups |
-| POST | `/groups` | ✅ | Create a group |
-| GET | `/groups/:slug` | — | Group detail |
-| POST | `/groups/:slug/join` | ✅ | Join a group |
-| DELETE | `/groups/:slug/join` | ✅ | Leave a group |
-| GET | `/groups/:slug/feed` | ✅ | Posts inside a group |
-| GET | `/members` | — | Member directory (`?q=` search) |
-| POST | `/follows/:username` | ✅ | Follow; `DELETE` unfollows |
-| GET | `/follows/:username/status` | ✅ | Both directions of a follow |
-| GET | `/friends` | ✅ | Mutual friends |
-| GET | `/friends/requests` | ✅ | Pending friend requests (`?direction=incoming|outgoing`) |
-| POST | `/friends/requests` | ✅ | Send a friend request `{username}` |
-| POST | `/friends/requests/:id/accept` | ✅ | Accept (creates mutual follows) |
-| POST | `/friends/requests/:id/decline` | ✅ | Decline |
-| POST | `/friends/:username/unfriend` | ✅ | Remove mutual follows + requests |
-| GET | `/notifications` | ✅ | Notifications, newest first |
-| POST | `/notifications/:id/read` | ✅ | Mark one read; `/notifications/read-all` marks all read |
-| GET | `/conversations` | ✅ | My DM conversations |
-| POST | `/conversations` | ✅ | Find or create a DM `{username}` |
-| GET | `/conversations/:id/messages` | ✅ | Messages in a conversation |
-| POST | `/conversations/:id/messages` | ✅ | Send a message `{body}` |
-| GET | `/search` | — | Search users, groups, posts (`?q=`) |
+| GET | `/health` | — | Liveness + API version + media storage mode |
+| POST | `/auth/register` | — | Register `{username, password, display_name?, ref?}` → `{token, user, recovery_code, invited_by}`. Rate-limited |
+| POST | `/auth/login` | — | Login `{username, password}` → `{token, user}`. Rate-limited |
+| POST | `/auth/reset-password` | — | Reset with recovery code; consumes and rotates the code |
+| GET | `/me` | ✅ | Own profile + counts + unread notifications + invite count/link |
+| PATCH | `/me` | ✅ | Update `display_name`, `bio`, `is_private` |
+| DELETE | `/me` | ✅ | Delete account permanently; body `{password}`. Deletes own posts/messages, invalidates all sessions |
+| GET | `/me/export` | ✅ | Download all server-held data about me as JSON (E2E messages as ciphertext) |
+| GET | `/me/invites` | ✅ | Invite count, personal invite link, invitees |
+| GET | `/users/:username` | — | Public profile (+ `/posts`, `/reposts`, `/highlights`) |
+| POST | `/posts` | ✅ | Create post/reel/story (idempotent via `client_id`, schedulable) |
+| GET | `/posts`, `/search` | ✅ | Feed/explore post lists and search (people + posts) |
+| POST | `/posts/:id/like` · `/reactions` · `/comments` · `/repost` · `/share` | ✅ | Post interactions |
+| GET/POST | `/conversations` | ✅ | List chats; create DM/group/channel |
+| GET/POST | `/conversations/:id/messages` | ✅ | History and send (plaintext or `enc: 1` ciphertext) |
+| GET | `/conversations/:id/ws` | ✅ | WebSocket realtime (ticket or token) |
+| POST | `/users/:username/block` · `/report` | ✅ | Block toggle / report |
+| GET | `/notifications` | ✅ | Notifications + unread count |
 
-Validation: username 3–30 chars, starts with a letter (letters/digits/underscore); email must look like an email; password minimum 8 characters. Post body 1–5000 chars, comment body 1–2000.
-
-Points: creating a post awards 10 points, a comment 2 points (`points_ledger`; totals via the `user_points` view).
+Validation: username 3–24 chars (`a-z`, `0-9`, underscore, stored lowercase); password 8–128 characters. There is no email field.
 
 ### Build guide
 
-You will require Rust stable (rustup), Node.js 20+, and PostgreSQL 16.
+You will require Node.js 20+.
 
 1. Clone the source code:
    ```bash
    git clone https://github.com/MrtinMlr/Dixlen.git
    ```
-2. Start PostgreSQL 16 and create the role and database (one-time setup):
+2. Run the backend locally (Cloudflare Worker + local D1):
    ```bash
-   sudo apt-get install -y postgresql
-   sudo pg_ctlcluster 16 main start
-   su postgres -c "psql -c \"CREATE USER dixlen WITH PASSWORD '<pw>' LOGIN;\""
-   su postgres -c "psql -c 'CREATE DATABASE dixlen_dev OWNER dixlen;'"
+   cd backend-cloudflare
+   npm install
+   npm run db:migrate:local   # apply migrations/ to the local D1
+   npm run dev                # wrangler dev
+   npm run typecheck
+   node scripts/live-check.mjs http://127.0.0.1:8787   # full API check
    ```
-   PostgreSQL runs on `127.0.0.1:5432`, database `dixlen_dev`, user `dixlen`. A backup/restore helper lives in `scripts/backup-db.sh`.
-3. Copy `.env.example` to `.env` and fill in real values (`.env` is gitignored — never commit it):
-   ```bash
-   DATABASE_URL=postgres://dixlen:change-me@localhost:5432/dixlen_dev
-   JWT_SECRET=change-me-to-a-long-random-string
-   JWT_EXPIRY_DAYS=7
-   ```
-4. Run the backend (migrations in `backend/migrations/` apply automatically at startup):
-   ```bash
-   export PATH="$HOME/.cargo/bin:$PATH"
-   cargo run -p dixlen-api
-   # → http://127.0.0.1:3001/health  {"ok":true,"db":"ok"}
-   ```
-5. In a second terminal, run the frontend:
+   For production deploys, apply new migrations to the remote D1 **before** deploying a Worker that uses them, and omit the `JWT_SECRET` binding from redeploy metadata or existing sessions invalidate. Details: [backend-cloudflare/README.md](backend-cloudflare/README.md).
+3. Run the frontend:
    ```bash
    cd frontend
    npm install
-   npm run dev      # http://localhost:3000 (development)
-   npm run build && npm run start -- -p 3002   # production on :3002
+   npm run dev          # http://localhost:3000
+   npm run build:demo   # static export (what GitHub Actions deploys to Pages)
    ```
-   The login gate works correctly only in the production build; preview links should forward the production server on port 3002.
-6. Sign in with a test account: `alice` / `bob`, password `secret123` (development seed data only; the sign-in page also has one-tap test-account buttons).
+   The frontend reaches the API at `NEXT_PUBLIC_API_URL`, defaulting to the live workers.dev origin.
 
 ### Project structure
 
 ```
 dixlen/
-├── backend/        Rust — Axum API (port 3001)
-├── frontend/       Next.js 16 App Router + React 19 + Tailwind (ports 3000 dev / 3002 prod)
-├── docs/           schema draft, DB-choice note, migrations note, design reference, static Pages demo
-├── scripts/        DB backup + seed scripts
-├── market-review-2026-12-01.md   market review + zero-to-hundred build plan
-└── .env            local secrets (DATABASE_URL, JWT_SECRET) — gitignored
+├── backend-cloudflare/   Cloudflare Worker API + D1 migrations + Durable Objects (production)
+├── frontend/             Next.js 16 App Router + React 19 + Tailwind (static export → GitHub Pages)
+├── backend/              Rust (Axum) + PostgreSQL — earlier local implementation / future VPS path
+├── docs/                 design reference, schema notes (the old frozen Pages export)
+├── scripts/              DB backup + seed scripts
+└── .github/workflows/    CI: build the frontend export and deploy it to GitHub Pages
 ```
 
-- **Backend:** Rust, Axum + Tokio, PostgreSQL via sqlx. API only — no server-rendered pages.
-- **Frontend:** Next.js App Router + TypeScript + Tailwind. The browser talks only to the frontend origin; `/api/*` is rewritten to the Rust API (`next.config.ts`), so a rotating preview URL can never leave the page calling a dead API address.
-- **Database:** PostgreSQL 16 (local dev, see above).
-
-Auth state lives in `lib/auth.tsx` (`AuthProvider`, JWT in `localStorage` under `dixlen_token` and in the `dixlen_token` cookie for the server-side login gate); API calls in `lib/api.ts`. Dark/light toggle: class-based (`.dark` on `<html>`, persisted in `localStorage`, set before first paint by an inline script in `app/layout.tsx`). Points ranks (`lib/rank.ts`): Newcomer → Regular → Contributor → Veteran → Legend.
-
-> Note: the API exposes no badges endpoint yet (badges exist in the DB only), so the profile shows badge goals as locked — not fake earned badges.
-
-### What is built
-
-- Auth (Argon2id + JWT), profiles (avatar, cover, bio, stats, edit)
-- Activity feed (text/image posts, 6 reactions, one-level comments)
-- Friends: friend requests (send/accept/decline), mutual-friend list, unfriend — a friend is a mutual follow; plus follow/unfollow
-- Groups (public/private, create, join/leave, post inside, members)
-- Direct messages (1:1 conversations)
-- Notifications (reactions, comments, follows, DMs), search (people + groups + posts), forums (groups as boards), settings
-- Gamification-lite: points (post +10, comment +2, auditable ledger), ranks (Newcomer → Regular → Contributor → Veteran → Legend), badges in the DB
-- Dark/light design (violet `#615DFA`, cyan `#23D2E2`, hex avatars, icon rails)
-
-Not yet built: Google/Apple sign-in (buttons exist in the UI but are not connected — they need real OAuth setup), friend/group invites, end-to-end encrypted messages, moderation tooling, PWA.
+Auth state lives in `frontend/lib/auth.tsx`; the real-account API client is `frontend/lib/real-api.ts` (session under its own localStorage keys), with siblings `posts-api.ts`, `social-api.ts`, `settings-api.ts`, `notifications-api.ts`, `highlights-api.ts`. E2E chat crypto is `frontend/lib/chat-crypto.ts`.
 
 ### Contributing
 
-Issues and pull requests are welcome. Please keep changes small and focused, write what changed and why in your commit messages, and never include secrets (`.env` is gitignored for a reason). User-facing strings stay English-first.
+Issues and pull requests are welcome. Please keep changes small and focused, write what changed and why in your commit messages, and never include secrets. User-facing strings stay English-first.
 
 ## License
 
@@ -151,14 +119,16 @@ Dixlen is licensed under the GNU Affero General Public License v3 — see [LICEN
 
 ## Decided
 
-- Stack: Rust (Axum) API + Next.js frontend + PostgreSQL 16
-- Database: PostgreSQL (chosen 2026-11-30 over MongoDB — the social graph is relational; see `docs/db-choice.md`)
-- Auth: email/username + password (Argon2id), JWT (HS256, 7 days)
+- Production stack: Cloudflare Workers + D1 + Durable Objects API, Next.js static-export frontend on GitHub Pages (CI via GitHub Actions)
+- Login gate: site entry is the login page; feed only after sign-in; no demo personas
+- Auth: username + password (PBKDF2-SHA256), JWT (HS256, 7 days), recovery code instead of email reset; no email collected, no OAuth yet
+- DM text end-to-end encrypted (ECDH P-256 + AES-GCM, keys on-device); media not E2E yet
 - Language of the API and site: English-first, LTR
 - Eventual home: dixlen.com
 - License: AGPLv3 (whole project open source, server included)
 
 ## Still open
 
-- **Positioning: general social network** (decided 2026-11-30) — no audience baked into the product; the target-audience and member-acquisition discussion is deferred to later. The market review (`market-review-2026-12-01.md`) argues the opposite order: one small dense community first, then grow group by group.
-- **Hosting:** Rust + Postgres need a VPS with persistent processes (shared PHP/cPanel hosting cannot run them). Decide at launch; develop locally first.
+- **Positioning:** general social network vs one small dense community first. The market review (`market-review-2026-12-01.md`) argues for a beachhead community first, then grow group by group; the product is currently general.
+- **Hosting:** the Cloudflare free tier carries the current scale. The Rust + Postgres VPS path (`backend/`) remains the option if/when Workers/D1 limits or media traffic (R2 still off) force a move.
+- **dixlen.com:** the domain is not yet serving the app; the live home today is the GitHub Pages URL above.

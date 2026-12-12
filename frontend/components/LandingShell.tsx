@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { assetUrl } from "../lib/asset";
 import { IconChat, IconTrophy, IconUsers } from "./icons";
+import { PUBLIC_LINKS } from "./PublicPage";
 
 // Auth shell (Martin, 2026-12-12): Instagram-style landing. Mobile is
 // one centered column, no card. Desktop (lg+) widens into two
@@ -36,7 +37,7 @@ export function LandingShell({
 }) {
   return (
     <div className="flex min-h-dvh flex-col bg-vk-bg px-4 dark:bg-vk-dark-bg lg:px-8">
-      <main className="mx-auto grid w-full max-w-[400px] flex-1 content-center py-10 lg:max-w-6xl lg:grid-cols-[1.05fr_0.95fr] lg:items-center lg:gap-16 lg:py-16">
+      <main id="main-content" tabIndex={-1} className="mx-auto grid w-full max-w-[400px] flex-1 content-center py-10 outline-none lg:max-w-6xl lg:grid-cols-[1.05fr_0.95fr] lg:items-center lg:gap-16 lg:py-16">
         <section className="hidden lg:block" aria-label="About Dixlen">
           <h2 className="max-w-md text-[40px] font-bold leading-[1.12] tracking-tight text-vk-text dark:text-vk-dark-text">
             Your people. Your groups.{" "}
@@ -51,6 +52,10 @@ export function LandingShell({
           <img
             src={assetUrl("/landing-community.jpg")}
             alt="People talking together in a community space"
+            width={1920}
+            height={1280}
+            loading="lazy"
+            decoding="async"
             className="mt-8 aspect-[16/9] w-full rounded-[18px] border border-vk-border object-cover dark:border-vk-dark-border"
           />
           <ul className="mt-8 space-y-5">
@@ -76,15 +81,14 @@ export function LandingShell({
         </div>
       </main>
       <nav
-        aria-label="Legal"
-        className="mx-auto flex items-center justify-center gap-2 pb-[calc(0.5rem+env(safe-area-inset-bottom))] text-[13px] font-medium text-vk-text-alt dark:text-vk-dark-muted"
+        aria-label="About Dixlen"
+        className="mx-auto flex max-w-2xl flex-wrap items-center justify-center gap-x-1 pb-[calc(0.5rem+env(safe-area-inset-bottom))] text-[13px] font-medium text-vk-text-alt dark:text-vk-dark-muted"
       >
-        <Link href="/privacy" className="flex min-h-11 items-center px-3 hover:underline">
-          Privacy
-        </Link>
-        <Link href="/terms" className="flex min-h-11 items-center px-3 hover:underline">
-          Terms
-        </Link>
+        {PUBLIC_LINKS.map(([href, label]) => (
+          <Link key={href} href={href} className="flex min-h-11 items-center px-2.5 hover:underline">
+            {label}
+          </Link>
+        ))}
       </nav>
     </div>
   );

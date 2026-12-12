@@ -2,6 +2,13 @@
 // products and no fake cart.
 import { NotOpenYet } from "../../components/NotOpenYet";
 
+export const metadata = {
+  title: "Marketplace | Dixlen",
+  description: "The Dixlen marketplace is not connected yet.",
+  robots: { index: false, follow: false },
+};
+
+
 export default function MarketplacePage() {
   return (
     <NotOpenYet

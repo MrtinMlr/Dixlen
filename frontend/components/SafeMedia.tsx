@@ -111,9 +111,11 @@ export function SafeImage({
   loading?: "lazy" | "eager";
 }) {
   const [failed, setFailed] = useState(false);
+  const [loaded, setLoaded] = useState(false);
   const [attempt, setAttempt] = useState(0);
   useEffect(() => {
     setFailed(false);
+    setLoaded(false);
     setAttempt(0);
   }, [src]);
   if (failed) {
@@ -126,6 +128,7 @@ export function SafeImage({
         className={errorClassName ?? className}
         onRetry={() => {
           setAttempt((n) => n + 1);
+          setLoaded(false);
           setFailed(false);
         }}
       />
@@ -133,7 +136,9 @@ export function SafeImage({
   }
   return (
     // Plain img: media URLs are backend /media keys, not
-    // next/image-optimizable assets.
+    // next/image-optimizable assets. Until it loads it paints a
+    // violet-tinted placeholder (never flat grey / broken icon);
+    // one automatic cache-busted retry runs before the error tile.
     // eslint-disable-next-line @next/next/no-img-element
     <img
       key={attempt}
@@ -142,8 +147,15 @@ export function SafeImage({
       aria-hidden={alt ? undefined : true}
       loading={loading}
       draggable={false}
-      onError={() => setFailed(true)}
-      className={className}
+      onLoad={() => setLoaded(true)}
+      onError={() => {
+        if (attempt === 0) {
+          window.setTimeout(() => setAttempt(1), 700);
+        } else {
+          setFailed(true);
+        }
+      }}
+      className={`${className} bg-gradient-to-br from-vk-violet-soft to-vk-highlight transition-opacity dark:from-vk-dark-alt dark:to-vk-dark-card ${loaded ? "opacity-100" : "opacity-60"}`}
     />
   );
 }
@@ -174,10 +186,12 @@ export function SafeVideo({
   videoRef?: RefObject<HTMLVideoElement | null>;
 }) {
   const [failed, setFailed] = useState(false);
+  const [loaded, setLoaded] = useState(false);
   const [attempt, setAttempt] = useState(0);
   const ownRef = useRef<HTMLVideoElement>(null);
   useEffect(() => {
     setFailed(false);
+    setLoaded(false);
     setAttempt(0);
   }, [src]);
   if (failed) {
@@ -190,6 +204,7 @@ export function SafeVideo({
         className={errorClassName ?? className}
         onRetry={() => {
           setAttempt((n) => n + 1);
+          setLoaded(false);
           setFailed(false);
         }}
       />
@@ -213,8 +228,29 @@ export function SafeVideo({
       loop={loop}
       playsInline
       preload={preload}
-      onError={() => setFailed(true)}
-      className={className}
+      onLoadedMetadata={(e) => {
+        // Explicit first-frame seek: #t=0.1 alone leaves some
+        // browsers on a grey/black cover until playback.
+        const video = e.currentTarget;
+        if (!poster && video.paused && video.currentTime === 0) {
+          try {
+            video.currentTime = Math.min(0.1, (video.duration || 1) / 2);
+          } catch {
+            /* seek queues once data arrives */
+          }
+        }
+      }}
+      onLoadedData={() => setLoaded(true)}
+      onCanPlay={() => setLoaded(true)}
+      onSeeked={() => setLoaded(true)}
+      onError={() => {
+        if (attempt === 0) {
+          window.setTimeout(() => setAttempt(1), 700);
+        } else {
+          setFailed(true);
+        }
+      }}
+      className={`${className} bg-gradient-to-br from-vk-violet-soft to-vk-highlight transition-opacity dark:from-vk-dark-alt dark:to-vk-dark-card ${loaded ? "opacity-100" : "opacity-60"}`}
     />
   );
 }

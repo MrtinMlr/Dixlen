@@ -23,6 +23,7 @@ import {
   nonStoryPosts,
   reactionCountsOf,
   sortPostsNewest,
+  visiblePosts as filterVisiblePosts,
   type RealPost,
 } from "../lib/posts-api";
 import { profileHref } from "../lib/profile-link";
@@ -205,6 +206,8 @@ export function FeedClient({ q }: FeedClientProps) {
   const filterRef = useRef<HTMLDivElement>(null);
 
   const meUsername = realUser?.username ?? user?.username ?? null;
+  const meUsernameRef = useRef(meUsername);
+  meUsernameRef.current = meUsername;
 
   useEffect(() => {
     const root = document.documentElement;
@@ -220,11 +223,13 @@ export function FeedClient({ q }: FeedClientProps) {
     try {
       const cached = peekStaleCache<RealPost[]>("feed-posts");
       if (cached && postsRef.current.length === 0)
-        setPosts(nonStoryPosts(cached.data));
+        // Filter test-pattern authors out of the cache paint too:
+        // they must never flash in and vanish on the fresh list.
+        setPosts(nonStoryPosts(filterVisiblePosts(cached.data, meUsernameRef.current)));
       const { data: next, stale } = await resilientLoad("feed-posts", () =>
         listRealPosts({ kind: "post", limit: 60 }),
       );
-      setPosts(nonStoryPosts(next));
+      setPosts(nonStoryPosts(filterVisiblePosts(next, meUsernameRef.current)));
       setFeedStale(stale);
       setPendingPosts(null);
       setError("");
@@ -248,8 +253,18 @@ export function FeedClient({ q }: FeedClientProps) {
       if (document.visibilityState !== "visible") return;
       listRealPosts({ kind: "post", limit: 60 })
         .then((next) => {
-          const fresh = nonStoryPosts(next);
+          const fresh = nonStoryPosts(
+            filterVisiblePosts(next, meUsernameRef.current),
+          );
           const known = new Set(postsRef.current.map((p) => p.id));
+          // Merge fresh counts/reactions into the posts already
+          // on screen (a like made in Reels shows here without a
+          // reload); only brand-new posts wait behind the pill so
+          // the feed never reshuffles under the reader.
+          const freshById = new Map(fresh.map((p) => [p.id, p]));
+          setPosts((prev) =>
+            prev.map((p) => freshById.get(p.id) ?? p),
+          );
           if (fresh.some((p) => !known.has(p.id))) setPendingPosts(fresh);
         })
         .catch(() => {

@@ -674,15 +674,6 @@ export function RealMessagesList() {
         </ul>
       )}
 
-      <button
-        type="button"
-        onClick={() => setComposeOpen(true)}
-        aria-label="New message"
-        className="dx-fab-in dx-press fixed bottom-[calc(6rem+env(safe-area-inset-bottom))] right-4 z-[85] flex h-14 w-14 items-center justify-center rounded-full bg-vk-violet text-white shadow-vk-over lg:hidden"
-      >
-        <IconCompose className="h-6 w-6" />
-      </button>
-
       <NewMessageSheet
         open={composeOpen}
         onClose={() => setComposeOpen(false)}
@@ -2170,8 +2161,10 @@ export function RealThread({
               className="h-40 w-40 rounded-[24px] object-cover shadow-sm"
             />
           )}
-          <span className="absolute -bottom-1 right-0 rounded-full bg-black/45 px-2 py-0.5 text-white [&_span]:text-white">
-            {timeRow}
+          <span className="mt-1 flex justify-end">
+            <span className="rounded-full bg-black/45 px-2 py-0.5 text-white [&_span]:text-white">
+              {timeRow}
+            </span>
           </span>
         </div>
       );
@@ -2501,7 +2494,7 @@ export function RealThread({
       // wallpaper layer below covers the whole thread, header to
       // composer, and bubbles float on it. Desktop keeps the shell
       // padding and just rounds the wallpaper column.
-      className="relative -mx-4 -mt-4 flex h-[100dvh] min-w-0 max-w-none flex-col overflow-hidden sm:-mx-6 lg:mx-0 lg:-mb-12 lg:mt-0 lg:h-[calc(100dvh-5rem)] lg:rounded-[24px]"
+      className="relative -mx-4 -mt-4 flex h-[calc(100dvh-4rem-env(safe-area-inset-bottom))] min-w-0 max-w-none flex-col overflow-hidden sm:-mx-6 lg:mx-0 lg:-mb-12 lg:mt-0 lg:h-[calc(100dvh-5rem)] lg:rounded-[24px]"
       style={threadStyle}
     >
       <WallpaperLayer index={wallpaperIndex} />

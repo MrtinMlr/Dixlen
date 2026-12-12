@@ -224,7 +224,9 @@ export function MobileHeader() {
   } else if (pathname === "/messages") {
     content = (
       <>
-        <span className="w-11 shrink-0" aria-hidden="true" />
+        <button type="button" onClick={create} aria-label="Create" className={iconBtn}>
+          <span aria-hidden="true" className="text-[28px] font-light leading-none">+</span>
+        </button>
         <span className="flex min-w-0 flex-1 justify-center">{usernameButton}</span>
         <button
           type="button"
@@ -249,6 +251,9 @@ export function MobileHeader() {
           <span className="truncate text-base text-vk-text-alt2 dark:text-vk-dark-muted2">
             Search
           </span>
+        </button>
+        <button type="button" onClick={create} aria-label="Create" className={iconBtn}>
+          <span aria-hidden="true" className="text-[28px] font-light leading-none">+</span>
         </button>
         <Link href="/search?saved=1" aria-label="Saved" className={iconBtn}>
           <IconIgBookmark className="h-6 w-6" />
@@ -294,7 +299,9 @@ export function MobileHeader() {
         <span className="min-w-0 flex-1 truncate text-[17px] font-bold tracking-tight text-vk-text dark:text-vk-dark-text">
           {title}
         </span>
-        <span className="w-11 shrink-0" aria-hidden="true" />
+        <button type="button" onClick={create} aria-label="Create" className={iconBtn}>
+          <span aria-hidden="true" className="text-[28px] font-light leading-none">+</span>
+        </button>
       </>
     );
   }

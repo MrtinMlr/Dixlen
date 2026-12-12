@@ -9,19 +9,19 @@ import { AiBadge } from "../lib/bot-avatar";
 import { botForUsername } from "../lib/bots";
 import {
   collectionsContaining,
-  collectionsFor,
   createCollection,
   isFavoriteAuthor,
   isPostSaved,
   removePostFromCollection,
   savePostToCollection,
   toggleFavoriteAuthor,
+  toggleSavedPost,
+  useCollections,
 } from "../lib/local-social";
 import {
+  changePostReaction,
   deleteRealPost,
   recordPostShare,
-  setPostReaction,
-  toggleLike,
   toggleRepost,
   type ReactionKey,
   type RealPost,
@@ -450,6 +450,8 @@ export function PostCard({
       prev.id !== initialPost.id ||
       prev.my_reaction !== initialPost.my_reaction ||
       prev.body !== initialPost.body ||
+      prev.shares_count !== initialPost.shares_count ||
+      prev.comments_count !== initialPost.comments_count ||
       prev.image_url !== initialPost.image_url ||
       JSON.stringify(prev.reaction_counts) !==
         JSON.stringify(initialPost.reaction_counts);
@@ -505,10 +507,9 @@ export function PostCard({
     };
   }, [menuOpen, pickerOpen]);
 
-  // Reactions are real for every key (POST /posts/:id/reaction):
-  // optimistic move, server response reconciles my_reaction and
-  // the counts, error rolls back to the exact previous state.
-  // Plain Like/unlike keeps the like endpoint ({liked, like_count}).
+  // Reactions are real for every key: optimistic move, server
+  // response reconciles my_reaction and the counts, error rolls
+  // back to the exact previous state.
   const applyReactionOptimistic = (next: ReactionKey | null) => {
     setPost((p) => {
       const counts = { ...p.reaction_counts };
@@ -532,42 +533,27 @@ export function PostCard({
     if (reactionBusyRef.current) return;
     const previous = post;
     const current = post.my_reaction as ReactionKey | null;
-    // Picking my current reaction again removes it; the backend
-    // toggles when it receives the same key.
+    // Picking my current reaction again removes it.
     const next = current === reaction ? null : reaction;
     reactionBusyRef.current = true;
     applyReactionOptimistic(next);
     setActionError("");
     try {
-      if (reaction === "like" && (current === null || current === "like")) {
-        const res = await toggleLike(effectivePostId);
-        setPost((p) => {
-          const counts = { ...p.reaction_counts };
+      // One sequenced move across the like + reaction endpoints
+      // (lib/posts-api changePostReaction): switching from Like
+      // to Love (or back) can no longer double-count or 400.
+      const res = await changePostReaction(effectivePostId, current, next);
+      setPost((p) => {
+        let counts = res.has_summary
+          ? res.reaction_counts
+          : { ...p.reaction_counts };
+        if (!res.has_summary && res.like_count !== null) {
+          counts = { ...counts };
           if (res.like_count > 0) counts.like = res.like_count;
           else delete counts.like;
-          return {
-            ...p,
-            my_reaction: res.liked ? "like" : null,
-            reaction_counts: counts,
-          };
-        });
-      } else {
-        const res = await setPostReaction(effectivePostId, reaction);
-        setPost((p) => ({
-          ...p,
-          my_reaction: res.my_reaction,
-          reaction_counts: res.has_summary
-            ? res.reaction_counts
-            : res.like_count !== null
-              ? {
-                  ...p.reaction_counts,
-                  ...(res.like_count > 0
-                    ? { like: res.like_count }
-                    : {}),
-                }
-              : p.reaction_counts,
-        }));
-      }
+        }
+        return { ...p, my_reaction: res.my_reaction, reaction_counts: counts };
+      });
     } catch (err) {
       setPost(previous);
       setActionError(
@@ -708,9 +694,12 @@ export function PostCard({
         : null;
   const displayBody = captionOverride ?? post.body;
   const showBody = displayBody && !(post.poll && displayBody === post.poll.question);
-  const myCollections = me ? collectionsFor(me.username) : [];
-  const savedHere = me ? collectionsContaining(me.username, post.id) : [];
-  const isSaved = me ? isPostSaved(me.username, post.id) : false;
+  // Reactive: saving in Reels / Saved unfills this bookmark too.
+  const myCollections = useCollections(me?.username);
+  const savedHere = me
+    ? collectionsContaining(me.username, effectivePostId)
+    : [];
+  const isSaved = me ? isPostSaved(me.username, effectivePostId) : false;
   const authorIsFavorite = !isOwnPost && isFavoriteAuthor(post.author.username);
 
   // Footer Save: one tap saves to your first collection (creating
@@ -721,16 +710,7 @@ export function PostCard({
       router.push(loginHref);
       return;
     }
-    if (isSaved) {
-      for (const id of savedHere) {
-        removePostFromCollection(me.username, post.id, id);
-      }
-    } else {
-      const target =
-        myCollections[0] ?? createCollection(me.username, "Saved posts");
-      savePostToCollection(me.username, post.id, target.id);
-    }
-    setSaveTick((v) => v + 1);
+    toggleSavedPost(me.username, effectivePostId);
   };
 
   const safetyCopy: Record<
@@ -1065,9 +1045,9 @@ export function PostCard({
                         aria-pressed={inHere}
                         onClick={() => {
                           if (inHere) {
-                            removePostFromCollection(me.username, post.id, c.id);
+                            removePostFromCollection(me.username, effectivePostId, c.id);
                           } else {
-                            savePostToCollection(me.username, post.id, c.id);
+                            savePostToCollection(me.username, effectivePostId, c.id);
                           }
                           setSaveTick((v) => v + 1);
                         }}
@@ -1094,7 +1074,7 @@ export function PostCard({
                             me.username,
                             newCollectionName,
                           );
-                          savePostToCollection(me.username, post.id, made.id);
+                          savePostToCollection(me.username, effectivePostId, made.id);
                           setNewCollectionName("");
                           setSaveTick((v) => v + 1);
                         }
@@ -1111,7 +1091,7 @@ export function PostCard({
                           me.username,
                           newCollectionName,
                         );
-                        savePostToCollection(me.username, post.id, made.id);
+                        savePostToCollection(me.username, effectivePostId, made.id);
                         setNewCollectionName("");
                         setSaveTick((v) => v + 1);
                       }}
@@ -1278,8 +1258,8 @@ export function PostCard({
             aria-expanded={pickerOpen}
             aria-label={
               myReaction
-                ? `Your reaction is ${myReaction.label}. Tap to remove it, hover or long-press to change it`
-                : "Like this post. Hover or long-press for more reactions"
+                ? `Your reaction is ${myReaction.label}, ${total} total. Tap to remove it, hover or long-press to change it`
+                : `Like this post, ${total} so far. Hover or long-press for more reactions`
             }
             className={`${actionBtn} ${
               myReaction
@@ -1353,7 +1333,7 @@ export function PostCard({
           onClick={() => void onRepost()}
           disabled={repostBusy}
           aria-pressed={reposted}
-          aria-label={reposted ? "Remove repost" : "Repost this post"}
+          aria-label={`${reposted ? "Remove repost" : "Repost this post"}, ${repostCount} reposts`}
           className={`${actionBtn} ${
             reposted
               ? "text-emerald-600 dark:text-emerald-400"
