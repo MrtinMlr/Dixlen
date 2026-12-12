@@ -20,6 +20,8 @@ export interface SocialUser {
   bio?: string | null;
   followers_count?: number;
   posts_count?: number;
+  /** Raw backend spelling (posts + reels), normalized in searchAll. */
+  post_count?: number;
 }
 
 export interface Contact extends SocialUser {
@@ -219,11 +221,16 @@ export async function searchAll(query: string): Promise<SearchResults> {
     const seenUsers = new Set<string>();
     return {
       // Global search keeps bots discoverable; test throwaways go.
-      users: (Array.isArray(res.users) ? res.users : []).filter((u) => {
-        if (isTestUsername(u.username) || seenUsers.has(u.username)) return false;
-        seenUsers.add(u.username);
-        return true;
-      }),
+      users: (Array.isArray(res.users) ? res.users : [])
+        .filter((u) => {
+          if (isTestUsername(u.username) || seenUsers.has(u.username)) return false;
+          seenUsers.add(u.username);
+          return true;
+        })
+        // Backend sends post_count (posts + reels); UI reads
+        // posts_count. Its follower_count in search is a hardcoded
+        // 0, so it is deliberately not mapped.
+        .map((u) => ({ ...u, posts_count: u.posts_count ?? u.post_count })),
       // Stories never appear in search results; dedupe by post id.
       posts: nonStoryPosts(Array.isArray(res.posts) ? res.posts : []),
     };

@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useSearchParams } from "next/navigation";
+import { useRouter, useSearchParams } from "next/navigation";
 import {
   Suspense,
   useCallback,
@@ -13,6 +13,7 @@ import {
 import {
   IconCheckCircle,
   IconChevronDown,
+  IconEdit,
   IconIgBookmark,
   IconIgChat,
   IconIgComment,
@@ -37,7 +38,9 @@ import { AiBadge, BotAvatar } from "../../lib/bot-avatar";
 import { botForUsername } from "../../lib/bots";
 import {
   deleteRealPost,
+  getRealPost,
   listRealPosts,
+  recordPostShare,
   recordPostView,
   toggleLike,
   toggleRepost,
@@ -56,26 +59,19 @@ import {
   toggleFollowUser,
   type SocialUser,
 } from "../../lib/social-api";
-import { profileHref } from "../../lib/profile-link";
+import { profileHref, shareReelUrl } from "../../lib/profile-link";
+import {
+  MediaErrorState,
+  SafeImage,
+  mediaRetryUrl,
+} from "../../components/SafeMedia";
+import { EditCaptionDialog } from "../../components/OwnPostMenu";
+import { PostComments } from "../../components/PostComments";
 
 // A reel in the stage: real reels only, from GET /posts?kind=reel
 // (a deep-linked real photo post opens here too). Like/repost counts
 // are stored excluding my own action, matching the stage's
 // "+1 when active" display math. No sample reels exist any more.
-interface ReelComment {
-  id: string;
-  author: {
-    id: string;
-    username: string;
-    display_name: string | null;
-    avatar_url: string | null;
-  };
-  text: string;
-  time: string;
-  likes: number;
-  replies: number;
-}
-
 interface ReelItem {
   id: string;
   author: {
@@ -94,7 +90,7 @@ interface ReelItem {
   shares: number;
   saves: number;
   friend: boolean;
-  comments: ReelComment[];
+  commentCount: number;
   mediaUrl?: string | null;
   mediaType?: string | null;
 }
@@ -118,10 +114,10 @@ function realToReel(post: RealPost): ReelItem {
       0,
       (post.repost_count ?? 0) - (post.reposted_by_me ? 1 : 0),
     ),
-    shares: 0,
+    shares: post.share_count ?? 0,
     saves: 0,
     friend: false,
-    comments: [],
+    commentCount: post.comment_count ?? post.comments_count ?? 0,
     mediaUrl: post.media_url,
     mediaType: post.media_type,
   };
@@ -129,13 +125,18 @@ function realToReel(post: RealPost): ReelItem {
 
 type Sheet = "comments" | "more" | "share" | "playback" | "why" | "report" | null;
 
-const EMOJIS = ["❤️", "🙌", "🔥", "👏", "😢", "😍", "😮", "😂"];
-
+// Instagram-style compact counts: 999, 3.4K, 34.8K, 1.3M. Zero
+// stays an honest "0" — counters reflect real data, never padded.
+const compactCount = new Intl.NumberFormat("en-US", {
+  notation: "compact",
+  maximumFractionDigits: 1,
+});
 function fmt(n: number): string {
-  if (n >= 1000000) return `${(n / 1000000).toFixed(1).replace(/\.0$/, "")}M`;
-  if (n >= 10000) return `${(n / 1000).toFixed(1).replace(/\.0$/, "")}K`;
-  return n.toLocaleString("en-US");
+  if (n < 1000) return String(n);
+  return compactCount.format(n);
 }
+
+const SOUND_PREF_KEY = "dixlen:reels-sound";
 
 function toggleIn(set: Set<string>, id: string): Set<string> {
   const next = new Set(set);
@@ -160,8 +161,15 @@ export default function ReelsPage() {
 
 function ReelsInner() {
   // Deep link: /reels?id=<postId> opens the viewer at that real
-  // post/reel. Unknown ids fall back to the reels list with a notice.
-  const targetId = useSearchParams().get("id");
+  // post/reel (?post= / ?reel= are legacy spellings of the same
+  // link). Deleted/legacy ids fall back to the reels list with a
+  // clear banner and a way out, never a dead screen.
+  const searchParams = useSearchParams();
+  const router = useRouter();
+  const targetId =
+    searchParams.get("id") ??
+    searchParams.get("post") ??
+    searchParams.get("reel");
   const { user, realUser } = useAuth();
   const [friendsOnly, setFriendsOnly] = useState(false);
   const [realReels, setRealReels] = useState<ReelItem[]>([]);
@@ -170,8 +178,9 @@ function ReelsInner() {
   const [contacts, setContacts] = useState<SocialUser[]>([]);
   const [deepItem, setDeepItem] = useState<ReelItem | null>(null);
   const [deepState, setDeepState] = useState<
-    "none" | "pending" | "found" | "missing"
+    "none" | "pending" | "found" | "missing" | "error"
   >(() => (targetId ? "pending" : "none"));
+  const [deepAttempt, setDeepAttempt] = useState(0);
   const reels = useMemo<ReelItem[]>(() => {
     const contactNames = new Set(contacts.map((c) => c.username));
     const base: ReelItem[] = friendsOnly
@@ -262,17 +271,18 @@ function ReelsInner() {
     };
   }, [realUser]);
 
-  // Resolve a real deep link: there is no get-one-post endpoint, so
-  // look the id up in the latest posts (any kind — photo posts open
-  // in the viewer too). Not found / offline: fall back to the
-  // normal reels list with a notice, never a dead screen.
+  // Resolve a real deep link by id (GET /posts/:id): a shared
+  // reel must open even when it is far outside the latest-posts
+  // window. The old latest-60 scan reported live shared reels as
+  // "could not be found". 404 = deleted/legacy id ("missing");
+  // a network/server failure is "error" with its own retry, so
+  // offline never masquerades as a deleted post.
   useEffect(() => {
     if (!targetId || deepState !== "pending") return;
     let cancelled = false;
-    listRealPosts({ limit: 60 })
-      .then((posts) => {
+    getRealPost(targetId)
+      .then((post) => {
         if (cancelled) return;
-        const post = posts.find((candidate) => candidate.id === targetId);
         if (!post) {
           setDeepState("missing");
           return;
@@ -285,23 +295,88 @@ function ReelsInner() {
           setReposted((prev) => new Set(prev).add(post.id));
       })
       .catch(() => {
-        if (!cancelled) setDeepState("missing");
+        if (!cancelled) setDeepState("error");
       });
     return () => {
       cancelled = true;
     };
     // deepState is the trigger; re-running on its change is guarded
-    // by the pending check above.
+    // by the pending check above. deepAttempt re-runs a retry.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [targetId]);
+  }, [targetId, deepAttempt]);
 
   const [active, setActive] = useState(0);
   // Pause is per reel id, never one global flag: pausing one reel
   // must not leave every following reel stopped (Martin, 2026-12-12).
   const [pausedIds, setPausedIds] = useState<Set<string>>(new Set());
-  const [muted, setMuted] = useState(true);
-  const [autoplayNext, setAutoplayNext] = useState(true);
+  // Sound (Martin, 2026-12-12): reels must not be silent by default.
+  // `soundOn` is the user's preference (default ON, remembered in
+  // localStorage). `autoplayMuted` is separate: the browser blocked
+  // unmuted autoplay, so the active reel plays muted until the
+  // first pointer/key interaction anywhere unmutes it. Effective
+  // mute for the active reel = !soundOn || autoplayMuted; inactive
+  // reels are always paused + muted.
+  // Lazy-init from localStorage so a remembered mute applies to
+  // the very first play attempt, not after a brief unmuted blip.
+  // (Reels load async, so this cannot mismatch prerendered HTML.)
+  const [soundOn, setSoundOn] = useState<boolean>(() => {
+    try {
+      return window.localStorage.getItem(SOUND_PREF_KEY) !== "muted";
+    } catch {
+      return true;
+    }
+  });
+  const [autoplayMuted, setAutoplayMuted] = useState(false);
+  const soundOnRef = useRef(true);
+  soundOnRef.current = soundOn;
+  const effectiveMuted = !soundOn || autoplayMuted;
+  const persistSoundPref = useCallback((on: boolean) => {
+    try {
+      window.localStorage.setItem(SOUND_PREF_KEY, on ? "unmuted" : "muted");
+    } catch {
+      /* preference just won't survive a reload */
+    }
+  }, []);
+  const toggleSound = useCallback(() => {
+    // Tapping the toggle while autoplay-blocked is itself the user
+    // gesture that unlocks sound — unmute, don't flip the pref off.
+    if (autoplayMuted && soundOn) {
+      setAutoplayMuted(false);
+      persistSoundPref(true);
+      return;
+    }
+    const next = !soundOn;
+    setSoundOn(next);
+    if (next) setAutoplayMuted(false);
+    persistSoundPref(next);
+  }, [autoplayMuted, soundOn, persistSoundPref]);
+  const onAutoplayBlocked = useCallback(() => {
+    if (soundOnRef.current) setAutoplayMuted(true);
+  }, []);
+  // First interaction anywhere (tap, swipe start, key) unmutes a
+  // browser-blocked reel. The sound toggle handles itself, so its
+  // own pointerdown must not unlock-then-remute via the click.
+  useEffect(() => {
+    if (!autoplayMuted || !soundOn) return;
+    const unlock = (event: Event) => {
+      const target = event.target as HTMLElement | null;
+      if (target?.closest?.("[data-reels-sound-toggle]")) return;
+      setAutoplayMuted(false);
+    };
+    document.addEventListener("pointerdown", unlock);
+    document.addEventListener("keydown", unlock);
+    return () => {
+      document.removeEventListener("pointerdown", unlock);
+      document.removeEventListener("keydown", unlock);
+    };
+  }, [autoplayMuted, soundOn]);
+  // Default: the active reel loops (Martin, 2026-12-12). The
+  // playback sheet can still opt into advancing at the end.
+  const [autoplayNext, setAutoplayNext] = useState(false);
   const [elapsed, setElapsed] = useState(0);
+  // Real duration of the active video reel once metadata loads
+  // (0 = unknown; photo reels keep the fixed stage duration).
+  const [videoDuration, setVideoDuration] = useState(0);
   const [sheet, setSheet] = useState<Sheet>(null);
   const [notice, setNotice] = useState("");
   const [burst, setBurst] = useState<{ id: string; n: number } | null>(null);
@@ -309,11 +384,13 @@ function ReelsInner() {
   const [saved, setSaved] = useState<Set<string>>(new Set());
   const [reposted, setReposted] = useState<Set<string>>(new Set());
   const [following, setFollowing] = useState<Set<string>>(new Set());
-  // Comments have no backend endpoint yet; only comments typed in
-  // this session (by the signed-in user) ever appear.
-  const [comments, setComments] = useState<Record<string, ReelComment[]>>(
+  // Real comments (backend migration 0015): counts ride on the
+  // post objects; this map holds the fresher count after the
+  // comments sheet adds/deletes one.
+  const [commentCounts, setCommentCounts] = useState<Record<string, number>>(
     {},
   );
+  const [editingCaption, setEditingCaption] = useState(false);
   const scrollerRef = useRef<HTMLDivElement>(null);
   const sectionRefs = useRef<(HTMLElement | null)[]>([]);
   // One-reel-at-a-time scroll clamp (see the clamp effect below):
@@ -335,6 +412,11 @@ function ReelsInner() {
 
   const reel = reels[Math.min(active, reels.length - 1)] ?? reels[0];
   const playing = reel ? !pausedIds.has(reel.id) : true;
+  const activeIsVideo = Boolean(
+    reel?.mediaType?.startsWith("video/") && reel?.mediaUrl,
+  );
+  const activeDuration =
+    activeIsVideo && videoDuration > 0 ? videoDuration : (reel?.duration ?? 30);
   const setPlaying = useCallback(
     (next: boolean | ((prev: boolean) => boolean)) => {
       if (!reel) return;
@@ -357,10 +439,15 @@ function ReelsInner() {
     noticeTimerRef.current = window.setTimeout(() => setNotice(""), 2600);
   }, []);
 
-  useEffect(() => {
-    if (deepState === "missing")
-      showNotice("That post could not be found. Showing reels instead.");
-  }, [deepState, showNotice]);
+  const goToReels = useCallback(() => {
+    setDeepState("none");
+    setDeepItem(null);
+    router.replace("/reels");
+  }, [router]);
+  const retryDeepLink = useCallback(() => {
+    setDeepAttempt((n) => n + 1);
+    setDeepState("pending");
+  }, []);
 
   // The deep-linked item is first in the list; make sure the
   // scroller is actually at the top when it arrives asynchronously.
@@ -382,6 +469,8 @@ function ReelsInner() {
   const activeReelId = reel?.id;
   useEffect(() => {
     if (!activeReelId) return;
+    setElapsed(0);
+    setVideoDuration(0);
     setPausedIds((prev) => {
       if (!prev.has(activeReelId)) return prev;
       const next = new Set(prev);
@@ -564,9 +653,11 @@ function ReelsInner() {
     };
   }, [hasReels]);
 
-  // Progress clock for the active reel.
+  // Progress clock for the active reel. Video reels report their
+  // real currentTime/duration instead (see ReelVideo), so the bar
+  // can never move over a black, unstarted video again.
   useEffect(() => {
-    if (!playing || sheet || !reel) return;
+    if (!playing || sheet || !reel || activeIsVideo) return;
     const timer = window.setInterval(() => {
       setElapsed((prev) => {
         const next = prev + 0.1;
@@ -581,7 +672,7 @@ function ReelsInner() {
       });
     }, 100);
     return () => window.clearInterval(timer);
-  }, [playing, sheet, reel, autoplayNext, active, reels.length, goTo]);
+  }, [playing, sheet, reel, autoplayNext, active, reels.length, goTo, activeIsVideo]);
 
   // Keyboard: arrows and j/k move between reels, Escape closes sheets.
   useEffect(() => {
@@ -755,6 +846,19 @@ function ReelsInner() {
     }, 280);
   };
 
+  // Reels / Friends top tabs: switching feed restarts at the top
+  // reel (which restarts from 0 via ReelVideo's activation reset).
+  const switchFeed = (friends: boolean) => {
+    if (friends === friendsOnly) return;
+    setFriendsOnly(friends);
+    setActive(0);
+    setElapsed(0);
+    settledIndexRef.current = 0;
+    gestureAnchorRef.current = null;
+    programmaticRef.current = { target: 0, until: Date.now() + 900 };
+    scrollerRef.current?.scrollTo({ top: 0 });
+  };
+
   if (deepState === "pending") {
     return (
       <div className="flex h-dvh items-center justify-center bg-black text-white">
@@ -789,13 +893,43 @@ function ReelsInner() {
         ) : (
           <>
             <h2 className="text-lg font-bold">
-              {friendsOnly ? "No reels from friends yet" : "No reels yet"}
+              {deepState === "missing"
+                ? "That post could not be found"
+                : deepState === "error"
+                  ? "That post could not be loaded"
+                  : friendsOnly
+                    ? "No reels from friends yet"
+                    : "No reels yet"}
             </h2>
             <p className="mt-2 max-w-sm text-sm leading-6 text-white/70">
-              {friendsOnly
-                ? "Reels by people you message will show up here."
-                : "Nobody has published a reel yet. Be the first."}
+              {deepState === "missing"
+                ? "It may have been deleted, or the link is from an older version of Dixlen."
+                : deepState === "error"
+                  ? "Check your connection and try the link again."
+                  : friendsOnly
+                    ? "Reels by people you message will show up here."
+                    : "Nobody has published a reel yet. Be the first."}
             </p>
+            {(deepState === "missing" || deepState === "error") && (
+              <div className="mt-5 flex gap-3">
+                {deepState === "error" && (
+                  <button
+                    type="button"
+                    onClick={retryDeepLink}
+                    className="dx-btn dx-btn-primary min-h-11 px-5"
+                  >
+                    Retry
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={goToReels}
+                  className="dx-btn min-h-11 bg-white/10 px-5 text-white"
+                >
+                  Go to reels
+                </button>
+              </div>
+            )}
             <div className="mt-5 flex gap-3">
               <button
                 type="button"
@@ -809,7 +943,7 @@ function ReelsInner() {
               {friendsOnly && (
                 <button
                   type="button"
-                  onClick={() => setFriendsOnly(false)}
+                  onClick={() => switchFeed(false)}
                   className="dx-btn min-h-11 bg-white/10 px-5 text-white"
                 >
                   All reels
@@ -838,9 +972,24 @@ function ReelsInner() {
             index={index}
             isActive={index === active}
             playing={index === active && !pausedIds.has(item.id)}
-            muted={muted}
+            muted={index === active ? effectiveMuted : true}
+            soundBlocked={index === active && autoplayMuted && soundOn}
+            loop={!autoplayNext || index >= reels.length - 1}
+            onToggleSound={toggleSound}
+            onAutoplayBlocked={onAutoplayBlocked}
+            onVideoTime={(t) => {
+              if (index === active) setElapsed(t);
+            }}
+            onVideoDuration={(d) => {
+              if (index === active && d > 0) setVideoDuration(d);
+            }}
+            onVideoEnded={() => {
+              if (index === active && autoplayNext) goTo(active + 1);
+            }}
             progress={
-              index === active ? Math.min(1, elapsed / item.duration) : 0
+              index === active
+                ? Math.min(1, elapsed / Math.max(1, activeDuration))
+                : 0
             }
             burst={burst?.id === item.id ? burst.n : 0}
             liked={liked.has(item.id)}
@@ -848,7 +997,7 @@ function ReelsInner() {
             reposted={reposted.has(item.id)}
             following={following.has(item.author.username)}
             isOwn={user?.username === item.author.username}
-            commentCount={(comments[item.id] ?? []).length}
+            commentCount={commentCounts[item.id] ?? item.commentCount}
             sectionRef={(el) => {
               sectionRefs.current[index] = el;
             }}
@@ -899,27 +1048,23 @@ function ReelsInner() {
         >
           <IconPlus className="h-8 w-8" />
         </button>
-        <div className="pointer-events-auto mx-auto flex items-center gap-5 pt-1.5">
-          <span className="flex items-center gap-1 text-[19px] font-bold drop-shadow-[0_1px_6px_rgba(0,0,0,0.6)]">
-            Reels
-            <IconChevronDown className="h-4 w-4" />
-          </span>
+        <div className="pointer-events-auto mx-auto flex items-center gap-6 pt-1.5">
           <button
             type="button"
-            onClick={() => {
-              setFriendsOnly((v) => !v);
-              setActive(0);
-              setElapsed(0);
-              settledIndexRef.current = 0;
-              gestureAnchorRef.current = null;
-              programmaticRef.current = {
-                target: 0,
-                until: Date.now() + 900,
-              };
-              scrollerRef.current?.scrollTo({ top: 0 });
-            }}
+            onClick={() => switchFeed(false)}
+            aria-pressed={!friendsOnly}
+            className={`flex min-h-11 items-center gap-1 text-[20px] font-bold drop-shadow-[0_1px_6px_rgba(0,0,0,0.6)] ${
+              friendsOnly ? "text-white/70" : "text-white"
+            }`}
+          >
+            Reels
+            <IconChevronDown className="h-4 w-4" />
+          </button>
+          <button
+            type="button"
+            onClick={() => switchFeed(true)}
             aria-pressed={friendsOnly}
-            className={`flex items-center gap-2 text-[19px] font-semibold drop-shadow-[0_1px_6px_rgba(0,0,0,0.6)] ${
+            className={`flex min-h-11 items-center gap-2 text-[20px] font-semibold drop-shadow-[0_1px_6px_rgba(0,0,0,0.6)] ${
               friendsOnly ? "text-white" : "text-white/85"
             }`}
           >
@@ -950,6 +1095,42 @@ function ReelsInner() {
         <span className="h-11 w-11" aria-hidden="true" />
       </div>
 
+      {(deepState === "missing" || deepState === "error") && (
+        <div
+          role="alert"
+          className="dx-fade-in fixed inset-x-4 top-[calc(4.5rem+env(safe-area-inset-top))] z-[95] mx-auto max-w-md rounded-2xl bg-white p-4 text-center text-black shadow-xl"
+        >
+          <p className="text-[15px] font-bold">
+            {deepState === "missing"
+              ? "That post could not be found"
+              : "That post could not be loaded"}
+          </p>
+          <p className="mt-1 text-sm leading-6 text-black/65">
+            {deepState === "missing"
+              ? "It may have been deleted, or the link is from an older version of Dixlen. Showing reels instead."
+              : "Check your connection and try the link again, or keep watching reels."}
+          </p>
+          <div className="mt-3 flex justify-center gap-2">
+            {deepState === "error" && (
+              <button
+                type="button"
+                onClick={retryDeepLink}
+                className="dx-btn dx-btn-primary min-h-11 px-5"
+              >
+                Retry
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={goToReels}
+              className="dx-btn min-h-11 bg-black/10 px-5 font-semibold text-black"
+            >
+              Go to reels
+            </button>
+          </div>
+        </div>
+      )}
+
       {notice && (
         <p
           role="status"
@@ -966,34 +1147,23 @@ function ReelsInner() {
           onClose={() => setSheet(null)}
         >
           {sheet === "comments" && (
-            <CommentsSheet
-              reel={reel}
-              comments={comments[reel.id] ?? []}
-              meAvatar={user?.avatar_url ?? null}
-              meUsername={user?.username ?? "you"}
-              onAdd={(text) =>
-                setComments((prev) => ({
-                  ...prev,
-                  [reel.id]: [
-                    ...(prev[reel.id] ?? []),
-                    {
-                      id: `local-${Date.now()}`,
-                      author: {
-                        id: user?.id ?? "me",
-                        username: user?.username ?? "you",
-                        display_name: user?.display_name ?? "You",
-                        avatar_url: user?.avatar_url ?? null,
-                      },
-                      text,
-                      time: "now",
-                      likes: 0,
-                      replies: 0,
-                    },
-                  ],
-                }))
-              }
-              onNotice={showNotice}
-            />
+            <>
+              <h2 className="shrink-0 px-5 pb-1 pt-1 text-center text-[15px] font-bold">
+                Comments
+              </h2>
+              <PostComments
+                postId={reel.id}
+                postAuthorUsername={reel.author.username}
+                variant="sheet"
+                onCountChange={(count) =>
+                  setCommentCounts((prev) =>
+                    prev[reel.id] === count
+                      ? prev
+                      : { ...prev, [reel.id]: count },
+                  )
+                }
+              />
+            </>
           )}
           {sheet === "share" && (
             <ShareSheet reel={reel} onNotice={showNotice} />
@@ -1001,6 +1171,10 @@ function ReelsInner() {
           {sheet === "more" && (
             <MoreSheet
               canDelete={user?.username === reel.author.username}
+              onEditCaption={() => {
+                setSheet(null);
+                setEditingCaption(true);
+              }}
               onDelete={() => void deleteReel(reel)}
               onPlayback={() => setSheet("playback")}
               onWhy={() => setSheet("why")}
@@ -1019,10 +1193,10 @@ function ReelsInner() {
           {sheet === "playback" && (
             <PlaybackSheet
               playing={playing}
-              muted={muted}
+              muted={effectiveMuted}
               autoplayNext={autoplayNext}
               onTogglePlaying={() => setPlaying((p) => !p)}
-              onToggleMuted={() => setMuted((m) => !m)}
+              onToggleMuted={toggleSound}
               onToggleAutoplay={() => setAutoplayNext((a) => !a)}
             />
           )}
@@ -1065,35 +1239,164 @@ function ReelsInner() {
           )}
         </SheetShell>
       )}
+
+      {editingCaption && user?.username === reel.author.username && (
+        <EditCaptionDialog
+          post={{ id: reel.id, caption: reel.caption }}
+          onClose={() => setEditingCaption(false)}
+          onSaved={(caption) => {
+            setRealReels((prev) =>
+              prev.map((r) => (r.id === reel.id ? { ...r, caption } : r)),
+            );
+            setDeepItem((prev) =>
+              prev && prev.id === reel.id ? { ...prev, caption } : prev,
+            );
+            showNotice("Caption updated");
+          }}
+        />
+      )}
     </div>
   );
 }
 
-function ReelVideo({
-  src,
-  playing,
-  muted,
-}: {
+function ReelVideo(props: {
   src: string;
+  poster?: string;
+  caption?: string;
+  isActive: boolean;
   playing: boolean;
   muted: boolean;
+  loop: boolean;
+  onAutoplayBlocked: () => void;
+  onTime: (t: number) => void;
+  onDuration: (d: number) => void;
+  onEnded: () => void;
 }) {
   const ref = useRef<HTMLVideoElement>(null);
+  const wasActiveRef = useRef(false);
+  // A dead media URL must never sit as a black stage: error state
+  // with a retry that cache-busts and remounts the element.
+  const [failed, setFailed] = useState(false);
+  const [attempt, setAttempt] = useState(0);
+  useEffect(() => {
+    setFailed(false);
+    setAttempt(0);
+  }, [props.src]);
+  // Latest intent for event handlers (canplay etc.), which fire
+  // outside the effect below.
+  const intentRef = useRef(props);
+  intentRef.current = props;
+
+  const attemptPlay = useCallback(() => {
+    const video = ref.current;
+    if (!video || !intentRef.current.playing || !intentRef.current.isActive)
+      return;
+    video.muted = intentRef.current.muted;
+    const promise = video.play();
+    if (promise) {
+      promise.catch((err: unknown) => {
+        const name = err instanceof DOMException ? err.name : "";
+        if (name === "NotAllowedError" && !video.muted) {
+          // Browser blocked unmuted autoplay: fall back to muted
+          // playback right away and tell the page, which unmutes
+          // on the first user interaction anywhere.
+          video.muted = true;
+          intentRef.current.onAutoplayBlocked();
+          void video.play().catch(() => {});
+        }
+        // AbortError (a pause/seek interrupted play) and friends:
+        // the canplay/loadeddata retry below restarts playback
+        // instead of leaving a black rectangle.
+      });
+    }
+  }, []);
+
   useEffect(() => {
     const video = ref.current;
     if (!video) return;
-    if (playing) void video.play().catch(() => {});
+    // Set the property directly: React's muted attribute does not
+    // reliably update the element's muted state after mount.
+    video.muted = props.muted;
+    video.volume = 1;
+    if (!props.isActive) {
+      // Inactive: paused, muted (prop), and reset so it restarts
+      // from 0 when it becomes active again.
+      video.pause();
+      try {
+        if (video.currentTime !== 0) video.currentTime = 0;
+      } catch {
+        /* metadata not loaded yet; activation resets again */
+      }
+      wasActiveRef.current = false;
+      return;
+    }
+    if (!wasActiveRef.current) {
+      // Becoming active always restarts from the beginning.
+      try {
+        video.currentTime = 0;
+      } catch {
+        /* seek queues once metadata arrives */
+      }
+      wasActiveRef.current = true;
+    }
+    // Metadata may have loaded while inactive (no event refires):
+    // report the real duration for the progress bar on activation.
+    if (Number.isFinite(video.duration) && video.duration > 0) {
+      props.onDuration(video.duration);
+    }
+    if (props.playing) attemptPlay();
     else video.pause();
-  }, [playing]);
+  }, [props.isActive, props.playing, props.muted, props.src, attemptPlay]);
+
+  // No thumbnail/poster field exists on posts, so the first frame
+  // is the poster: the #t=0.1 media fragment makes browsers paint
+  // it before playback (Safari especially shows black otherwise).
+  const retrySrc = mediaRetryUrl(props.src, attempt);
+  const srcWithFirstFrame =
+    retrySrc.startsWith("http") && !retrySrc.includes("#")
+      ? `${retrySrc}#t=0.1`
+      : retrySrc;
+  if (failed) {
+    return (
+      <MediaErrorState
+        kind="video"
+        caption={props.caption}
+        message="This video could not be played. It may have been removed, or your connection dropped."
+        className="h-full w-full"
+        onRetry={() => {
+          setAttempt((n) => n + 1);
+          setFailed(false);
+        }}
+      />
+    );
+  }
   return (
     <video
+      key={attempt}
       ref={ref}
-      src={src}
-      muted={muted}
-      loop
+      src={srcWithFirstFrame}
+      poster={props.poster}
+      muted={props.muted}
+      loop={props.loop}
       playsInline
-      preload="metadata"
-      className="h-full w-full object-cover"
+      autoPlay={props.playing && props.isActive}
+      preload={props.isActive ? "auto" : "metadata"}
+      onLoadedMetadata={(e) => {
+        const d = e.currentTarget.duration;
+        if (Number.isFinite(d) && d > 0) props.onDuration(d);
+      }}
+      onLoadedData={attemptPlay}
+      onCanPlay={attemptPlay}
+      onTimeUpdate={(e) => {
+        if (props.isActive) props.onTime(e.currentTarget.currentTime);
+      }}
+      onEnded={props.onEnded}
+      onError={(e) => {
+        // MEDIA_ERR_ABORTED (1) is a pause/seek interrupting a
+        // load, not a dead file; everything else is a real error.
+        if (e.currentTarget.error?.code !== 1) setFailed(true);
+      }}
+      className="h-full w-full bg-neutral-900 object-cover"
     />
   );
 }
@@ -1101,6 +1404,13 @@ function ReelVideo({
 function ReelStage(props: {
   reel: ReelItem;
   muted: boolean;
+  soundBlocked: boolean;
+  loop: boolean;
+  onToggleSound: () => void;
+  onAutoplayBlocked: () => void;
+  onVideoTime: (t: number) => void;
+  onVideoDuration: (d: number) => void;
+  onVideoEnded: () => void;
   index: number;
   isActive: boolean;
   playing: boolean;
@@ -1141,26 +1451,43 @@ function ReelStage(props: {
           {reel.mediaType?.startsWith("video/") && reel.mediaUrl ? (
             <ReelVideo
               src={reel.mediaUrl}
+              caption={reel.caption}
+              poster={
+                reel.image && reel.image !== reel.mediaUrl
+                  ? assetUrl(reel.image)
+                  : undefined
+              }
+              isActive={props.isActive}
               playing={props.playing && props.isActive}
               muted={props.muted}
+              loop={props.loop}
+              onAutoplayBlocked={props.onAutoplayBlocked}
+              onTime={props.onVideoTime}
+              onDuration={props.onVideoDuration}
+              onEnded={props.onVideoEnded}
             />
           ) : reel.image ? (
-            <img
+            <SafeImage
               src={assetUrl(reel.image)}
-              alt=""
-              aria-hidden="true"
-              draggable={false}
+              caption={reel.caption}
+              loading="eager"
               className="h-full w-full object-cover"
-              style={{
-                animationPlayState: props.playing ? "running" : "paused",
-              }}
             />
           ) : (
             <span className="flex h-full w-full items-center justify-center bg-vk-violet px-8 text-center text-xl font-bold text-white">
               {reel.caption}
             </span>
           )}
-          <span className="absolute inset-0 bg-black/25" aria-hidden="true" />
+          {/* Legibility gradients only — never a flat black overlay
+              hiding the video itself. */}
+          <span
+            className="pointer-events-none absolute inset-x-0 top-0 h-28 bg-gradient-to-b from-black/45 to-transparent"
+            aria-hidden="true"
+          />
+          <span
+            className="pointer-events-none absolute inset-x-0 bottom-0 h-44 bg-gradient-to-t from-black/55 to-transparent"
+            aria-hidden="true"
+          />
           {reel.headline && (
             <span className="absolute inset-x-8 top-[16%] text-center text-[28px] font-extrabold leading-tight text-white drop-shadow-[0_2px_10px_rgba(0,0,0,0.55)]">
               {reel.headline}
@@ -1182,8 +1509,32 @@ function ReelStage(props: {
           )}
         </button>
 
-        {/* Right action rail */}
-        <div className="absolute bottom-24 right-2.5 z-10 flex flex-col items-center gap-5">
+        {/* Visible sound toggle on the active video reel. When the
+            browser blocked unmuted autoplay it expands to a
+            "Tap for sound" pill; any tap anywhere also unmutes. */}
+        {props.isActive &&
+          reel.mediaType?.startsWith("video/") &&
+          reel.mediaUrl && (
+            <button
+              type="button"
+              data-reels-sound-toggle
+              onClick={props.onToggleSound}
+              aria-label={props.muted ? "Unmute reel" : "Mute reel"}
+              aria-pressed={!props.muted}
+              className={`absolute right-3 top-[calc(4.25rem+env(safe-area-inset-top))] z-20 flex h-11 items-center justify-center gap-2 rounded-full bg-black/40 text-white backdrop-blur-sm transition-transform active:scale-95 ${
+                props.soundBlocked ? "px-4" : "w-11"
+              }`}
+            >
+              <IconVolume muted={props.muted} className="h-6 w-6" />
+              {props.soundBlocked && (
+                <span className="text-sm font-semibold">Tap for sound</span>
+              )}
+            </button>
+          )}
+
+        {/* Right action rail: heart / comment / repost / share /
+            save / more, compact count under each (Instagram). */}
+        <div className="absolute bottom-20 right-2.5 z-10 flex flex-col items-center gap-4">
           <RailAction
             label={`Like, ${fmt(reel.likes + (props.liked ? 1 : 0))}`}
             count={fmt(reel.likes + (props.liked ? 1 : 0))}
@@ -1267,10 +1618,10 @@ function ReelStage(props: {
                 type="button"
                 onClick={props.onFollow}
                 aria-pressed={props.following}
-                className={`min-h-9 shrink-0 rounded-lg border px-3.5 text-sm font-bold shadow-[0_1px_8px_rgba(0,0,0,0.45)] transition-colors ${
+                className={`min-h-9 shrink-0 rounded-full border px-4 text-sm font-semibold transition-colors ${
                   props.following
                     ? "border-white bg-white text-black"
-                    : "border-white bg-black/55 text-white hover:bg-black/70"
+                    : "border-white/80 bg-black/20 text-white hover:bg-black/40"
                 }`}
               >
                 {props.following ? "Following" : "Follow"}
@@ -1374,211 +1725,6 @@ function SheetShell(props: {
   );
 }
 
-function CommentsSheet(props: {
-  reel: ReelItem;
-  comments: ReelComment[];
-  meAvatar: string | null;
-  meUsername: string;
-  onAdd: (text: string) => void;
-  onNotice: (text: string) => void;
-}) {
-  const [draft, setDraft] = useState("");
-  const [replyTo, setReplyTo] = useState<string | null>(null);
-  const [likedComments, setLikedComments] = useState<Set<string>>(new Set());
-  const [expanded, setExpanded] = useState<Set<string>>(new Set());
-  const inputRef = useRef<HTMLInputElement>(null);
-  const listRef = useRef<HTMLUListElement>(null);
-  const prevCountRef = useRef(props.comments.length);
-
-  useEffect(() => {
-    if (props.comments.length > prevCountRef.current) {
-      listRef.current?.scrollTo({
-        top: listRef.current.scrollHeight,
-        behavior: "smooth",
-      });
-    }
-    prevCountRef.current = props.comments.length;
-  }, [props.comments.length]);
-
-  const submit = () => {
-    const text = draft.trim();
-    if (!text) return;
-    props.onAdd(replyTo ? `@${replyTo} ${text}` : text);
-    setDraft("");
-    setReplyTo(null);
-  };
-
-  return (
-    <>
-      <ul ref={listRef} className="dx-no-scrollbar min-h-0 flex-1 overflow-y-auto px-5 pb-3 pt-2">
-        {props.comments.length === 0 && (
-          <li className="py-10 text-center">
-            <p className="font-bold">No comments yet</p>
-            <p className="mt-1 text-sm text-white/55">
-              Comments are not connected yet, so nothing here is saved.
-            </p>
-          </li>
-        )}
-        {props.comments.map((item) => {
-          const liked = likedComments.has(item.id);
-          return (
-            <li key={item.id} className="flex gap-3 py-3">
-              <span className="shrink-0" aria-hidden="true">
-                {item.author.avatar_url ? (
-                  <img
-                    src={item.author.avatar_url}
-                    alt=""
-                    className="h-10 w-10 rounded-full object-cover"
-                  />
-                ) : (
-                  <span className="flex h-10 w-10 items-center justify-center rounded-full bg-vk-violet text-sm font-bold text-white">
-                    {item.author.username.charAt(0).toUpperCase()}
-                  </span>
-                )}
-              </span>
-              <div className="min-w-0 flex-1">
-                <p className="text-sm">
-                  <span className="font-bold">{item.author.username}</span>{" "}
-                  <span className="text-white/50">{item.time}</span>
-                </p>
-                <p className="mt-0.5 text-[15px] leading-5">{item.text}</p>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setReplyTo(item.author.username);
-                    inputRef.current?.focus();
-                  }}
-                  className="mt-1.5 min-h-8 text-sm font-semibold text-white/55"
-                >
-                  Reply
-                </button>
-                {item.replies > 0 && (
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setExpanded((prev) => toggleIn(prev, item.id))
-                    }
-                    aria-expanded={expanded.has(item.id)}
-                    className="mt-1 flex min-h-8 items-center gap-3 text-sm font-semibold text-white/55"
-                  >
-                    <span className="h-px w-7 bg-white/30" aria-hidden="true" />
-                    {expanded.has(item.id)
-                      ? "Hide replies"
-                      : `View ${item.replies} more replies`}
-                  </button>
-                )}
-                {expanded.has(item.id) && (
-                  <p className="mt-1 text-sm text-white/50">
-                    Replies are not connected yet.
-                  </p>
-                )}
-              </div>
-              <button
-                type="button"
-                aria-label={`Like comment, ${fmt(item.likes + (liked ? 1 : 0))}`}
-                aria-pressed={liked}
-                onClick={() =>
-                  setLikedComments((prev) => toggleIn(prev, item.id))
-                }
-                className="flex min-h-11 min-w-11 shrink-0 flex-col items-center justify-start gap-1 pt-1"
-              >
-                <IconIgHeart
-                  filled={liked}
-                  className={`h-5 w-5 ${liked ? "text-red-500" : "text-white/85"}`}
-                />
-                <span className="text-xs font-semibold text-white/70">
-                  {fmt(item.likes + (liked ? 1 : 0))}
-                </span>
-              </button>
-            </li>
-          );
-        })}
-      </ul>
-
-      <div className="shrink-0 border-t border-white/10 px-4 pb-[calc(0.75rem+env(safe-area-inset-bottom))] pt-2">
-        <div className="flex items-center justify-between px-1 pb-2" aria-label="Quick reactions">
-          {EMOJIS.map((emoji) => (
-            <button
-              key={emoji}
-              type="button"
-              aria-label={`Add ${emoji} to comment`}
-              onClick={() => {
-                setDraft((d) => `${d}${emoji}`);
-                inputRef.current?.focus();
-              }}
-              className="flex h-10 w-10 items-center justify-center text-[26px] transition-transform active:scale-125"
-            >
-              {emoji}
-            </button>
-          ))}
-        </div>
-        {replyTo && (
-          <p className="pb-1.5 text-sm text-white/60">
-            Replying to @{replyTo}{" "}
-            <button
-              type="button"
-              onClick={() => setReplyTo(null)}
-              className="font-semibold text-white"
-            >
-              Cancel
-            </button>
-          </p>
-        )}
-        <form
-          onSubmit={(event) => {
-            event.preventDefault();
-            submit();
-          }}
-          className="flex items-center gap-2.5"
-        >
-          {props.meAvatar ? (
-            <img
-              src={props.meAvatar}
-              alt=""
-              className="h-10 w-10 shrink-0 rounded-full object-cover"
-            />
-          ) : (
-            <span
-              aria-hidden="true"
-              className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-vk-violet text-sm font-bold text-white"
-            >
-              {props.meUsername.charAt(0).toUpperCase()}
-            </span>
-          )}
-          <label className="flex min-h-12 min-w-0 flex-1 items-center gap-2 rounded-full border border-white/25 px-4">
-            <span className="sr-only">Add a comment</span>
-            <input
-              ref={inputRef}
-              value={draft}
-              onChange={(event) => setDraft(event.target.value)}
-              placeholder={`Add a comment for ${props.reel.author.username}`}
-              className="min-w-0 flex-1 bg-transparent text-[15px] text-white outline-none placeholder:text-white/55"
-            />
-            <button
-              type="button"
-              aria-label="Add GIF"
-              onClick={() =>
-                props.onNotice("GIFs are not connected yet")
-              }
-              className="shrink-0 rounded-md border-2 border-white px-1.5 py-0.5 text-[11px] font-extrabold leading-none"
-            >
-              GIF
-            </button>
-          </label>
-          {draft.trim() && (
-            <button
-              type="submit"
-              className="min-h-11 shrink-0 px-2 font-bold text-sky-400"
-            >
-              Post
-            </button>
-          )}
-        </form>
-      </div>
-    </>
-  );
-}
-
 function ShareSheet(props: {
   reel: ReelItem;
   onNotice: (text: string) => void;
@@ -1657,8 +1803,7 @@ function ShareSheet(props: {
       ]
     : contacts;
 
-  const reelUrl = () =>
-    `${window.location.origin}${window.location.pathname}?id=${encodeURIComponent(props.reel.id)}`;
+  const reelUrl = () => shareReelUrl(props.reel.id);
 
   const sendTo = async (person: SocialUser) => {
     if (sentTo.has(person.username) || sendingTo) return;
@@ -1682,9 +1827,18 @@ function ShareSheet(props: {
     }
   };
 
+  // External share counting for the author's insights; send-to-chat
+  // above is a post_share message and is counted from that row.
+  const countExternalShare = () => {
+    if (realUser && realUser.username !== props.reel.author.username) {
+      void recordPostShare(props.reel.id).catch(() => {});
+    }
+  };
+
   const copyLink = async () => {
     try {
       await navigator.clipboard.writeText(reelUrl());
+      countExternalShare();
       props.onNotice("Link copied");
     } catch {
       props.onNotice("Copy failed, long-press the address bar instead");
@@ -1699,6 +1853,7 @@ function ShareSheet(props: {
           text: props.reel.caption,
           url: reelUrl(),
         });
+        countExternalShare();
         return;
       } catch {
         return;
@@ -1867,6 +2022,7 @@ function ShareAction(props: {
 
 function MoreSheet(props: {
   canDelete: boolean;
+  onEditCaption: () => void;
   onDelete: () => void;
   onPlayback: () => void;
   onWhy: () => void;
@@ -1883,6 +2039,16 @@ function MoreSheet(props: {
   ];
   return (
     <div className="overflow-y-auto px-2 pb-[calc(1rem+env(safe-area-inset-bottom))]">
+      {props.canDelete && (
+        <button
+          type="button"
+          onClick={props.onEditCaption}
+          className="flex min-h-16 w-full items-center gap-5 border-b border-white/10 px-5 text-left text-[17px] font-medium"
+        >
+          <IconEdit className="h-7 w-7" />
+          Edit caption
+        </button>
+      )}
       {items.map((item, index) => (
         <button
           key={item.label}

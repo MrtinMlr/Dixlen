@@ -1,0 +1,220 @@
+"use client";
+
+// Media that can fail without leaving a black dead tile (Martin
+// audit, 2026-12-12): every photo/video tile in Discover, feed,
+// profile grids, search and Reels renders through here (or uses
+// MediaErrorState directly, like the Reels stage). A failed load
+// shows a poster-style placeholder with the caption and a Retry
+// control that cache-busts the URL; it never navigates the
+// surrounding tile link and never sits as a silent black box.
+import { useEffect, useRef, useState, type RefObject } from "react";
+import { IconFilm, IconImage } from "./icons";
+
+/** Append a cache-busting retry marker before any #fragment. */
+export function mediaRetryUrl(src: string, attempt: number): string {
+  if (attempt <= 0) return src;
+  const hashAt = src.indexOf("#");
+  const base = hashAt >= 0 ? src.slice(0, hashAt) : src;
+  const hash = hashAt >= 0 ? src.slice(hashAt) : "";
+  return `${base}${base.includes("?") ? "&" : "?"}retry=${attempt}${hash}`;
+}
+
+export function MediaErrorState({
+  kind = "video",
+  caption,
+  message,
+  compact = false,
+  tiny = false,
+  className = "",
+  onRetry,
+}: {
+  kind?: "video" | "image";
+  caption?: string;
+  message?: string;
+  /** Small grid tile: icon + short label + retry pill only. */
+  compact?: boolean;
+  /** 44px thumb: icon only (tap opens the post, retry lives there). */
+  tiny?: boolean;
+  className?: string;
+  onRetry?: () => void;
+}) {
+  const retry = (event: { preventDefault: () => void; stopPropagation: () => void }) => {
+    // Tiles are links / tap targets: retrying must not navigate.
+    event.preventDefault();
+    event.stopPropagation();
+    onRetry?.();
+  };
+  return (
+    <span
+      role="alert"
+      className={`flex flex-col items-center justify-center gap-2 bg-gradient-to-br from-vk-violet-soft via-vk-highlight to-vk-highlight px-3 text-center dark:from-vk-dark-alt dark:via-vk-dark-alt dark:to-vk-dark-card ${className}`}
+    >
+      <span className="flex h-11 w-11 items-center justify-center rounded-full bg-white/70 text-vk-violet dark:bg-white/10 dark:text-vk-dark-text">
+        {kind === "video" ? (
+          <IconFilm className="h-6 w-6" />
+        ) : (
+          <IconImage className="h-6 w-6" />
+        )}
+      </span>
+      {!tiny && (
+        <span className="text-[13px] font-bold leading-tight text-vk-text dark:text-vk-dark-text">
+          {kind === "video" ? "This video could not load" : "This photo could not load"}
+        </span>
+      )}
+      {!compact && (
+        <span className="max-w-xs text-[13px] leading-5 text-vk-text-alt dark:text-vk-dark-muted">
+          {message ??
+            "It may have been removed, or your connection dropped. Try again."}
+        </span>
+      )}
+      {caption && !compact && (
+        <span className="line-clamp-2 max-w-xs break-words text-[13px] font-medium text-vk-text-alt dark:text-vk-dark-muted">
+          {caption}
+        </span>
+      )}
+      {onRetry && !tiny && (
+        <span
+          role="button"
+          tabIndex={0}
+          aria-label={kind === "video" ? "Retry loading video" : "Retry loading photo"}
+          onClick={retry}
+          onKeyDown={(event) => {
+            if (event.key === "Enter" || event.key === " ") retry(event);
+          }}
+          className="mt-1 inline-flex min-h-9 cursor-pointer items-center rounded-full bg-vk-violet px-4 text-[13px] font-bold text-white transition-transform active:scale-95"
+        >
+          Retry
+        </span>
+      )}
+    </span>
+  );
+}
+
+export function SafeImage({
+  src,
+  alt = "",
+  caption,
+  compact = false,
+  tiny = false,
+  className = "",
+  errorClassName,
+  loading = "lazy",
+}: {
+  src: string;
+  alt?: string;
+  caption?: string;
+  compact?: boolean;
+  tiny?: boolean;
+  className?: string;
+  /** Sizing for the error placeholder when the img sizes itself. */
+  errorClassName?: string;
+  loading?: "lazy" | "eager";
+}) {
+  const [failed, setFailed] = useState(false);
+  const [attempt, setAttempt] = useState(0);
+  useEffect(() => {
+    setFailed(false);
+    setAttempt(0);
+  }, [src]);
+  if (failed) {
+    return (
+      <MediaErrorState
+        kind="image"
+        caption={caption}
+        compact={compact}
+        tiny={tiny}
+        className={errorClassName ?? className}
+        onRetry={() => {
+          setAttempt((n) => n + 1);
+          setFailed(false);
+        }}
+      />
+    );
+  }
+  return (
+    // Plain img: media URLs are backend /media keys, not
+    // next/image-optimizable assets.
+    // eslint-disable-next-line @next/next/no-img-element
+    <img
+      key={attempt}
+      src={mediaRetryUrl(src, attempt)}
+      alt={alt}
+      aria-hidden={alt ? undefined : true}
+      loading={loading}
+      draggable={false}
+      onError={() => setFailed(true)}
+      className={className}
+    />
+  );
+}
+
+export function SafeVideo({
+  src,
+  poster,
+  caption,
+  compact = false,
+  tiny = false,
+  className = "",
+  errorClassName,
+  muted = true,
+  loop = false,
+  preload = "metadata",
+  videoRef,
+}: {
+  src: string;
+  poster?: string;
+  caption?: string;
+  compact?: boolean;
+  tiny?: boolean;
+  className?: string;
+  errorClassName?: string;
+  muted?: boolean;
+  loop?: boolean;
+  preload?: "none" | "metadata" | "auto";
+  videoRef?: RefObject<HTMLVideoElement | null>;
+}) {
+  const [failed, setFailed] = useState(false);
+  const [attempt, setAttempt] = useState(0);
+  const ownRef = useRef<HTMLVideoElement>(null);
+  useEffect(() => {
+    setFailed(false);
+    setAttempt(0);
+  }, [src]);
+  if (failed) {
+    return (
+      <MediaErrorState
+        kind="video"
+        caption={caption}
+        compact={compact}
+        tiny={tiny}
+        className={errorClassName ?? className}
+        onRetry={() => {
+          setAttempt((n) => n + 1);
+          setFailed(false);
+        }}
+      />
+    );
+  }
+  // No poster field exists on posts: #t=0.1 makes the browser paint
+  // the first frame as the poster (cheap now that /media answers
+  // Range requests with 206 instead of the whole file).
+  const base = mediaRetryUrl(src, attempt);
+  const withFirstFrame =
+    !poster && base.startsWith("http") && !base.includes("#")
+      ? `${base}#t=0.1`
+      : base;
+  return (
+    <video
+      key={attempt}
+      ref={videoRef ?? ownRef}
+      src={withFirstFrame}
+      poster={poster}
+      muted={muted}
+      loop={loop}
+      playsInline
+      preload={preload}
+      onError={() => setFailed(true)}
+      className={className}
+    />
+  );
+}

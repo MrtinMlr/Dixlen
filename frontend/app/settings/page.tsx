@@ -5,8 +5,10 @@
 // of icon rows with chevrons and value labels. Every row either
 // works or says plainly that it is not connected yet; there are no
 // dead rows. Theme and notification choices are device-local and
-// really applied/persisted; profile privacy has no backend field,
-// so it is labelled not connected instead of faking a toggle.
+// really applied/persisted; profile privacy, blocked accounts,
+// Close Friends and muted chats are real server state (migration
+// 0015, lib/settings-api.ts). Panels are a multi-open accordion:
+// opening one never closes another.
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
@@ -14,9 +16,18 @@ import { useEffect, useMemo, useState, type FormEvent } from "react";
 import { Avatar } from "../../components/Avatar";
 import { EditProfile } from "../../components/EditProfile";
 import {
+  InsightsPanel,
+  ScheduledPanel,
+} from "../../components/ScheduledInsights";
+import {
+  RecoveryCodePanel,
+  recoveryErrorMessage,
+} from "../../components/AuthForms";
+import {
   IconArchive,
   IconAtSign,
   IconBell,
+  IconCalendar,
   IconChevronDown,
   IconChevronLeft,
   IconChevronRight,
@@ -25,6 +36,7 @@ import {
   IconEyeOff,
   IconHelpCircle,
   IconIgBookmark,
+  IconIgEye,
   IconInfoCircle,
   IconKickBan,
   IconLock,
@@ -35,6 +47,24 @@ import {
   IconUserCheck,
 } from "../../components/icons";
 import { api, ApiError } from "../../lib/api";
+import {
+  realNewRecoveryCode,
+  realSearchUsers,
+  type RealUser,
+} from "../../lib/real-api";
+import {
+  addCloseFriend,
+  getMyPrivacy,
+  listBlocked,
+  listCloseFriends,
+  listMutedChats,
+  removeCloseFriend,
+  setMyPrivacy,
+  unblockUser,
+  unmuteChat,
+  type MutedChat,
+  type SettingsUser,
+} from "../../lib/settings-api";
 import { useAuth } from "../../lib/auth";
 import {
   getStoredRealProfile,
@@ -138,10 +168,20 @@ export default function SettingsPage() {
   const { token, user, realUser, loading, refreshMe, logout } = useAuth();
   const router = useRouter();
   const [query, setQuery] = useState("");
-  const [openPanel, setOpenPanel] = useState<string | null>(null);
+  // Multi-open accordion: any number of panels can stay open.
+  const [openPanels, setOpenPanels] = useState<string[]>([]);
+  const togglePanel = (id: string) =>
+    setOpenPanels((prev) =>
+      prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id],
+    );
+  const closePanel = (id: string) =>
+    setOpenPanels((prev) => prev.filter((x) => x !== id));
   const [editOpen, setEditOpen] = useState(false);
   const [realProfile, setRealProfile] = useState<RealProfile | null>(null);
   const [activity, setActivity] = useState<string>("");
+  const [recoveryCode, setRecoveryCode] = useState("");
+  const [recoveryBusy, setRecoveryBusy] = useState(false);
+  const [recoveryError, setRecoveryError] = useState("");
 
   const [form, setForm] = useState<ProfileForm>(EMPTY_FORM);
   const [savedForm, setSavedForm] = useState<ProfileForm>(EMPTY_FORM);
@@ -151,6 +191,15 @@ export default function SettingsPage() {
 
   const [prefs, setPrefs] = useState<Prefs>(DEFAULT_PREFS);
   const [theme, setThemeState] = useState<"dark" | "light">("light");
+  const [isPrivate, setIsPrivate] = useState<boolean | null>(null);
+  const [privacyBusy, setPrivacyBusy] = useState(false);
+  const [blocked, setBlocked] = useState<SettingsUser[] | null>(null);
+  const [closeFriends, setCloseFriends] = useState<SettingsUser[] | null>(null);
+  const [mutedChats, setMutedChats] = useState<MutedChat[] | null>(null);
+  const [settingsError, setSettingsError] = useState("");
+  const [cfQuery, setCfQuery] = useState("");
+  const [cfResults, setCfResults] = useState<RealUser[]>([]);
+  const [cfBusy, setCfBusy] = useState(false);
   const [chatLists, setChatLists] = useState<{ muted: string[]; archived: string[] }>({
     muted: [],
     archived: [],
@@ -177,12 +226,13 @@ export default function SettingsPage() {
     setThemeState(currentTheme());
     setChatLists(loadChatLists());
     setRealProfile(getStoredRealProfile());
-    // Deep link from the profile menu: /settings#archive
-    if (window.location.hash === "#archive") {
-      setOpenPanel("archive");
+    // Deep links: /settings#archive, #scheduled, #insights
+    const hashPanel = window.location.hash.slice(1);
+    if (["archive", "scheduled", "insights"].includes(hashPanel)) {
+      setOpenPanels((prev) => (prev.includes(hashPanel) ? prev : [...prev, hashPanel]));
       window.setTimeout(() => {
         document
-          .getElementById("settings-archive")
+          .getElementById(`settings-${hashPanel}`)
           ?.scrollIntoView({ behavior: "smooth", block: "center" });
       }, 60);
     }
@@ -190,7 +240,30 @@ export default function SettingsPage() {
   }, [user?.username, realUser?.username]);
 
   useEffect(() => {
-    if (!realUser || openPanel !== "activity") return;
+    if (!realUser) return;
+    let cancelled = false;
+    Promise.allSettled([
+      getMyPrivacy(),
+      listBlocked(),
+      listCloseFriends(),
+      listMutedChats(),
+    ]).then(([privacy, blockedRes, closeRes, mutedRes]) => {
+      if (cancelled) return;
+      if (privacy.status === "fulfilled") setIsPrivate(privacy.value);
+      if (blockedRes.status === "fulfilled") setBlocked(blockedRes.value);
+      if (closeRes.status === "fulfilled") setCloseFriends(closeRes.value);
+      if (mutedRes.status === "fulfilled") setMutedChats(mutedRes.value);
+      if ([privacy, blockedRes, closeRes, mutedRes].some((r) => r.status === "rejected")) {
+        setSettingsError("Some settings could not be loaded from the server.");
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [realUser]);
+
+  useEffect(() => {
+    if (!realUser || !openPanels.includes("activity")) return;
     let cancelled = false;
     Promise.all([
       listUserPosts(realUser.username, { kind: "post", limit: 100 }),
@@ -209,7 +282,7 @@ export default function SettingsPage() {
     return () => {
       cancelled = true;
     };
-  }, [realUser, openPanel]);
+  }, [realUser, openPanels]);
 
   const dirty = JSON.stringify(form) !== JSON.stringify(savedForm);
 
@@ -257,6 +330,103 @@ export default function SettingsPage() {
     saveChatLists(next);
   };
 
+  const togglePrivacy = async () => {
+    if (!realUser || isPrivate === null || privacyBusy) return;
+    const next = !isPrivate;
+    setPrivacyBusy(true);
+    setSettingsError("");
+    setIsPrivate(next);
+    try {
+      setIsPrivate(await setMyPrivacy(next));
+    } catch {
+      setIsPrivate(!next);
+      setSettingsError("Your privacy setting could not be saved. Try again.");
+    } finally {
+      setPrivacyBusy(false);
+    }
+  };
+
+  const doUnblock = async (username: string) => {
+    setSettingsError("");
+    try {
+      await unblockUser(username);
+      setBlocked((prev) => (prev ?? []).filter((u) => u.username !== username));
+    } catch {
+      setSettingsError(`@${username} could not be unblocked. Try again.`);
+    }
+  };
+
+  const doUnmuteReal = async (conversationId: string) => {
+    setSettingsError("");
+    try {
+      await unmuteChat(conversationId);
+      setMutedChats((prev) =>
+        (prev ?? []).filter((c) => c.conversation_id !== conversationId),
+      );
+    } catch {
+      setSettingsError("That chat could not be unmuted. Try again.");
+    }
+  };
+
+  const searchCloseFriends = async () => {
+    const q = cfQuery.trim();
+    if (!q || cfBusy) return;
+    setCfBusy(true);
+    setSettingsError("");
+    try {
+      const results = await realSearchUsers(q);
+      const member = new Set((closeFriends ?? []).map((u) => u.username));
+      setCfResults(results.filter((u) => !member.has(u.username)));
+    } catch {
+      setSettingsError("People search failed. Try again.");
+    } finally {
+      setCfBusy(false);
+    }
+  };
+
+  const doAddCloseFriend = async (username: string) => {
+    setSettingsError("");
+    try {
+      const added = await addCloseFriend(username);
+      setCloseFriends((prev) => [...(prev ?? []), added]);
+      setCfResults((prev) => prev.filter((u) => u.username !== username));
+    } catch {
+      setSettingsError(`@${username} could not be added. Try again.`);
+    }
+  };
+
+  const doRemoveCloseFriend = async (username: string) => {
+    setSettingsError("");
+    try {
+      await removeCloseFriend(username);
+      setCloseFriends((prev) =>
+        (prev ?? []).filter((u) => u.username !== username),
+      );
+    } catch {
+      setSettingsError(`@${username} could not be removed. Try again.`);
+    }
+  };
+
+  const generateRecoveryCode = async () => {
+    if (recoveryBusy) return;
+    setRecoveryError("");
+    setRecoveryBusy(true);
+    try {
+      const { recovery_code } = realUser
+        ? await realNewRecoveryCode()
+        : token
+          ? await api.newRecoveryCode(token)
+          : (() => {
+              throw new Error("Log in again to generate a recovery code.");
+            })();
+      setRecoveryCode(recovery_code);
+    } catch (err) {
+      setRecoveryError(recoveryErrorMessage(err));
+    } finally {
+      setRecoveryBusy(false);
+    }
+  };
+
   const sections: { title: string; rows: Row[] }[] = useMemo(() => {
     if (!user) return [];
     const iconCls = "h-5 w-5";
@@ -272,7 +442,7 @@ export default function SettingsPage() {
             keywords: "edit profile photo avatar name bio",
             onClick: realUser
               ? () => setEditOpen(true)
-              : () => setOpenPanel(openPanel === "edit-profile" ? null : "edit-profile"),
+              : () => togglePanel("edit-profile"),
             panel: realUser ? undefined : "edit-profile",
           },
           {
@@ -282,6 +452,14 @@ export default function SettingsPage() {
             icon: <IconAtSign className={iconCls} />,
             keywords: "username handle account name",
             panel: "username",
+          },
+          {
+            id: "recovery-code",
+            label: "Recovery code",
+            sub: "The only way back in if you forget your password",
+            icon: <IconLock className={iconCls} />,
+            keywords: "recovery code password forgot reset security",
+            panel: "recovery-code",
           },
         ],
       },
@@ -314,6 +492,22 @@ export default function SettingsPage() {
             panel: "activity",
           },
           {
+            id: "scheduled",
+            label: "Scheduled",
+            sub: "Posts and reels waiting to publish",
+            icon: <IconCalendar className={iconCls} />,
+            keywords: "scheduled schedule later publish queue timer",
+            panel: "scheduled",
+          },
+          {
+            id: "insights",
+            label: "Insights",
+            sub: "Views, likes, reposts and shares",
+            icon: <IconIgEye className={iconCls} />,
+            keywords: "insights analytics views likes shares stats reach",
+            panel: "insights",
+          },
+          {
             id: "notifications",
             label: "Notifications",
             sub: "Saved on this device",
@@ -332,7 +526,7 @@ export default function SettingsPage() {
           {
             id: "language",
             label: "Language",
-            value: "English",
+            value: "English only",
             icon: <IconTranslate className={iconCls} />,
             keywords: "language english persian translation",
             panel: "language",
@@ -345,7 +539,13 @@ export default function SettingsPage() {
           {
             id: "privacy",
             label: "Profile privacy",
-            value: "Public",
+            value: realUser
+              ? isPrivate === null
+                ? undefined
+                : isPrivate
+                  ? "Private"
+                  : "Public"
+              : "Public",
             icon: <IconLock className={iconCls} />,
             keywords: "privacy private public profile visibility",
             panel: "privacy",
@@ -353,6 +553,10 @@ export default function SettingsPage() {
           {
             id: "close-friends",
             label: "Close Friends",
+            value:
+              realUser && closeFriends && closeFriends.length > 0
+                ? String(closeFriends.length)
+                : undefined,
             icon: <IconUserCheck className={iconCls} />,
             keywords: "close friends list story audience",
             panel: "close-friends",
@@ -365,6 +569,10 @@ export default function SettingsPage() {
           {
             id: "blocked",
             label: "Blocked accounts",
+            value:
+              realUser && blocked && blocked.length > 0
+                ? String(blocked.length)
+                : undefined,
             icon: <IconKickBan className={iconCls} />,
             keywords: "blocked block accounts safety",
             panel: "blocked",
@@ -372,8 +580,13 @@ export default function SettingsPage() {
           {
             id: "muted",
             label: "Muted chats",
-            value:
-              chatLists.muted.length > 0 ? String(chatLists.muted.length) : undefined,
+            value: realUser
+              ? mutedChats && mutedChats.length > 0
+                ? String(mutedChats.length)
+                : undefined
+              : chatLists.muted.length > 0
+                ? String(chatLists.muted.length)
+                : undefined,
             icon: <IconEyeOff className={iconCls} />,
             keywords: "muted mute chats accounts",
             panel: "muted",
@@ -416,7 +629,7 @@ export default function SettingsPage() {
         ],
       },
     ];
-  }, [user, realUser, theme, chatLists, openPanel, logout, router]);
+  }, [user, realUser, theme, chatLists, isPrivate, blocked, closeFriends, mutedChats, logout, router]);
 
   const q = query.trim().toLowerCase();
   const visibleSections = sections
@@ -491,7 +704,7 @@ export default function SettingsPage() {
               />
             </div>
             <details>
-              <summary className="flex min-h-11 cursor-pointer items-center text-sm font-semibold text-vk-violet hover:underline">
+              <summary className="flex min-h-11 cursor-pointer items-center text-sm font-semibold text-vk-violet-ink hover:underline dark:text-vk-violet-light">
                 Profile images
               </summary>
               <div className="space-y-4 pt-2">
@@ -541,6 +754,39 @@ export default function SettingsPage() {
             server, so this stays read-only instead of pretending.
           </p>
         );
+      case "recovery-code":
+        return recoveryCode ? (
+          <RecoveryCodePanel
+            code={recoveryCode}
+            continueLabel="Done"
+            onContinue={() => {
+              setRecoveryCode("");
+              closePanel("recovery-code");
+            }}
+          />
+        ) : (
+          <div className="space-y-3">
+            <p className="text-sm leading-6 text-vk-text-alt dark:text-vk-dark-muted">
+              Dixlen has no email password reset. Your recovery code is
+              the only way back into your account if you forget your
+              password. Generating a new code shows it once and stops
+              your old code from working.
+            </p>
+            {recoveryError && (
+              <p role="alert" className="rounded-[10px] border border-vk-error/30 bg-red-50 px-4 py-3 text-sm font-medium text-vk-error dark:bg-red-950/40 dark:text-vk-error-light">
+                {recoveryError}
+              </p>
+            )}
+            <button
+              type="button"
+              disabled={recoveryBusy}
+              onClick={() => void generateRecoveryCode()}
+              className="dx-btn dx-btn-primary min-h-11"
+            >
+              {recoveryBusy ? "Generating…" : "Generate new recovery code"}
+            </button>
+          </div>
+        );
       case "archive":
         return (
           <div className="space-y-3 text-sm leading-6 text-vk-text-alt dark:text-vk-dark-muted">
@@ -557,7 +803,7 @@ export default function SettingsPage() {
                   {chatLists.archived.map((id) => (
                     <li key={id} className="flex min-h-11 items-center justify-between gap-3 py-1">
                       <span className="truncate">{chatLabel(id)}</span>
-                      <Link href="/messages" className="shrink-0 font-semibold text-vk-violet hover:underline">
+                      <Link href="/messages" className="shrink-0 font-semibold text-vk-violet-ink hover:underline dark:text-vk-violet-light">
                         Open Messages
                       </Link>
                     </li>
@@ -567,7 +813,7 @@ export default function SettingsPage() {
             ) : (
               <p>No archived chats on this device.</p>
             )}
-            <Link href="/profile" className="inline-flex min-h-11 items-center font-semibold text-vk-violet hover:underline">
+            <Link href="/profile" className="inline-flex min-h-11 items-center font-semibold text-vk-violet-ink hover:underline dark:text-vk-violet-light">
               View your profile
             </Link>
           </div>
@@ -581,14 +827,30 @@ export default function SettingsPage() {
               <p>Log in to see your activity.</p>
             )}
             <div className="flex flex-wrap gap-x-5">
-              <Link href="/profile" className="inline-flex min-h-11 items-center font-semibold text-vk-violet hover:underline">
+              <Link href="/profile" className="inline-flex min-h-11 items-center font-semibold text-vk-violet-ink hover:underline dark:text-vk-violet-light">
                 Your profile
               </Link>
-              <Link href="/notifications" className="inline-flex min-h-11 items-center font-semibold text-vk-violet hover:underline">
+              <Link href="/notifications" className="inline-flex min-h-11 items-center font-semibold text-vk-violet-ink hover:underline dark:text-vk-violet-light">
                 Notifications
               </Link>
             </div>
           </div>
+        );
+      case "scheduled":
+        return realUser ? (
+          <ScheduledPanel />
+        ) : (
+          <p className="text-sm leading-6 text-vk-text-alt dark:text-vk-dark-muted">
+            Log in with a real account to schedule posts.
+          </p>
+        );
+      case "insights":
+        return realUser ? (
+          <InsightsPanel />
+        ) : (
+          <p className="text-sm leading-6 text-vk-text-alt dark:text-vk-dark-muted">
+            Log in with a real account to see your insights.
+          </p>
         );
       case "notifications":
         return (
@@ -598,7 +860,7 @@ export default function SettingsPage() {
                 [
                   { key: "newFollowers", label: "New followers", hint: "When someone starts following you" },
                   { key: "messages", label: "Direct messages", hint: "When you get a new message" },
-                  { key: "reactions", label: "Reactions and comments", hint: "When people react to or comment on your posts" },
+                  { key: "reactions", label: "Likes and reposts", hint: "When people like or repost your posts" },
                 ] as const
               ).map((row) => (
                 <label
@@ -625,8 +887,10 @@ export default function SettingsPage() {
               ))}
             </div>
             <p className="mt-2 text-[13px] leading-5 text-vk-text-alt dark:text-vk-dark-muted">
-              Saved on this device. Push notifications are not connected
-              yet, so these choices apply to this browser only.
+              Saved on this device. In-app notifications are real and
+              always show in your Notifications list for now; push
+              notifications are not connected yet, so these choices do
+              not hide anything yet.
             </p>
           </div>
         );
@@ -655,42 +919,261 @@ export default function SettingsPage() {
       case "language":
         return (
           <p className="text-sm leading-6 text-vk-text-alt dark:text-vk-dark-muted">
-            Dixlen is in English right now. More languages are not connected
-            yet, so there is no language picker to fake.
+            English is the only language for now. More languages are not
+            connected yet, so there is no language picker to fake.
           </p>
         );
       case "privacy":
-        return (
+        return realUser ? (
+          <div>
+            <label className="flex min-h-14 cursor-pointer items-center justify-between gap-4 py-1">
+              <span>
+                <span className="block text-sm font-semibold text-vk-text dark:text-vk-dark-text">
+                  Private account
+                </span>
+                <span className="block text-[13px] leading-5 text-vk-text-alt dark:text-vk-dark-muted">
+                  Only you and your followers can see your posts, reels,
+                  stories, reposts and highlights. Everyone else sees
+                  your name, photo and counts only.
+                </span>
+              </span>
+              <input
+                type="checkbox"
+                role="switch"
+                checked={Boolean(isPrivate)}
+                disabled={isPrivate === null || privacyBusy}
+                onChange={() => void togglePrivacy()}
+                className="dx-switch shrink-0"
+                aria-label="Private account"
+              />
+            </label>
+            <p className="mt-2 text-[13px] leading-5 text-vk-text-alt dark:text-vk-dark-muted">
+              {isPrivate === null
+                ? "Loading your current setting from the server…"
+                : "Saved on the server and enforced there. Following is still instant for now: there is no follow-request approval yet, so anyone who follows you can see your content."}
+            </p>
+            {settingsError && (
+              <p role="alert" className="mt-2 text-[13px] font-medium text-vk-error">
+                {settingsError}
+              </p>
+            )}
+          </div>
+        ) : (
           <p className="text-sm leading-6 text-vk-text-alt dark:text-vk-dark-muted">
-            Your profile is public to signed-in members. Private accounts
-            are not connected yet; the server has no privacy setting, so a
-            toggle here would change nothing. Details are on the{" "}
-            <Link href="/privacy" className="font-semibold text-vk-violet hover:underline">
+            Log in with a real account to set profile privacy. Details
+            are on the{" "}
+            <Link href="/privacy" className="font-semibold text-vk-violet-ink hover:underline dark:text-vk-violet-light">
               Privacy page
             </Link>
             .
           </p>
         );
       case "close-friends":
-        return (
+        return realUser ? (
+          <div className="space-y-3">
+            {closeFriends === null ? (
+              <p className="text-sm text-vk-text-alt dark:text-vk-dark-muted">
+                Loading your Close Friends from the server…
+              </p>
+            ) : closeFriends.length > 0 ? (
+              <ul className="divide-y divide-vk-divider dark:divide-vk-dark-border">
+                {closeFriends.map((person) => (
+                  <li key={person.username} className="flex min-h-12 items-center gap-3 py-1">
+                    <Avatar
+                      username={person.username}
+                      displayName={person.display_name}
+                      avatarUrl={person.avatar_url}
+                      size="sm"
+                      ring={false}
+                    />
+                    <span className="min-w-0 flex-1">
+                      <span className="block truncate text-sm font-semibold text-vk-text dark:text-vk-dark-text">
+                        {person.display_name || person.username}
+                      </span>
+                      <span className="block truncate text-[13px] text-vk-text-alt dark:text-vk-dark-muted">
+                        @{person.username}
+                      </span>
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => void doRemoveCloseFriend(person.username)}
+                      className="dx-btn dx-btn-secondary min-h-11 shrink-0 px-4"
+                    >
+                      Remove
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            ) : (
+              <p className="text-sm leading-6 text-vk-text-alt dark:text-vk-dark-muted">
+                Nobody on your Close Friends list yet. Search below to add
+                people.
+              </p>
+            )}
+            <div className="flex gap-2">
+              <input
+                type="search"
+                value={cfQuery}
+                onChange={(e) => setCfQuery(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") void searchCloseFriends();
+                }}
+                placeholder="Search people by username"
+                aria-label="Search people to add to Close Friends"
+                className="dx-input min-w-0 flex-1"
+              />
+              <button
+                type="button"
+                disabled={cfBusy || !cfQuery.trim()}
+                onClick={() => void searchCloseFriends()}
+                className="dx-btn dx-btn-primary min-h-11 shrink-0 px-4"
+              >
+                {cfBusy ? "Searching…" : "Search"}
+              </button>
+            </div>
+            {cfResults.length > 0 && (
+              <ul className="divide-y divide-vk-divider dark:divide-vk-dark-border">
+                {cfResults.map((person) => (
+                  <li key={person.username} className="flex min-h-12 items-center gap-3 py-1">
+                    <Avatar
+                      username={person.username}
+                      displayName={person.display_name}
+                      avatarUrl={person.avatar_url}
+                      size="sm"
+                      ring={false}
+                    />
+                    <span className="min-w-0 flex-1">
+                      <span className="block truncate text-sm font-semibold text-vk-text dark:text-vk-dark-text">
+                        {person.display_name || person.username}
+                      </span>
+                      <span className="block truncate text-[13px] text-vk-text-alt dark:text-vk-dark-muted">
+                        @{person.username}
+                      </span>
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => void doAddCloseFriend(person.username)}
+                      className="dx-btn dx-btn-secondary min-h-11 shrink-0 px-4"
+                    >
+                      Add
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            )}
+            <p className="text-[13px] leading-5 text-vk-text-alt dark:text-vk-dark-muted">
+              Your list is saved on the server. Story audience selection
+              is not connected yet, so stories are still visible to your
+              followers (or everyone, on a public account) until that
+              picker ships.
+            </p>
+            {settingsError && (
+              <p role="alert" className="text-[13px] font-medium text-vk-error">
+                {settingsError}
+              </p>
+            )}
+          </div>
+        ) : (
           <p className="text-sm leading-6 text-vk-text-alt dark:text-vk-dark-muted">
-            Close Friends is not connected yet. Stories you publish are
-            visible to signed-in members; a close-friends list comes with
-            private accounts.
+            Log in with a real account to manage Close Friends.
           </p>
         );
       case "blocked":
-        return (
+        return realUser ? (
+          <div>
+            {blocked === null ? (
+              <p className="text-sm text-vk-text-alt dark:text-vk-dark-muted">
+                Loading blocked accounts from the server…
+              </p>
+            ) : blocked.length > 0 ? (
+              <ul className="divide-y divide-vk-divider dark:divide-vk-dark-border">
+                {blocked.map((person) => (
+                  <li key={person.username} className="flex min-h-12 items-center gap-3 py-1">
+                    <Avatar
+                      username={person.username}
+                      displayName={person.display_name}
+                      avatarUrl={person.avatar_url}
+                      size="sm"
+                      ring={false}
+                    />
+                    <span className="min-w-0 flex-1">
+                      <span className="block truncate text-sm font-semibold text-vk-text dark:text-vk-dark-text">
+                        {person.display_name || person.username}
+                      </span>
+                      <span className="block truncate text-[13px] text-vk-text-alt dark:text-vk-dark-muted">
+                        @{person.username}
+                      </span>
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => void doUnblock(person.username)}
+                      className="dx-btn dx-btn-secondary min-h-11 shrink-0 px-4"
+                    >
+                      Unblock
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            ) : (
+              <p className="text-sm leading-6 text-vk-text-alt dark:text-vk-dark-muted">
+                You have not blocked anyone. Blocked people cannot start a
+                DM with you or message you.
+              </p>
+            )}
+            {settingsError && (
+              <p role="alert" className="mt-2 text-[13px] font-medium text-vk-error">
+                {settingsError}
+              </p>
+            )}
+          </div>
+        ) : (
           <p className="text-sm leading-6 text-vk-text-alt dark:text-vk-dark-muted">
-            Blocking accounts is not connected yet, so nobody is blocked
-            and there is no list to manage. The community rules are in the{" "}
-            <Link href="/terms" className="font-semibold text-vk-violet hover:underline">
-              Terms
-            </Link>
-            .
+            Log in with a real account to manage blocked accounts.
           </p>
         );
       case "muted":
+        if (realUser) {
+          return mutedChats === null ? (
+            <p className="text-sm text-vk-text-alt dark:text-vk-dark-muted">
+              Loading muted chats from the server…
+            </p>
+          ) : mutedChats.length > 0 ? (
+            <div>
+              <ul className="divide-y divide-vk-divider dark:divide-vk-dark-border">
+                {mutedChats.map((chat) => (
+                  <li key={chat.conversation_id} className="flex min-h-12 items-center justify-between gap-3 py-1">
+                    <span className="min-w-0 truncate text-sm font-medium text-vk-text dark:text-vk-dark-text">
+                      {chat.title ||
+                        chat.other_display_name ||
+                        (chat.other_username ? `@${chat.other_username}` : "Chat")}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => void doUnmuteReal(chat.conversation_id)}
+                      className="dx-btn dx-btn-secondary min-h-11 shrink-0 px-4"
+                    >
+                      Unmute
+                    </button>
+                  </li>
+                ))}
+              </ul>
+              <p className="mt-2 text-[13px] leading-5 text-vk-text-alt dark:text-vk-dark-muted">
+                Muted on the server, so this applies on every device.
+                Unmuting applies in Messages right away.
+              </p>
+              {settingsError && (
+                <p role="alert" className="mt-2 text-[13px] font-medium text-vk-error">
+                  {settingsError}
+                </p>
+              )}
+            </div>
+          ) : (
+            <p className="text-sm leading-6 text-vk-text-alt dark:text-vk-dark-muted">
+              No muted chats. You can mute a chat from Messages; muted
+              chats also stop creating message notifications.
+            </p>
+          );
+        }
         return chatLists.muted.length > 0 ? (
           <div>
             <ul className="divide-y divide-vk-divider dark:divide-vk-dark-border">
@@ -728,10 +1211,10 @@ export default function SettingsPage() {
               they are, the rules and data details live on these pages:
             </p>
             <div className="flex flex-wrap gap-x-5">
-              <Link href="/terms" className="inline-flex min-h-11 items-center font-semibold text-vk-violet hover:underline">
+              <Link href="/terms" className="inline-flex min-h-11 items-center font-semibold text-vk-violet-ink hover:underline dark:text-vk-violet-light">
                 Terms and community rules
               </Link>
-              <Link href="/privacy" className="inline-flex min-h-11 items-center font-semibold text-vk-violet hover:underline">
+              <Link href="/privacy" className="inline-flex min-h-11 items-center font-semibold text-vk-violet-ink hover:underline dark:text-vk-violet-light">
                 Privacy
               </Link>
             </div>
@@ -747,10 +1230,10 @@ export default function SettingsPage() {
                 : " Sign in for messages and publishing."}
             </p>
             <div className="flex flex-wrap gap-x-5">
-              <Link href="/privacy" className="inline-flex min-h-11 items-center font-semibold text-vk-violet hover:underline">
+              <Link href="/privacy" className="inline-flex min-h-11 items-center font-semibold text-vk-violet-ink hover:underline dark:text-vk-violet-light">
                 Privacy
               </Link>
-              <Link href="/terms" className="inline-flex min-h-11 items-center font-semibold text-vk-violet hover:underline">
+              <Link href="/terms" className="inline-flex min-h-11 items-center font-semibold text-vk-violet-ink hover:underline dark:text-vk-violet-light">
                 Terms
               </Link>
             </div>
@@ -830,7 +1313,7 @@ export default function SettingsPage() {
           )}
           <div className="overflow-hidden rounded-[14px] border border-vk-divider bg-white dark:border-vk-dark-border dark:bg-vk-dark-card">
             {section.rows.map((row, index) => {
-              const expanded = row.panel !== undefined && openPanel === row.panel;
+              const expanded = row.panel !== undefined && openPanels.includes(row.panel);
               const rowContent = (
                 <>
                   <span
@@ -889,8 +1372,7 @@ export default function SettingsPage() {
                       aria-expanded={row.panel ? expanded : undefined}
                       onClick={() => {
                         if (row.onClick) row.onClick();
-                        else if (row.panel)
-                          setOpenPanel(expanded ? null : row.panel);
+                        else if (row.panel) togglePanel(row.panel);
                       }}
                       className={rowCls}
                     >

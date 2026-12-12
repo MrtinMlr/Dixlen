@@ -17,8 +17,9 @@
 
 import { DurableObject } from "cloudflare:workers";
 import {
-  hashPassword, randomToken, sha256Hex, signJwt, verifyJwt,
-  verifyPassword, type JwtPayload,
+  generateRecoveryCode, hashPassword, hashRecoveryCode,
+  normalizeRecoveryCode, randomToken, sha256Hex, signJwt,
+  timingSafeEqual, verifyJwt, verifyPassword, type JwtPayload,
 } from "./auth";
 import { checkRateLimit, clientIp, type RateLimitResult } from "./ratelimit";
 import {
@@ -61,6 +62,26 @@ function isExpiredStory(kind: string, createdAt: number, now = Date.now()): bool
   return kind === "story" && createdAt <= storyCutoff(now);
 }
 
+// Scheduled posts (migration 0012): publish_at in the future hides a
+// post from every public surface until it is due. No cron: every
+// read filters publish_at <= now, so a post simply starts matching
+// when its time passes. NULL publish_at = legacy row, published at
+// created_at. The literal is a server-generated integer, safe to
+// inline (keeps bind positions in shared query builders unchanged).
+const MAX_SCHEDULE_AHEAD_MS = 366 * 24 * 60 * 60 * 1000;
+function publishedSql(alias = "p"): string {
+  return `(${alias}.publish_at IS NULL OR ${alias}.publish_at <= ${Date.now()})`;
+}
+function isScheduledPost(publishAt: number | null | undefined, now = Date.now()): boolean {
+  return publishAt !== null && publishAt !== undefined && publishAt > now;
+}
+// Total shares = in-app post_share messages (still present) +
+// external copy-link/native shares counted via POST /posts/:id/share.
+function shareCountSql(alias = "p"): string {
+  return `(${alias}.external_share_count + (SELECT COUNT(*) FROM messages sm ` +
+    `WHERE sm.kind = 'post_share' AND sm.post_id = ${alias}.id AND sm.deleted_at IS NULL))`;
+}
+
 const MAX_MEDIA_BYTES = 25 * 1024 * 1024;
 const MAX_AVATAR_BYTES = 5 * 1024 * 1024;
 const MEDIA_CHUNK_BYTES = 512 * 1024;
@@ -72,6 +93,8 @@ interface UserRow {
   bio: string;
   avatar_key: string | null;
   is_bot: number;
+  // Private account (migration 0016); optional, not every select fetches it.
+  is_private?: number;
   // E2E public key as stored JWK JSON text (migration 0006);
   // optional because not every select fetches it.
   public_key?: string | null;
@@ -116,8 +139,14 @@ interface MessageRow {
   iv: string | null;
   post_id: string | null;
   duration_ms: number | null;
+  // v5 (migration 0013): story_reply / note_reply context snapshot,
+  // derived server-side at send time (story caption or note text,
+  // and the story/note author's username) so the card keeps its
+  // context after the story or note expires.
+  context_text?: string | null;
+  context_username?: string | null;
   created_at: number;
-  // Joined sender / reply-preview fields (see MESSAGE_SELECT).
+  // Joined sender / reply-preview fields (see messageSelect()).
   sender_username?: string;
   sender_display_name?: string;
   sender_avatar_key?: string | null;
@@ -259,6 +288,7 @@ function publicUser(row: UserRow, origin: string) {
     avatar_key: row.avatar_key ?? null,
     avatar_url: mediaUrl(origin, row.avatar_key ?? null),
     is_bot: row.is_bot === 1,
+    is_private: row.is_private === 1,
     public_key: parsePublicKey(row.public_key),
     created_at: row.created_at,
     joined_at: row.created_at,
@@ -272,6 +302,7 @@ interface PostJoined extends PostRow {
   author_display_name: string;
   author_avatar_key: string | null;
   author_is_bot: number;
+  author_is_private?: number;
   author_public_key: string | null;
   author_bio: string;
   author_created_at: number;
@@ -279,18 +310,25 @@ interface PostJoined extends PostRow {
   reposted_by_me: number;
   like_count: number;
   liked_by_me: number;
+  comment_count: number;
+  share_count: number;
   reposted_at?: number | null;
+  // Highlight join fields (fetchHighlights only).
+  highlight_id?: string;
+  highlight_added_at?: number;
 }
 
 function postSelect(extra = ""): string {
   return `SELECT p.*, u.username AS author_username,
                  u.display_name AS author_display_name,
-                 u.avatar_key AS author_avatar_key, u.is_bot AS author_is_bot, u.public_key AS author_public_key,
+                 u.avatar_key AS author_avatar_key, u.is_bot AS author_is_bot, u.is_private AS author_is_private, u.public_key AS author_public_key,
                  u.bio AS author_bio, u.created_at AS author_created_at,
                  (SELECT COUNT(*) FROM reposts r WHERE r.post_id = p.id) AS repost_count,
                  EXISTS(SELECT 1 FROM reposts r2 WHERE r2.post_id = p.id AND r2.user_id = ?) AS reposted_by_me,
                  (SELECT COUNT(*) FROM post_likes l WHERE l.post_id = p.id) AS like_count,
-                 EXISTS(SELECT 1 FROM post_likes l2 WHERE l2.post_id = p.id AND l2.user_id = ?) AS liked_by_me
+                 EXISTS(SELECT 1 FROM post_likes l2 WHERE l2.post_id = p.id AND l2.user_id = ?) AS liked_by_me,
+                 (SELECT COUNT(*) FROM post_comments c WHERE c.post_id = p.id) AS comment_count,
+                 ${shareCountSql("p")} AS share_count
                  ${extra}
           FROM posts p JOIN users u ON u.id = p.author_id`;
 }
@@ -300,6 +338,7 @@ function serializeJoinedPost(post: PostJoined, origin: string) {
     id: post.author_id, username: post.author_username,
     display_name: post.author_display_name, bio: post.author_bio,
     avatar_key: post.author_avatar_key, is_bot: post.author_is_bot,
+    is_private: post.author_is_private ?? 0,
     public_key: post.author_public_key,
     created_at: post.author_created_at,
   }, origin);
@@ -309,28 +348,45 @@ function serializeJoinedPost(post: PostJoined, origin: string) {
 // reposted_by_me; then the WHERE binds; then limit.
 async function fetchPosts(
   env: Env, origin: string, me: string, where: string, binds: unknown[],
-  limit: number, order = "p.created_at DESC, p.id DESC", extraSelect = "",
-  extraFrom = "",
+  limit: number,
+  order = "COALESCE(p.publish_at, p.created_at) DESC, p.id DESC",
+  extraSelect = "", extraFrom = "",
+  // Only the author's own scheduled list and the single-post author
+  // preview may see not-yet-due posts; everything else is filtered.
+  includeScheduled = false,
 ) {
+  // Private accounts (0016): a private author's posts are visible
+  // only to the author and their followers, on every surface that
+  // goes through here (profile, feed/explore, search, single post,
+  // reposts). Anonymous me="" never matches either arm.
+  const clauses = [
+    ...(where ? [`(${where})`] : []),
+    ...(includeScheduled ? [] : [publishedSql("p")]),
+    `(u.is_private = 0 OR p.author_id = ? OR EXISTS (
+       SELECT 1 FROM follows pf
+       WHERE pf.follower_id = ? AND pf.followee_id = p.author_id))`,
+  ];
   const { results } = await env.DB.prepare(
-    `${postSelect(extraSelect)} ${extraFrom} ${where ? `WHERE ${where}` : ""}
+    `${postSelect(extraSelect)} ${extraFrom} ${clauses.length ? `WHERE ${clauses.join(" AND ")}` : ""}
      ORDER BY ${order} LIMIT ?`,
-  ).bind(me, me, ...binds, limit).all<PostJoined>();
+  ).bind(me, me, ...binds, me, me, limit).all<PostJoined>();
   return results.map((post) => serializeJoinedPost(post, origin));
 }
 
 async function userCounts(env: Env, userId: string) {
   const row = await env.DB.prepare(
     `SELECT
-       (SELECT COUNT(*) FROM posts WHERE author_id = ? AND kind = 'post') AS posts,
-       (SELECT COUNT(*) FROM posts WHERE author_id = ? AND kind = 'reel') AS reels,
+       (SELECT COUNT(*) FROM posts WHERE author_id = ? AND kind = 'post' AND ${publishedSql("posts")}) AS posts,
+       (SELECT COUNT(*) FROM posts WHERE author_id = ? AND kind = 'reel' AND ${publishedSql("posts")}) AS reels,
        (SELECT COUNT(*) FROM posts WHERE author_id = ? AND kind = 'story' AND created_at > ?) AS stories,
-       (SELECT COUNT(*) FROM reposts WHERE user_id = ?) AS reposts,
+       (SELECT COUNT(*) FROM reposts r JOIN posts rp ON rp.id = r.post_id
+         WHERE r.user_id = ? AND ${publishedSql("rp")}) AS reposts,
        (SELECT COUNT(*) FROM follows WHERE followee_id = ?) AS followers,
-       (SELECT COUNT(*) FROM follows WHERE follower_id = ?) AS following`,
-  ).bind(userId, userId, userId, storyCutoff(), userId, userId, userId).first<{
+       (SELECT COUNT(*) FROM follows WHERE follower_id = ?) AS following,
+       (SELECT COUNT(*) FROM highlights WHERE user_id = ?) AS highlights`,
+  ).bind(userId, userId, userId, storyCutoff(), userId, userId, userId, userId).first<{
     posts: number; reels: number; stories: number; reposts: number;
-    followers: number; following: number;
+    followers: number; following: number; highlights: number;
   }>();
   const posts = row?.posts ?? 0;
   const reels = row?.reels ?? 0;
@@ -340,7 +396,185 @@ async function userCounts(env: Env, userId: string) {
     post_count: posts + reels, reel_count: reels,
     repost_count: row?.reposts ?? 0,
     follower_count: row?.followers ?? 0, following_count: row?.following ?? 0,
+    highlights: row?.highlights ?? 0,
   };
+}
+
+
+// --- Highlights (migration 0014) -----------------------------------
+// Saved own stories as titled profile collections. Items are full
+// post objects in added order and deliberately include EXPIRED
+// stories: saving a story before its 24h deadline exempts it from
+// purgeExpiredStories (below), and the highlight is then the only
+// place it remains reachable -- tray, ring, feed, search and
+// GET /posts/:id keep filtering it out as expired. Empty highlights
+// are the owner's business only; other viewers (and anonymous)
+// never see a title with nothing in it.
+interface HighlightRow {
+  id: string;
+  user_id: string;
+  title: string;
+  cover_post_id: string | null;
+  created_at: number;
+}
+
+async function fetchHighlights(
+  env: Env, origin: string, me: string, ownerId: string,
+) {
+  const { results: rows } = await env.DB.prepare(
+    `SELECT id, user_id, title, cover_post_id, created_at
+     FROM highlights WHERE user_id = ?
+     ORDER BY created_at ASC, id ASC LIMIT 100`,
+  ).bind(ownerId).all<HighlightRow>();
+  if (rows.length === 0) return [];
+  const { results: itemRows } = await env.DB.prepare(
+    `${postSelect(", hi.highlight_id AS highlight_id, hi.created_at AS highlight_added_at")}
+     JOIN highlight_items hi ON hi.post_id = p.id
+     JOIN highlights h ON h.id = hi.highlight_id
+     WHERE h.user_id = ?
+     ORDER BY hi.created_at ASC, p.created_at ASC, p.id ASC`,
+  ).bind(me, me, ownerId).all<PostJoined>();
+  const itemsByHighlight = new Map<string, ReturnType<typeof serializeJoinedPost>[]>();
+  for (const item of itemRows) {
+    const list = itemsByHighlight.get(item.highlight_id!) ?? [];
+    // Cap the viewer payload; the row order above is added order.
+    if (list.length < 100) list.push(serializeJoinedPost(item, origin));
+    itemsByHighlight.set(item.highlight_id!, list);
+  }
+  return rows
+    .map((row) => {
+      const items = itemsByHighlight.get(row.id) ?? [];
+      const cover = items.find((item) => item.id === row.cover_post_id) ?? items[0] ?? null;
+      return {
+        id: row.id,
+        user_id: row.user_id,
+        title: row.title,
+        cover_post_id: cover?.id ?? row.cover_post_id,
+        cover,
+        cover_url: cover?.media_url ?? null,
+        item_count: items.length,
+        items,
+        created_at: row.created_at,
+      };
+    })
+    .filter((highlight) => me === ownerId || highlight.item_count > 0);
+}
+
+async function fetchOneHighlight(
+  env: Env, origin: string, me: string, ownerId: string, highlightId: string,
+) {
+  const all = await fetchHighlights(env, origin, me, ownerId);
+  return all.find((highlight) => highlight.id === highlightId) ?? null;
+}
+
+// --- Notes (migration 0013) ----------------------------------------
+// One <=60-char thought per user, 24h life. Visible to yourself,
+// people who follow you, and your DM contacts; never anonymous and
+// never across a block in either direction.
+const NOTE_TTL_MS = 24 * 60 * 60 * 1000;
+const NOTE_MAX_CHARS = 60;
+
+interface NoteRow {
+  user_id: string;
+  username: string;
+  display_name: string;
+  avatar_key: string | null;
+  is_bot: number;
+  body: string;
+  created_at: number;
+  expires_at: number;
+}
+
+function serializeNote(row: NoteRow, origin: string, me: string) {
+  return {
+    user_id: row.user_id,
+    username: row.username,
+    display_name: row.display_name,
+    avatar_url: mediaUrl(origin, row.avatar_key),
+    is_bot: row.is_bot === 1,
+    user: {
+      id: row.user_id,
+      username: row.username,
+      display_name: row.display_name,
+      avatar_url: mediaUrl(origin, row.avatar_key),
+      is_bot: row.is_bot === 1,
+    },
+    body: row.body,
+    text: row.body,
+    note: row.body,
+    created_at: row.created_at,
+    expires_at: row.expires_at,
+    is_own: row.user_id === me,
+    mine: row.user_id === me,
+  };
+}
+
+// The note on `ownerId`'s profile as seen by `viewerId` ("" = anon,
+// who never sees notes), or null when there is none / it expired /
+// the viewer is not a follower or DM contact / a block exists.
+async function noteForViewer(
+  env: Env, ownerId: string, viewerId: string, origin: string,
+) {
+  if (!viewerId) return null;
+  const row = await env.DB.prepare(
+    `SELECT n.user_id, u.username, u.display_name, u.avatar_key,
+            u.is_bot, n.body, n.created_at, n.expires_at
+     FROM notes n JOIN users u ON u.id = n.user_id
+     WHERE n.user_id = ? AND n.expires_at > ?
+       AND (
+         ? = n.user_id
+         OR (
+           NOT EXISTS (
+             SELECT 1 FROM blocks b
+             WHERE (b.blocker_id = ? AND b.blocked_id = n.user_id)
+                OR (b.blocker_id = n.user_id AND b.blocked_id = ?)
+           )
+           AND (
+             EXISTS (
+               SELECT 1 FROM follows f
+               WHERE f.follower_id = ? AND f.followee_id = n.user_id
+             )
+             OR EXISTS (
+               SELECT 1 FROM participants p1
+               JOIN participants p2 ON p2.conversation_id = p1.conversation_id
+               JOIN conversations c ON c.id = p1.conversation_id AND c.kind = 'dm'
+               WHERE p1.user_id = ? AND p2.user_id = n.user_id
+             )
+           )
+         )
+       )`,
+  ).bind(ownerId, Date.now(), viewerId, viewerId, viewerId, viewerId, viewerId)
+    .first<NoteRow>().catch(() => null);
+  return row ? serializeNote(row, origin, viewerId) : null;
+}
+
+// Can `me` ("" = anon) see this account's content? Public: yes.
+// Private: only the owner and followers. Follow is instant in this
+// version (no request/approval), which the Settings UI states.
+async function canViewContent(
+  env: Env, owner: { id: string; is_private?: number }, me: string,
+): Promise<boolean> {
+  if (owner.is_private !== 1 || me === owner.id) return true;
+  if (!me) return false;
+  const row = await env.DB.prepare(
+    "SELECT 1 AS ok FROM follows WHERE follower_id = ? AND followee_id = ?",
+  ).bind(me, owner.id).first();
+  return !!row;
+}
+
+// Same check by author id, for post actions (like/repost/view/share
+// on a private author's post 404 for non-followers, like the read).
+async function canViewAuthor(env: Env, authorId: string, me: string): Promise<boolean> {
+  if (authorId === me) return true;
+  const row = await env.DB.prepare(
+    "SELECT is_private FROM users WHERE id = ?",
+  ).bind(authorId).first<{ is_private: number }>();
+  if (!row || row.is_private !== 1) return true;
+  if (!me) return false;
+  const follow = await env.DB.prepare(
+    "SELECT 1 AS ok FROM follows WHERE follower_id = ? AND followee_id = ?",
+  ).bind(me, authorId).first();
+  return !!follow;
 }
 
 // Full public profile payload: user + counts + tabs. me="" = anon
@@ -356,7 +590,13 @@ async function profilePayload(
     ).bind(me, row.id).first();
     blockedByMe = !!block;
   }
-  const [posts, reels, stories, reposts] = await Promise.all([
+  const canView = await canViewContent(env, row, me);
+  const isFollowing = !!me && me !== row.id && (await env.DB.prepare(
+    "SELECT 1 AS ok FROM follows WHERE follower_id = ? AND followee_id = ?",
+  ).bind(me, row.id).first()) !== null;
+  const [posts, reels, stories, reposts, highlights] = !canView
+    ? [[], [], [], [], []] as const
+    : await Promise.all([
     fetchPosts(env, origin, me, "p.author_id = ? AND p.kind = 'post'", [row.id], limit),
     fetchPosts(env, origin, me, "p.author_id = ? AND p.kind = 'reel'", [row.id], limit),
     fetchPosts(
@@ -371,15 +611,22 @@ async function profilePayload(
       "rp.created_at DESC, p.id DESC", ", rp.created_at AS reposted_at",
       "JOIN reposts rp ON rp.post_id = p.id",
     ),
+    fetchHighlights(env, origin, me, row.id),
   ]);
+  const note = canView ? await noteForViewer(env, row.id, me, origin) : null;
   return {
     user: {
       ...publicUser(row, origin),
       post_count: counts.post_count, reel_count: counts.reel_count,
       repost_count: counts.repost_count, follower_count: counts.follower_count, following_count: counts.following_count,
       blocked_by_me: blockedByMe,
+      is_following: isFollowing,
+      can_view_content: canView,
+      // Active note (null when none/expired/not visible to viewer).
+      note,
     },
-    counts, posts, reels, stories, reposts,
+    note,
+    counts, posts, reels, stories, reposts, highlights,
   };
 }
 
@@ -416,18 +663,180 @@ async function purgeExpired(env: Env, conversationId?: string): Promise<void> {
 // manual post delete). Called opportunistically from feed/search/
 // profile/conversation reads; every read also filters by cutoff, so
 // an expired story is invisible even before this runs.
+//
+// Highlight exemption (migration 0014): a story saved into a
+// highlight before its deadline is NOT purged while any
+// highlight_items row references it — the highlight keeps it
+// viewable after expiry, everywhere else it stays expired/hidden.
+// Deleting the last item/highlight reference makes it purgeable
+// again; those handlers call this right after, so an orphaned
+// expired story does not linger. A story never saved in time is
+// hard-deleted here and cannot be rescued afterwards.
 async function purgeExpiredStories(env: Env): Promise<void> {
   const cutoff = storyCutoff();
-  const expired = "SELECT id FROM posts WHERE kind = 'story' AND created_at <= ?";
+  const expired = `SELECT id FROM posts WHERE kind = 'story' AND created_at <= ?
+    AND id NOT IN (SELECT post_id FROM highlight_items)`;
   await env.DB.batch([
     env.DB.prepare(`DELETE FROM post_likes WHERE post_id IN (${expired})`).bind(cutoff),
     env.DB.prepare(`DELETE FROM reposts WHERE post_id IN (${expired})`).bind(cutoff),
-    env.DB.prepare(`UPDATE messages SET post_id = NULL WHERE post_id IN (${expired})`).bind(cutoff),
-    env.DB.prepare("DELETE FROM posts WHERE kind = 'story' AND created_at <= ?").bind(cutoff),
+    env.DB.prepare(`DELETE FROM post_comments WHERE post_id IN (${expired})`).bind(cutoff),
+    env.DB.prepare(`DELETE FROM notifications WHERE post_id IN (${expired})`).bind(cutoff),
+    // Shares lose their summary; story_reply rows keep post_id +
+    // their snapshot so the card can say the story expired.
+    env.DB.prepare(`UPDATE messages SET post_id = NULL WHERE post_id IN (${expired}) AND kind != 'story_reply'`).bind(cutoff),
+    env.DB.prepare(`DELETE FROM posts WHERE id IN (${expired})`).bind(cutoff),
   ]);
 }
 
-const MESSAGE_SELECT = `
+// --- Notifications (migration 0011) --------------------------------
+// One row per event in the recipient's list: like / follow /
+// repost / DM message / comment (migration 0015). Rules that keep
+// the list honest and unfloodable:
+// - never notify yourself, and never notify a bot account (the AI
+//   contacts cannot read a list; a row for them is pure junk);
+// - like/follow/repost dedupe against an existing UNREAD row for
+//   the same actor (+ post), and toggling the action off retracts
+//   that unread row, so like-unlike-like cannot stack up;
+// - DM messages throttle to one unread row per recipient +
+//   conversation: further messages bump its created_at (and actor)
+//   instead of adding rows. Reading the conversation marks it
+//   read (see POST /conversations/:id/read). A muted conversation
+//   creates no message notification at all.
+// Notification writes are best-effort: the like/follow/message
+// itself already succeeded, so a failed insert must not fail the
+// action the user actually took. Errors are logged, not swallowed
+// silently.
+
+type NotificationType = "like" | "follow" | "repost" | "message" | "comment";
+
+async function notify(env: Env, input: {
+  userId: string;
+  actorId: string;
+  type: NotificationType;
+  postId?: string | null;
+  conversationId?: string | null;
+  commentId?: string | null;
+}): Promise<void> {
+  const { userId, actorId, type } = input;
+  if (!userId || userId === actorId) return;
+  const postId = input.postId ?? null;
+  const conversationId = input.conversationId ?? null;
+  const now = Date.now();
+  try {
+    if (type === "message") {
+      // Bump the existing unread row for this conversation if
+      // there is one; otherwise insert, unless the recipient
+      // muted the chat or is a bot.
+      const bumped = await env.DB.prepare(
+        `UPDATE notifications SET created_at = ?, actor_id = ?
+         WHERE user_id = ? AND conversation_id = ? AND type = 'message'
+           AND read_at IS NULL`,
+      ).bind(now, actorId, userId, conversationId).run();
+      if (bumped.meta.changes > 0) return;
+      await env.DB.prepare(
+        `INSERT INTO notifications
+           (id, user_id, actor_id, type, post_id, conversation_id, created_at, read_at)
+         SELECT ?, ?, ?, 'message', NULL, ?, ?, NULL
+         WHERE EXISTS (SELECT 1 FROM users WHERE id = ? AND is_bot = 0)
+           AND NOT EXISTS (
+             SELECT 1 FROM conversation_prefs
+             WHERE user_id = ? AND conversation_id = ? AND muted = 1
+           )`,
+      ).bind(
+        crypto.randomUUID(), userId, actorId, conversationId, now,
+        userId, userId, conversationId,
+      ).run();
+      return;
+    }
+    if (type === "comment") {
+      // Every comment is its own event (no unread dedupe like the
+      // toggles): two comments are two things to read. The row
+      // carries comment_id so deleting the comment retracts it.
+      await env.DB.prepare(
+        `INSERT INTO notifications
+           (id, user_id, actor_id, type, post_id, conversation_id, comment_id, created_at, read_at)
+         SELECT ?, ?, ?, 'comment', ?, NULL, ?, ?, NULL
+         WHERE EXISTS (SELECT 1 FROM users WHERE id = ? AND is_bot = 0)`,
+      ).bind(
+        crypto.randomUUID(), userId, actorId, postId,
+        input.commentId ?? null, now, userId,
+      ).run();
+      return;
+    }
+    await env.DB.prepare(
+      `INSERT INTO notifications
+         (id, user_id, actor_id, type, post_id, conversation_id, created_at, read_at)
+       SELECT ?, ?, ?, ?, ?, NULL, ?, NULL
+       WHERE EXISTS (SELECT 1 FROM users WHERE id = ? AND is_bot = 0)
+         AND NOT EXISTS (
+           SELECT 1 FROM notifications
+           WHERE user_id = ? AND actor_id = ? AND type = ?
+             AND post_id IS ? AND read_at IS NULL
+         )`,
+    ).bind(
+      crypto.randomUUID(), userId, actorId, type, postId, now,
+      userId, userId, actorId, type, postId,
+    ).run();
+  } catch (err) {
+    console.error("notify_failed", type, err instanceof Error ? err.message : String(err));
+  }
+}
+
+// Toggle off (unlike / unfollow / un-repost): retract the still-
+// unread notification. A row the recipient already read stays —
+// it was true when they saw it.
+async function retractNotification(env: Env, input: {
+  userId: string;
+  actorId: string;
+  type: NotificationType;
+  postId?: string | null;
+}): Promise<void> {
+  if (!input.userId || input.userId === input.actorId) return;
+  try {
+    await env.DB.prepare(
+      `DELETE FROM notifications
+       WHERE user_id = ? AND actor_id = ? AND type = ?
+         AND post_id IS ? AND read_at IS NULL`,
+    ).bind(input.userId, input.actorId, input.type, input.postId ?? null).run();
+  } catch (err) {
+    console.error("notify_retract_failed", input.type, err instanceof Error ? err.message : String(err));
+  }
+}
+
+// DM message (send or forward into a DM): notify the other
+// participant. Groups/channels deliberately create no message
+// notifications in this minimum version — the conversation list
+// unread badge covers them, and per-group notification rules
+// (mentions, mute levels) are their own design.
+async function notifyDmMessage(
+  env: Env, conversationId: string, actorId: string,
+): Promise<void> {
+  try {
+    const other = await env.DB.prepare(
+      `SELECT p.user_id AS user_id
+       FROM participants p
+       JOIN conversations c ON c.id = p.conversation_id
+       WHERE p.conversation_id = ? AND p.user_id != ? AND c.kind = 'dm'`,
+    ).bind(conversationId, actorId).first<{ user_id: string }>();
+    if (other) {
+      await notify(env, {
+        userId: other.user_id, actorId, type: "message", conversationId,
+      });
+    }
+  } catch (err) {
+    console.error("notify_dm_failed", err instanceof Error ? err.message : String(err));
+  }
+}
+
+async function unreadNotificationCount(env: Env, userId: string): Promise<number> {
+  const row = await env.DB.prepare(
+    "SELECT COUNT(*) AS n FROM notifications WHERE user_id = ? AND read_at IS NULL",
+  ).bind(userId).first<{ n: number }>();
+  return row?.n ?? 0;
+}
+
+function messageSelect(): string {
+  return `
   SELECT m.*,
          u.username AS sender_username, u.display_name AS sender_display_name,
          u.avatar_key AS sender_avatar_key, u.is_bot AS sender_is_bot,
@@ -444,8 +853,9 @@ const MESSAGE_SELECT = `
   JOIN users u ON u.id = m.sender_id
   LEFT JOIN messages r ON r.id = m.reply_to_id
   LEFT JOIN users ru ON ru.id = r.sender_id
-  LEFT JOIN posts sp ON sp.id = m.post_id
+  LEFT JOIN posts sp ON sp.id = m.post_id AND ${publishedSql("sp")}
   LEFT JOIN users spu ON spu.id = sp.author_id`;
+}
 
 function excerpt(body: string | null | undefined): string {
   const text = body ?? "";
@@ -465,6 +875,11 @@ function previewBody(fields: {
   }
   if (fields.kind === "voice") return "Voice message";
   if (fields.kind === "gif") return "GIF";
+  if (fields.kind === "story_reply" || fields.kind === "note_reply") {
+    const label = fields.kind === "story_reply" ? "Story reply" : "Note reply";
+    const text = excerptPlain ? excerpt(fields.body) : (fields.body ?? "");
+    return text ? `${label}: ${text}` : label;
+  }
   // List/contacts last_body historically carries the full plain
   // body; pin/reply previews excerpt it. Keep both behaviours.
   return excerptPlain ? excerpt(fields.body) : (fields.body ?? "");
@@ -480,6 +895,48 @@ function serializeMessage(row: MessageRow, origin: string, reactions: ReactionSu
     shared_author_username, shared_author_display_name, shared_author_avatar_key,
     ...rest
   } = row;
+  const postSummary = shared_post_id
+    ? {
+        id: shared_post_id,
+        kind: shared_post_kind ?? null,
+        caption: shared_post_caption ?? "",
+        media_key: shared_post_media_key ?? null,
+        media_url: mediaUrl(origin, shared_post_media_key ?? null),
+        media_type: shared_post_media_type ?? null,
+        created_at: shared_post_created_at ?? null,
+        author_id: shared_author_id ?? null,
+        author_username: shared_author_username ?? null,
+        author_display_name: shared_author_display_name ?? null,
+        author_avatar_url: mediaUrl(origin, shared_author_avatar_key ?? null),
+        author: {
+          id: shared_author_id ?? null,
+          username: shared_author_username ?? null,
+          display_name: shared_author_display_name ?? null,
+          avatar_url: mediaUrl(origin, shared_author_avatar_key ?? null),
+        },
+      }
+    : row.kind === "story_reply" && row.post_id
+      ? {
+          // Story purged/deleted: send-time snapshot.
+          id: row.post_id,
+          kind: "story",
+          caption: row.context_text ?? "",
+          media_key: row.media_key ?? null,
+          media_url: mediaUrl(origin, row.media_key),
+          media_type: row.media_mime ?? null,
+          created_at: null,
+          author_id: null,
+          author_username: row.context_username ?? null,
+          author_display_name: null,
+          author_avatar_url: null,
+          author: {
+            id: null,
+            username: row.context_username ?? null,
+            display_name: null,
+            avatar_url: null,
+          },
+        }
+      : null;
   return {
     ...rest,
     enc: row.enc ?? 0,
@@ -490,29 +947,21 @@ function serializeMessage(row: MessageRow, origin: string, reactions: ReactionSu
     // plus seconds for display code that thinks in seconds.
     duration: row.duration_ms ?? null,
     duration_seconds: row.duration_ms ? row.duration_ms / 1000 : null,
+    context_text: row.context_text ?? null,
+    context_username: row.context_username ?? null,
+    // story_reply: true once the story is gone (purged at 24h or
+    // deleted) or past its 24h life but not purged yet (e.g. kept
+    // by a highlight). The snapshot fields below still render.
+    story_expired: row.kind === "story_reply"
+      ? (!shared_post_id ||
+         isExpiredStory(shared_post_kind ?? "", shared_post_created_at ?? 0))
+      : false,
     // Embedded summary for kind=post_share; null when the shared
     // post has since been deleted (post_id then reads null too).
-    post: shared_post_id
-      ? {
-          id: shared_post_id,
-          kind: shared_post_kind ?? null,
-          caption: shared_post_caption ?? "",
-          media_key: shared_post_media_key ?? null,
-          media_url: mediaUrl(origin, shared_post_media_key ?? null),
-          media_type: shared_post_media_type ?? null,
-          created_at: shared_post_created_at ?? null,
-          author_id: shared_author_id ?? null,
-          author_username: shared_author_username ?? null,
-          author_display_name: shared_author_display_name ?? null,
-          author_avatar_url: mediaUrl(origin, shared_author_avatar_key ?? null),
-          author: {
-            id: shared_author_id ?? null,
-            username: shared_author_username ?? null,
-            display_name: shared_author_display_name ?? null,
-            avatar_url: mediaUrl(origin, shared_author_avatar_key ?? null),
-          },
-        }
-      : null,
+    // For story_reply it is the live story summary, or the send-time
+    // snapshot once the story is gone (story_expired then true).
+    post: postSummary,
+    story: row.kind === "story_reply" ? postSummary : null,
     media_url: row.media_url ?? mediaUrl(origin, row.media_key),
     sender_username: sender_username ?? null,
     sender: {
@@ -570,7 +1019,7 @@ function messagePreview(row: MessageRow) {
 }
 
 async function getMessage(env: Env, messageId: string): Promise<MessageRow | null> {
-  return env.DB.prepare(`${MESSAGE_SELECT} WHERE m.id = ?`).bind(messageId).first<MessageRow>();
+  return env.DB.prepare(`${messageSelect()} WHERE m.id = ?`).bind(messageId).first<MessageRow>();
 }
 
 async function reactionsFor(
@@ -649,7 +1098,7 @@ async function resolveUsernames(
   if (wanted.length === 0) return { users: [], missing: [] };
   const placeholders = wanted.map(() => "?").join(",");
   const { results } = await env.DB.prepare(
-    `SELECT id, username, display_name, bio, avatar_key, is_bot, public_key, created_at FROM users WHERE username IN (${placeholders})`,
+    `SELECT id, username, display_name, bio, avatar_key, is_bot, is_private, public_key, created_at FROM users WHERE username IN (${placeholders})`,
   ).bind(...wanted).all<UserRow>();
   const found = new Set(results.map((u) => u.username));
   return {
@@ -758,13 +1207,41 @@ async function storeMedia(
   return "d1";
 }
 
+// Single-range parser for media playback. Browsers (Safari/iOS in
+// particular) refuse or stall on <video> without 206 responses, and
+// a moov-at-end MP4 (e.g. mart1n's "Test" reel) shows a black
+// "Unable to play" tile until the whole file downloads. Returns
+// "unsatisfiable" for a well-formed range outside the file, null
+// for absent/malformed/multi-range headers (serve the full file).
+function parseMediaRange(
+  header: string | null, size: number,
+): { start: number; end: number } | "unsatisfiable" | null {
+  if (!header || size <= 0) return null;
+  const match = /^bytes=(\d*)-(\d*)$/.exec(header.trim());
+  if (!match || (match[1] === "" && match[2] === "")) return null;
+  if (match[1] === "") {
+    // Suffix range: last N bytes (where moov-at-end files keep it).
+    const suffix = Number(match[2]);
+    if (!Number.isSafeInteger(suffix) || suffix <= 0) return "unsatisfiable";
+    return { start: Math.max(0, size - suffix), end: size - 1 };
+  }
+  const start = Number(match[1]);
+  if (!Number.isSafeInteger(start) || start >= size) return "unsatisfiable";
+  const end = match[2] === "" ? size - 1 : Math.min(Number(match[2]), size - 1);
+  if (!Number.isSafeInteger(end) || end < start) return "unsatisfiable";
+  return { start, end };
+}
+
 async function serveMedia(request: Request, env: Env, key: string): Promise<Response> {
   if (!/^[A-Za-z0-9][A-Za-z0-9/_.\-]*$/.test(key) || key.includes("..")) {
     return error(request, env, 400, "bad_key", "Invalid media key.");
   }
+  const isHead = request.method === "HEAD";
   const headers: Record<string, string> = {
     "Cache-Control": "public, max-age=31536000, immutable",
     "Access-Control-Allow-Origin": "*",
+    "Access-Control-Expose-Headers": "Accept-Ranges, Content-Length, Content-Range",
+    "Accept-Ranges": "bytes",
     ...SECURITY_HEADERS,
   };
   // CSP sandbox (in SECURITY_HEADERS) stops script execution if a
@@ -785,42 +1262,86 @@ async function serveMedia(request: Request, env: Env, key: string): Promise<Resp
       headers["Content-Disposition"] = "attachment";
     }
   };
+  const range416 = (size: number) => json(request, env, {
+    error: { code: "range_not_satisfiable", message: "That byte range is outside the file." },
+  }, 416, { "Content-Range": `bytes */${size}`, "Accept-Ranges": "bytes" });
   const object = await env.DB.prepare(
     "SELECT content_type, size, storage FROM media_objects WHERE key = ?",
   ).bind(key).first<{ content_type: string; size: number; storage: string }>();
 
   if (env.MEDIA && (!object || object.storage === "r2")) {
-    const r2Object = await env.MEDIA.get(key);
-    if (r2Object) {
-      const stored = normalizeContentType(
-        object?.content_type ?? r2Object.httpMetadata?.contentType ?? "application/octet-stream",
-      );
-      applyContentType(BLOCKED_CONTENT_TYPES.has(stored) ? "application/octet-stream" : stored);
-      headers["Content-Length"] = String(r2Object.size);
-      return new Response(r2Object.body, { headers });
+    if (isHead) {
+      const head = await env.MEDIA.head(key);
+      if (head) {
+        const stored = normalizeContentType(
+          object?.content_type ?? head.httpMetadata?.contentType ?? "application/octet-stream",
+        );
+        applyContentType(BLOCKED_CONTENT_TYPES.has(stored) ? "application/octet-stream" : stored);
+        headers["Content-Length"] = String(head.size);
+        return new Response(null, { headers });
+      }
+    } else {
+      const total = object?.size;
+      const range = total !== undefined
+        ? parseMediaRange(request.headers.get("Range"), total)
+        : null;
+      if (range === "unsatisfiable") return range416(total!);
+      const r2Object = await env.MEDIA.get(key, range
+        ? { range: { offset: range.start, length: range.end - range.start + 1 } }
+        : undefined);
+      if (r2Object) {
+        const stored = normalizeContentType(
+          object?.content_type ?? r2Object.httpMetadata?.contentType ?? "application/octet-stream",
+        );
+        applyContentType(BLOCKED_CONTENT_TYPES.has(stored) ? "application/octet-stream" : stored);
+        if (range && total !== undefined) {
+          headers["Content-Range"] = `bytes ${range.start}-${range.end}/${total}`;
+          headers["Content-Length"] = String(range.end - range.start + 1);
+          return new Response(r2Object.body, { status: 206, headers });
+        }
+        headers["Content-Length"] = String(r2Object.size);
+        return new Response(r2Object.body, { headers });
+      }
     }
   }
   if (!object) return error(request, env, 404, "not_found", "No such media.");
-  const bytes = new Uint8Array(object.size);
-  let offset = 0;
-  for (let start = 0; offset < object.size; start += 8) {
+  const storedType = normalizeContentType(object.content_type);
+  applyContentType(BLOCKED_CONTENT_TYPES.has(storedType) ? "application/octet-stream" : storedType);
+  const range = parseMediaRange(request.headers.get("Range"), object.size);
+  if (range === "unsatisfiable") return range416(object.size);
+  const start = range ? range.start : 0;
+  const end = range ? range.end : object.size - 1;
+  const length = Math.max(0, end - start + 1);
+  headers["Content-Length"] = String(length);
+  if (range) headers["Content-Range"] = `bytes ${start}-${end}/${object.size}`;
+  if (isHead || length === 0) {
+    return new Response(null, { status: range ? 206 : 200, headers });
+  }
+  // Fetch only the D1 chunks overlapping the requested window, so a
+  // poster-frame / moov probe never drags the whole video down.
+  const firstChunk = Math.floor(start / MEDIA_CHUNK_BYTES);
+  const lastChunk = Math.floor(end / MEDIA_CHUNK_BYTES);
+  const bytes = new Uint8Array(length);
+  let filled = 0;
+  for (let idx = firstChunk; idx <= lastChunk; idx += 8) {
     const { results } = await env.DB.prepare(
-      "SELECT data FROM media_chunks WHERE key = ? ORDER BY idx LIMIT 8 OFFSET ?",
-    ).bind(key, start).all<{ data: ArrayBuffer }>();
+      "SELECT idx, data FROM media_chunks WHERE key = ? AND idx >= ? AND idx <= ? ORDER BY idx",
+    ).bind(key, idx, Math.min(idx + 7, lastChunk)).all<{ idx: number; data: ArrayBuffer }>();
     if (results.length === 0) break;
     for (const chunk of results) {
       const part = new Uint8Array(chunk.data);
-      bytes.set(part.subarray(0, Math.min(part.length, object.size - offset)), offset);
-      offset += part.length;
+      const chunkStart = chunk.idx * MEDIA_CHUNK_BYTES;
+      const from = Math.max(start, chunkStart);
+      const to = Math.min(end, chunkStart + part.length - 1);
+      if (to < from) continue;
+      bytes.set(part.subarray(from - chunkStart, to - chunkStart + 1), from - start);
+      filled += to - from + 1;
     }
   }
-  if (offset < object.size) {
+  if (filled < length) {
     return error(request, env, 502, "media_incomplete", "Stored media is incomplete; please re-upload.");
   }
-  const storedType = normalizeContentType(object.content_type);
-  applyContentType(BLOCKED_CONTENT_TYPES.has(storedType) ? "application/octet-stream" : storedType);
-  headers["Content-Length"] = String(object.size);
-  return new Response(bytes, { headers });
+  return new Response(bytes, { status: range ? 206 : 200, headers });
 }
 
 // --- AI bot reply hook -------------------------------------------------
@@ -876,13 +1397,14 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
 
     // Media bytes are public by unguessable key (<img> tags cannot
     // send Authorization); upload below requires auth.
-    if (path.startsWith("/media/") && method === "GET") {
+    if (path.startsWith("/media/") && (method === "GET" || method === "HEAD")) {
       return serveMedia(request, env, decodeURIComponent(path.slice("/media/".length)));
     }
 
     // --- Auth -------------------------------------------------------
     // Rate limits (D1 fixed window, see src/ratelimit.ts):
-    // register 5/min per IP, login 10/min per IP+username.
+    // register 5/min per IP, login 10/min per IP+username,
+    // reset-password 5/min per IP+username.
     // Turnstile is still worth adding before public launch.
     if (path === "/auth/register" && method === "POST") {
       const limit = await checkRateLimit(
@@ -900,6 +1422,14 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
       }
       const displayName = validDisplayName(body.display_name) ? (body.display_name as string).trim() : username;
       const hashed = await hashPassword(body.password);
+      // Recovery code: shown once in this response, only its
+      // hash is stored. There is no email on file, so this code
+      // (or rotating it while logged in) is the only way back
+      // into a locked-out account.
+      const recoveryCode = generateRecoveryCode();
+      const recoveryCodeHash = await hashRecoveryCode(
+        username, normalizeRecoveryCode(recoveryCode)!,
+      );
       const user: UserRow = {
         id: crypto.randomUUID(), username, display_name: displayName,
         bio: "", avatar_key: null, is_bot: 0, public_key: null,
@@ -907,13 +1437,15 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
       };
       try {
         await env.DB.prepare(
-          "INSERT INTO users (id, username, display_name, password_hash, password_salt, password_iterations, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
-        ).bind(user.id, user.username, user.display_name, hashed.hash, hashed.salt, hashed.iterations, user.created_at).run();
+          "INSERT INTO users (id, username, display_name, password_hash, password_salt, password_iterations, recovery_code_hash, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        ).bind(user.id, user.username, user.display_name, hashed.hash, hashed.salt, hashed.iterations, recoveryCodeHash, user.created_at).run();
       } catch {
         return error(request, env, 409, "username_taken", "That username is taken.");
       }
       const token = await signJwt(user.id, user.username, env.JWT_SECRET);
-      return json(request, env, { token, user: publicUser(user, origin) }, 201);
+      return json(request, env, {
+        token, user: publicUser(user, origin), recovery_code: recoveryCode,
+      }, 201);
     }
 
     if (path === "/auth/login" && method === "POST") {
@@ -925,7 +1457,7 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
       );
       if (!limit.allowed) return rateLimited(request, env, limit);
       const row = await env.DB.prepare(
-        `SELECT id, username, display_name, bio, avatar_key, is_bot, public_key, created_at,
+        `SELECT id, username, display_name, bio, avatar_key, is_bot, is_private, public_key, created_at,
                 password_hash, password_salt, password_iterations
          FROM users WHERE username = ?`,
       ).bind(username).first<UserRow & {
@@ -955,23 +1487,96 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
       return json(request, env, { token, user: publicUser(row, origin) });
     }
 
+    // Password reset with the recovery code (no email exists).
+    // Generic error for unknown user, bot, account with no code
+    // set (pre-0010 accounts that never rotated one in), malformed
+    // code and wrong code alike, and the hash compare runs either
+    // way (dummy stored hash), so neither the response nor its
+    // timing enumerates usernames. Rate limit 5/min per
+    // IP+username. A successful reset consumes the code: the
+    // password rehash and a fresh recovery code land in one
+    // compare-and-swap UPDATE keyed on the old hash, so replaying
+    // the same code (even concurrently) cannot reset twice.
+    // Honest limit: JWTs are stateless with no revocation, so
+    // sessions issued before the reset stay valid until their
+    // 7-day expiry; resetting the password does not kick out an
+    // attacker who already holds a token.
+    if (path === "/auth/reset-password" && method === "POST") {
+      const body = await readJson(request);
+      if (!body) return error(request, env, 400, "bad_json", "Invalid JSON body.");
+      const username = typeof body.username === "string" ? body.username.toLowerCase() : "";
+      const limit = await checkRateLimit(
+        env.DB, `reset:${clientIp(request)}:${username.slice(0, 64)}`, 5,
+      );
+      if (!limit.allowed) return rateLimited(request, env, limit);
+      if (!validPassword(body.new_password)) {
+        return error(request, env, 400, "bad_password", "Password must be 8-128 characters.");
+      }
+      const row = await env.DB.prepare(
+        "SELECT id, username, is_bot, recovery_code_hash FROM users WHERE username = ?",
+      ).bind(username).first<{
+        id: string; username: string; is_bot: number;
+        recovery_code_hash: string | null;
+      }>();
+      const normalized = normalizeRecoveryCode(body.recovery_code);
+      const candidateHash = await hashRecoveryCode(
+        username, normalized ?? "000000000000",
+      );
+      const storedHash = row?.recovery_code_hash ??
+        "0000000000000000000000000000000000000000000000000000000000000000";
+      const codeOk = timingSafeEqual(candidateHash, storedHash);
+      if (!row || row.is_bot === 1 || !row.recovery_code_hash ||
+          !normalized || !codeOk) {
+        return error(request, env, 401, "bad_recovery", "Wrong username or recovery code.");
+      }
+      const hashed = await hashPassword(body.new_password);
+      const recoveryCode = generateRecoveryCode();
+      const recoveryCodeHash = await hashRecoveryCode(
+        row.username, normalizeRecoveryCode(recoveryCode)!,
+      );
+      const updated = await env.DB.prepare(
+        `UPDATE users
+         SET password_hash = ?, password_salt = ?,
+             password_iterations = ?, recovery_code_hash = ?
+         WHERE id = ? AND recovery_code_hash = ?
+         RETURNING id`,
+      ).bind(
+        hashed.hash, hashed.salt, hashed.iterations,
+        recoveryCodeHash, row.id, row.recovery_code_hash,
+      ).first<{ id: string }>();
+      if (!updated) {
+        // Lost a race: the code was consumed by a concurrent reset.
+        return error(request, env, 401, "bad_recovery", "Wrong username or recovery code.");
+      }
+      return json(request, env, { ok: true, recovery_code: recoveryCode });
+    }
+
     // --- Public profiles (anonymous allowed) -------------------------
     // GET /users/:username (+ /posts, /reposts) is public so profile
     // pages render logged-out; a valid token personalizes
     // reposted_by_me / blocked_by_me, an invalid one falls back to
     // anonymous. /users/search stays auth-only below.
-    const publicUserMatch = path.match(/^\/users\/([^/]+)(\/posts|\/reposts)?$/);
+    const publicUserMatch = path.match(/^\/users\/([^/]+)(\/posts|\/reposts|\/highlights)?$/);
     if (publicUserMatch && method === "GET" &&
         decodeURIComponent(publicUserMatch[1]).toLowerCase() !== "search") {
       const username = decodeURIComponent(publicUserMatch[1]).toLowerCase();
       const maybeAuth = await authenticate(request, env);
       const meOpt = maybeAuth?.sub ?? "";
       const row = await env.DB.prepare(
-        "SELECT id, username, display_name, bio, avatar_key, is_bot, public_key, created_at FROM users WHERE username = ?",
+        "SELECT id, username, display_name, bio, avatar_key, is_bot, is_private, public_key, created_at FROM users WHERE username = ?",
       ).bind(username).first<UserRow>();
       if (!row) return error(request, env, 404, "not_found", "No such user.");
       const limit = Math.min(Math.max(parseInt(url.searchParams.get("limit") ?? "30", 10) || 30, 1), 100);
       const sub = publicUserMatch[2] ?? "";
+      // Private account + non-follower: every content tab is empty
+      // (the profile payload itself still renders name/avatar/counts
+      // with can_view_content=false). fetchPosts also gates by
+      // author, this covers reposts-of-public-posts and highlights.
+      if (sub && !(await canViewContent(env, row, meOpt))) {
+        if (sub === "/posts") return json(request, env, { posts: [] });
+        if (sub === "/reposts") return json(request, env, { reposts: [] });
+        if (sub === "/highlights") return json(request, env, { highlights: [] });
+      }
       if (sub === "/posts") {
         const kind = url.searchParams.get("kind");
         if (kind !== null && kind !== "post" && kind !== "reel" && kind !== "story") {
@@ -989,6 +1594,14 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
             ? await fetchPosts(env, origin, meOpt, "p.author_id = ? AND p.kind = ?", [row.id, kind], limit)
             : await fetchPosts(env, origin, meOpt, "p.author_id = ? AND p.kind != 'story'", [row.id], limit);
         return json(request, env, { posts });
+      }
+      if (sub === "/highlights") {
+        // Public like the profile itself: other people's highlights
+        // (expired stories included, that is the point) render
+        // logged-out; empty ones stay owner-only inside
+        // fetchHighlights.
+        const highlights = await fetchHighlights(env, origin, meOpt, row.id);
+        return json(request, env, { highlights });
       }
       if (sub === "/reposts") {
         const reposts = await fetchPosts(
@@ -1012,8 +1625,10 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
       const maybeAuth = await authenticate(request, env);
       const [post] = await fetchPosts(
         env, origin, maybeAuth?.sub ?? "",
-        "p.id = ? AND NOT (p.kind = 'story' AND p.created_at <= ?)",
-        [decodeURIComponent(publicPostMatch[1]), storyCutoff()], 1,
+        `p.id = ? AND NOT (p.kind = 'story' AND p.created_at <= ?)
+         AND (${publishedSql("p")} OR p.author_id = ?)`,
+        [decodeURIComponent(publicPostMatch[1]), storyCutoff(), maybeAuth?.sub ?? ""],
+        1, "COALESCE(p.publish_at, p.created_at) DESC, p.id DESC", "", "", true,
       );
       if (!post) return error(request, env, 404, "not_found", "No such post.");
       return json(request, env, { post });
@@ -1080,15 +1695,173 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
     const me = auth.sub;
 
     const myRow = async (): Promise<UserRow | null> => env.DB.prepare(
-      "SELECT id, username, display_name, bio, avatar_key, is_bot, public_key, created_at FROM users WHERE id = ?",
+      "SELECT id, username, display_name, bio, avatar_key, is_bot, is_private, public_key, created_at FROM users WHERE id = ?",
     ).bind(me).first<UserRow>();
+
+    // Rotate the recovery code while logged in: issues a fresh
+    // code (shown once, hash stored) and invalidates the old
+    // one. This is also how pre-0010 accounts (recovery_code_hash
+    // NULL) get their first code. 5/min per user.
+    if (path === "/auth/recovery-code" && method === "POST") {
+      const limit = await checkRateLimit(env.DB, `recovery_rotate:${me}`, 5);
+      if (!limit.allowed) return rateLimited(request, env, limit);
+      const recoveryCode = generateRecoveryCode();
+      const recoveryCodeHash = await hashRecoveryCode(
+        auth.username, normalizeRecoveryCode(recoveryCode)!,
+      );
+      await env.DB.prepare(
+        "UPDATE users SET recovery_code_hash = ? WHERE id = ?",
+      ).bind(recoveryCodeHash, me).run();
+      return json(request, env, { ok: true, recovery_code: recoveryCode });
+    }
+
+    // --- Notifications --------------------------------------------------
+    // GET /notifications?limit=&offset= -> {notifications, unread_count}
+    // POST /notifications/read {id} | {ids:[...]} | {all:true} | {}
+    //   ({} and {all:true} mark everything read) -> {ok, updated, unread_count}
+    // Aliases the older frontend client already calls:
+    // POST /notifications/read-all and POST /notifications/:id/read.
+    // Every query is scoped to user_id = me: another user's
+    // notification id reads as "nothing updated", never theirs.
+    if (path === "/notifications" && method === "GET") {
+      const limit = Math.min(Math.max(parseInt(url.searchParams.get("limit") ?? "30", 10) || 30, 1), 100);
+      const offset = Math.min(Math.max(parseInt(url.searchParams.get("offset") ?? "0", 10) || 0, 0), 10000);
+      const { results } = await env.DB.prepare(
+        `SELECT n.id, n.type, n.post_id, n.conversation_id, n.comment_id,
+                n.created_at, n.read_at,
+                a.id AS actor_id, a.username AS actor_username,
+                a.display_name AS actor_display_name,
+                a.avatar_key AS actor_avatar_key, a.is_bot AS actor_is_bot,
+                p.kind AS post_kind, p.caption AS post_caption,
+                p.media_key AS post_media_key, p.media_type AS post_media_type,
+                cm.body AS comment_body
+         FROM notifications n
+         JOIN users a ON a.id = n.actor_id
+         LEFT JOIN posts p ON p.id = n.post_id AND ${publishedSql("p")}
+         LEFT JOIN post_comments cm ON cm.id = n.comment_id
+         WHERE n.user_id = ?
+         ORDER BY n.created_at DESC, n.id DESC
+         LIMIT ? OFFSET ?`,
+      ).bind(me, limit, offset).all<{
+        id: string; type: NotificationType; post_id: string | null;
+        conversation_id: string | null; comment_id: string | null;
+        comment_body: string | null; created_at: number;
+        read_at: number | null; actor_id: string; actor_username: string;
+        actor_display_name: string; actor_avatar_key: string | null;
+        actor_is_bot: number; post_kind: string | null;
+        post_caption: string | null; post_media_key: string | null;
+        post_media_type: string | null;
+      }>();
+      const notifications = results.map((n) => ({
+        id: n.id,
+        type: n.type,
+        actor: {
+          id: n.actor_id,
+          username: n.actor_username,
+          display_name: n.actor_display_name,
+          avatar_url: mediaUrl(origin, n.actor_avatar_key),
+          is_bot: n.actor_is_bot === 1,
+        },
+        actor_username: n.actor_username,
+        actor_display_name: n.actor_display_name,
+        actor_avatar_url: mediaUrl(origin, n.actor_avatar_key),
+        post_id: n.post_id,
+        conversation_id: n.conversation_id,
+        comment_id: n.comment_id ?? null,
+        // The comment text for type=comment rows (excerpted); null
+        // once the comment is deleted (its row is retracted then,
+        // so this is only a race).
+        comment: n.comment_id && n.comment_body !== null
+          ? { id: n.comment_id, body: excerpt(n.comment_body) }
+          : null,
+        // Thumbnail/caption snapshot for like/repost rows; null
+        // when the post is gone (its rows are deleted with it, so
+        // this is only a race) or the type has no post.
+        post: n.post_id && n.post_kind
+          ? {
+              id: n.post_id,
+              kind: n.post_kind,
+              caption: n.post_caption ?? "",
+              media_url: mediaUrl(origin, n.post_media_key),
+              media_type: n.post_media_type,
+            }
+          : null,
+        is_read: n.read_at !== null,
+        read_at: n.read_at,
+        created_at: n.created_at,
+      }));
+      return json(request, env, {
+        notifications,
+        unread_count: await unreadNotificationCount(env, me),
+      });
+    }
+
+    if (path === "/notifications/unread-count" && method === "GET") {
+      return json(request, env, {
+        unread_count: await unreadNotificationCount(env, me),
+      });
+    }
+
+    const notifReadMatch = path.match(/^\/notifications\/([^/]+)\/read$/);
+    if (method === "POST" &&
+        (path === "/notifications/read" || path === "/notifications/read-all" ||
+         notifReadMatch)) {
+      const limit = await checkRateLimit(env.DB, `notifications_read:${me}`, 120);
+      if (!limit.allowed) return rateLimited(request, env, limit);
+      const now = Date.now();
+      let updated = 0;
+      if (path === "/notifications/read-all") {
+        const res = await env.DB.prepare(
+          "UPDATE notifications SET read_at = ? WHERE user_id = ? AND read_at IS NULL",
+        ).bind(now, me).run();
+        updated = res.meta.changes;
+      } else if (notifReadMatch) {
+        const res = await env.DB.prepare(
+          "UPDATE notifications SET read_at = ? WHERE user_id = ? AND id = ? AND read_at IS NULL",
+        ).bind(now, me, decodeURIComponent(notifReadMatch[1])).run();
+        updated = res.meta.changes;
+      } else {
+        // Body is optional: no/invalid JSON means "mark all read",
+        // same as {} and {all:true}. {id} / {ids:[...]} scope it.
+        const body = await readJson(request).catch(() => null);
+        const ids = Array.isArray(body?.ids)
+          ? body.ids.filter((x): x is string => typeof x === "string" && x.length <= 128).slice(0, 100)
+          : typeof body?.id === "string" && body.id.length <= 128
+            ? [body.id]
+            : null;
+        if (ids === null) {
+          const res = await env.DB.prepare(
+            "UPDATE notifications SET read_at = ? WHERE user_id = ? AND read_at IS NULL",
+          ).bind(now, me).run();
+          updated = res.meta.changes;
+        } else if (ids.length > 0) {
+          const placeholders = ids.map(() => "?").join(",");
+          const res = await env.DB.prepare(
+            `UPDATE notifications SET read_at = ?
+             WHERE user_id = ? AND read_at IS NULL AND id IN (${placeholders})`,
+          ).bind(now, me, ...ids).run();
+          updated = res.meta.changes;
+        }
+      }
+      return json(request, env, {
+        ok: true, updated,
+        unread_count: await unreadNotificationCount(env, me),
+      });
+    }
 
     // --- Profile ------------------------------------------------------
     if (path === "/me" && method === "GET") {
       const row = await myRow();
       if (!row) return error(request, env, 404, "not_found", "User not found.");
       const limit = Math.min(Math.max(parseInt(url.searchParams.get("limit") ?? "30", 10) || 30, 1), 100);
-      return json(request, env, await profilePayload(env, row, origin, me, limit));
+      const payload = await profilePayload(env, row, origin, me, limit);
+      // Badge count rides along so a client that already fetches
+      // /me needs no second call (GET /notifications also returns
+      // it, and GET /notifications/unread-count is the cheap poll).
+      return json(request, env, {
+        ...payload,
+        notifications_unread_count: await unreadNotificationCount(env, me),
+      });
     }
 
     if (path === "/me" && method === "PATCH") {
@@ -1110,12 +1883,315 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
         sets.push("bio = ?");
         binds.push((body.bio as string).trim());
       }
-      if (sets.length === 0) return error(request, env, 400, "nothing_to_update", "Send display_name and/or bio.");
+      if (body.is_private !== undefined) {
+        if (typeof body.is_private !== "boolean") {
+          return error(request, env, 400, "bad_is_private", "is_private must be true or false.");
+        }
+        sets.push("is_private = ?");
+        binds.push(body.is_private ? 1 : 0);
+      }
+      if (sets.length === 0) return error(request, env, 400, "nothing_to_update", "Send display_name, bio and/or is_private.");
       await env.DB.prepare(`UPDATE users SET ${sets.join(", ")} WHERE id = ?`).bind(...binds, me).run();
       const row = await myRow();
       return json(request, env, { user: publicUser(row!, origin) });
     }
 
+
+    // --- Settings lists (migration 0016) -----------------------------
+    // Blocked accounts I manage, my Close Friends list, and my muted
+    // chats. Unblock/unmute reuse the existing toggle/mute routes'
+    // semantics but as explicit idempotent actions here, so a stale
+    // Settings list can never re-block or re-mute by accident.
+    if (path === "/me/blocked" && method === "GET") {
+      const { results } = await env.DB.prepare(
+        `SELECT u.id, u.username, u.display_name, u.bio, u.avatar_key,
+                u.is_bot, u.is_private, u.public_key, u.created_at,
+                b.created_at AS blocked_at
+         FROM blocks b JOIN users u ON u.id = b.blocked_id
+         WHERE b.blocker_id = ?
+         ORDER BY b.created_at DESC, u.username ASC LIMIT 500`,
+      ).bind(me).all<UserRow & { blocked_at: number }>();
+      return json(request, env, {
+        blocked: results.map((u) => ({ ...publicUser(u, origin), blocked_at: u.blocked_at })),
+      });
+    }
+
+    const unblockMatch = path.match(/^\/me\/blocked\/([^/]+)$/);
+    if (unblockMatch && method === "DELETE") {
+      const username = decodeURIComponent(unblockMatch[1]).toLowerCase();
+      const target = await env.DB.prepare(
+        "SELECT id FROM users WHERE username = ?",
+      ).bind(username).first<{ id: string }>();
+      if (!target) return error(request, env, 404, "not_found", "No such user.");
+      const res = await env.DB.prepare(
+        "DELETE FROM blocks WHERE blocker_id = ? AND blocked_id = ?",
+      ).bind(me, target.id).run();
+      return json(request, env, {
+        ok: true, blocked: false, username, removed: (res.meta.changes ?? 0) > 0,
+      });
+    }
+
+    if (path === "/me/close-friends" && method === "GET") {
+      const { results } = await env.DB.prepare(
+        `SELECT u.id, u.username, u.display_name, u.bio, u.avatar_key,
+                u.is_bot, u.is_private, u.public_key, u.created_at,
+                cf.created_at AS added_at
+         FROM close_friends cf JOIN users u ON u.id = cf.friend_id
+         WHERE cf.user_id = ?
+         ORDER BY cf.created_at ASC, u.username ASC LIMIT 500`,
+      ).bind(me).all<UserRow & { added_at: number }>();
+      return json(request, env, {
+        close_friends: results.map((u) => ({ ...publicUser(u, origin), added_at: u.added_at })),
+      });
+    }
+
+    if (path === "/me/close-friends" && (method === "POST" || method === "DELETE")) {
+      const body = await readJson(request);
+      const username = typeof body?.username === "string"
+        ? body.username.trim().toLowerCase().replace(/^@/, "") : "";
+      if (!username) return error(request, env, 400, "bad_username", "Send {username}.");
+      const target = await env.DB.prepare(
+        "SELECT id, username, display_name, bio, avatar_key, is_bot, is_private, public_key, created_at FROM users WHERE username = ?",
+      ).bind(username).first<UserRow>();
+      if (!target) return error(request, env, 404, "not_found", "No such user.");
+      if (target.id === me) {
+        return error(request, env, 400, "self_action", "You cannot add yourself to Close Friends.");
+      }
+      if (method === "DELETE") {
+        const res = await env.DB.prepare(
+          "DELETE FROM close_friends WHERE user_id = ? AND friend_id = ?",
+        ).bind(me, target.id).run();
+        return json(request, env, {
+          ok: true, username: target.username, close_friend: false,
+          removed: (res.meta.changes ?? 0) > 0,
+        });
+      }
+      const count = await env.DB.prepare(
+        "SELECT COUNT(*) AS n FROM close_friends WHERE user_id = ?",
+      ).bind(me).first<{ n: number }>();
+      const existing = await env.DB.prepare(
+        "SELECT 1 AS ok FROM close_friends WHERE user_id = ? AND friend_id = ?",
+      ).bind(me, target.id).first();
+      if (!existing && (count?.n ?? 0) >= 500) {
+        return error(request, env, 400, "close_friends_full", "Close Friends is capped at 500 people.");
+      }
+      await env.DB.prepare(
+        "INSERT OR IGNORE INTO close_friends (user_id, friend_id, created_at) VALUES (?, ?, ?)",
+      ).bind(me, target.id, Date.now()).run();
+      return json(request, env, {
+        ok: true, username: target.username, close_friend: true,
+        user: publicUser(target, origin),
+      }, existing ? 200 : 201);
+    }
+
+    if (path === "/me/muted-chats" && method === "GET") {
+      const { results } = await env.DB.prepare(
+        `SELECT c.id AS conversation_id, c.kind, c.title, c.avatar_key,
+                u.username AS other_username,
+                u.display_name AS other_display_name,
+                u.avatar_key AS other_avatar_key, u.is_bot AS other_is_bot
+         FROM conversation_prefs pref
+         JOIN conversations c ON c.id = pref.conversation_id
+         JOIN participants p ON p.conversation_id = c.id AND p.user_id = pref.user_id
+         LEFT JOIN participants p2 ON p2.conversation_id = c.id
+           AND p2.user_id != pref.user_id AND c.kind = 'dm'
+         LEFT JOIN users u ON u.id = p2.user_id
+         WHERE pref.user_id = ? AND pref.muted = 1
+         ORDER BY c.created_at DESC LIMIT 500`,
+      ).bind(me).all<{
+        conversation_id: string; kind: string; title: string | null;
+        avatar_key: string | null; other_username: string | null;
+        other_display_name: string | null; other_avatar_key: string | null;
+        other_is_bot: number | null;
+      }>();
+      return json(request, env, {
+        muted_chats: results.map((r) => ({
+          conversation_id: r.conversation_id, kind: r.kind, title: r.title,
+          avatar_url: mediaUrl(origin, r.avatar_key),
+          other_username: r.other_username,
+          other_display_name: r.other_display_name,
+          other_avatar_url: mediaUrl(origin, r.other_avatar_key),
+          other_is_bot: r.other_is_bot === 1, muted: true,
+        })),
+      });
+    }
+
+    // --- Scheduled posts + insights (author-only) ---------------------
+    // GET /me/scheduled: my not-yet-due posts/reels, soonest first.
+    // Cancel = DELETE /posts/:id (existing, author-only) or publish
+    // immediately via PATCH /posts/:id/publish below.
+    if (path === "/me/scheduled" && method === "GET") {
+      const limit = Math.min(Math.max(parseInt(url.searchParams.get("limit") ?? "50", 10) || 50, 1), 100);
+      const posts = await fetchPosts(
+        env, origin, me,
+        "p.author_id = ? AND p.publish_at IS NOT NULL AND p.publish_at > ?",
+        [me, Date.now()], limit, "p.publish_at ASC, p.id ASC", "", "", true,
+      );
+      return json(request, env, { posts, scheduled_count: posts.length });
+    }
+
+    // GET /me/insights: real counts for my published posts/reels
+    // only (views, likes, reposts, shares). No demographics exist
+    // in this system, so none are invented here.
+    if (path === "/me/insights" && method === "GET") {
+      const limit = Math.min(Math.max(parseInt(url.searchParams.get("limit") ?? "50", 10) || 50, 1), 100);
+      const published = publishedSql("p");
+      const totals = await env.DB.prepare(
+        `SELECT
+           (SELECT COUNT(*) FROM posts p WHERE p.author_id = ?
+              AND p.kind IN ('post', 'reel') AND ${published}) AS post_count,
+           (SELECT COALESCE(SUM(p.views), 0) FROM posts p WHERE p.author_id = ?
+              AND p.kind IN ('post', 'reel') AND ${published}) AS view_count,
+           (SELECT COUNT(*) FROM post_likes l JOIN posts p ON p.id = l.post_id
+             WHERE p.author_id = ? AND p.kind IN ('post', 'reel') AND ${published}) AS like_count,
+           (SELECT COUNT(*) FROM reposts r JOIN posts p ON p.id = r.post_id
+             WHERE p.author_id = ? AND p.kind IN ('post', 'reel') AND ${published}) AS repost_count,
+           (SELECT COALESCE(SUM(p.external_share_count), 0) FROM posts p
+             WHERE p.author_id = ? AND p.kind IN ('post', 'reel') AND ${published}) AS external_share_count,
+           (SELECT COUNT(*) FROM messages sm JOIN posts p ON p.id = sm.post_id
+             WHERE p.author_id = ? AND p.kind IN ('post', 'reel') AND ${published}
+               AND sm.kind = 'post_share' AND sm.deleted_at IS NULL) AS message_share_count,
+           (SELECT COUNT(*) FROM posts p WHERE p.author_id = ?
+              AND p.publish_at IS NOT NULL AND p.publish_at > ?) AS scheduled_count,
+           (SELECT COUNT(*) FROM follows WHERE followee_id = ?) AS follower_count`,
+      ).bind(me, me, me, me, me, me, me, Date.now(), me).first<{
+        post_count: number; view_count: number; like_count: number;
+        repost_count: number; external_share_count: number;
+        message_share_count: number; scheduled_count: number;
+        follower_count: number;
+      }>();
+      const { results } = await env.DB.prepare(
+        `SELECT p.id, p.kind, p.caption, p.media_key, p.media_type,
+                p.created_at, p.publish_at, p.views AS view_count,
+                (SELECT COUNT(*) FROM post_likes l WHERE l.post_id = p.id) AS like_count,
+                (SELECT COUNT(*) FROM reposts r WHERE r.post_id = p.id) AS repost_count,
+                ${shareCountSql("p")} AS share_count
+         FROM posts p
+         WHERE p.author_id = ? AND p.kind IN ('post', 'reel') AND ${published}
+         ORDER BY COALESCE(p.publish_at, p.created_at) DESC, p.id DESC
+         LIMIT ?`,
+      ).bind(me, limit).all<{
+        id: string; kind: string; caption: string; media_key: string | null;
+        media_type: string | null; created_at: number; publish_at: number | null;
+        view_count: number; like_count: number; repost_count: number;
+        share_count: number;
+      }>();
+      const shareTotal = (totals?.external_share_count ?? 0) +
+        (totals?.message_share_count ?? 0);
+      return json(request, env, {
+        totals: {
+          post_count: totals?.post_count ?? 0,
+          view_count: totals?.view_count ?? 0,
+          like_count: totals?.like_count ?? 0,
+          repost_count: totals?.repost_count ?? 0,
+          share_count: shareTotal,
+          message_share_count: totals?.message_share_count ?? 0,
+          external_share_count: totals?.external_share_count ?? 0,
+          scheduled_count: totals?.scheduled_count ?? 0,
+          follower_count: totals?.follower_count ?? 0,
+        },
+        posts: results.map((row) => ({
+          ...row,
+          media_url: mediaUrl(origin, row.media_key),
+          publish_at: row.publish_at ?? row.created_at,
+        })),
+      });
+    }
+
+    // --- Notes (migration 0013) ---------------------------------------
+    // PUT/POST /me/note {body|text} sets/replaces my note (<=60
+    // chars, 24h life, clock restarts on every set). DELETE
+    // /me/note clears it. GET /me/note is my active note or null.
+    // GET /notes is the inbox row: my note first, then active notes
+    // from people I follow and my DM contacts (deduped, newest
+    // first), never across a block. Expired rows are filtered on
+    // read and deleted opportunistically here.
+    if (path === "/notes" && method === "GET") {
+      const now = Date.now();
+      await env.DB.prepare("DELETE FROM notes WHERE expires_at <= ?")
+        .bind(now).run().catch(() => null);
+      const { results } = await env.DB.prepare(
+        `SELECT n.user_id, u.username, u.display_name, u.avatar_key,
+                u.is_bot, n.body, n.created_at, n.expires_at
+         FROM notes n JOIN users u ON u.id = n.user_id
+         WHERE n.expires_at > ?
+           AND (
+             n.user_id = ?
+             OR (
+               NOT EXISTS (
+                 SELECT 1 FROM blocks b
+                 WHERE (b.blocker_id = ? AND b.blocked_id = n.user_id)
+                    OR (b.blocker_id = n.user_id AND b.blocked_id = ?)
+               )
+               AND (
+                 EXISTS (
+                   SELECT 1 FROM follows f
+                   WHERE f.follower_id = ? AND f.followee_id = n.user_id
+                 )
+                 OR EXISTS (
+                   SELECT 1 FROM participants p1
+                   JOIN participants p2
+                     ON p2.conversation_id = p1.conversation_id
+                   JOIN conversations c
+                     ON c.id = p1.conversation_id AND c.kind = 'dm'
+                   WHERE p1.user_id = ? AND p2.user_id = n.user_id
+                 )
+               )
+             )
+           )
+         ORDER BY (n.user_id = ?) DESC, n.created_at DESC
+         LIMIT 100`,
+      ).bind(now, me, me, me, me, me, me).all<NoteRow>();
+      const notes = results.map((r) => serializeNote(r, origin, me));
+      return json(request, env, {
+        notes,
+        my_note: notes.find((n) => n.is_own) ?? null,
+      });
+    }
+
+    if (path === "/me/note" && method === "GET") {
+      const note = await noteForViewer(env, me, me, origin);
+      return json(request, env, { note, my_note: note });
+    }
+
+    if (path === "/me/note" && (method === "PUT" || method === "POST")) {
+      const limit = await checkRateLimit(env.DB, `notes:${me}`, 30);
+      if (!limit.allowed) return rateLimited(request, env, limit);
+      const body = await readJson(request);
+      const raw = typeof body?.body === "string" ? body.body
+        : typeof body?.text === "string" ? body.text
+        : typeof body?.note === "string" ? body.note : null;
+      const text = raw?.trim() ?? "";
+      // Count code points, so emoji/Persian text get the same 60.
+      if (!text || [...text].length > NOTE_MAX_CHARS) {
+        return error(request, env, 400, "bad_note", "Note must be 1-60 characters.");
+      }
+      const now = Date.now();
+      const expiresAt = now + NOTE_TTL_MS;
+      await env.DB.prepare(
+        `INSERT INTO notes (user_id, body, created_at, expires_at)
+         VALUES (?, ?, ?, ?)
+         ON CONFLICT(user_id) DO UPDATE SET
+           body = excluded.body, created_at = excluded.created_at,
+           expires_at = excluded.expires_at`,
+      ).bind(me, text, now, expiresAt).run();
+      const row = await myRow();
+      const note = serializeNote({
+        user_id: me, username: auth.username,
+        display_name: row?.display_name ?? auth.username,
+        avatar_key: row?.avatar_key ?? null, is_bot: 0,
+        body: text, created_at: now, expires_at: expiresAt,
+      }, origin, me);
+      return json(request, env, { ok: true, note, my_note: note });
+    }
+
+    if (path === "/me/note" && method === "DELETE") {
+      const res = await env.DB.prepare("DELETE FROM notes WHERE user_id = ?")
+        .bind(me).run();
+      return json(request, env, {
+        ok: true, deleted: res.meta.changes > 0, note: null, my_note: null,
+      });
+    }
 
     // --- E2E key directory ------------------------------------------
     // The client generates an EC P-256 keypair locally and publishes
@@ -1244,8 +2320,8 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
       const q = (url.searchParams.get("q") ?? "").toLowerCase().replace(/([%_\\])/g, "\\$1");
       if (q.length < 1) return json(request, env, { users: [] });
       const { results } = await env.DB.prepare(
-        `SELECT id, username, display_name, bio, avatar_key, is_bot, public_key, created_at,
-                (SELECT COUNT(*) FROM posts WHERE author_id = users.id AND kind IN ('post', 'reel')) AS post_count
+        `SELECT id, username, display_name, bio, avatar_key, is_bot, is_private, public_key, created_at,
+                (SELECT COUNT(*) FROM posts WHERE author_id = users.id AND kind IN ('post', 'reel') AND ${publishedSql("posts")}) AS post_count
          FROM users
          WHERE username LIKE ? ESCAPE '\\' AND id != ?
            AND is_bot = 0 AND NOT ${testUsernameSql("username")}
@@ -1266,8 +2342,8 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
       // Global search keeps AI bots discoverable, but test-pattern
       // throwaways (and their posts) never surface here either.
       const { results: userRows } = await env.DB.prepare(
-        `SELECT id, username, display_name, bio, avatar_key, is_bot, public_key, created_at,
-                (SELECT COUNT(*) FROM posts WHERE author_id = users.id AND kind IN ('post', 'reel')) AS post_count
+        `SELECT id, username, display_name, bio, avatar_key, is_bot, is_private, public_key, created_at,
+                (SELECT COUNT(*) FROM posts WHERE author_id = users.id AND kind IN ('post', 'reel') AND ${publishedSql("posts")}) AS post_count
          FROM users
          WHERE (username LIKE ? ESCAPE '\\' OR LOWER(display_name) LIKE ? ESCAPE '\\') AND id != ?
            AND NOT ${testUsernameSql("username")}
@@ -1291,7 +2367,7 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
     if (userActionMatch && method === "POST") {
       const username = decodeURIComponent(userActionMatch[1]).toLowerCase();
       const target = await env.DB.prepare(
-        "SELECT id, username, display_name, bio, avatar_key, is_bot, public_key, created_at FROM users WHERE username = ?",
+        "SELECT id, username, display_name, bio, avatar_key, is_bot, is_private, public_key, created_at FROM users WHERE username = ?",
       ).bind(username).first<UserRow>();
       if (!target) return error(request, env, 404, "not_found", "No such user.");
       if (target.id === me) {
@@ -1306,9 +2382,16 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
             .bind(me, target.id).run();
           return json(request, env, { blocked: false, username: target.username });
         }
-        await env.DB.prepare(
-          "INSERT INTO blocks (blocker_id, blocked_id, created_at) VALUES (?, ?, ?)",
-        ).bind(me, target.id, Date.now()).run();
+        await env.DB.batch([
+          env.DB.prepare(
+            "INSERT INTO blocks (blocker_id, blocked_id, created_at) VALUES (?, ?, ?)",
+          ).bind(me, target.id, Date.now()),
+          // Blocking also clears their unread notifications from
+          // my list; the badge must not keep pointing at them.
+          env.DB.prepare(
+            "DELETE FROM notifications WHERE user_id = ? AND actor_id = ? AND read_at IS NULL",
+          ).bind(me, target.id),
+        ]);
         return json(request, env, { blocked: true, username: target.username });
       }
       const body = await readJson(request);
@@ -1327,7 +2410,7 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
     if (path === "/contacts" && method === "GET") {
       await purgeExpired(env);
       const { results } = await env.DB.prepare(
-        `SELECT u.id, u.username, u.display_name, u.bio, u.avatar_key, u.is_bot, u.public_key, u.created_at,
+        `SELECT u.id, u.username, u.display_name, u.bio, u.avatar_key, u.is_bot, u.is_private, u.public_key, u.created_at,
                 c.id AS conversation_id, c.created_at AS conversation_created_at,
                 COALESCE(pref.muted, 0) AS muted,
                 (SELECT MAX(m.created_at) FROM messages m WHERE m.conversation_id = c.id) AS last_message_at,
@@ -1336,7 +2419,7 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
                 (SELECT m.kind FROM messages m WHERE m.conversation_id = c.id ORDER BY m.created_at DESC, m.id DESC LIMIT 1) AS last_kind,
                 (SELECT m.enc FROM messages m WHERE m.conversation_id = c.id ORDER BY m.created_at DESC, m.id DESC LIMIT 1) AS last_enc,
                 (SELECT m.deleted_at FROM messages m WHERE m.conversation_id = c.id ORDER BY m.created_at DESC, m.id DESC LIMIT 1) AS last_deleted_at,
-                (SELECT sp.kind FROM messages m LEFT JOIN posts sp ON sp.id = m.post_id WHERE m.conversation_id = c.id ORDER BY m.created_at DESC, m.id DESC LIMIT 1) AS last_shared_kind
+                (SELECT sp.kind FROM messages m LEFT JOIN posts sp ON sp.id = m.post_id AND ${publishedSql("sp")} WHERE m.conversation_id = c.id ORDER BY m.created_at DESC, m.id DESC LIMIT 1) AS last_shared_kind
          FROM participants p
          JOIN conversations c ON c.id = p.conversation_id AND c.kind = 'dm'
          JOIN participants p2 ON p2.conversation_id = c.id AND p2.user_id != p.user_id
@@ -1435,6 +2518,30 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
       if (!mediaKey && !caption) {
         return error(request, env, 400, "empty_post", "Send a caption and/or media_key.");
       }
+      // Optional scheduling (post/reel only): publish_at is epoch ms
+      // or an ISO date string. A past time publishes immediately; a
+      // future time hides the post everywhere until it is due.
+      const nowMs = Date.now();
+      let publishAt = nowMs;
+      if (body.publish_at !== undefined && body.publish_at !== null) {
+        const parsed = typeof body.publish_at === "number"
+          ? body.publish_at
+          : typeof body.publish_at === "string"
+            ? (/^\d+$/.test(body.publish_at.trim())
+                ? Number(body.publish_at.trim())
+                : Date.parse(body.publish_at))
+            : NaN;
+        if (!Number.isFinite(parsed) || parsed <= 0) {
+          return error(request, env, 400, "bad_publish_at", "publish_at must be epoch milliseconds or an ISO date string.");
+        }
+        if (kind === "story" && parsed > nowMs) {
+          return error(request, env, 400, "bad_publish_at", "Stories cannot be scheduled; schedule a post or reel instead.");
+        }
+        if (parsed > nowMs + MAX_SCHEDULE_AHEAD_MS) {
+          return error(request, env, 400, "bad_publish_at", "publish_at can be at most one year ahead.");
+        }
+        publishAt = Math.max(Math.round(parsed), nowMs);
+      }
       let mediaType = typeof body.media_type === "string" ? body.media_type : null;
       if (mediaKey && !mediaType) {
         const object = await env.DB.prepare("SELECT content_type FROM media_objects WHERE key = ?")
@@ -1443,11 +2550,12 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
       }
       const post: PostRow = {
         id: crypto.randomUUID(), author_id: me, kind, caption,
-        media_key: mediaKey, media_type: mediaType, created_at: Date.now(),
+        media_key: mediaKey, media_type: mediaType, created_at: nowMs,
+        publish_at: publishAt, views: 0, external_share_count: 0,
       };
       await env.DB.prepare(
-        "INSERT INTO posts (id, author_id, kind, caption, media_key, media_type, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
-      ).bind(post.id, post.author_id, post.kind, post.caption, post.media_key, post.media_type, post.created_at).run();
+        "INSERT INTO posts (id, author_id, kind, caption, media_key, media_type, created_at, publish_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+      ).bind(post.id, post.author_id, post.kind, post.caption, post.media_key, post.media_type, post.created_at, post.publish_at).run();
       const author = await myRow();
       return json(request, env, { post: serializePost(post, author!, origin) }, 201);
     }
@@ -1474,17 +2582,22 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
       } else {
         clauses.push("p.kind != 'story'");
       }
-      if (Number.isFinite(before)) { clauses.push("p.created_at < ?"); binds.push(before); }
+      if (Number.isFinite(before)) { clauses.push("COALESCE(p.publish_at, p.created_at) < ?"); binds.push(before); }
       const posts = await fetchPosts(env, origin, me, clauses.join(" AND "), binds, limit);
       return json(request, env, { posts });
     }
 
     const repostMatch = path.match(/^\/posts\/([^/]+)\/repost$/);
     if (repostMatch && method === "POST") {
+      // 60 toggles/min per user: notification spam needs a ceiling.
+      const limit = await checkRateLimit(env.DB, `reposts:${me}`, 60);
+      if (!limit.allowed) return rateLimited(request, env, limit);
       const postId = decodeURIComponent(repostMatch[1]);
-      const post = await env.DB.prepare("SELECT id, kind, created_at FROM posts WHERE id = ?")
-        .bind(postId).first<{ id: string; kind: string; created_at: number }>();
-      if (!post || isExpiredStory(post.kind, post.created_at)) {
+      const post = await env.DB.prepare("SELECT id, author_id, kind, created_at, publish_at FROM posts WHERE id = ?")
+        .bind(postId).first<{ id: string; author_id: string; kind: string; created_at: number; publish_at: number | null }>();
+      if (!post || isExpiredStory(post.kind, post.created_at) ||
+          isScheduledPost(post.publish_at) ||
+          !(await canViewAuthor(env, post.author_id, me))) {
         return error(request, env, 404, "not_found", "No such post.");
       }
       const existing = await env.DB.prepare(
@@ -1495,11 +2608,17 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
         await env.DB.prepare("DELETE FROM reposts WHERE user_id = ? AND post_id = ?")
           .bind(me, postId).run();
         reposted = false;
+        await retractNotification(env, {
+          userId: post.author_id, actorId: me, type: "repost", postId,
+        });
       } else {
         await env.DB.prepare(
           "INSERT INTO reposts (user_id, post_id, created_at) VALUES (?, ?, ?)",
         ).bind(me, postId, Date.now()).run();
         reposted = true;
+        await notify(env, {
+          userId: post.author_id, actorId: me, type: "repost", postId,
+        });
       }
       const count = await env.DB.prepare(
         "SELECT COUNT(*) AS n FROM reposts WHERE post_id = ?",
@@ -1513,10 +2632,14 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
 
     const likeMatch = path.match(/^\/posts\/([^/]+)\/like$/);
     if (likeMatch && method === "POST") {
+      const limit = await checkRateLimit(env.DB, `likes:${me}`, 60);
+      if (!limit.allowed) return rateLimited(request, env, limit);
       const postId = decodeURIComponent(likeMatch[1]);
-      const post = await env.DB.prepare("SELECT id, kind, created_at FROM posts WHERE id = ?")
-        .bind(postId).first<{ id: string; kind: string; created_at: number }>();
-      if (!post || isExpiredStory(post.kind, post.created_at)) {
+      const post = await env.DB.prepare("SELECT id, author_id, kind, created_at, publish_at FROM posts WHERE id = ?")
+        .bind(postId).first<{ id: string; author_id: string; kind: string; created_at: number; publish_at: number | null }>();
+      if (!post || isExpiredStory(post.kind, post.created_at) ||
+          isScheduledPost(post.publish_at) ||
+          !(await canViewAuthor(env, post.author_id, me))) {
         return error(request, env, 404, "not_found", "No such post.");
       }
       const existing = await env.DB.prepare(
@@ -1527,11 +2650,17 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
         await env.DB.prepare("DELETE FROM post_likes WHERE user_id = ? AND post_id = ?")
           .bind(me, postId).run();
         liked = false;
+        await retractNotification(env, {
+          userId: post.author_id, actorId: me, type: "like", postId,
+        });
       } else {
         await env.DB.prepare(
           "INSERT INTO post_likes (user_id, post_id, created_at) VALUES (?, ?, ?)",
         ).bind(me, postId, Date.now()).run();
         liked = true;
+        await notify(env, {
+          userId: post.author_id, actorId: me, type: "like", postId,
+        });
       }
       const count = await env.DB.prepare(
         "SELECT COUNT(*) AS n FROM post_likes WHERE post_id = ?",
@@ -1547,9 +2676,11 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
     if (viewMatch && method === "POST") {
       const postId = decodeURIComponent(viewMatch[1]);
       const post = await env.DB.prepare(
-        "SELECT author_id, views, kind, created_at FROM posts WHERE id = ?",
-      ).bind(postId).first<{ author_id: string; views: number; kind: string; created_at: number }>();
-      if (!post || isExpiredStory(post.kind, post.created_at)) {
+        "SELECT author_id, views, kind, created_at, publish_at FROM posts WHERE id = ?",
+      ).bind(postId).first<{ author_id: string; views: number; kind: string; created_at: number; publish_at: number | null }>();
+      if (!post || isExpiredStory(post.kind, post.created_at) ||
+          (isScheduledPost(post.publish_at) && post.author_id !== me) ||
+          !(await canViewAuthor(env, post.author_id, me))) {
         return error(request, env, 404, "not_found", "No such post.");
       }
       if (post.author_id === me) {
@@ -1561,8 +2692,241 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
       return json(request, env, { post_id: postId, view_count: updated?.views ?? (post.views ?? 0) + 1 });
     }
 
+    // Count an external share (copy link / native share sheet).
+    // In-app shares are post_share messages and are counted from
+    // those rows, so clients must NOT call this for share-to-chat.
+    // The author's own share does not count, like views.
+    const shareMatch = path.match(/^\/posts\/([^/]+)\/share$/);
+    if (shareMatch && method === "POST") {
+      const limit = await checkRateLimit(env.DB, `shares:${me}`, 60);
+      if (!limit.allowed) return rateLimited(request, env, limit);
+      const postId = decodeURIComponent(shareMatch[1]);
+      const post = await env.DB.prepare(
+        "SELECT author_id, kind, created_at, publish_at FROM posts WHERE id = ?",
+      ).bind(postId).first<{ author_id: string; kind: string; created_at: number; publish_at: number | null }>();
+      if (!post || isExpiredStory(post.kind, post.created_at) ||
+          isScheduledPost(post.publish_at) ||
+          !(await canViewAuthor(env, post.author_id, me))) {
+        return error(request, env, 404, "not_found", "No such post.");
+      }
+      if (post.author_id !== me) {
+        await env.DB.prepare(
+          "UPDATE posts SET external_share_count = external_share_count + 1 WHERE id = ?",
+        ).bind(postId).run();
+      }
+      const row = await env.DB.prepare(
+        `SELECT ${shareCountSql("p")} AS share_count FROM posts p WHERE p.id = ?`,
+      ).bind(postId).first<{ share_count: number }>();
+      return json(request, env, { post_id: postId, share_count: row?.share_count ?? 0 });
+    }
+
+    // Publish a scheduled post right now (cancel the schedule, keep
+    // the post). Author-only; already-published is an idempotent ok.
+    const publishMatch = path.match(/^\/posts\/([^/]+)\/publish$/);
+    if (publishMatch && method === "PATCH") {
+      const postId = decodeURIComponent(publishMatch[1]);
+      const post = await env.DB.prepare("SELECT * FROM posts WHERE id = ?")
+        .bind(postId).first<PostRow>();
+      if (!post) return error(request, env, 404, "not_found", "No such post.");
+      if (post.author_id !== me) {
+        return error(request, env, 403, "not_yours", "Only the author can publish this post.");
+      }
+      if (isScheduledPost(post.publish_at)) {
+        const now = Date.now();
+        await env.DB.prepare("UPDATE posts SET publish_at = ? WHERE id = ?")
+          .bind(now, postId).run();
+        post.publish_at = now;
+      }
+      const author = await myRow();
+      return json(request, env, { ok: true, post: serializePost(post, author!, origin) });
+    }
+
+    // --- Post comments (migration 0015) -----------------------------
+    // GET/POST /posts/:id/comments, DELETE
+    // /posts/:id/comments/:commentId. Auth required for all three.
+    // The comment author deletes their own comment; the post author
+    // deletes any comment on their post. A new comment notifies the
+    // post author (type 'comment', never self/bot, one row per
+    // comment); deleting the comment retracts that row. Expired
+    // stories and not-yet-due scheduled posts read as missing, same
+    // as like/repost. A block in either direction stops commenting.
+    interface CommentJoined {
+      id: string; post_id: string; author_id: string; body: string;
+      created_at: number; author_username: string;
+      author_display_name: string; author_avatar_key: string | null;
+      author_is_bot: number;
+    }
+    const serializeComment = (row: CommentJoined) => ({
+      id: row.id,
+      post_id: row.post_id,
+      body: row.body,
+      text: row.body,
+      created_at: row.created_at,
+      author_id: row.author_id,
+      author_username: row.author_username,
+      author_display_name: row.author_display_name,
+      author_avatar_url: mediaUrl(origin, row.author_avatar_key),
+      mine: row.author_id === me,
+      author: {
+        id: row.author_id,
+        username: row.author_username,
+        display_name: row.author_display_name,
+        avatar_url: mediaUrl(origin, row.author_avatar_key),
+        is_bot: row.author_is_bot === 1,
+      },
+    });
+    const commentSelect = `SELECT c.id, c.post_id, c.author_id, c.body, c.created_at,
+                u.username AS author_username,
+                u.display_name AS author_display_name,
+                u.avatar_key AS author_avatar_key, u.is_bot AS author_is_bot
+         FROM post_comments c JOIN users u ON u.id = c.author_id`;
+    const commentablePost = async (postId: string) => {
+      const post = await env.DB.prepare(
+        "SELECT id, author_id, kind, created_at, publish_at FROM posts WHERE id = ?",
+      ).bind(postId).first<{
+        id: string; author_id: string; kind: string;
+        created_at: number; publish_at: number | null;
+      }>();
+      if (!post || isExpiredStory(post.kind, post.created_at) ||
+          isScheduledPost(post.publish_at)) return null;
+      // Private author (0016): comments read/write 404 for
+      // non-followers, same as the post itself.
+      if (!(await canViewAuthor(env, post.author_id, me))) return null;
+      return post;
+    };
+    const commentCountFor = async (postId: string) => {
+      const row = await env.DB.prepare(
+        "SELECT COUNT(*) AS n FROM post_comments WHERE post_id = ?",
+      ).bind(postId).first<{ n: number }>();
+      return row?.n ?? 0;
+    };
+
+    const commentsMatch = path.match(/^\/posts\/([^/]+)\/comments$/);
+    if (commentsMatch && method === "GET") {
+      const postId = decodeURIComponent(commentsMatch[1]);
+      const post = await commentablePost(postId);
+      if (!post) return error(request, env, 404, "not_found", "No such post.");
+      const limit = Math.min(Math.max(parseInt(url.searchParams.get("limit") ?? "100", 10) || 100, 1), 100);
+      const offset = Math.min(Math.max(parseInt(url.searchParams.get("offset") ?? "0", 10) || 0, 0), 10000);
+      // Newest page first in SQL, reversed for conversation order:
+      // the default page is the latest `limit` comments, oldest of
+      // them at the top, newest at the bottom where the composer is.
+      const { results } = await env.DB.prepare(
+        `${commentSelect} WHERE c.post_id = ?
+         ORDER BY c.created_at DESC, c.id DESC LIMIT ? OFFSET ?`,
+      ).bind(postId, limit, offset).all<CommentJoined>();
+      const total = await commentCountFor(postId);
+      return json(request, env, {
+        comments: results.reverse().map(serializeComment),
+        comment_count: total,
+        has_more: offset + results.length < total,
+      });
+    }
+
+    if (commentsMatch && method === "POST") {
+      const limit = await checkRateLimit(env.DB, `comments:${me}`, 60);
+      if (!limit.allowed) return rateLimited(request, env, limit);
+      const postId = decodeURIComponent(commentsMatch[1]);
+      const post = await commentablePost(postId);
+      if (!post) return error(request, env, 404, "not_found", "No such post.");
+      const body = await readJson(request);
+      const text = typeof body?.body === "string"
+        ? body.body.trim()
+        : typeof body?.text === "string" ? body.text.trim() : "";
+      if (!text || text.length > 1000) {
+        return error(request, env, 400, "bad_comment", "Comment must be 1-1000 characters.");
+      }
+      if (post.author_id !== me) {
+        const blocked = await env.DB.prepare(
+          `SELECT 1 AS ok FROM blocks
+           WHERE (blocker_id = ? AND blocked_id = ?)
+              OR (blocker_id = ? AND blocked_id = ?)`,
+        ).bind(me, post.author_id, post.author_id, me).first();
+        if (blocked) return error(request, env, 403, "blocked", "You cannot comment on this post.");
+      }
+      const commentId = crypto.randomUUID();
+      const now = Date.now();
+      await env.DB.prepare(
+        "INSERT INTO post_comments (id, post_id, author_id, body, created_at) VALUES (?, ?, ?, ?, ?)",
+      ).bind(commentId, postId, me, text, now).run();
+      await notify(env, {
+        userId: post.author_id, actorId: me, type: "comment",
+        postId, commentId,
+      });
+      const row = await env.DB.prepare(`${commentSelect} WHERE c.id = ?`)
+        .bind(commentId).first<CommentJoined>();
+      return json(request, env, {
+        comment: row ? serializeComment(row) : null,
+        comment_count: await commentCountFor(postId),
+      }, 201);
+    }
+
+    const commentDeleteMatch = path.match(/^\/posts\/([^/]+)\/comments\/([^/]+)$/);
+    if (commentDeleteMatch && method === "DELETE") {
+      const postId = decodeURIComponent(commentDeleteMatch[1]);
+      const commentId = decodeURIComponent(commentDeleteMatch[2]);
+      const comment = await env.DB.prepare(
+        "SELECT id, post_id, author_id FROM post_comments WHERE id = ? AND post_id = ?",
+      ).bind(commentId, postId).first<{
+        id: string; post_id: string; author_id: string;
+      }>();
+      if (!comment) return error(request, env, 404, "not_found", "No such comment.");
+      const post = await env.DB.prepare(
+        "SELECT author_id FROM posts WHERE id = ?",
+      ).bind(postId).first<{ author_id: string }>();
+      if (comment.author_id !== me && post?.author_id !== me) {
+        return error(request, env, 403, "not_yours", "Only the comment author or the post author can delete this comment.");
+      }
+      await env.DB.batch([
+        env.DB.prepare("DELETE FROM notifications WHERE comment_id = ?").bind(commentId),
+        env.DB.prepare("DELETE FROM post_comments WHERE id = ?").bind(commentId),
+      ]);
+      return json(request, env, {
+        ok: true, id: commentId,
+        comment_count: await commentCountFor(postId),
+      });
+    }
+
+    // Edit my own post's caption (the ... menu). Author only;
+    // scheduled posts included (fix the caption before it goes
+    // live). Empty caption is fine when the post has media, same
+    // rule as creation.
+    const postEditMatch = path.match(/^\/posts\/([^/]+)$/);
+    if (postEditMatch && method === "PATCH") {
+      const postId = decodeURIComponent(postEditMatch[1]);
+      const post = await env.DB.prepare("SELECT * FROM posts WHERE id = ?")
+        .bind(postId).first<PostRow>();
+      if (!post) return error(request, env, 404, "not_found", "No such post.");
+      if (post.author_id !== me) {
+        return error(request, env, 403, "not_yours", "Only the author can edit this post.");
+      }
+      const body = await readJson(request);
+      if (!body) return error(request, env, 400, "bad_json", "Invalid JSON body.");
+      const caption = typeof body.caption === "string"
+        ? body.caption.trim()
+        : typeof body.text === "string" ? body.text.trim() : null;
+      if (caption === null) {
+        return error(request, env, 400, "bad_caption", "Send the new caption.");
+      }
+      if (caption.length > 2200) {
+        return error(request, env, 400, "bad_caption", "Caption must be at most 2200 characters.");
+      }
+      if (!caption && !post.media_key) {
+        return error(request, env, 400, "empty_post", "A post with no media needs a caption.");
+      }
+      await env.DB.prepare("UPDATE posts SET caption = ? WHERE id = ?")
+        .bind(caption, postId).run();
+      const [full] = await fetchPosts(
+        env, origin, me, "p.id = ?", [postId], 1,
+        "COALESCE(p.publish_at, p.created_at) DESC, p.id DESC", "", "", true,
+      );
+      return json(request, env, { ok: true, post: full ?? null });
+    }
+
     const followMatch = path.match(/^\/users\/([^/]+)\/follow$/);
     if (followMatch && method === "POST") {
+      const limit = await checkRateLimit(env.DB, `follows:${me}`, 60);
+      if (!limit.allowed) return rateLimited(request, env, limit);
       const uname = decodeURIComponent(followMatch[1]).toLowerCase();
       const target = await env.DB.prepare("SELECT id FROM users WHERE username = ?")
         .bind(uname).first<{ id: string }>();
@@ -1576,11 +2940,15 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
         await env.DB.prepare("DELETE FROM follows WHERE follower_id = ? AND followee_id = ?")
           .bind(me, target.id).run();
         following = false;
+        await retractNotification(env, {
+          userId: target.id, actorId: me, type: "follow",
+        });
       } else {
         await env.DB.prepare(
           "INSERT INTO follows (follower_id, followee_id, created_at) VALUES (?, ?, ?)",
         ).bind(me, target.id, Date.now()).run();
         following = true;
+        await notify(env, { userId: target.id, actorId: me, type: "follow" });
       }
       const count = await env.DB.prepare(
         "SELECT COUNT(*) AS n FROM follows WHERE followee_id = ?",
@@ -1598,13 +2966,229 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
       if (!post) return error(request, env, 404, "not_found", "No such post.");
       if (post.author_id !== me) return error(request, env, 403, "not_yours", "Only the author can delete this post.");
       await env.DB.batch([
+        // Deleting a story outright also removes it from every
+        // highlight (cover falls back to the first remaining item).
+        env.DB.prepare("DELETE FROM highlight_items WHERE post_id = ?").bind(post.id),
+        env.DB.prepare("UPDATE highlights SET cover_post_id = NULL WHERE cover_post_id = ?").bind(post.id),
         env.DB.prepare("DELETE FROM reposts WHERE post_id = ?").bind(post.id),
         env.DB.prepare("DELETE FROM post_likes WHERE post_id = ?").bind(post.id),
-        // Shares of a deleted post keep their row, summary reads null.
-        env.DB.prepare("UPDATE messages SET post_id = NULL WHERE post_id = ?").bind(post.id),
+        env.DB.prepare("DELETE FROM post_comments WHERE post_id = ?").bind(post.id),
+        env.DB.prepare("DELETE FROM notifications WHERE post_id = ?").bind(post.id),
+        // Shares of a deleted post keep their row, summary reads
+        // null. Story replies keep post_id + snapshot (expired card).
+        env.DB.prepare("UPDATE messages SET post_id = NULL WHERE post_id = ? AND kind != 'story_reply'").bind(post.id),
         env.DB.prepare("DELETE FROM posts WHERE id = ?").bind(post.id),
       ]);
       return json(request, env, { ok: true, id: post.id });
+    }
+
+    // --- Highlights (migration 0014) ----------------------------------
+    // Save your OWN live story into a titled profile collection.
+    // The story must still be inside its 24h life: saving before
+    // expiry exempts it from the hard-delete purge (see
+    // purgeExpiredStories), saving after is rejected -- once purged
+    // there is nothing left to save, and while the row still exists
+    // the answer must not depend on whether a purge happened to run.
+    // Reads are public (profile payload + GET /users/:username/
+    // highlights above); every write here is owner-only.
+    const ownStoryForHighlight = async (postId: unknown) => {
+      if (typeof postId !== "string" || !postId || postId.length > 128) {
+        return { failure: error(request, env, 400, "bad_post_id", "Send the story post_id.") };
+      }
+      const post = await env.DB.prepare(
+        "SELECT id, author_id, kind, created_at FROM posts WHERE id = ?",
+      ).bind(postId).first<{ id: string; author_id: string; kind: string; created_at: number }>();
+      if (!post) return { failure: error(request, env, 404, "not_found", "No such story.") };
+      if (post.author_id !== me) {
+        return { failure: error(request, env, 403, "not_yours", "Only your own stories can go in your highlights.") };
+      }
+      if (post.kind !== "story") {
+        return { failure: error(request, env, 400, "not_a_story", "Highlights hold stories, not posts or reels.") };
+      }
+      if (isExpiredStory(post.kind, post.created_at)) {
+        // Already preserved by one of my highlights: copying it into
+        // another highlight is fine, it is not a rescue from purge.
+        const preserved = await env.DB.prepare(
+          `SELECT 1 AS ok FROM highlight_items hi
+           JOIN highlights h ON h.id = hi.highlight_id
+           WHERE hi.post_id = ? AND h.user_id = ?`,
+        ).bind(post.id, me).first();
+        if (!preserved) {
+          return { failure: error(request, env, 410, "story_expired", "This story has expired. Stories can only be saved to a highlight within 24 hours.") };
+        }
+      }
+      return { post };
+    };
+    const ownHighlight = async (highlightId: string) => {
+      const row = await env.DB.prepare(
+        "SELECT id, user_id, title, cover_post_id, created_at FROM highlights WHERE id = ?",
+      ).bind(highlightId).first<HighlightRow>();
+      if (!row) return { failure: error(request, env, 404, "not_found", "No such highlight.") };
+      if (row.user_id !== me) {
+        return { failure: error(request, env, 403, "not_yours", "Only the owner can change this highlight.") };
+      }
+      return { row };
+    };
+    const validHighlightTitle = (title: unknown): title is string =>
+      typeof title === "string" && title.trim().length >= 1 && title.trim().length <= 50;
+
+    if (path === "/highlights" && method === "POST") {
+      const limit = await checkRateLimit(env.DB, `highlights:${me}`, 60);
+      if (!limit.allowed) return rateLimited(request, env, limit);
+      const body = await readJson(request);
+      if (!body) return error(request, env, 400, "bad_json", "Invalid JSON body.");
+      if (!validHighlightTitle(body.title)) {
+        return error(request, env, 400, "bad_title", "Title must be 1-50 characters.");
+      }
+      const count = await env.DB.prepare(
+        "SELECT COUNT(*) AS n FROM highlights WHERE user_id = ?",
+      ).bind(me).first<{ n: number }>();
+      if ((count?.n ?? 0) >= 100) {
+        return error(request, env, 400, "highlight_limit", "You can have at most 100 highlights.");
+      }
+      // post_id is the story being saved (the normal flow); a bare
+      // title creates an empty highlight to fill later.
+      let story: { id: string } | null = null;
+      if (body.post_id !== undefined && body.post_id !== null) {
+        const checked = await ownStoryForHighlight(body.post_id);
+        if (checked.failure) return checked.failure;
+        story = checked.post!;
+      }
+      const highlightId = crypto.randomUUID();
+      const now = Date.now();
+      const statements = [
+        env.DB.prepare(
+          "INSERT INTO highlights (id, user_id, title, cover_post_id, created_at) VALUES (?, ?, ?, ?, ?)",
+        ).bind(highlightId, me, (body.title as string).trim(), story?.id ?? null, now),
+      ];
+      if (story) {
+        statements.push(env.DB.prepare(
+          "INSERT INTO highlight_items (highlight_id, post_id, created_at) VALUES (?, ?, ?)",
+        ).bind(highlightId, story.id, now));
+      }
+      await env.DB.batch(statements);
+      return json(request, env, {
+        highlight: await fetchOneHighlight(env, origin, me, me, highlightId),
+      }, 201);
+    }
+
+    const highlightItemMatch = path.match(/^\/highlights\/([^/]+)\/items(?:\/([^/]+))?$/);
+    if (highlightItemMatch && (method === "POST" || method === "DELETE")) {
+      const limit = await checkRateLimit(env.DB, `highlights:${me}`, 60);
+      if (!limit.allowed) return rateLimited(request, env, limit);
+      const highlightId = decodeURIComponent(highlightItemMatch[1]);
+      const checked = await ownHighlight(highlightId);
+      if (checked.failure) return checked.failure;
+      if (method === "POST") {
+        const body = await readJson(request);
+        if (!body) return error(request, env, 400, "bad_json", "Invalid JSON body.");
+        const storyChecked = await ownStoryForHighlight(body.post_id);
+        if (storyChecked.failure) return storyChecked.failure;
+        const story = storyChecked.post!;
+        const count = await env.DB.prepare(
+          "SELECT COUNT(*) AS n FROM highlight_items WHERE highlight_id = ?",
+        ).bind(highlightId).first<{ n: number }>();
+        const existing = await env.DB.prepare(
+          "SELECT 1 AS ok FROM highlight_items WHERE highlight_id = ? AND post_id = ?",
+        ).bind(highlightId, story.id).first();
+        if (!existing && (count?.n ?? 0) >= 100) {
+          return error(request, env, 400, "highlight_limit", "A highlight can hold at most 100 stories.");
+        }
+        const inserted = await env.DB.prepare(
+          "INSERT OR IGNORE INTO highlight_items (highlight_id, post_id, created_at) VALUES (?, ?, ?)",
+        ).bind(highlightId, story.id, Date.now()).run();
+        // First story into an empty highlight becomes its cover.
+        if (!checked.row!.cover_post_id) {
+          await env.DB.prepare(
+            "UPDATE highlights SET cover_post_id = ? WHERE id = ? AND cover_post_id IS NULL",
+          ).bind(story.id, highlightId).run();
+        }
+        return json(request, env, {
+          ok: true,
+          added: (inserted.meta.changes ?? 0) > 0,
+          highlight: await fetchOneHighlight(env, origin, me, me, highlightId),
+        }, (inserted.meta.changes ?? 0) > 0 ? 201 : 200);
+      }
+      // DELETE /highlights/:id/items/:postId (or {post_id} body).
+      let postId = highlightItemMatch[2] ? decodeURIComponent(highlightItemMatch[2]) : "";
+      if (!postId) {
+        const body = await readJson(request);
+        postId = typeof body?.post_id === "string" ? body.post_id : "";
+      }
+      if (!postId) return error(request, env, 400, "bad_post_id", "Send the story post_id.");
+      const removed = await env.DB.prepare(
+        "DELETE FROM highlight_items WHERE highlight_id = ? AND post_id = ?",
+      ).bind(highlightId, postId).run();
+      if (checked.row!.cover_post_id === postId) {
+        const next = await env.DB.prepare(
+          `SELECT post_id FROM highlight_items WHERE highlight_id = ?
+           ORDER BY created_at ASC, post_id ASC LIMIT 1`,
+        ).bind(highlightId).first<{ post_id: string }>();
+        await env.DB.prepare(
+          "UPDATE highlights SET cover_post_id = ? WHERE id = ?",
+        ).bind(next?.post_id ?? null, highlightId).run();
+      }
+      // If that was the last reference to an already-expired story,
+      // it is purgeable again; do not leave it lingering.
+      await purgeExpiredStories(env);
+      return json(request, env, {
+        ok: true,
+        removed: (removed.meta.changes ?? 0) > 0,
+        highlight: await fetchOneHighlight(env, origin, me, me, highlightId),
+      });
+    }
+
+    const highlightMatch = path.match(/^\/highlights\/([^/]+)$/);
+    if (highlightMatch && (method === "PATCH" || method === "DELETE")) {
+      const limit = await checkRateLimit(env.DB, `highlights:${me}`, 60);
+      if (!limit.allowed) return rateLimited(request, env, limit);
+      const highlightId = decodeURIComponent(highlightMatch[1]);
+      const checked = await ownHighlight(highlightId);
+      if (checked.failure) return checked.failure;
+      if (method === "DELETE") {
+        await env.DB.batch([
+          env.DB.prepare("DELETE FROM highlight_items WHERE highlight_id = ?").bind(highlightId),
+          env.DB.prepare("DELETE FROM highlights WHERE id = ?").bind(highlightId),
+        ]);
+        // Stories only this highlight was keeping past expiry are
+        // hard-deleted now, same as if never saved.
+        await purgeExpiredStories(env);
+        return json(request, env, { ok: true, id: highlightId });
+      }
+      const body = await readJson(request);
+      if (!body) return error(request, env, 400, "bad_json", "Invalid JSON body.");
+      const sets: string[] = [];
+      const binds: unknown[] = [];
+      if (body.title !== undefined) {
+        if (!validHighlightTitle(body.title)) {
+          return error(request, env, 400, "bad_title", "Title must be 1-50 characters.");
+        }
+        sets.push("title = ?");
+        binds.push((body.title as string).trim());
+      }
+      if (body.cover_post_id !== undefined) {
+        if (body.cover_post_id !== null) {
+          const inHighlight = typeof body.cover_post_id === "string"
+            ? await env.DB.prepare(
+                "SELECT 1 AS ok FROM highlight_items WHERE highlight_id = ? AND post_id = ?",
+              ).bind(highlightId, body.cover_post_id).first()
+            : null;
+          if (!inHighlight) {
+            return error(request, env, 400, "bad_cover", "The cover must be a story in this highlight.");
+          }
+        }
+        sets.push("cover_post_id = ?");
+        binds.push(body.cover_post_id);
+      }
+      if (sets.length === 0) {
+        return error(request, env, 400, "nothing_to_update", "Send title and/or cover_post_id.");
+      }
+      await env.DB.prepare(
+        `UPDATE highlights SET ${sets.join(", ")} WHERE id = ?`,
+      ).bind(...binds, highlightId).run();
+      return json(request, env, {
+        highlight: await fetchOneHighlight(env, origin, me, me, highlightId),
+      });
     }
 
     // --- Conversations: create -----------------------------------------
@@ -1612,7 +3196,7 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
       const body = await readJson(request);
       const username = typeof body?.username === "string" ? body.username.toLowerCase() : "";
       const other = await env.DB.prepare(
-        "SELECT id, username, display_name, bio, avatar_key, is_bot, public_key, created_at FROM users WHERE username = ?",
+        "SELECT id, username, display_name, bio, avatar_key, is_bot, is_private, public_key, created_at FROM users WHERE username = ?",
       ).bind(username).first<UserRow>();
       if (!other) return error(request, env, 404, "not_found", "No such user.");
       if (other.id === me) return error(request, env, 400, "self_dm", "You cannot DM yourself.");
@@ -1725,7 +3309,7 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
                 (SELECT m.duration_ms FROM messages m WHERE m.conversation_id = c.id
                    AND m.created_at > COALESCE(pref.cleared_before_at, 0)
                    ORDER BY m.created_at DESC, m.id DESC LIMIT 1) AS last_duration_ms,
-                (SELECT sp.kind FROM messages m LEFT JOIN posts sp ON sp.id = m.post_id
+                (SELECT sp.kind FROM messages m LEFT JOIN posts sp ON sp.id = m.post_id AND ${publishedSql("sp")}
                    WHERE m.conversation_id = c.id
                    AND m.created_at > COALESCE(pref.cleared_before_at, 0)
                    ORDER BY m.created_at DESC, m.id DESC LIMIT 1) AS last_shared_kind,
@@ -1747,7 +3331,7 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
          LEFT JOIN users u ON u.id = p2.user_id
          LEFT JOIN messages pm ON pm.id = c.pinned_message_id
          LEFT JOIN users pu ON pu.id = pm.sender_id
-         LEFT JOIN posts psp ON psp.id = pm.post_id
+         LEFT JOIN posts psp ON psp.id = pm.post_id AND ${publishedSql("psp")}
          WHERE p.user_id = ?
          ORDER BY COALESCE(last_at, c.created_at) DESC`,
       ).bind(me, me).all<Record<string, unknown>>();
@@ -1874,7 +3458,7 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
 
       if (sub === "/participants" && method === "GET") {
         const { results } = await env.DB.prepare(
-          `SELECT u.id, u.username, u.display_name, u.bio, u.avatar_key, u.is_bot, u.public_key, u.created_at, p.role,
+          `SELECT u.id, u.username, u.display_name, u.bio, u.avatar_key, u.is_bot, u.is_private, u.public_key, u.created_at, p.role,
                   n.nickname AS nickname
            FROM participants p JOIN users u ON u.id = p.user_id
            LEFT JOIN conversation_nicknames n
@@ -2030,7 +3614,7 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
         const binds: unknown[] = [conversationId, clearedBefore];
         if (Number.isFinite(before)) { clauses.push("m.created_at < ?"); binds.push(before); }
         const { results } = await env.DB.prepare(
-          `${MESSAGE_SELECT} WHERE ${clauses.join(" AND ")}
+          `${messageSelect()} WHERE ${clauses.join(" AND ")}
            ORDER BY m.created_at DESC, m.id DESC LIMIT ?`,
         ).bind(...binds, limit).all<MessageRow>();
         const rows = results.reverse();
@@ -2050,7 +3634,7 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
         let dmOther: UserRow | null = null;
         if (conv.kind === "dm") {
           dmOther = await env.DB.prepare(
-            `SELECT u.id, u.username, u.display_name, u.bio, u.avatar_key, u.is_bot, u.public_key, u.created_at
+            `SELECT u.id, u.username, u.display_name, u.bio, u.avatar_key, u.is_bot, u.is_private, u.public_key, u.created_at
              FROM participants p JOIN users u ON u.id = p.user_id
              WHERE p.conversation_id = ? AND p.user_id != ?`,
           ).bind(conversationId, me).first<UserRow>();
@@ -2073,8 +3657,8 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
         const kind = body.kind === undefined ? "text" : body.kind;
         if (kind !== "text" && kind !== "sticker" && kind !== "image" &&
             kind !== "file" && kind !== "post_share" && kind !== "voice" &&
-            kind !== "gif") {
-          return error(request, env, 400, "bad_kind", "kind must be text, sticker, image, file, post_share, voice or gif.");
+            kind !== "gif" && kind !== "story_reply" && kind !== "note_reply") {
+          return error(request, env, 400, "bad_kind", "kind must be text, sticker, image, file, post_share, voice, gif, story_reply or note_reply.");
         }
         // Encrypted text: body is base64 ciphertext, iv its IV.
         // Stored exactly as sent; plaintext length/content rules do
@@ -2099,7 +3683,8 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
         const text = enc === 1
           ? (body.body as string)
           : typeof body.body === "string" ? body.body.trim() : "";
-        if (enc === 0 && kind === "text" && !validMessageBody(body.body)) {
+        if (enc === 0 && (kind === "text" || kind === "story_reply" ||
+            kind === "note_reply") && !validMessageBody(body.body)) {
           return error(request, env, 400, "bad_body", "Message must be 1-4000 characters.");
         }
         if (enc === 0 && text.length > 4000) return error(request, env, 400, "bad_body", "Message must be at most 4000 characters.");
@@ -2164,16 +3749,76 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
         // Post share: reference an existing post/reel/story; the
         // summary is embedded at serialization time.
         let postId: string | null = null;
+        // story_reply / note_reply context snapshot (migration
+        // 0013), always derived here from the story/note row --
+        // client-sent context/media fields are overridden below.
+        let contextText: string | null = null;
+        let contextUsername: string | null = null;
+        let snapshotMediaMime: string | null = null;
         if (kind === "post_share") {
           if (typeof body.post_id !== "string" || !body.post_id) {
             return error(request, env, 400, "bad_post_id", "post_id is required for post_share messages.");
           }
-          const shared = await env.DB.prepare("SELECT id, kind, created_at FROM posts WHERE id = ?")
-            .bind(body.post_id).first<{ id: string; kind: string; created_at: number }>();
-          if (!shared || isExpiredStory(shared.kind, shared.created_at)) {
+          const shared = await env.DB.prepare("SELECT id, kind, created_at, publish_at FROM posts WHERE id = ?")
+            .bind(body.post_id).first<{ id: string; kind: string; created_at: number; publish_at: number | null }>();
+          if (!shared || isExpiredStory(shared.kind, shared.created_at) ||
+              isScheduledPost(shared.publish_at)) {
             return error(request, env, 404, "post_not_found", "No such post.");
           }
           postId = shared.id;
+        }
+        if (kind === "story_reply" || kind === "note_reply") {
+          // Replies land in the DM with the story/note author --
+          // never a group/channel, never your own story/note.
+          if (conv.kind !== "dm" || !dmOther) {
+            return error(request, env, 400, "dm_only", "Story and note replies go in a direct message with the author.");
+          }
+          if (kind === "story_reply") {
+            if (typeof body.post_id !== "string" || !body.post_id) {
+              return error(request, env, 400, "bad_post_id", "post_id (the story) is required for story_reply messages.");
+            }
+            const story = await env.DB.prepare(
+              `SELECT p.id, p.author_id, p.kind, p.caption, p.media_key,
+                      p.media_type, p.created_at, u.username AS author_username
+               FROM posts p JOIN users u ON u.id = p.author_id
+               WHERE p.id = ?`,
+            ).bind(body.post_id).first<{
+              id: string; author_id: string; kind: string; caption: string;
+              media_key: string | null; media_type: string | null;
+              created_at: number; author_username: string;
+            }>();
+            if (!story || story.kind !== "story") {
+              return error(request, env, 404, "post_not_found", "No such story.");
+            }
+            if (story.author_id === me) {
+              return error(request, env, 400, "own_story", "You cannot reply to your own story.");
+            }
+            if (story.author_id !== dmOther.id) {
+              return error(request, env, 400, "story_author_mismatch", "Reply in a direct message with the story author.");
+            }
+            if (isExpiredStory(story.kind, story.created_at)) {
+              return error(request, env, 410, "story_expired", "That story has expired.");
+            }
+            postId = story.id;
+            contextText = story.caption ?? "";
+            contextUsername = story.author_username;
+            // Snapshot the story media so the card survives purge.
+            mediaKey = story.media_key;
+            mediaUrlField = null;
+            snapshotMediaMime = story.media_type;
+          } else {
+            const note = await env.DB.prepare(
+              "SELECT body FROM notes WHERE user_id = ? AND expires_at > ?",
+            ).bind(dmOther.id, Date.now()).first<{ body: string }>()
+              .catch(() => null);
+            if (!note) {
+              return error(request, env, 410, "note_expired", "That note has expired.");
+            }
+            contextText = note.body;
+            contextUsername = dmOther.username;
+            mediaKey = null;
+            mediaUrlField = null;
+          }
         }
         const replyToId = typeof body.reply_to_id === "string" && body.reply_to_id ? body.reply_to_id : null;
         if (replyToId) {
@@ -2194,20 +3839,26 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
           await env.DB.prepare(
             `INSERT INTO messages (id, conversation_id, sender_id, body, kind, reply_to_id,
                sticker_id, media_key, media_url, media_name, media_mime, media_size,
-               client_id, expires_at, enc, iv, post_id, duration_ms, created_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+               client_id, expires_at, enc, iv, post_id, duration_ms,
+               context_text, context_username, created_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
           ).bind(
             messageId, conversationId, me, text, kind, replyToId, stickerId,
             mediaKey, mediaUrlField,
-            typeof body.media_name === "string" ? body.media_name.slice(0, 255) : null,
-            typeof body.media_mime === "string" ? body.media_mime.slice(0, 127) : null,
-            typeof body.media_size === "number" && Number.isFinite(body.media_size) ? Math.round(body.media_size) : null,
-            clientId, expiresAt, enc, iv, postId, durationMs, now,
+            typeof body.media_name === "string" && kind !== "story_reply" && kind !== "note_reply"
+              ? body.media_name.slice(0, 255) : null,
+            snapshotMediaMime ??
+              (typeof body.media_mime === "string" && kind !== "note_reply"
+                ? body.media_mime.slice(0, 127) : null),
+            typeof body.media_size === "number" && Number.isFinite(body.media_size) && kind !== "story_reply" && kind !== "note_reply"
+              ? Math.round(body.media_size) : null,
+            clientId, expiresAt, enc, iv, postId, durationMs,
+            contextText, contextUsername, now,
           ).run();
         } catch {
           // Idempotent retry: same sender + client_id already stored.
           const existing = await env.DB.prepare(
-            `${MESSAGE_SELECT} WHERE m.sender_id = ? AND m.client_id = ?`,
+            `${messageSelect()} WHERE m.sender_id = ? AND m.client_id = ?`,
           ).bind(me, clientId).first<MessageRow>();
           if (existing) {
             return json(request, env, {
@@ -2221,6 +3872,16 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
         const stored = await getMessage(env, messageId);
         const message = serializeMessage(stored!, origin, []);
         await broadcast(env, conversationId, { type: "message:new", message });
+
+        // DM message notification for the other participant
+        // (throttled to one unread row per conversation, muted
+        // chats and bots skipped — see notify()). Groups and
+        // channels create none in this version.
+        if (conv.kind === "dm" && dmOther && dmOther.is_bot !== 1) {
+          await notify(env, {
+            userId: dmOther.id, actorId: me, type: "message", conversationId,
+          });
+        }
 
         // Bot DM: no fake reply — honest offline note + WS event.
         let botNote: Awaited<ReturnType<typeof maybeBotReply>> | null = null;
@@ -2242,8 +3903,8 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
         if (action === "" && method === "PATCH") {
           if (row.sender_id !== me) return error(request, env, 403, "not_yours", "You can only edit your own messages.");
           if (row.deleted_at) return error(request, env, 400, "message_deleted", "Deleted messages cannot be edited.");
-          if (row.enc === 1 || row.kind === "sticker" || row.kind === "post_share" || row.kind === "voice" || row.kind === "gif") {
-            return error(request, env, 400, "not_editable", "Encrypted, sticker, post_share, voice and gif messages cannot be edited.");
+          if (row.enc === 1 || row.kind === "sticker" || row.kind === "post_share" || row.kind === "voice" || row.kind === "gif" || row.kind === "story_reply" || row.kind === "note_reply") {
+            return error(request, env, 400, "not_editable", "Encrypted, sticker, post_share, voice, gif, story_reply and note_reply messages cannot be edited.");
           }
           const body = await readJson(request);
           const text = typeof body?.body === "string" ? body.body.trim() : null;
@@ -2266,7 +3927,9 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
             await env.DB.prepare(
               `UPDATE messages SET deleted_at = ?, body = '', sticker_id = NULL,
                  media_key = NULL, media_url = NULL, media_name = NULL,
-                 enc = 0, iv = NULL, post_id = NULL, duration_ms = NULL
+                 media_mime = NULL, media_size = NULL,
+                 enc = 0, iv = NULL, post_id = NULL, duration_ms = NULL,
+                 context_text = NULL, context_username = NULL
                WHERE id = ?`,
             ).bind(now, messageId).run();
           }
@@ -2331,20 +3994,24 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
           await env.DB.prepare(
             `INSERT INTO messages (id, conversation_id, sender_id, body, kind, forwarded_from_id,
                sticker_id, media_key, media_url, media_name, media_mime, media_size,
-               client_id, expires_at, post_id, duration_ms, created_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+               client_id, expires_at, post_id, duration_ms,
+               context_text, context_username, created_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
           ).bind(
             newId, targetId, me, row.body, row.kind, row.id, row.sticker_id,
             row.media_key, row.media_url, row.media_name, row.media_mime, row.media_size,
             `fwd-${crypto.randomUUID()}`,
             target.disappearing_seconds > 0 ? fwdNow + target.disappearing_seconds * 1000 : null,
             row.post_id ?? null, row.duration_ms ?? null,
+            row.context_text ?? null, row.context_username ?? null,
             fwdNow,
           ).run();
           await upsertPref(env, me, targetId, { deleted_at: null });
           const stored = await getMessage(env, newId);
           const message = serializeMessage(stored!, origin, []);
           await broadcast(env, targetId, { type: "message:new", message });
+          // A forward into a DM is a new message there too.
+          await notifyDmMessage(env, targetId, me);
           return json(request, env, { message, conversation_id: targetId }, 201);
         }
       }
@@ -2463,9 +4130,18 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
 
       if (sub === "/read" && method === "POST") {
         const now = Date.now();
-        await env.DB.prepare(
-          "UPDATE participants SET last_read_at = ? WHERE conversation_id = ? AND user_id = ?",
-        ).bind(now, conversationId, me).run();
+        await env.DB.batch([
+          env.DB.prepare(
+            "UPDATE participants SET last_read_at = ? WHERE conversation_id = ? AND user_id = ?",
+          ).bind(now, conversationId, me),
+          // Reading the chat also clears its message notification,
+          // so the badge never points at a chat already seen.
+          env.DB.prepare(
+            `UPDATE notifications SET read_at = ?
+             WHERE user_id = ? AND conversation_id = ? AND type = 'message'
+               AND read_at IS NULL`,
+          ).bind(now, me, conversationId),
+        ]);
         await broadcast(env, conversationId, { type: "read", user_id: me, read_at: now });
         return json(request, env, { read_at: now });
       }
@@ -2482,13 +4158,17 @@ interface PostRow {
   media_key: string | null;
   media_type: string | null;
   created_at: number;
+  publish_at?: number | null;
   views?: number;
+  external_share_count?: number;
 }
 
 function serializePost(
   post: PostRow & {
     repost_count?: number; reposted_by_me?: number | boolean;
     like_count?: number; liked_by_me?: number | boolean;
+    comment_count?: number;
+    share_count?: number;
     reposted_at?: number | null;
   },
   author: UserRow, origin: string,
@@ -2509,7 +4189,12 @@ function serializePost(
     reposted_by_me: post.reposted_by_me === 1 || post.reposted_by_me === true,
     like_count: post.like_count ?? 0,
     liked_by_me: post.liked_by_me === 1 || post.liked_by_me === true,
+    comment_count: post.comment_count ?? 0,
+    comments_count: post.comment_count ?? 0,
     view_count: post.views ?? 0,
+    share_count: post.share_count ?? post.external_share_count ?? 0,
+    publish_at: post.publish_at ?? post.created_at,
+    scheduled: isScheduledPost(post.publish_at),
     ...(post.reposted_at ? { reposted_at: post.reposted_at } : {}),
     author: publicUser(author, origin),
   };

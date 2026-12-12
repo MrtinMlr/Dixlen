@@ -5,9 +5,11 @@
 // Handle, "Create" title, icon rows: Reel, Post, Story, Highlights,
 // Live. Reel/Post/Story open a real composer in real mode: pick
 // from the device (or camera), preview, caption, publish through
-// POST /media then POST /posts. Highlights and Live are honestly
-// labelled not connected yet; tapping one shows that note, never a
-// fake flow. Without a real account every row says plainly that
+// POST /media then POST /posts. Highlights are real: the row goes
+// to your profile, where the New circle saves a live story into a
+// highlight (also from the story viewer's own menu). Live is
+// honestly labelled not connected yet; tapping it shows that note,
+// never a fake flow. Without a real account every row says plainly that
 // publishing needs one, with the sign-in path right there — there
 // is no demo persona to post as any more.
 
@@ -142,10 +144,18 @@ export function CreateSheet({
     {
       key: "highlights",
       label: "Highlights",
-      hint: "Not connected yet",
+      hint: "Save a story to your profile",
       icon: <IconHighlights className="h-6 w-6" />,
-      onClick: () =>
-        setNote("Highlights are not connected yet. Stories you publish are real; grouping them into highlights comes later."),
+      onClick: () => {
+        if (!realUser) {
+          setNote(
+            "Highlights need a real account. Log in to save your stories to your profile.",
+          );
+          return;
+        }
+        onClose();
+        router.push("/profile");
+      },
     },
     {
       key: "live",
@@ -161,14 +171,17 @@ export function CreateSheet({
     view.name === "composer"
       ? `New ${KIND_LABEL[view.kind].toLowerCase()}`
       : view.name === "done"
-        ? "Published"
+        ? view.post.scheduled
+          ? "Scheduled"
+          : "Published"
         : "Create";
 
   return (
     <div className="fixed inset-0 z-[90]" role="dialog" aria-modal="true" aria-label={title}>
       <button
         type="button"
-        aria-label="Close create sheet"
+        aria-hidden="true"
+        tabIndex={-1}
         onClick={onClose}
         className="dx-fade-in absolute inset-0 cursor-default bg-black/60"
       />
@@ -291,15 +304,27 @@ function PublishedView({
         <IconCheckCircle className="h-8 w-8" />
       </span>
       <p className="mt-3 text-base font-bold text-vk-text dark:text-vk-dark-text">
-        Your {KIND_LABEL[post.kind].toLowerCase()} is live
+        {post.scheduled
+          ? `Your ${KIND_LABEL[post.kind].toLowerCase()} is scheduled`
+          : `Your ${KIND_LABEL[post.kind].toLowerCase()} is live`}
       </p>
       <p className="mx-auto mt-1 max-w-xs text-sm leading-6 text-vk-text-alt dark:text-vk-dark-muted">
-        {post.kind === "story"
-          ? "It shows in the story row at the top of the feed and on your profile ring for 24 hours. Stories do not appear in Explore or your profile grid."
-          : "It is published on your profile and in Explore."}
+        {post.scheduled
+          ? `Nobody can see it until ${new Intl.DateTimeFormat(undefined, { weekday: "short", day: "numeric", month: "short", hour: "numeric", minute: "2-digit" }).format(new Date(post.publish_at ?? post.created_at))}. Then it publishes on its own. Manage it in Settings, under Scheduled.`
+          : post.kind === "story"
+            ? "It shows in the story row at the top of the feed and on your profile ring for 24 hours. Stories do not appear in Explore or your profile grid."
+            : "It is published on your profile and in Explore."}
       </p>
       <div className="mt-5 flex flex-col gap-2 sm:flex-row">
-        {post.kind === "story" ? (
+        {post.scheduled ? (
+          <button
+            type="button"
+            onClick={() => go("/settings#scheduled")}
+            className="dx-btn dx-btn-primary min-h-11 flex-1"
+          >
+            View scheduled
+          </button>
+        ) : post.kind === "story" ? (
           <button
             type="button"
             onClick={() => go("/")}
@@ -318,10 +343,14 @@ function PublishedView({
         )}
         <button
           type="button"
-          onClick={() => go(post.kind === "story" ? "/profile" : "/search")}
+          onClick={() =>
+            go(post.scheduled || post.kind === "story" ? "/profile" : "/search")
+          }
           className="dx-btn dx-btn-secondary min-h-11 flex-1"
         >
-          {post.kind === "story" ? "View profile" : "Open Explore"}
+          {post.scheduled || post.kind === "story"
+            ? "View profile"
+            : "Open Explore"}
         </button>
       </div>
       <button
@@ -347,6 +376,8 @@ function RealComposer({
   const [caption, setCaption] = useState("");
   const [error, setError] = useState("");
   const [publishing, setPublishing] = useState(false);
+  const [scheduleOn, setScheduleOn] = useState(false);
+  const [scheduleValue, setScheduleValue] = useState("");
   const [progress, setProgress] = useState<number | null>(null);
   const [preparing, setPreparing] = useState(false);
   const libraryRef = useRef<HTMLInputElement>(null);
@@ -394,6 +425,14 @@ function RealComposer({
   const publish = async () => {
     if (!canPublish) return;
     setError("");
+    let publishAt: number | undefined;
+    if (scheduleOn && kind !== "story") {
+      publishAt = scheduleValue ? new Date(scheduleValue).getTime() : NaN;
+      if (!Number.isFinite(publishAt) || publishAt <= Date.now()) {
+        setError("Pick a future date and time, or turn scheduling off to publish now.");
+        return;
+      }
+    }
     setPublishing(true);
     try {
       let mediaKey: string | undefined;
@@ -415,6 +454,7 @@ function RealComposer({
         caption,
         mediaKey,
         mediaType,
+        publishAt,
       });
       onPublished(post);
     } catch (err) {
@@ -548,6 +588,59 @@ function RealComposer({
         </p>
       )}
 
+      {kind !== "story" && (
+        <div className="mt-4 rounded-[14px] bg-vk-highlight px-4 py-3 dark:bg-vk-dark-alt">
+          <label className="flex min-h-11 cursor-pointer items-center justify-between gap-4">
+            <span>
+              <span className="block text-sm font-semibold text-vk-text dark:text-vk-dark-text">
+                Schedule for later
+              </span>
+              <span className="block text-[13px] leading-5 text-vk-text-alt dark:text-vk-dark-muted">
+                Hidden from everyone until the time you pick.
+              </span>
+            </span>
+            <input
+              type="checkbox"
+              role="switch"
+              checked={scheduleOn}
+              disabled={publishing}
+              onChange={(e) => {
+                setScheduleOn(e.target.checked);
+                if (e.target.checked && !scheduleValue) {
+                  const d = new Date(Date.now() + 60 * 60 * 1000);
+                  d.setMinutes(0, 0, 0);
+                  const pad = (n: number) => String(n).padStart(2, "0");
+                  setScheduleValue(
+                    `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`,
+                  );
+                }
+              }}
+              className="dx-switch"
+              aria-label="Schedule for later"
+            />
+          </label>
+          {scheduleOn && (
+            <div className="mt-2">
+              <label htmlFor={`create-schedule-${kind}`} className="dx-label">
+                Publish at
+              </label>
+              <input
+                id={`create-schedule-${kind}`}
+                type="datetime-local"
+                value={scheduleValue}
+                disabled={publishing}
+                onChange={(e) => setScheduleValue(e.target.value)}
+                className="dx-input"
+              />
+              <p className="mt-1.5 text-[13px] leading-5 text-vk-text-alt dark:text-vk-dark-muted">
+                Your local time. Manage it later in Settings, under
+                Scheduled.
+              </p>
+            </div>
+          )}
+        </div>
+      )}
+
       {progress !== null && (
         <div className="mt-3" role="status" aria-label="Uploading media">
           <div className="h-2 overflow-hidden rounded-full bg-vk-highlight dark:bg-vk-dark-alt">
@@ -584,8 +677,12 @@ function RealComposer({
             ? "Preparing photo…"
             : progress !== null
               ? "Uploading…"
-            : "Publishing…"
-          : `Publish ${KIND_LABEL[kind].toLowerCase()}`}
+              : scheduleOn && kind !== "story"
+                ? "Scheduling…"
+                : "Publishing…"
+          : scheduleOn && kind !== "story"
+            ? `Schedule ${KIND_LABEL[kind].toLowerCase()}`
+            : `Publish ${KIND_LABEL[kind].toLowerCase()}`}
       </button>
     </div>
   );

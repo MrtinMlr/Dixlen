@@ -46,13 +46,16 @@ async function api(method, path, { token, json, raw, headers, noRetry } = {}) {
   return { status: res.status, data, text, headers: res.headers };
 }
 
+const RECOVERY_RE = /^[A-Z2-9]{4}-[A-Z2-9]{4}-[A-Z2-9]{4}$/;
 async function register(name) {
   const username = `t_${name}_${suffix}`;
   const r = await api("POST", "/auth/register", {
     json: { username, password: "test-password-1", display_name: `Test ${name}` },
   });
   check(`register ${name}`, r.status === 201, JSON.stringify(r.data));
-  return { username, token: r.data.token, id: r.data.user.id };
+  check(`register ${name} returns recovery_code`,
+    RECOVERY_RE.test(r.data.recovery_code ?? ""), JSON.stringify(r.data));
+  return { username, token: r.data.token, id: r.data.user.id, recovery_code: r.data.recovery_code };
 }
 
 async function main() {
@@ -65,6 +68,7 @@ const peerReg = await api("POST", "/auth/register", {
   json: { username: `peer${suffix}`, password: "test-password-1", display_name: "Peer Person" },
 });
 check("register peer", peerReg.status === 201, JSON.stringify(peerReg.data));
+check("register peer returns recovery_code", RECOVERY_RE.test(peerReg.data.recovery_code ?? ""));
 const peer = { username: `peer${suffix}`, token: peerReg.data.token, id: peerReg.data.user.id };
 
 // Profile edit + avatar + public profile + search
@@ -249,6 +253,71 @@ r = await api("POST", "/auth/login", { json: { username: a.username, password: "
 check("login still works", r.status === 200 && !!r.data.token);
 r = await api("POST", `${dmPath}/read`, { token: b.token, json: {} });
 check("read", r.status === 200 && r.data.read_at > 0);
+
+// --- Password recovery codes (on c; tokens stay valid across a
+// reset, JWTs are stateless, so c keeps working below) ---
+{
+  // Wrong code and unknown user: same generic 401, no enumeration.
+  const wrong = await api("POST", "/auth/reset-password", {
+    json: { username: c.username, recovery_code: "AAAA-AAAA-AAAA", new_password: "test-password-2" },
+  });
+  check("reset wrong code = generic 401", wrong.status === 401 &&
+    wrong.data.error.code === "bad_recovery", JSON.stringify(wrong.data));
+  const unknown = await api("POST", "/auth/reset-password", {
+    json: { username: `t_nope_${suffix}`, recovery_code: "AAAA-AAAA-AAAA", new_password: "test-password-2" },
+  });
+  check("reset unknown user = same generic 401", unknown.status === 401 &&
+    unknown.data.error.code === wrong.data.error.code &&
+    unknown.data.error.message === wrong.data.error.message, JSON.stringify(unknown.data));
+  // (bad_password checked on the unknown-user bucket so c's
+  // 5/min reset budget below is spent only on real attempts)
+  r = await api("POST", "/auth/reset-password", {
+    json: { username: `t_nope_${suffix}`, recovery_code: c.recovery_code, new_password: "short" },
+  });
+  check("reset short new_password = 400", r.status === 400 && r.data.error.code === "bad_password");
+  // Correct code, typed lowercase without hyphens: resets and
+  // returns a fresh code (the used one is consumed).
+  r = await api("POST", "/auth/reset-password", {
+    json: {
+      username: c.username,
+      recovery_code: c.recovery_code.replace(/-/g, "").toLowerCase(),
+      new_password: "test-password-2",
+    },
+  });
+  check("reset with recovery code", r.status === 200 && r.data.ok === true &&
+    RECOVERY_RE.test(r.data.recovery_code ?? "") &&
+    r.data.recovery_code !== c.recovery_code, JSON.stringify(r.data));
+  const codeAfterReset = r.data.recovery_code;
+  r = await api("POST", "/auth/login", { json: { username: c.username, password: "test-password-1" } });
+  check("old password fails after reset", r.status === 401);
+  r = await api("POST", "/auth/login", { json: { username: c.username, password: "test-password-2" } });
+  check("new password works after reset", r.status === 200 && !!r.data.token);
+  const cToken2 = r.data.token;
+  r = await api("POST", "/auth/reset-password", {
+    json: { username: c.username, recovery_code: c.recovery_code, new_password: "test-password-x" },
+  });
+  check("used recovery code cannot replay", r.status === 401 && r.data.error.code === "bad_recovery");
+  // Rotate while logged in; old code dies, new code resets.
+  r = await api("POST", "/auth/recovery-code", { json: {} });
+  check("recovery-code rotate requires auth", r.status === 401);
+  r = await api("POST", "/auth/recovery-code", { token: cToken2, json: {} });
+  check("recovery-code rotate", r.status === 200 && r.data.ok === true &&
+    RECOVERY_RE.test(r.data.recovery_code ?? "") &&
+    r.data.recovery_code !== codeAfterReset, JSON.stringify(r.data));
+  const rotatedCode = r.data.recovery_code;
+  r = await api("POST", "/auth/reset-password", {
+    json: { username: c.username, recovery_code: codeAfterReset, new_password: "test-password-x" },
+  });
+  check("pre-rotate code invalid after rotate", r.status === 401 && r.data.error.code === "bad_recovery");
+  r = await api("POST", "/auth/reset-password", {
+    json: { username: c.username, recovery_code: rotatedCode, new_password: "test-password-3" },
+  });
+  check("reset with rotated code", r.status === 200 &&
+    RECOVERY_RE.test(r.data.recovery_code ?? "") &&
+    r.data.recovery_code !== rotatedCode, JSON.stringify(r.data));
+  r = await api("POST", "/auth/login", { json: { username: c.username, password: "test-password-3" } });
+  check("login with second reset password", r.status === 200 && !!r.data.token);
+}
 
 // --- v3: reposts, search, nicknames, disappearing, block/report,
 // public profiles, large uploads ---
@@ -777,6 +846,206 @@ check("ws legacy ?token= still works",
     saw429.data.error.code === "rate_limited" &&
     saw429.headers.get("x-ratelimit-limit") === "60" &&
     Number(saw429.headers.get("retry-after")) >= 1);
+}
+
+// --- Notifications (migration 0011): like/follow/repost/DM
+// message, dedupe + retract, throttle, mute, mark-read authz ---
+{
+  const notifsOf = async (user) => {
+    const res = await api("GET", "/notifications?limit=100", { token: user.token });
+    check(`notifications list ${user.username}`, res.status === 200 && Array.isArray(res.data.notifications), JSON.stringify(res.data).slice(0, 200));
+    return res.data;
+  };
+  const unreadOf = (data, type, actor, postId) => data.notifications.filter(
+    (n) => !n.is_read && n.type === type &&
+      (!actor || n.actor_username === actor) &&
+      (!postId || n.post_id === postId),
+  );
+
+  r = await api("GET", "/notifications");
+  check("notifications require auth", r.status === 401);
+  r = await api("POST", "/notifications/read", { json: { all: true } });
+  check("notifications read requires auth", r.status === 401);
+
+  // Start from a clean slate for a and b (also proves mark-all).
+  for (const user of [a, b]) {
+    r = await api("POST", "/notifications/read", { token: user.token, json: { all: true } });
+    check(`notifications mark-all ${user.username}`, r.status === 200 && r.data.ok === true && r.data.unread_count === 0, JSON.stringify(r.data));
+  }
+
+  // Like: b likes a's post2 -> one unread like with actor + post.
+  r = await api("POST", `/posts/${post2}/like`, { token: b.token, json: {} });
+  check("like toggle on", r.status === 200 && r.data.liked === true && r.data.like_count >= 1, JSON.stringify(r.data));
+  let data = await notifsOf(a);
+  let likes = unreadOf(data, "like", b.username, post2);
+  check("like notification", likes.length === 1 && data.unread_count >= 1 &&
+    likes[0].actor.username === b.username && "avatar_url" in likes[0].actor &&
+    likes[0].post?.id === post2 && likes[0].post?.media_url?.includes("/media/") &&
+    likes[0].created_at > 0,
+    JSON.stringify(likes));
+  const likeNotifId = likes[0].id;
+
+  // Unlike retracts the unread row; re-like creates exactly one.
+  r = await api("POST", `/posts/${post2}/like`, { token: b.token, json: {} });
+  check("like toggle off", r.data.liked === false);
+  data = await notifsOf(a);
+  check("unlike retracts unread like notification",
+    unreadOf(data, "like", b.username, post2).length === 0);
+  await api("POST", `/posts/${post2}/like`, { token: b.token, json: {} });
+  data = await notifsOf(a);
+  likes = unreadOf(data, "like", b.username, post2);
+  check("re-like one unread like notification (dedupe)", likes.length === 1);
+
+  // Self-like never notifies.
+  const unreadBeforeSelf = data.unread_count;
+  await api("POST", `/posts/${post2}/like`, { token: a.token, json: {} });
+  data = await notifsOf(a);
+  check("self-like no notification", data.unread_count === unreadBeforeSelf &&
+    unreadOf(data, "like", a.username).length === 0);
+  await api("POST", `/posts/${post2}/like`, { token: a.token, json: {} }); // unlike own
+
+  // Follow: c follows a; unfollow retracts; re-follow notifies.
+  r = await api("POST", `/users/${a.username}/follow`, { token: c.token, json: {} });
+  check("follow toggle on", r.status === 200 && r.data.following === true, JSON.stringify(r.data));
+  data = await notifsOf(a);
+  check("follow notification", unreadOf(data, "follow", c.username).length === 1);
+  await api("POST", `/users/${a.username}/follow`, { token: c.token, json: {} });
+  data = await notifsOf(a);
+  check("unfollow retracts unread follow notification",
+    unreadOf(data, "follow", c.username).length === 0);
+  await api("POST", `/users/${a.username}/follow`, { token: c.token, json: {} });
+  data = await notifsOf(a);
+  check("re-follow notification", unreadOf(data, "follow", c.username).length === 1);
+
+  // Repost: b currently reposts post2; off then on -> notification.
+  await api("POST", `/posts/${post2}/repost`, { token: b.token, json: {} });
+  await api("POST", `/posts/${post2}/repost`, { token: b.token, json: {} });
+  data = await notifsOf(a);
+  check("repost notification", unreadOf(data, "repost", b.username, post2).length === 1);
+
+  // DM message throttle: two messages from c, one unread row;
+  // reading the conversation clears it.
+  await api("POST", `${dmAC}/messages`, { token: c.token, json: { body: "notif one", client_id: `ntf1-${suffix}` } });
+  await api("POST", `${dmAC}/messages`, { token: c.token, json: { body: "notif two", client_id: `ntf2-${suffix}` } });
+  data = await notifsOf(a);
+  const dmNotifs = data.notifications.filter(
+    (n) => !n.is_read && n.type === "message" && n.actor_username === c.username,
+  );
+  check("DM message notification throttled to one unread", dmNotifs.length === 1 && !!dmNotifs[0].conversation_id,
+    JSON.stringify(dmNotifs));
+  r = await api("POST", `${dmAC}/read`, { token: a.token, json: {} });
+  check("conversation read", r.status === 200);
+  data = await notifsOf(a);
+  check("conversation read clears message notification",
+    data.notifications.filter((n) => !n.is_read && n.type === "message" && n.actor_username === c.username).length === 0);
+
+  // Muted DM: no message notification; unmuted: one, throttled.
+  await api("POST", "/notifications/read", { token: b.token, json: { all: true } });
+  await api("POST", `${dmPath}/mute`, { token: b.token, json: { muted: true } });
+  await api("POST", `${dmPath}/messages`, { token: a.token, json: { body: "muted hello", client_id: `ntf3-${suffix}` } });
+  data = await notifsOf(b);
+  check("muted DM creates no message notification", data.unread_count === 0, JSON.stringify(data.notifications.slice(0, 3)));
+  await api("POST", `${dmPath}/mute`, { token: b.token, json: { muted: false } });
+  await api("POST", `${dmPath}/messages`, { token: a.token, json: { body: "unmuted hello", client_id: `ntf4-${suffix}` } });
+  await api("POST", `${dmPath}/messages`, { token: a.token, json: { body: "unmuted again", client_id: `ntf5-${suffix}` } });
+  data = await notifsOf(b);
+  check("unmuted DM one throttled message notification",
+    data.unread_count === 1 && data.notifications[0].type === "message" &&
+    data.notifications[0].actor_username === a.username,
+    JSON.stringify(data.notifications.slice(0, 3)));
+
+  // Group message: no message notification (DM-only minimum).
+  await api("POST", "/notifications/read", { token: b.token, json: { all: true } });
+  await api("POST", `/conversations/${group}/messages`, { token: a.token, json: { body: "group hello", client_id: `ntf6-${suffix}` } });
+  data = await notifsOf(b);
+  check("group message creates no notification", data.unread_count === 0);
+
+  // Mark-read authz: c cannot mark a's notification read.
+  data = await notifsOf(a);
+  const aUnread = data.notifications.find((n) => !n.is_read);
+  check("a still has unread notifications", !!aUnread && data.unread_count >= 1);
+  r = await api("POST", "/notifications/read", { token: c.token, json: { ids: [aUnread.id] } });
+  check("mark other's notification updates nothing", r.status === 200 && r.data.updated === 0, JSON.stringify(r.data));
+  const aCountBefore = data.unread_count;
+  data = await notifsOf(a);
+  check("other's mark-read left mine unread", data.unread_count === aCountBefore);
+
+  // Single mark-read by ids, then unread-count + /me agree.
+  r = await api("POST", "/notifications/read", { token: a.token, json: { ids: [aUnread.id] } });
+  check("mark one read by ids", r.status === 200 && r.data.updated === 1 &&
+    r.data.unread_count === aCountBefore - 1, JSON.stringify(r.data));
+  r = await api("GET", "/notifications/unread-count", { token: a.token });
+  check("unread-count endpoint", r.status === 200 && r.data.unread_count === aCountBefore - 1);
+  r = await api("GET", "/me", { token: a.token });
+  check("/me notifications_unread_count", r.data.notifications_unread_count === aCountBefore - 1,
+    JSON.stringify(r.data.notifications_unread_count));
+
+  // Legacy aliases: /:id/read and /read-all.
+  data = await notifsOf(a);
+  const nextUnread = data.notifications.find((n) => !n.is_read);
+  if (nextUnread) {
+    r = await api("POST", `/notifications/${nextUnread.id}/read`, { token: a.token, json: {} });
+    check("alias /notifications/:id/read", r.status === 200 && r.data.updated === 1);
+  }
+  r = await api("POST", "/notifications/read-all", { token: a.token, json: {} });
+  check("alias /notifications/read-all", r.status === 200 && r.data.unread_count === 0);
+  void likeNotifId;
+
+  // Comments (migration 0015): b + c comment on a's post2, a is
+  // notified per comment (never for their own), counts ride on the
+  // post, own/post-author delete works, third party cannot, and
+  // deleting a comment retracts its notification. Caption edit is
+  // author-only. Everything created here is deleted again.
+  r = await api("GET", `/posts/${post2}/comments`);
+  check("comments require auth", r.status === 401);
+  r = await api("POST", `/posts/${post2}/comments`, { token: b.token, json: { body: "live-check comment b" } });
+  check("comment create", r.status === 201 && r.data.comment.body === "live-check comment b" &&
+    r.data.comment.author.username === b.username && r.data.comment_count >= 1, JSON.stringify(r.data));
+  const bCommentId = r.data.comment.id;
+  const countAfterB = r.data.comment_count;
+  r = await api("POST", `/posts/${post2}/comments`, { token: c.token, json: { body: "live-check comment c" } });
+  const cCommentId = r.data.comment.id;
+  check("second comment count", r.status === 201 && r.data.comment_count === countAfterB + 1);
+  r = await api("GET", `/posts/${post2}/comments`, { token: a.token });
+  check("comment list", r.status === 200 && r.data.comment_count === countAfterB + 1 &&
+    r.data.comments.some((x) => x.id === bCommentId) &&
+    r.data.comments.some((x) => x.id === cCommentId), JSON.stringify(r.data).slice(0, 300));
+  r = await api("GET", `/posts/${post2}`, { token: a.token });
+  check("post comment_count", r.data.post.comment_count === countAfterB + 1, JSON.stringify(r.data.post.comment_count));
+  data = await notifsOf(a);
+  const commentNotifs = data.notifications.filter(
+    (n) => n.type === "comment" && n.post_id === post2 && !n.is_read);
+  check("comment notifications", commentNotifs.length === 2 &&
+    commentNotifs.every((n) => n.comment_id && n.comment?.body), JSON.stringify(commentNotifs));
+  r = await api("DELETE", `/posts/${post2}/comments/${bCommentId}`, { token: c.token });
+  check("third-party comment delete 403", r.status === 403);
+  r = await api("DELETE", `/posts/${post2}/comments/${bCommentId}`, { token: b.token });
+  check("own comment delete", r.status === 200 && r.data.comment_count === countAfterB);
+  r = await api("DELETE", `/posts/${post2}/comments/${cCommentId}`, { token: a.token });
+  check("post-author comment delete", r.status === 200 && r.data.comment_count === countAfterB - 1);
+  data = await notifsOf(a);
+  check("comment delete retracts notification",
+    !data.notifications.some((n) => n.type === "comment" && n.post_id === post2));
+  r = await api("PATCH", `/posts/${post2}`, { token: b.token, json: { caption: "hijack" } });
+  check("caption edit non-author 403", r.status === 403);
+  r = await api("GET", `/posts/${post2}`, { token: a.token });
+  const captionBefore = r.data.post.caption;
+  r = await api("PATCH", `/posts/${post2}`, { token: a.token, json: { caption: "live-check edited caption" } });
+  check("caption edit", r.status === 200 && r.data.post.caption === "live-check edited caption", JSON.stringify(r.data));
+  await api("PATCH", `/posts/${post2}`, { token: a.token, json: { caption: captionBefore } });
+
+  // Post deletion removes its notifications.
+  r = await api("POST", "/posts", { token: a.token, json: { kind: "post", caption: `notif cleanup ${suffix}` } });
+  const doomedPost = r.data.post.id;
+  await api("POST", `/posts/${doomedPost}/like`, { token: b.token, json: {} });
+  data = await notifsOf(a);
+  check("like notification before post delete",
+    unreadOf(data, "like", b.username, doomedPost).length === 1);
+  r = await api("DELETE", `/posts/${doomedPost}`, { token: a.token });
+  check("delete liked post", r.status === 200);
+  data = await notifsOf(a);
+  check("post delete removes its notifications",
+    !data.notifications.some((n) => n.post_id === doomedPost));
 }
 
 // Rate limit: register 5/min per IP. LAST: exhausts this IP's

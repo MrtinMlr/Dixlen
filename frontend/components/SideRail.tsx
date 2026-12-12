@@ -5,9 +5,9 @@ import { usePathname } from "next/navigation";
 import { useEffect, useState } from "react";
 import { useAuth } from "../lib/auth";
 import { profileHref } from "../lib/profile-link";
-import { assetUrl } from "../lib/asset";
 import { normalizePathname } from "../lib/pathname";
 import { useUnread } from "../lib/useUnread";
+import { Avatar } from "./Avatar";
 import { CreateSheet } from "./CreateSheet";
 import {
   IconBell,
@@ -30,7 +30,7 @@ import {
 //
 // Desktop (>=1024px): persistent left rail under the top bar —
 // icon + label at >=1280px, icon-only 1024–1280px. The same five as
-// the mobile bar: Home · Discover · Create · Messages · Profile.
+// the mobile bar: Home · Explore · Create · Messages · Profile.
 // Secondary surfaces live in the "More" overflow, not in the
 // primary nav — the routes still exist, they are just demoted.
 // Mobile: fixed bottom bar, same five slots, Reels in the centre.
@@ -60,7 +60,7 @@ const MORE_GROUPS: {
     label: "People",
     links: [
       { href: "/groups", label: "Groups", icon: <IconUsers className="h-5 w-5" /> },
-      { href: "/friends", label: "Friends", icon: <IconFriends className="h-5 w-5" /> },
+      { href: "/friends", label: "Contacts", icon: <IconFriends className="h-5 w-5" /> },
       { href: "/members", label: "Members", icon: <IconMembers className="h-5 w-5" /> },
     ],
   },
@@ -80,6 +80,16 @@ export function SideRail() {
   const { messages, notifications } = useUnread();
   const [createOpen, setCreateOpen] = useState(false);
   const [moreOpen, setMoreOpen] = useState(false);
+  // /@name links land on /u/?username=name (static export), so the
+  // profile highlight must read the query — otherwise every /u page
+  // lit Profile, whoever it belonged to. Read from location, not
+  // useSearchParams, so the rail needs no Suspense boundary.
+  const [queryUsername, setQueryUsername] = useState<string | null>(null);
+  useEffect(() => {
+    setQueryUsername(
+      new URLSearchParams(window.location.search).get("username"),
+    );
+  }, [pathname]);
 
   // Reels top-left + opens the same create sheet (no second composer).
   useEffect(() => {
@@ -95,19 +105,29 @@ export function SideRail() {
   // Home IS the feed: / renders it, and /feed is the legacy route
   // that renders it too in the demo (a redirect in the real app).
   const homeActive = pathname === "/" || pathname === "/feed";
-  // Discover covers both discovery surfaces: /discover is the
-  // Discover tab (trending, Groups for you, People you may know)
-  // and /search is Explore + search results, reached from the
-  // top-bar search. The rail links to /discover — the Discover page
-  // had no entry point at all before this.
-  const discoverActive = isActive("/discover") || isActive("/search");
+  // Active state matches the route exactly (Martin, 2026-12-12
+  // audit): Explore is /search (audit2 merged /discover into it,
+  // one name and one surface on desktop and mobile), Profile only
+  // on your own profile in any of its route
+  // shapes (/profile, /@you, /u/you, /u/?username=you — usernames
+  // compare case-insensitively, the redirect lowercases).
+  // Notifications lives in More, so More is what lights there.
+  const searchActive = isActive("/search") || isActive("/discover");
   const reelsActive = isActive("/reels");
+  const segments = pathname.split("/").filter(Boolean);
+  const profileRouteName =
+    segments.length === 1 && segments[0].startsWith("@")
+      ? segments[0].slice(1)
+      : segments.length === 2 && segments[0] === "u"
+        ? segments[1]
+        : pathname === "/u"
+          ? queryUsername
+          : null;
   const isProfileActive =
     pathname === "/profile" ||
-    pathname === "/u" ||
     (!!user &&
-      (pathname === `/u/${user.username}` ||
-        pathname === `/@${user.username}`));
+      !!profileRouteName &&
+      profileRouteName.toLowerCase() === user.username.toLowerCase());
   const moreActive = MORE_LINKS.some((l) => isActive(l.href));
 
   const primary = [
@@ -118,10 +138,10 @@ export function SideRail() {
       icon: <IconIgHome filled={homeActive} className="h-6 w-6" />,
     },
     {
-      href: "/discover",
-      label: "Discover",
-      active: discoverActive,
-      icon: <IconIgSearch filled={discoverActive} className="h-6 w-6" />,
+      href: "/search",
+      label: "Explore",
+      active: searchActive,
+      icon: <IconIgSearch filled={searchActive} className="h-6 w-6" />,
     },
     {
       href: "/reels",
@@ -138,15 +158,18 @@ export function SideRail() {
     },
   ];
 
-  const profileIcon = user?.avatar_url ? (
-    <img
-      src={assetUrl(user.avatar_url)}
-      alt=""
-      aria-hidden="true"
-      className={`h-6 w-6 rounded-full object-cover ${
-        isProfileActive ? "ring-2 ring-vk-violet" : ""
-      }`}
-    />
+  const profileIcon = user ? (
+    <span
+      className={`block rounded-full ${isProfileActive ? "ring-2 ring-vk-violet" : ""}`}
+    >
+      <Avatar
+        username={user.username}
+        displayName={user.display_name}
+        avatarUrl={user.avatar_url}
+        size="xs"
+        ring={false}
+      />
+    </span>
   ) : (
     <IconUser className="h-6 w-6" />
   );
@@ -230,7 +253,7 @@ export function SideRail() {
               <>
                 <button
                   type="button"
-                  aria-label="Close menu"
+                  aria-hidden="true"
                   tabIndex={-1}
                   onClick={() => setMoreOpen(false)}
                   className="fixed inset-0 z-40 cursor-default bg-transparent"
@@ -302,11 +325,11 @@ export function SideRail() {
         </IgNavItem>
         <IgNavItem
           href="/search"
-          label="Search"
-          active={discoverActive}
+          label="Explore"
+          active={searchActive}
           dark={reelsActive}
         >
-          <IconIgSearch filled={discoverActive} className="h-6 w-6" />
+          <IconIgSearch filled={searchActive} className="h-6 w-6" />
         </IgNavItem>
         <IgNavItem href="/reels" label="Reels" active={reelsActive} dark={reelsActive}>
           <IconReels filled={reelsActive} className="h-6 w-6" />
@@ -333,18 +356,17 @@ export function SideRail() {
                 : ""
             }`}
           >
-            {user.avatar_url ? (
-              <img
-                src={assetUrl(user.avatar_url)}
-                alt=""
-                aria-hidden="true"
-                className={`h-7 w-7 rounded-full object-cover ${
-                  isProfileActive ? "ring-2 ring-vk-violet" : ""
-                }`}
+            <span
+              className={`block rounded-full ${isProfileActive ? "ring-2 ring-vk-violet" : ""}`}
+            >
+              <Avatar
+                username={user.username}
+                displayName={user.display_name}
+                avatarUrl={user.avatar_url}
+                pixelSize={28}
+                ring={false}
               />
-            ) : (
-              <IconUser className="h-6 w-6" />
-            )}
+            </span>
           </Link>
         ) : (
           <IgNavItem href="/login" label="Sign in" active={pathname === "/login"} dark={reelsActive}>

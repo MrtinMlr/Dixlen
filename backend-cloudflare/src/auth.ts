@@ -123,3 +123,38 @@ export async function sha256Hex(text: string): Promise<string> {
   return [...new Uint8Array(digest)]
     .map((b) => b.toString(16).padStart(2, "0")).join("");
 }
+
+// Password recovery codes: XXXX-XXXX-XXXX from a 32-char
+// unambiguous alphabet (no 0/O, 1/I; L is safe because 1 and I
+// are absent). 12 chars x 5 bits = 60 bits of entropy, so a
+// fast SHA-256 hash is enough at rest (offline search of 2^60
+// is infeasible) and online guessing is rate-limited. The code
+// is shown exactly once (register / rotate / reset response);
+// only its hash is stored, salted with the username so identical
+// codes on different accounts hash differently and a hash cannot
+// be replayed against another username.
+export const RECOVERY_CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+
+export function generateRecoveryCode(): string {
+  // 256 is divisible by 32, so byte & 31 is uniform.
+  const bytes = crypto.getRandomValues(new Uint8Array(12));
+  const chars = [...bytes].map((b) => RECOVERY_CODE_ALPHABET[b & 31]).join("");
+  return `${chars.slice(0, 4)}-${chars.slice(4, 8)}-${chars.slice(8, 12)}`;
+}
+
+// Accept what a human actually types back: any case, hyphens or
+// spaces optional. Returns the 12-char normalized form, or null
+// for anything else (wrong length, chars outside the alphabet).
+export function normalizeRecoveryCode(input: unknown): string | null {
+  if (typeof input !== "string") return null;
+  const normalized = input.toUpperCase().replace(/[-\s]/g, "");
+  if (normalized.length !== 12) return null;
+  for (const ch of normalized) {
+    if (!RECOVERY_CODE_ALPHABET.includes(ch)) return null;
+  }
+  return normalized;
+}
+
+export async function hashRecoveryCode(username: string, normalizedCode: string): Promise<string> {
+  return sha256Hex(`dixlen-recovery-v1:${username}:${normalizedCode}`);
+}

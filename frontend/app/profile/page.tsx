@@ -3,7 +3,9 @@
 import { useCallback, useEffect, useState } from "react";
 import { Avatar } from "../../components/Avatar";
 import { EditProfile } from "../../components/EditProfile";
+import { Highlights } from "../../components/Highlights";
 import { ProfileStoryAvatar } from "../../components/Stories";
+import { ProfileNoteWrap } from "../../components/Notes";
 import {
   ProfileTabBar,
   RealPostsPanel,
@@ -41,9 +43,12 @@ function RealProfile() {
     getStoredRealProfile(),
   );
   const [postsCount, setPostsCount] = useState<number | null>(null);
-  const [reelsCount, setReelsCount] = useState(0);
+  // Backend total (posts + reels); the grid is capped, so this wins
+  // when known. Refreshed on publish/delete below.
+  const [backendTotal, setBackendTotal] = useState<number | null>(null);
   const [reposts, setReposts] = useState<RealPost[] | undefined>(undefined);
   const [stories, setStories] = useState<RealPost[]>([]);
+  const [highlights, setHighlights] = useState<import("../../lib/highlights-api").Highlight[]>([]);
   const [followers, setFollowers] = useState(0);
   const [following, setFollowing] = useState(0);
 
@@ -54,32 +59,44 @@ function RealProfile() {
   useEffect(() => {
     if (!username) return;
     let cancelled = false;
-    getProfileBundle(username)
-      .then((bundle) => {
-        if (cancelled) return;
-        setProfile(bundle.user);
-        setReposts(bundle.reposts);
-        setStories(bundle.stories);
-        setFollowers(bundle.user.followers_count ?? 0);
-        setFollowing(bundle.user.following_count ?? 0);
-      })
-      .catch(() => {
-        /* offline: keep the stored profile */
-      });
+    const loadBundle = () => {
+      getProfileBundle(username)
+        .then((bundle) => {
+          if (cancelled) return;
+          setProfile(bundle.user);
+          setReposts(bundle.reposts);
+          setStories(bundle.stories);
+          setHighlights(bundle.highlights);
+          setFollowers(bundle.user.followers_count ?? 0);
+          setFollowing(bundle.user.following_count ?? 0);
+          if (bundle.user.posts_count !== undefined) {
+            setBackendTotal(bundle.user.posts_count);
+          }
+        })
+        .catch(() => {
+          /* offline: keep the stored profile */
+        });
+    };
+    loadBundle();
+    window.addEventListener("dixlen:post-published", loadBundle);
+    window.addEventListener("dixlen:post-deleted", loadBundle);
     return () => {
       cancelled = true;
+      window.removeEventListener("dixlen:post-published", loadBundle);
+      window.removeEventListener("dixlen:post-deleted", loadBundle);
     };
   }, [username]);
 
   const onPostsCount = useCallback((count: number) => setPostsCount(count), []);
-  const onReelsCount = useCallback((count: number) => setReelsCount(count), []);
 
   if (!realUser) return null;
 
   const displayName = profile?.display_name || realUser.display_name;
   const bio = profile?.bio ?? "";
-  const totalPosts =
-    postsCount === null ? null : postsCount + reelsCount;
+  // Header "posts" = posts + reels, exactly what the Posts tab grid
+  // shows (Reels tab is the subset). Backend total first (uncapped),
+  // visible grid count until it loads.
+  const totalPosts = backendTotal ?? postsCount;
 
   const joined = new Date(realUser.created_at).toLocaleDateString(undefined, {
     month: "long",
@@ -100,7 +117,7 @@ function RealProfile() {
     } catch {
       try {
         await navigator.clipboard.writeText(url);
-        setNotice(`Profile link copied: ${url}`);
+        setNotice("Link copied");
       } catch {
         setNotice(url);
       }
@@ -110,6 +127,13 @@ function RealProfile() {
   return (
     <div className="mx-auto w-full min-w-0 max-w-2xl">
       <div className="flex items-center gap-5 px-1 pt-2 sm:gap-8">
+        <ProfileNoteWrap
+          username={realUser.username}
+          displayName={displayName}
+          avatarUrl={profile?.avatar_url}
+          isOwn
+          initialNote={profile?.note ?? null}
+        >
         <ProfileStoryAvatar
           username={realUser.username}
           displayName={displayName}
@@ -124,6 +148,7 @@ function RealProfile() {
             ring={false}
           />
         </ProfileStoryAvatar>
+        </ProfileNoteWrap>
         <dl className="grid min-w-0 flex-1 grid-cols-3 text-center">
           {[
             [totalPosts === null ? "–" : String(totalPosts), "posts"],
@@ -186,18 +211,24 @@ function RealProfile() {
         </p>
       )}
 
+      <Highlights
+        username={realUser.username}
+        isOwn
+        initialHighlights={highlights}
+      />
+
       <div className="mt-6">
         <ProfileTabBar tab={tab} onChange={setTab} />
       </div>
 
-      {/* Posts and Reels stay mounted so the header count is real
-          even before the Reels tab is opened. */}
+      {/* Posts (posts + reels) and Reels stay mounted so tab
+          switches do not refetch or flash skeletons. */}
       <div className={tab === "posts" ? "" : "hidden"}>
         <RealPostsPanel
           username={realUser.username}
-          kind="post"
+          kind="all"
           emptyTitle="No posts yet"
-          emptyBody="Posts you publish with the + button will show up here."
+          emptyBody="Posts and reels you publish with the + button will show up here."
           onCount={onPostsCount}
         />
       </div>
@@ -207,13 +238,12 @@ function RealProfile() {
           kind="reel"
           emptyTitle="No reels yet"
           emptyBody="Reels you publish with the + button will show up here."
-          onCount={onReelsCount}
         />
       </div>
       {tab === "reposts" && (
         <RepostsPanel username={realUser.username} real posts={reposts} />
       )}
-      {tab === "shop" && <ShopPanel username={realUser.username} real />}
+      {tab === "shop" && <ShopPanel username={realUser.username} real isOwn />}
 
       <EditProfile
         open={editOpen}

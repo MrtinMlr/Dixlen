@@ -35,7 +35,7 @@ const TITLES: Record<string, string> = {
   notifications: "Notifications",
   settings: "Settings and activity",
   groups: "Groups",
-  friends: "Friends",
+  friends: "Contacts",
   members: "Members",
   forums: "Forums",
   events: "Events",
@@ -126,7 +126,7 @@ export function MobileHeader() {
     <>
       <button
         type="button"
-        aria-label="Close menu"
+        aria-hidden="true"
         tabIndex={-1}
         onClick={() => setMenuOpen(false)}
         className="fixed inset-0 z-40 cursor-default bg-transparent"
@@ -243,7 +243,7 @@ export function MobileHeader() {
           type="button"
           aria-label="Search Dixlen"
           onClick={() => router.push("/search?focus=1")}
-          className="flex h-10 min-w-0 flex-1 items-center gap-2 rounded-full bg-vk-highlight pl-3.5 pr-1.5 text-left dark:bg-vk-dark-alt"
+          className="flex h-11 min-w-0 flex-1 items-center gap-2 rounded-full bg-vk-highlight pl-3.5 pr-1.5 text-left dark:bg-vk-dark-alt"
         >
           <IconIgSearch className="h-5 w-5 shrink-0 text-vk-text-alt2 dark:text-vk-dark-muted" />
           <span className="truncate text-base text-vk-text-alt2 dark:text-vk-dark-muted2">

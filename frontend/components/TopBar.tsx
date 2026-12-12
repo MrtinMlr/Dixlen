@@ -8,6 +8,7 @@ import { assetUrl } from "../lib/asset";
 import { currentTheme, toggleTheme } from "../lib/theme";
 import { useUnread } from "../lib/useUnread";
 import { profileHref } from "../lib/profile-link";
+import { Avatar } from "./Avatar";
 import {
   IconBell,
   IconIgSearch,
@@ -81,7 +82,7 @@ export function TopBar() {
         <Link
           href="/"
           aria-label="Dixlen home"
-          className="flex shrink-0 items-center gap-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-vk-violet"
+          className="flex min-h-11 shrink-0 items-center gap-2 rounded-full px-1 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-vk-violet"
         >
           <img
             src={assetUrl("/vk/logo.png")}
@@ -94,27 +95,25 @@ export function TopBar() {
           </span>
         </Link>
 
-        {/* Search pill — tapping/focusing opens the IG-style search
-            view on /search (recents + live results), pill autofocused.
-            Hidden on /search itself: the page pill is the only one. */}
-        <div
-          className={`min-w-0 flex-1 ${
-            pathname === "/search" || pathname === "/search/"
-              ? "invisible"
-              : ""
-          }`}
-          aria-hidden={pathname === "/search" || pathname === "/search/"}
-        >
+        {/* Search pill — tapping opens the IG-style search view on
+            /search (recents + live results), pill autofocused. On
+            /search itself the page owns the one real search input,
+            so the slot shows the surface name instead of a second
+            stacked search box or an empty hole (Martin, 2026-12-12
+            audit): same layout, no duplicate input. */}
+        <div className="min-w-0 flex-1">
+          {pathname === "/search" || pathname === "/search/" ? (
+            <p
+              aria-current="page"
+              className="flex h-11 items-center justify-center text-[17px] font-bold tracking-tight text-vk-text dark:text-vk-dark-text"
+            >
+              Explore
+            </p>
+          ) : (
           <button
             type="button"
             aria-label="Search Dixlen"
-            onClick={() => {
-              if (pathname === "/search" || pathname === "/search/") {
-                window.dispatchEvent(new Event("dixlen:search-open"));
-              } else {
-                router.push("/search?focus=1");
-              }
-            }}
+            onClick={() => router.push("/search?focus=1")}
             className="mx-auto flex h-11 w-full min-w-0 max-w-[480px] items-center gap-2 rounded-full bg-vk-highlight px-4 text-left transition-colors hover:bg-vk-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-vk-violet dark:bg-vk-dark-alt dark:hover:bg-vk-dark-border"
           >
             <IconIgSearch className="h-5 w-5 shrink-0 text-vk-text-alt2 dark:text-vk-dark-muted" />
@@ -122,6 +121,7 @@ export function TopBar() {
               Search
             </span>
           </button>
+          )}
         </div>
 
         {/* Notifications bell */}
@@ -149,24 +149,19 @@ export function TopBar() {
               aria-expanded={menuOpen}
               className="flex h-11 w-11 items-center justify-center rounded-full transition-colors hover:ring-2 hover:ring-vk-violet focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-vk-violet"
             >
-              {user.avatar_url ? (
-                <img
-                  src={assetUrl(user.avatar_url)}
-                  alt=""
-                  aria-hidden="true"
-                  className="h-9 w-9 rounded-full object-cover"
-                />
-              ) : (
-                <span className="flex h-9 w-9 items-center justify-center rounded-full bg-vk-highlight text-vk-text-alt2 dark:bg-vk-dark-alt dark:text-vk-dark-muted">
-                  <IconUser className="h-5 w-5" />
-                </span>
-              )}
+              <Avatar
+                username={user.username}
+                displayName={user.display_name}
+                avatarUrl={user.avatar_url}
+                pixelSize={36}
+                ring={false}
+              />
             </button>
             {menuOpen && (
               <>
                 <button
                   type="button"
-                  aria-label="Close menu"
+                  aria-hidden="true"
                   tabIndex={-1}
                   onClick={() => setMenuOpen(false)}
                   className="fixed inset-0 z-40 cursor-default bg-transparent"
@@ -183,7 +178,7 @@ export function TopBar() {
                   <Link
                     href={profileHref(user.username)}
                     onClick={() => setMenuOpen(false)}
-                    className="flex items-center gap-2.5 px-4 py-2.5 text-sm font-semibold text-vk-text hover:bg-vk-highlight dark:text-vk-dark-text dark:hover:bg-vk-dark-alt"
+                    className="flex min-h-11 items-center gap-2.5 px-4 py-2.5 text-sm font-semibold text-vk-text hover:bg-vk-highlight dark:text-vk-dark-text dark:hover:bg-vk-dark-alt"
                   >
                     <IconUser className="h-5 w-5 text-vk-text-alt dark:text-vk-dark-muted" />
                     My profile
@@ -191,7 +186,7 @@ export function TopBar() {
                   <Link
                     href="/settings"
                     onClick={() => setMenuOpen(false)}
-                    className="flex items-center gap-2.5 px-4 py-2.5 text-sm font-semibold text-vk-text hover:bg-vk-highlight dark:text-vk-dark-text dark:hover:bg-vk-dark-alt"
+                    className="flex min-h-11 items-center gap-2.5 px-4 py-2.5 text-sm font-semibold text-vk-text hover:bg-vk-highlight dark:text-vk-dark-text dark:hover:bg-vk-dark-alt"
                   >
                     <IconSettings className="h-5 w-5 text-vk-text-alt dark:text-vk-dark-muted" />
                     Settings
@@ -199,7 +194,7 @@ export function TopBar() {
                   <button
                     type="button"
                     onClick={onToggleTheme}
-                    className="flex w-full items-center gap-2.5 px-4 py-2.5 text-left text-sm font-semibold text-vk-text hover:bg-vk-highlight dark:text-vk-dark-text dark:hover:bg-vk-dark-alt"
+                    className="flex min-h-11 w-full items-center gap-2.5 px-4 py-2.5 text-left text-sm font-semibold text-vk-text hover:bg-vk-highlight dark:text-vk-dark-text dark:hover:bg-vk-dark-alt"
                   >
                     {theme === "dark" ? (
                       <IconSun className="h-5 w-5 text-vk-text-alt dark:text-vk-dark-muted" />
@@ -212,7 +207,7 @@ export function TopBar() {
                     <button
                       type="button"
                       onClick={onLogout}
-                      className="flex w-full items-center gap-2.5 px-4 py-2.5 text-left text-sm font-semibold text-vk-red hover:bg-vk-highlight dark:hover:bg-vk-dark-alt"
+                      className="flex min-h-11 w-full items-center gap-2.5 px-4 py-2.5 text-left text-sm font-semibold text-vk-red hover:bg-vk-highlight dark:hover:bg-vk-dark-alt"
                     >
                       <IconLogout className="h-5 w-5" />
                       Sign out

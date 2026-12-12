@@ -1,12 +1,14 @@
-// Friends: the real backend has no friend-request or following
-// list endpoint yet, so this shows your real contacts — people you
-// already have a conversation with. No sample people.
+// Contacts (route /friends kept for old links; audit2 unified the
+// relationship labels — Follow on profiles, Contacts for people
+// you talk to, no "friends" relation the backend does not have).
+// AI bots are not contacts and never list here. No sample people.
 "use client";
 
 import Link from "next/link";
 import { useCallback, useEffect, useState } from "react";
 import { Avatar } from "../../components/Avatar";
 import { PageBanner } from "../../components/PageBanner";
+import { botForUsername } from "../../lib/bots";
 import { profileHref } from "../../lib/profile-link";
 import { hasRealSession, listContacts, type Contact } from "../../lib/social-api";
 
@@ -23,7 +25,11 @@ export default function FriendsPage() {
     setLoading(true);
     setError("");
     try {
-      setContacts(await listContacts());
+      setContacts(
+        (await listContacts()).filter(
+          (c) => !c.is_bot && !botForUsername(c.username),
+        ),
+      );
     } catch {
       setError("Could not load your people. Check your connection and try again.");
     } finally {
@@ -38,8 +44,8 @@ export default function FriendsPage() {
   return (
     <div className="mx-auto max-w-[760px]">
       <PageBanner
-        title="Friends"
-        subtitle="People you already talk to. Friend requests are not connected yet."
+        title="Contacts"
+        subtitle="People you already talk to. Follow someone from their profile to keep up with their posts."
         action={
           <Link href="/members" className="dx-btn dx-btn-primary">
             Find people
@@ -87,8 +93,8 @@ export default function FriendsPage() {
             No one here yet
           </h2>
           <p className="mx-auto mt-1 max-w-sm text-sm leading-6 text-vk-text-alt dark:text-vk-dark-muted">
-            People you message will show up here. Find someone by username to
-            start.
+            People you message will show up here as contacts. Find someone
+            by username to start.
           </p>
           <Link href="/members" className="dx-btn dx-btn-primary mt-5">
             Find people
@@ -119,7 +125,7 @@ export default function FriendsPage() {
                   />
                 </Link>
                 <div className="min-w-0 flex-1 basis-40">
-                  <h2 className="truncate text-[15px] font-bold text-vk-text dark:text-vk-dark-text">
+                  <h2 title={name} className="truncate text-[15px] font-bold text-vk-text dark:text-vk-dark-text">
                     <Link href={profileHref(person.username)} className="hover:underline">
                       {name}
                     </Link>

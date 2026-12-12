@@ -171,7 +171,15 @@ const NOTIFY_DISMISSED_KEY = "dixlen-notify-prompt-dismissed";
  * session. Dismissal or denial is remembered forever (localStorage);
  * a granted permission never shows it again either.
  */
-export function NotifyPrompt({ enabled }: { enabled: boolean }) {
+export function NotifyPrompt({
+  enabled,
+  className = "mb-3 mt-2",
+}: {
+  enabled: boolean;
+  /** Margin override: the thread's in-flow bar stack passes "" so
+   * the stack's own gap/padding is the only spacing. */
+  className?: string;
+}) {
   const [visible, setVisible] = useState(false);
 
   useEffect(() => {
@@ -210,7 +218,7 @@ export function NotifyPrompt({ enabled }: { enabled: boolean }) {
   return (
     <div
       role="status"
-      className="dx-pop mb-3 mt-2 flex items-center gap-3 rounded-[20px] bg-vk-highlight px-4 py-3 dark:bg-vk-dark-alt"
+      className={`dx-pop flex items-center gap-3 rounded-[20px] bg-vk-highlight px-4 py-3 dark:bg-vk-dark-alt ${className}`}
     >
       <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-vk-violet text-white">
         <IconBell className="h-5 w-5" />
@@ -412,8 +420,8 @@ type SheetView = "main" | "theme" | "disappearing" | "privacy" | "nicknames" | "
 
 /** Encryption state for the profile sheet (real thread supplies it). */
 export interface ChatEncryptionInfo {
-  /** on = both keys exist, new DM text is E2E; off = peer has no key yet; group = groups/channels; checking = still resolving. */
-  state: "on" | "off" | "group" | "checking";
+  /** on = both keys exist, new DM text is E2E; off = peer has no key yet; bot = AI bot, which has no device or key, so the chat is never E2E; group = groups/channels; checking = still resolving. */
+  state: "on" | "off" | "bot" | "group" | "checking";
   safetyNumber?: string | null;
 }
 
@@ -902,7 +910,7 @@ export function ChatProfileSheet(props: ChatProfileSheetProps) {
                   <span className="block truncate text-[13px] text-vk-text-alt dark:text-vk-dark-muted">
                     {encryption.state === "on"
                       ? "End-to-end encrypted"
-                      : encryption.state === "group"
+                      : encryption.state === "group" || encryption.state === "bot"
                         ? "Not end-to-end encrypted"
                         : encryption.state === "checking"
                           ? "Checking…"
@@ -1112,13 +1120,23 @@ export function ChatProfileSheet(props: ChatProfileSheetProps) {
                   </div>
                 )}
               </>
+            ) : encryption.state === "bot" ? (
+              <p>
+                Chats with AI bots are{" "}
+                <strong>not end-to-end encrypted</strong>. A bot has
+                no device and no encryption key, so messages are
+                stored on the Dixlen server where the bot service
+                can read them. Only one-to-one chats between people
+                whose devices both have keys are end-to-end
+                encrypted.
+              </p>
             ) : encryption.state === "group" ? (
               <p>
                 Groups and channels are{" "}
                 <strong>not end-to-end encrypted</strong>. Messages
-                are stored on the Dixlen server so every member can
-                read them. Only one-to-one chats are end-to-end
-                encrypted.
+                are stored on the Dixlen server so every member and
+                subscriber can read them. Only one-to-one chats are
+                end-to-end encrypted.
               </p>
             ) : encryption.state === "checking" ? (
               <p>Checking encryption for this chat…</p>

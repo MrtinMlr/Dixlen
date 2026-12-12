@@ -1,7 +1,9 @@
 "use client";
 
-// Search / Explore (Martin, 2026-12-12, Instagram pattern): the
-// Explore grid is the latest real posts/reels from the backend.
+// Explore (Martin, 2026-12-12, Instagram pattern; audit2 merged
+// the old /discover page into here so there is ONE Explore surface
+// and one name): suggested people, then the latest real
+// posts/reels grid. /discover redirects here.
 // Tapping the search pill opens search: Recent searches
 // (localStorage), then live real users + posts from /search (AI
 // bots labelled AI). No sample tiles, products, streams or people.
@@ -10,6 +12,7 @@ import { useRouter, useSearchParams } from "next/navigation";
 import { Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { Avatar } from "../../components/Avatar";
 import { RealPostTile } from "../../components/ProfileTabs";
+import { SafeImage, SafeVideo } from "../../components/SafeMedia";
 import { RECENT_SEARCHES_KEY } from "../../components/SearchBar";
 import { fmtK } from "../../lib/api";
 import { useAuth } from "../../lib/auth";
@@ -34,10 +37,19 @@ import {
   dedupePosts,
   listRealPosts,
   nonStoryPosts,
+  sortPostsNewest,
   type RealPost,
 } from "../../lib/posts-api";
 import { profileHref } from "../../lib/profile-link";
-import { searchAll, type SocialUser } from "../../lib/social-api";
+import {
+  searchAll,
+  toggleFollowUser,
+  type SocialUser,
+} from "../../lib/social-api";
+import {
+  loadSuggestedPeople,
+  type SuggestedPerson,
+} from "../../lib/suggestions";
 
 // Edge-to-edge on mobile (cancels the Shell container padding),
 // centered with more columns on desktop. 2px gaps, dense flow so
@@ -98,6 +110,9 @@ function SearchInner() {
   const [exploreRealPosts, setExploreRealPosts] = useState<RealPost[]>([]);
   const [exploreError, setExploreError] = useState(false);
   const [exploreLoading, setExploreLoading] = useState(true);
+  const [suggested, setSuggested] = useState<SuggestedPerson[]>([]);
+  const [followed, setFollowed] = useState<Set<string>>(new Set());
+  const [followBusy, setFollowBusy] = useState<string | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const pendingSaveRef = useRef(false);
   const runSeqRef = useRef(0);
@@ -139,7 +154,9 @@ function SearchInner() {
   const loadExplore = useCallback(async () => {
     try {
       // Explore is posts/reels only: stories excluded, deduped by id.
-      setExploreRealPosts(nonStoryPosts(await listRealPosts({ limit: 60 })));
+      setExploreRealPosts(
+        sortPostsNewest(nonStoryPosts(await listRealPosts({ limit: 60 }))),
+      );
       setExploreError(false);
     } catch {
       setExploreError(true);
@@ -147,6 +164,38 @@ function SearchInner() {
       setExploreLoading(false);
     }
   }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    loadSuggestedPeople(realUser?.username ?? user?.username ?? null, 8)
+      .then((people) => {
+        if (!cancelled) setSuggested(people);
+      })
+      .catch(() => {
+        /* suggestions are optional; the grid still works */
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [realUser?.username, user?.username]);
+
+  const followSuggested = async (username: string) => {
+    if (followBusy) return;
+    setFollowBusy(username);
+    try {
+      const res = await toggleFollowUser(username);
+      setFollowed((prev) => {
+        const next = new Set(prev);
+        if (res.following) next.add(username);
+        else next.delete(username);
+        return next;
+      });
+    } catch {
+      /* the button simply stays on Follow */
+    } finally {
+      setFollowBusy(null);
+    }
+  };
 
   useEffect(() => {
     void loadExplore();
@@ -230,6 +279,9 @@ function SearchInner() {
     setView("explore");
     setQuery("");
     setSearchedQuery("");
+    setRealUsers([]);
+    setRealPostResults([]);
+    setLoading(false);
     setShowAllRecents(false);
     if (qParam || focusParam) router.replace("/search");
     inputRef.current?.blur();
@@ -307,12 +359,12 @@ function SearchInner() {
         )}
         <span className="min-w-0 flex-1">
           <span className="flex items-center gap-2">
-            <span className="truncate text-[15px] font-semibold text-vk-text dark:text-vk-dark-text">
+            <span className="break-words text-[15px] font-semibold leading-snug text-vk-text dark:text-vk-dark-text">
               {displayName || username}
             </span>
             {isBot && <AiBadge />}
           </span>
-          <span className="block truncate text-[13px] text-vk-text-alt dark:text-vk-dark-muted">
+          <span className="block break-words text-[13px] leading-snug text-vk-text-alt dark:text-vk-dark-muted">
             {subtitle}
           </span>
         </span>
@@ -322,11 +374,13 @@ function SearchInner() {
 
   return (
     <div>
-      <h1 className="sr-only">Search</h1>
+      <h1 className="sr-only">Explore</h1>
 
       {/* Search pill row: back (in search view) + pill + saved. */}
+      {/* Fixed-width slots on both sides: the pill never shifts or
+          resizes when back/saved swap or the clear button appears. */}
       <div className="mx-auto flex max-w-5xl items-center gap-1 pb-3">
-        {view === "search" && (
+        {view === "search" ? (
           <button
             type="button"
             onClick={backToExplore}
@@ -335,6 +389,8 @@ function SearchInner() {
           >
             <IconChevronLeft className="h-6 w-6" />
           </button>
+        ) : (
+          <span className="h-11 w-11 shrink-0" aria-hidden="true" />
         )}
         <form
           role="search"
@@ -354,23 +410,22 @@ function SearchInner() {
             autoComplete="off"
             className="min-w-0 flex-1 bg-transparent text-base text-vk-text outline-none placeholder:text-vk-text-alt2 dark:text-vk-dark-text dark:placeholder:text-vk-dark-muted2 [&::-webkit-search-cancel-button]:hidden"
           />
-          {query && (
-            <button
-              type="button"
-              onClick={() => {
-                setQuery("");
-                inputRef.current?.focus();
-              }}
-              aria-label="Clear search"
-              className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full text-vk-text-alt dark:text-vk-dark-muted"
-            >
-              <span className="flex h-5 w-5 items-center justify-center rounded-full bg-vk-border dark:bg-vk-dark-border">
-                <IconX className="h-3 w-3" />
-              </span>
-            </button>
-          )}
+          <button
+            type="button"
+            onClick={backToExplore}
+            aria-label="Clear search and back to Explore"
+            aria-hidden={!query}
+            tabIndex={query ? 0 : -1}
+            className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-full text-vk-text-alt dark:text-vk-dark-muted ${
+              query ? "" : "invisible"
+            }`}
+          >
+            <span className="flex h-5 w-5 items-center justify-center rounded-full bg-vk-border dark:bg-vk-dark-border">
+              <IconX className="h-3 w-3" />
+            </span>
+          </button>
         </form>
-        {view === "explore" && (
+        {view === "explore" ? (
           <button
             type="button"
             onClick={() => setShowSaved((v) => !v)}
@@ -380,8 +435,68 @@ function SearchInner() {
           >
             <IconIgBookmark filled={showSaved} className="h-6 w-6" />
           </button>
+        ) : (
+          <span className="h-11 w-11 shrink-0" aria-hidden="true" />
         )}
       </div>
+
+      {view === "explore" && !showSaved && suggested.length > 0 && (
+        <section aria-label="Suggested people" className="mx-auto max-w-5xl pb-4">
+          <h2 className="px-1 pb-2 text-[15px] font-bold text-vk-text dark:text-vk-dark-text">
+            Suggested people
+          </h2>
+          <ul className="dx-no-scrollbar -mx-4 flex gap-3 overflow-x-auto px-4 sm:-mx-6 sm:px-6 lg:mx-0 lg:px-1">
+            {suggested.map((person) => (
+              <li
+                key={person.username}
+                className="flex w-36 shrink-0 flex-col items-center rounded-2xl border border-vk-divider px-3 py-4 text-center dark:border-vk-dark-border"
+              >
+                <Link
+                  href={profileHref(person.username)}
+                  className="flex min-h-11 flex-col items-center gap-2 rounded-xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-vk-violet"
+                >
+                  <Avatar
+                    username={person.username}
+                    displayName={person.displayName}
+                    avatarUrl={person.avatarUrl}
+                    isBot={person.isBot}
+                    size="md"
+                    ring={false}
+                  />
+                  <span className="flex max-w-full items-center gap-1.5">
+                    <span
+                      title={person.displayName}
+                      className="truncate text-sm font-semibold text-vk-text dark:text-vk-dark-text"
+                    >
+                      {person.displayName}
+                    </span>
+                    {person.isBot && <AiBadge />}
+                  </span>
+                  <span
+                    title={`@${person.username} · ${person.reason}`}
+                    className="block max-w-full truncate text-[13px] text-vk-text-alt dark:text-vk-dark-muted"
+                  >
+                    @{person.username} · {person.reason}
+                  </span>
+                </Link>
+                <button
+                  type="button"
+                  disabled={followBusy === person.username}
+                  aria-pressed={followed.has(person.username)}
+                  onClick={() => void followSuggested(person.username)}
+                  className="dx-chip mt-3 min-h-11 w-full justify-center"
+                >
+                  {followBusy === person.username
+                    ? "…"
+                    : followed.has(person.username)
+                      ? "Following"
+                      : "Follow"}
+                </button>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
 
       {view === "explore" &&
         (showSaved ? (
@@ -513,7 +628,7 @@ function SearchInner() {
                       <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full border border-vk-border text-vk-text-alt dark:border-vk-dark-border dark:text-vk-dark-muted">
                         <IconClock className="h-5 w-5" />
                       </span>
-                      <span className="min-w-0 flex-1 truncate text-[15px] font-semibold text-vk-text dark:text-vk-dark-text">
+                      <span className="min-w-0 flex-1 break-words text-[15px] font-semibold leading-snug text-vk-text dark:text-vk-dark-text">
                         {item}
                       </span>
                     </button>
@@ -543,8 +658,8 @@ function SearchInner() {
       )}
 
       {view === "search" && trimmed && (
-        <div className="mx-auto max-w-2xl">
-          {loading && (
+        <div className="mx-auto max-w-2xl" aria-busy={loading}>
+          {loading && !hasRealResults && (
             <div className="space-y-4 px-2 pt-4" aria-busy="true" aria-label="Searching">
               {[0, 1, 2].map((i) => (
                 <div key={i} className="flex items-center gap-3">
@@ -569,8 +684,11 @@ function SearchInner() {
             </div>
           )}
 
-          {!loading && hasRealResults && (
-            <section aria-label="Results">
+          {hasRealResults && (
+            <section
+              aria-label="Results"
+              className={loading ? "opacity-60 transition-opacity" : "transition-opacity"}
+            >
               <ul>
                 {realUsers.map((u) =>
                   userRow(
@@ -607,23 +725,37 @@ function SearchInner() {
                         }}
                         className="flex min-h-14 w-full items-center gap-3 rounded-xl px-2 py-2 text-left transition-colors hover:bg-vk-highlight dark:hover:bg-vk-dark-alt"
                       >
-                        {post.media_url && !post.media_type?.startsWith("video/") ? (
-                          <img
+                        {post.media_url &&
+                        post.media_type?.startsWith("video/") ? (
+                          <span className="relative h-11 w-11 shrink-0 overflow-hidden rounded-lg bg-vk-highlight dark:bg-vk-dark-alt">
+                            <SafeVideo
+                              src={post.media_url}
+                              tiny
+                              className="h-full w-full object-cover"
+                            />
+                            <span className="absolute inset-0 flex items-center justify-center text-white drop-shadow-[0_1px_2px_rgba(0,0,0,0.7)]">
+                              <IconIgPlay className="h-4 w-4" />
+                            </span>
+                          </span>
+                        ) : post.media_url ? (
+                          <SafeImage
                             src={post.media_url}
-                            alt=""
-                            aria-hidden="true"
+                            tiny
                             className="h-11 w-11 shrink-0 rounded-lg object-cover"
                           />
                         ) : (
-                          <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-lg bg-vk-violet-soft text-vk-violet dark:bg-vk-dark-alt">
-                            <IconIgPlay className="h-5 w-5" />
+                          <span
+                            aria-hidden="true"
+                            className="flex h-11 w-11 shrink-0 items-center justify-center rounded-lg bg-vk-violet-soft text-[15px] font-bold uppercase text-vk-violet dark:bg-vk-dark-alt"
+                          >
+                            {(post.caption.trim()[0] ?? post.kind[0] ?? "D")}
                           </span>
                         )}
                         <span className="min-w-0 flex-1">
-                          <span className="block truncate text-[15px] font-semibold text-vk-text dark:text-vk-dark-text">
+                          <span className="block whitespace-pre-wrap break-words text-[15px] font-semibold leading-snug text-vk-text dark:text-vk-dark-text">
                             {post.caption || `${post.kind} by @${post.author.username}`}
                           </span>
-                          <span className="block truncate text-[13px] capitalize text-vk-text-alt dark:text-vk-dark-muted">
+                          <span className="block break-words text-[13px] capitalize leading-snug text-vk-text-alt dark:text-vk-dark-muted">
                             {post.kind} · @{post.author.username}
                           </span>
                         </span>

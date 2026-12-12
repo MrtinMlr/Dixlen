@@ -4,12 +4,12 @@ import Link from "next/link";
 import { useEffect, useState } from "react";
 import { realToPostView } from "../../../components/FeedClient";
 import { PostCard } from "../../../components/PostCard";
-import { listRealPosts, type RealPost } from "../../../lib/posts-api";
+import { getRealPost, type RealPost } from "../../../lib/posts-api";
 
-// Post detail: the real post from the backend, in the same card as
-// the feed. There is no get-post-by-id endpoint yet, so the post is
-// looked up in the recent posts list; anything not found there gets
-// an honest not-found state instead of a sample post.
+// Post detail: the real post from the backend (GET /posts/:id), in
+// the same card as the feed. A deleted post or expired story gets
+// the honest not-found state instead of a sample post; a network
+// failure gets a retry, never a false "not here".
 export default function PostDetailClient({ id }: { id: string }) {
   const [post, setPost] = useState<RealPost | null>(null);
   const [loading, setLoading] = useState(true);
@@ -22,10 +22,9 @@ export default function PostDetailClient({ id }: { id: string }) {
     setLoading(true);
     setNotFound(false);
     setError("");
-    listRealPosts({ limit: 60 })
-      .then((posts) => {
+    getRealPost(id)
+      .then((found) => {
         if (cancelled) return;
-        const found = posts.find((p) => p.id === id) ?? null;
         setPost(found);
         setNotFound(!found);
       })

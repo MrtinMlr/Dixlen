@@ -6,7 +6,9 @@ export default function MarketplacePage() {
   return (
     <NotOpenYet
       title="Marketplace is not connected yet"
-      text="Creators cannot sell on Dixlen yet, so there is nothing to buy here. When the marketplace opens, real listings will show up here."
+      text="Creators cannot sell on Dixlen yet: no listings, checkout or payments, so there is nothing to buy here. If someone sells something, ask in a DM and agree on payment and delivery there. When the marketplace opens, real listings will show up here."
+      actionHref="/members"
+      actionLabel="Find people"
     />
   );
 }

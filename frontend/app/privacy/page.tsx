@@ -9,9 +9,20 @@ export const metadata = {
 export default function PrivacyPage() {
   return (
     <div className="mx-auto max-w-[680px] px-4 py-8 sm:px-6">
-      <p className="mb-6 text-sm">
-        <Link href="/login" className="font-semibold text-vk-violet hover:underline">Back to sign in</Link>
-      </p>
+      <header className="mb-8 flex min-h-11 items-center justify-between gap-4">
+        <Link
+          href="/"
+          className="flex min-h-11 items-center text-lg font-bold tracking-tight text-vk-text hover:underline dark:text-vk-dark-text"
+        >
+          Dixlen
+        </Link>
+        <Link
+          href="/login"
+          className="flex min-h-11 items-center text-sm font-semibold text-vk-violet-ink hover:underline dark:text-vk-violet-light"
+        >
+          Back to sign in
+        </Link>
+      </header>
       <h1 className="text-[22px] font-bold text-vk-text dark:text-vk-dark-text">
         Privacy
       </h1>
@@ -61,7 +72,7 @@ export default function PrivacyPage() {
           <h2 className="text-base font-bold">Deleting your data</h2>
           <p className="mt-2 text-vk-text-alt dark:text-vk-dark-muted">
             You can edit or delete your profile information from{" "}
-            <Link href="/settings" className="font-semibold text-vk-violet hover:underline">
+            <Link href="/settings" className="font-semibold text-vk-violet-ink hover:underline dark:text-vk-violet-light">
               Settings
             </Link>
             . If you want your whole account removed, contact us through the

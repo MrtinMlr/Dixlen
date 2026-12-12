@@ -23,6 +23,7 @@ import {
 import { Avatar } from "../../components/Avatar";
 import {
   IconArchive,
+  IconChat,
   IconCheck,
   IconChevronDown,
   IconCompose,
@@ -36,6 +37,7 @@ import {
   IconX,
 } from "../../components/icons";
 import { NewMessageSheet } from "@/components/NewMessageSheet";
+import { NotesRow } from "../../components/Notes";
 import {
   EmojiPanel,
   StickerPanel,
@@ -51,6 +53,7 @@ import {
   ensurePublicKeyUploaded,
   type DmKey,
 } from "../../lib/chat-crypto";
+import { botForUsername } from "../../lib/bots";
 import { gifLabel, resolveGifUrl } from "../../lib/chat-gifs";
 import {
   MAX_VOICE_SECONDS,
@@ -98,6 +101,7 @@ import {
   MessageContextMenu,
   PinnedBar,
   PostShareCard,
+  StoryReplyCard,
   SwipeToReply,
   Ticks,
   VoiceBubble,
@@ -193,6 +197,10 @@ function messagePreview(
       return `🎤 Voice message${m.duration ? ` · ${formatVoiceDuration(m.duration)}` : ""}`;
     case "post_share":
       return "Shared post";
+    case "story_reply":
+      return body ? `Story reply: ${body}` : "Story reply";
+    case "note_reply":
+      return body ? `Note reply: ${body}` : "Note reply";
     default:
       // Legacy text share (pre-post_share reels link): preview as
       // the card it renders as, not the raw multi-line link text.
@@ -215,6 +223,11 @@ function listPreview(c: RealConversation): string {
       return "🎤 Voice message";
     case "post_share":
       return "Shared post";
+    case "story_reply":
+      // Backend last_body already reads "Story reply: <text>".
+      return c.last_body || "Story reply";
+    case "note_reply":
+      return c.last_body || "Note reply";
     default:
       return parseLegacyReelShare(c.last_body)
         ? "Shared post"
@@ -326,6 +339,10 @@ function RealRow({
   onDelete: () => void;
 }) {
   const [offset, setOffset] = useState(0);
+  // Swipe actions stay hidden until a drag actually opens them:
+  // rendered behind the row at rest, the red Delete block showed
+  // as a thin red strip down the right edge of every row.
+  const [actionsShown, setActionsShown] = useState(false);
   const drag = useRef<{ startX: number; base: number; moved: boolean } | null>(null);
   const ACTIONS_W = 192;
   const actionBtn =
@@ -333,10 +350,13 @@ function RealRow({
   const title = conversationTitle(c);
   return (
     <li
-      className="dx-row-in relative min-w-0 max-w-full overflow-hidden rounded-2xl"
+      className="dx-row-in relative min-w-0 max-w-full overflow-hidden rounded-2xl bg-vk-bg dark:bg-vk-dark-bg"
       style={{ animationDelay: `${Math.min(index, 8) * 35}ms` }}
     >
-      <div className="absolute inset-y-0 right-0 flex" aria-hidden={offset === 0}>
+      <div
+        className={`absolute inset-y-0 right-0 flex ${actionsShown ? "" : "invisible"}`}
+        aria-hidden={offset === 0}
+      >
         <button type="button" tabIndex={offset === 0 ? -1 : 0} onClick={() => { onMute(); setOffset(0); }} className={`${actionBtn} bg-neutral-500`}>
           <IconMute className="h-5 w-5" />{c.muted ? "Unmute" : "Mute"}
         </button>
@@ -358,11 +378,15 @@ function RealRow({
           const dx = e.clientX - drag.current.startX;
           if (Math.abs(dx) > 8) drag.current.moved = true;
           if (drag.current.moved) {
+            setActionsShown(true);
             setOffset(Math.max(-ACTIONS_W, Math.min(0, drag.current.base + dx)));
           }
         }}
         onPointerUp={() => {
           if (!drag.current) return;
+          // Already back at 0: no transition will fire to hide the
+          // actions, so hide them now.
+          if (offset === 0) setActionsShown(false);
           setOffset((o) => (o < -ACTIONS_W / 2 ? -ACTIONS_W : 0));
           window.setTimeout(() => { drag.current = null; }, 0);
         }}
@@ -372,6 +396,9 @@ function RealRow({
             e.preventDefault();
             if (offset !== 0 && !drag.current?.moved) setOffset(0);
           }
+        }}
+        onTransitionEnd={() => {
+          if (offset === 0) setActionsShown(false);
         }}
         style={{
           transform: `translateX(${offset}px)`,
@@ -398,7 +425,7 @@ function RealRow({
               </span>
             )}
             {(c.kind === "group" || c.kind === "channel") && c.member_count !== null && (
-              <span className="shrink-0 text-xs text-vk-text-alt2 dark:text-vk-dark-muted2">
+              <span className="shrink-0 text-[13px] text-vk-text-alt2 dark:text-vk-dark-muted2">
                 {c.member_count} {c.kind === "channel" ? "subscribers" : "members"}
               </span>
             )}
@@ -545,7 +572,8 @@ export function RealMessagesList() {
   }, [conversations, query]);
 
   return (
-    <div className="min-w-0">
+    <div className="min-w-0 lg:grid lg:grid-cols-[minmax(320px,400px)_minmax(0,1fr)] lg:items-start lg:gap-6">
+      <div className="min-w-0">
       <div className="hidden items-center gap-2 pb-3 lg:flex">
         <h1 className="min-w-0 flex-1 truncate text-[28px] font-bold leading-9 text-vk-text dark:text-vk-dark-text">
           Messages
@@ -565,7 +593,9 @@ export function RealMessagesList() {
 
       <NotifyPrompt enabled={Boolean(realUser)} />
 
-      <div className="flex h-12 items-center gap-2 rounded-full bg-vk-highlight pl-4 pr-1.5 focus-within:bg-white dark:bg-vk-dark-alt dark:focus-within:bg-vk-dark-card">
+      <NotesRow />
+
+      <div className="mt-1 flex h-12 items-center gap-2 rounded-full bg-vk-highlight pl-4 pr-1.5 focus-within:bg-white dark:bg-vk-dark-alt dark:focus-within:bg-vk-dark-card">
         <IconSearch className="h-5 w-5 shrink-0 text-vk-text-alt2 dark:text-vk-dark-muted" />
         <input
           type="search"
@@ -688,6 +718,31 @@ export function RealMessagesList() {
           onClose={() => setDeleteTarget(null)}
         />
       )}
+      </div>
+
+      {/* Desktop, no conversation open: the list used to leave most
+          of the viewport as blank white. This panel fills the
+          thread column until a conversation is picked (threads
+          open on their own route). */}
+      <aside className="sticky top-20 hidden h-[calc(100dvh-10rem)] flex-col items-center justify-center rounded-[24px] border border-vk-divider bg-vk-highlight/60 px-8 text-center dark:border-vk-dark-border dark:bg-vk-dark-alt/60 lg:flex">
+        <span className="flex h-20 w-20 items-center justify-center rounded-full bg-vk-violet-soft text-vk-violet dark:bg-vk-dark-card dark:text-vk-cyan-light">
+          <IconChat className="h-10 w-10" />
+        </span>
+        <h2 className="mt-5 text-xl font-bold text-vk-text dark:text-vk-dark-text">
+          Select a conversation
+        </h2>
+        <p className="mt-1.5 max-w-sm text-sm leading-6 text-vk-text-alt dark:text-vk-dark-muted">
+          Pick a chat from the list to read and reply, or start a new
+          message.
+        </p>
+        <button
+          type="button"
+          onClick={() => setComposeOpen(true)}
+          className="dx-btn dx-btn-primary mt-5"
+        >
+          New message
+        </button>
+      </aside>
     </div>
   );
 }
@@ -811,7 +866,7 @@ export function RealThread({
   const isChannel = kind === "channel";
   const role = info?.role ?? null;
   const canPost = !isChannel || role === "owner" || role === "admin";
-  const isBot = Boolean(info?.other_is_bot);
+  const isBot = Boolean(info?.other_is_bot || botForUsername(other?.username ?? ""));
   const peerNickname = nicknameOf(nicknames, other?.username);
   const title = isGroup || isChannel
     ? info?.title || titleProp || (isChannel ? "Channel" : "Group")
@@ -829,14 +884,19 @@ export function RealThread({
     )?.sender?.avatar_url ??
     null;
   const otherOnline = onlineIds.some((uid) => uid !== realUser?.id);
-  const encState: "on" | "off" | "group" | "checking" =
+  // One E2E story everywhere (audit2): a bot has no device/key, so
+  // its chat is permanently "bot" (not E2E), never "off" ("not yet",
+  // which promised encryption once both sides have keys).
+  const encState: "on" | "off" | "bot" | "group" | "checking" =
     isGroup || isChannel
       ? "group"
-      : dmKey
-        ? "on"
-        : encChecked
-          ? "off"
-          : "checking";
+      : isBot
+        ? "bot"
+        : dmKey
+          ? "on"
+          : encChecked
+            ? "off"
+            : "checking";
   /** Plaintext to show for a message (decrypted when enc). */
   const displayBody = useCallback(
     (m: RealMessage): string | null =>
@@ -1818,7 +1878,7 @@ export function RealThread({
         onClick: () => {
           void navigator.clipboard
             ?.writeText(plain)
-            .then(() => showNotice("Copied"))
+            .then(() => showNotice("Message copied"))
             .catch(() => showNotice("Copy is not available here"));
         },
       });
@@ -1946,7 +2006,7 @@ export function RealThread({
     const animate = seenIdsRef.current !== null && !seenIdsRef.current.has(m.id);
     const timeRow = (
       <span
-        className={`inline-flex items-center gap-1 text-[11px] font-medium ${
+        className={`inline-flex items-center gap-1 text-xs font-medium ${
           mine ? "text-white/80" : "text-vk-text-alt2 dark:text-vk-dark-muted2"
         }`}
       >
@@ -2027,7 +2087,11 @@ export function RealThread({
                       ? "GIF"
                       : m.reply_to.kind === "voice"
                         ? "Voice message"
-                        : m.reply_to.kind === "post_share" ||
+                        : m.reply_to.kind === "story_reply"
+                          ? "Story reply"
+                          : m.reply_to.kind === "note_reply"
+                            ? "Note reply"
+                            : m.reply_to.kind === "post_share" ||
                             parseLegacyReelShare(
                               m.reply_to.enc
                                 ? decrypted[m.reply_to.id]
@@ -2035,7 +2099,9 @@ export function RealThread({
                             )
                           ? "Shared post"
                           : m.reply_to.enc
-                            ? (decrypted[m.reply_to.id] ?? "🔒 Encrypted message")
+                            ? decrypted[m.reply_to.id] === UNDECRYPTABLE
+                              ? "🔒 Encrypted message — can’t decrypt on this device"
+                              : (decrypted[m.reply_to.id] ?? "🔒 Encrypted message")
                             : m.reply_to.body}
             </span>
           </button>
@@ -2053,9 +2119,20 @@ export function RealThread({
       >
         {includeMeta && messageMeta(false)}
         {m.enc && displayBody(m) === UNDECRYPTABLE ? (
-          <p className="text-[15px] italic leading-6 opacity-80">
-            🔒 {UNDECRYPTABLE}
-          </p>
+          <div>
+            <p className="flex items-center gap-1.5 text-[15px] font-semibold leading-6">
+              <IconLockSmall className="h-4 w-4 shrink-0" aria-hidden="true" />
+              Can’t decrypt on this device
+            </p>
+            <p className="mt-1 text-[13px] leading-5 opacity-80">
+              This message was encrypted for another device or an
+              older key — for example sent before end-to-end
+              encryption was set up here, or after this device’s
+              site data was cleared. New messages in this chat
+              still work.
+              {mine ? "" : " Ask the sender to resend it if you need it."}
+            </p>
+          </div>
         ) : m.enc && !displayBody(m) ? (
           <p className="text-[15px] italic leading-6 opacity-80">
             🔒 Encrypted message
@@ -2098,6 +2175,70 @@ export function RealThread({
           </span>
         </div>
       );
+    } else if (m.kind === "story_reply") {
+      // Story preview card (live summary or send-time snapshot)
+      // above the reply text; expired stories say so on the card.
+      const story = m.story ?? m.post;
+      const authorUsername =
+        story?.author?.username || story?.author_username || m.context_username;
+      const expired =
+        m.story_expired ??
+        (!story ||
+          (story.created_at
+            ? story.created_at <= Date.now() - 24 * 60 * 60 * 1000
+            : false));
+      content = (
+        <div>
+          {messageMeta(true)}
+          <StoryReplyCard
+            label={
+              mine
+                ? `You replied to ${authorUsername ? `@${authorUsername}'s` : "their"} story`
+                : "Replied to your story"
+            }
+            caption={story?.caption || m.context_text || null}
+            mediaUrl={
+              story?.media_url
+                ? realAvatarUrl(story.media_url)
+                : story?.media_key
+                  ? realMediaUrl({ media_key: story.media_key })
+                  : mediaUrl
+            }
+            mediaType={story?.media_type || m.media_mime}
+            authorUsername={authorUsername}
+            authorAvatarUrl={realAvatarUrl(
+              story?.author?.avatar_url || story?.author_avatar_url,
+            )}
+            expired={expired}
+          />
+          <div className="mt-1.5">{textBubble(false)}</div>
+        </div>
+      );
+    } else if (m.kind === "note_reply") {
+      // The note being replied to, quoted above the reply text --
+      // the snapshot keeps it readable after the note expires.
+      content = (
+        <div>
+          {messageMeta(true)}
+          <div
+            className={`mb-1.5 max-w-72 rounded-2xl border px-3 py-2 shadow-sm ${
+              mine
+                ? "border-vk-violet/30 bg-vk-violet-soft dark:border-vk-dark-border dark:bg-vk-dark-alt"
+                : "border-vk-border bg-white dark:border-vk-dark-border dark:bg-vk-dark-card"
+            }`}
+          >
+            <p className="text-[11px] font-bold uppercase tracking-wide text-vk-text-alt2 dark:text-vk-dark-muted2">
+              {mine
+                ? `Note by @${m.context_username || "them"}`
+                : "Your note"}
+            </p>
+            <p dir="auto" className="mt-0.5 break-words text-sm font-medium leading-5 text-vk-text dark:text-vk-dark-text">
+              {m.context_text || "Note"}
+            </p>
+          </div>
+          {textBubble(false)}
+        </div>
+      );
     } else if (m.kind === "post_share" && (m.post_id || m.post?.id)) {
       const post = m.post;
       const caption = displayBody(m) || post?.caption || null;
@@ -2121,8 +2262,10 @@ export function RealThread({
             timeRow={timeRow}
           />
           {displayBody(m) === UNDECRYPTABLE && (
-            <p className="mt-1 text-xs italic text-vk-text-alt dark:text-vk-dark-muted">
-              🔒 {UNDECRYPTABLE}
+            <p className="mt-1.5 max-w-72 text-xs leading-5 text-vk-text-alt dark:text-vk-dark-muted">
+              <span className="font-semibold">🔒 Can’t decrypt the caption on this device.</span>{" "}
+              It was encrypted for another device or an older key;
+              new messages in this chat still work.
             </p>
           )}
         </div>
@@ -2177,7 +2320,7 @@ export function RealThread({
             aria-label="Open photo full screen"
             className="relative block w-full"
           >
-            <img src={mediaUrl} alt={displayBody(m) || m.media_name || "Photo"} className="max-h-80 w-full min-w-52 object-cover" loading="lazy" />
+            <img src={mediaUrl} alt={(displayBody(m) === UNDECRYPTABLE ? null : displayBody(m)) || m.media_name || "Photo"} className="max-h-80 w-full min-w-52 object-cover" loading="lazy" />
             {!displayBody(m) && (
               <span className="absolute bottom-2 right-2 rounded-full bg-black/45 px-2 py-0.5 text-white [&_span]:text-white">
                 {timeRow}
@@ -2186,9 +2329,17 @@ export function RealThread({
           </button>
           {displayBody(m) && (
             <div className="px-3.5 py-2">
-              <p dir="auto" className="whitespace-pre-wrap break-words text-[15px] leading-6">
-                <LinkifiedText text={displayBody(m) ?? ""} mine={mine} />
-              </p>
+              {displayBody(m) === UNDECRYPTABLE ? (
+                <p className="max-w-72 text-[13px] leading-5 opacity-80">
+                  <span className="font-semibold">🔒 Can’t decrypt the caption on this device.</span>{" "}
+                  It was encrypted for another device or an older
+                  key; new messages in this chat still work.
+                </p>
+              ) : (
+                <p dir="auto" className="whitespace-pre-wrap break-words text-[15px] leading-6">
+                  <LinkifiedText text={displayBody(m) ?? ""} mine={mine} />
+                </p>
+              )}
               <p className="mt-0.5 flex justify-end">{timeRow}</p>
             </div>
           )}
@@ -2403,13 +2554,24 @@ export function RealThread({
               {encState === "on" && (
                 <IconLockSmall className="h-4 w-4 shrink-0 text-vk-violet dark:text-vk-cyan-light" aria-label="End-to-end encrypted" />
               )}
-              {encState === "off" && (
-                <IconLockOff className="h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" aria-label="Not end-to-end encrypted yet" />
+              {(encState === "off" || encState === "bot") && (
+                <IconLockOff
+                  className="h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400"
+                  aria-label={
+                    encState === "bot"
+                      ? "Not end-to-end encrypted"
+                      : "Not end-to-end encrypted yet"
+                  }
+                />
               )}
             </span>
             <span className="block max-w-[9rem] truncate text-xs font-medium text-vk-text-alt dark:text-vk-dark-muted sm:max-w-[14rem]" role="status">
               {status}
-              {encState === "off" ? " · not end-to-end encrypted yet" : ""}
+              {encState === "off"
+                ? " · not end-to-end encrypted yet"
+                : encState === "bot"
+                  ? " · not end-to-end encrypted"
+                  : ""}
               {!socketOnline && !loading ? " · reconnecting…" : ""}
             </span>
           </span>
@@ -2418,9 +2580,14 @@ export function RealThread({
           {!isChannel && (
             <button
               type="button"
-              onClick={() => showNotice("Calls are not connected yet. Nothing was started.")}
+              onClick={() =>
+                showNotice(
+                  "Voice calls are not connected yet, so nothing was started. Voice messages work: use the mic in the composer.",
+                )
+              }
               aria-label="Voice call (not connected yet)"
-              className="dx-press flex h-10 w-10 items-center justify-center rounded-full text-vk-text hover:bg-vk-hover dark:text-vk-dark-text dark:hover:bg-vk-dark-border"
+              title="Voice call (not connected yet)"
+              className="dx-press flex h-11 w-11 items-center justify-center rounded-full text-vk-text hover:bg-vk-hover dark:text-vk-dark-text dark:hover:bg-vk-dark-border"
             >
               <IconPhone className="h-5 w-5" />
             </button>
@@ -2431,7 +2598,7 @@ export function RealThread({
             aria-label="Conversation options"
             aria-haspopup="menu"
             aria-expanded={menuOpen}
-            className="dx-press flex h-10 w-10 items-center justify-center rounded-full text-vk-text hover:bg-vk-hover dark:text-vk-dark-text dark:hover:bg-vk-dark-border"
+            className="dx-press flex h-11 w-11 items-center justify-center rounded-full text-vk-text hover:bg-vk-hover dark:text-vk-dark-text dark:hover:bg-vk-dark-border"
           >
             <IconDots className="h-5 w-5" />
           </button>
@@ -2439,7 +2606,8 @@ export function RealThread({
             <>
               <button
                 type="button"
-                aria-label="Close menu"
+                aria-hidden="true"
+                tabIndex={-1}
                 className="fixed inset-0 z-40 cursor-default"
                 onClick={() => setMenuOpen(false)}
               />
@@ -2457,78 +2625,13 @@ export function RealThread({
         </div>
       </div>
 
-      {/* Message area: wallpaper is the root layer, so this is just
-          the scroll region. Pinned/search/notify/bot/error/notice
-          render as overlays on top of it (below), never in flow, so
-          pinning a message cannot shrink the thread. */}
-      <div className="relative min-h-0 flex-1">
-        <div
-          ref={scrollRef}
-          onScroll={(e) => {
-            const el = e.currentTarget;
-            const gap = el.scrollHeight - el.scrollTop - el.clientHeight;
-            nearBottomRef.current = gap < 120;
-            setShowScrollFab(gap > 320);
-            if (gap < 120) {
-              setUnreadBelow(0);
-              setUnreadDividerId(null);
-            }
-          }}
-          className={`relative h-full overflow-y-auto overscroll-contain px-3 pb-4 sm:px-4 ${pinned && searchOpen ? "pt-[7rem]" : pinned ? "pt-14" : searchOpen ? "pt-[4.75rem]" : "pt-3"}`}
-          aria-label="Messages"
-        >
-          {loading ? (
-            <div className="space-y-3" aria-label="Loading messages">
-              <span className="dx-skeleton block h-10 w-3/5 rounded-[20px]" />
-              <span className="dx-skeleton ml-auto block h-10 w-2/5 rounded-[20px]" />
-              <span className="dx-skeleton block h-10 w-1/2 rounded-[20px]" />
-            </div>
-          ) : visibleMessages.length === 0 ? (
-            <div className="mx-auto flex max-w-sm flex-col items-center px-4 pb-2 pt-8 text-center">
-              {isGroup || isChannel ? (
-                <GroupDisc
-                  title={title}
-                  kind={kind}
-                  avatarUrl={info?.avatar_url}
-                  className="h-[100px] w-[100px] text-3xl"
-                  badgeClassName={null}
-                />
-              ) : (
-                <Avatar username={other?.username ?? "?"} displayName={other?.name} avatarUrl={peerAvatarUrl} size="lg" ring={false} />
-              )}
-              <h2 className="mt-3 text-lg font-bold text-vk-text dark:text-vk-dark-text">{title}</h2>
-              <p className="text-sm text-vk-text-alt dark:text-vk-dark-muted">{status}</p>
-              <p className="mt-2 text-sm leading-6 text-vk-text-alt dark:text-vk-dark-muted">
-{encState === "on"
-                  ? "This is the beginning of your real conversation. Messages here are end-to-end encrypted: only your two devices can read them."
-                  : encState === "group"
-                    ? "This is the beginning of your real conversation. Groups and channels are not end-to-end encrypted; messages are stored on the Dixlen server for all members."
-                    : "This is the beginning of your real conversation. It is not end-to-end encrypted yet, so messages are stored on the Dixlen test server. Encryption turns on automatically once both of you have keys."}
-              </p>
-            </div>
-          ) : (
-            <>
-              {hasOlder && (
-                <div className="pb-2 text-center">
-                  <button
-                    type="button"
-                    onClick={() => void loadOlder()}
-                    disabled={loadingOlder}
-                    className="dx-btn dx-btn-secondary min-h-11 px-4"
-                  >
-                    {loadingOlder ? "Loading…" : "Load older messages"}
-                  </button>
-                </div>
-              )}
-              {visibleMessages.map((m, i) => renderMessage(m, i))}
-            </>
-          )}
-        </div>
-        <div className="pointer-events-none absolute inset-x-3 top-2 z-20 flex flex-col gap-2 [&>*]:pointer-events-auto">
-          <div className="[&>*]:mb-0 [&>*]:mt-0">
-            <NotifyPrompt enabled={Boolean(realUser)} />
-          </div>
-
+      {/* Bars (notify/pinned/search/bot/error/notice) stack in
+          normal flow above the scroll region, in that order, so
+          they can never cover each other or the first messages
+          (the notify banner used to overlay both). The stack
+          collapses entirely when no bar is showing. */}
+      <div className="relative z-20 flex shrink-0 flex-col gap-2 px-3 pt-2 [&:not(:has(>*))]:hidden">
+        <NotifyPrompt enabled={Boolean(realUser)} className="" />
       {pinned && (
         <PinnedBar
           preview={messagePreview(pinned, decrypted)}
@@ -2567,10 +2670,10 @@ export function RealThread({
               {searchMatches.length === 0 ? "0 found" : `${searchIdx + 1} of ${searchMatches.length}`}
             </span>
           )}
-          <button type="button" onClick={() => jumpSearch(-1)} aria-label="Previous match" className="dx-press flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-vk-text-alt hover:bg-vk-hover dark:text-vk-dark-muted dark:hover:bg-vk-dark-border">
+          <button type="button" onClick={() => jumpSearch(-1)} aria-label="Previous match" className="dx-press flex h-11 w-11 shrink-0 items-center justify-center rounded-full text-vk-text-alt hover:bg-vk-hover dark:text-vk-dark-muted dark:hover:bg-vk-dark-border">
             <IconChevronDown className="h-5 w-5 rotate-180" />
           </button>
-          <button type="button" onClick={() => jumpSearch(1)} aria-label="Next match" className="dx-press flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-vk-text-alt hover:bg-vk-hover dark:text-vk-dark-muted dark:hover:bg-vk-dark-border">
+          <button type="button" onClick={() => jumpSearch(1)} aria-label="Next match" className="dx-press flex h-11 w-11 shrink-0 items-center justify-center rounded-full text-vk-text-alt hover:bg-vk-hover dark:text-vk-dark-muted dark:hover:bg-vk-dark-border">
             <IconChevronDown className="h-5 w-5" />
           </button>
           <button
@@ -2580,7 +2683,7 @@ export function RealThread({
               setSearchQuery("");
             }}
             aria-label="Close conversation search"
-            className="dx-press flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-vk-text-alt hover:bg-vk-hover dark:text-vk-dark-muted dark:hover:bg-vk-dark-border"
+            className="dx-press flex h-11 w-11 shrink-0 items-center justify-center rounded-full text-vk-text-alt hover:bg-vk-hover dark:text-vk-dark-muted dark:hover:bg-vk-dark-border"
           >
             <IconX className="h-4 w-4" />
           </button>
@@ -2589,7 +2692,8 @@ export function RealThread({
 
       {isBot && (
         <p role="status" className="rounded-2xl shadow-lg bg-vk-violet-soft px-4 py-2.5 text-sm font-medium text-vk-violet-dark dark:bg-vk-dark-alt dark:text-vk-cyan-light">
-          {systemNote || "This is a bot account."}
+          {systemNote ||
+            "This is an AI bot account. AI replies are not connected yet, so it cannot answer for now."}
         </p>
       )}
 
@@ -2603,7 +2707,74 @@ export function RealThread({
           {notice}
         </p>
       )}
+      </div>
 
+      <div className="relative min-h-0 flex-1">
+        <div
+          ref={scrollRef}
+          onScroll={(e) => {
+            const el = e.currentTarget;
+            const gap = el.scrollHeight - el.scrollTop - el.clientHeight;
+            nearBottomRef.current = gap < 120;
+            setShowScrollFab(gap > 320);
+            if (gap < 120) {
+              setUnreadBelow(0);
+              setUnreadDividerId(null);
+            }
+          }}
+          className="relative h-full overflow-y-auto overscroll-contain px-3 pb-4 pt-3 sm:px-4"
+          aria-label="Messages"
+        >
+          {loading ? (
+            <div className="space-y-3" aria-label="Loading messages">
+              <span className="dx-skeleton block h-10 w-3/5 rounded-[20px]" />
+              <span className="dx-skeleton ml-auto block h-10 w-2/5 rounded-[20px]" />
+              <span className="dx-skeleton block h-10 w-1/2 rounded-[20px]" />
+            </div>
+          ) : visibleMessages.length === 0 ? (
+            <div className="mx-auto flex max-w-sm flex-col items-center px-4 pb-2 pt-8 text-center">
+              {isGroup || isChannel ? (
+                <GroupDisc
+                  title={title}
+                  kind={kind}
+                  avatarUrl={info?.avatar_url}
+                  className="h-[100px] w-[100px] text-3xl"
+                  badgeClassName={null}
+                />
+              ) : (
+                <Avatar username={other?.username ?? "?"} displayName={other?.name} avatarUrl={peerAvatarUrl} size="lg" ring={false} />
+              )}
+              <h2 className="mt-3 text-lg font-bold text-vk-text dark:text-vk-dark-text">{title}</h2>
+              <p className="text-sm text-vk-text-alt dark:text-vk-dark-muted">{status}</p>
+              <p className="mt-2 text-sm leading-6 text-vk-text-alt dark:text-vk-dark-muted">
+{encState === "on"
+                  ? "This is the beginning of your conversation. Messages here are end-to-end encrypted: only your two devices can read them."
+                  : encState === "group"
+                    ? isChannel
+                      ? "This is the beginning of your conversation. Channels are not end-to-end encrypted; messages are stored on the Dixlen server for all subscribers."
+                      : "This is the beginning of your conversation. Groups are not end-to-end encrypted; messages are stored on the Dixlen server for all members."
+                    : encState === "bot"
+                      ? "This is the beginning of your conversation. Chats with AI bots are not end-to-end encrypted: a bot has no device or encryption key, so messages are stored on the Dixlen server."
+                      : "This is the beginning of your conversation. It is not end-to-end encrypted yet, so messages are stored on the Dixlen server. Encryption turns on automatically once both of you have keys."}
+              </p>
+            </div>
+          ) : (
+            <>
+              {hasOlder && (
+                <div className="pb-2 text-center">
+                  <button
+                    type="button"
+                    onClick={() => void loadOlder()}
+                    disabled={loadingOlder}
+                    className="dx-btn dx-btn-secondary min-h-11 px-4"
+                  >
+                    {loadingOlder ? "Loading…" : "Load older messages"}
+                  </button>
+                </div>
+              )}
+              {visibleMessages.map((m, i) => renderMessage(m, i))}
+            </>
+          )}
         </div>
         {showScrollFab && (
           <button
@@ -2894,7 +3065,8 @@ export function RealThread({
         <div className="fixed inset-0 z-[96] flex items-center justify-center bg-black/90 p-4" role="dialog" aria-modal="true" aria-label="Photo">
           <button
             type="button"
-            aria-label="Close photo"
+            aria-hidden="true"
+            tabIndex={-1}
             onClick={() => setLightbox(null)}
             className="absolute inset-0 cursor-default"
           />

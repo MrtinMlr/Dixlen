@@ -1,6 +1,6 @@
 // Shared honest empty state for sections that have no backend yet
 // (forums, blog, events, streams, marketplace, quests, badges,
-// ranks, credits, notifications). No sample people, posts or
+// ranks, credits). No sample people, posts or
 // numbers: the page says plainly that the section is not connected
 // yet. Routes stay alive so old links land here instead of a 404.
 import Link from "next/link";

@@ -16,9 +16,11 @@ import {
   getAuthMode,
   getRealToken,
   getStoredRealUser,
+  type RealNote,
   type RealUser,
 } from "./real-api";
 import { formatBytes, prepareUploadFile } from "./image-compress";
+import type { Highlight } from "./highlights-api";
 
 /** The backend user with the profile fields real-api's type predates. */
 export interface RealProfile extends RealUser {
@@ -31,6 +33,35 @@ export interface RealProfile extends RealUser {
   reposts_count?: number;
   followers_count?: number;
   following_count?: number;
+  // Raw backend (Cloudflare) spellings, normalized away below:
+  // post_count is posts + reels, follower_count the follower total.
+  post_count?: number;
+  reel_count?: number;
+  repost_count?: number;
+  follower_count?: number;
+  /** Private account (0016): content visible to owner + followers. */
+  is_private?: boolean;
+  can_view_content?: boolean;
+  is_following?: boolean;
+  blocked_by_me?: boolean;
+  /** Active note, when visible to the viewer (null otherwise). */
+  note?: RealNote | null;
+}
+
+/**
+ * The backend sends post_count / follower_count (singular); the UI
+ * reads posts_count / followers_count. Without this mapping the
+ * header count silently fell back to the capped bundle arrays and
+ * followers always showed 0.
+ */
+export function normalizeRealProfile(user: RealProfile): RealProfile {
+  return {
+    ...user,
+    posts_count: user.posts_count ?? user.post_count,
+    reels_count: user.reels_count ?? user.reel_count,
+    reposts_count: user.reposts_count ?? user.repost_count,
+    followers_count: user.followers_count ?? user.follower_count,
+  };
 }
 
 export type RealPostKind = "post" | "reel" | "story";
@@ -46,7 +77,12 @@ export interface RealPost {
   reposted_by_me?: boolean;
   like_count?: number;
   liked_by_me?: boolean;
+  comment_count?: number;
+  comments_count?: number;
   view_count?: number;
+  share_count?: number;
+  publish_at?: number;
+  scheduled?: boolean;
   created_at: number;
   author: {
     id: string;
@@ -87,11 +123,27 @@ export function isActiveStory(post: RealPost, now = Date.now()): boolean {
   return post.kind === "story" && post.created_at >= now - STORY_TTL_MS;
 }
 
+/**
+ * The one deterministic post order (Martin, 2026-12-12 audit2):
+ * effective publish time desc, id desc as tiebreak. Every feed /
+ * explore / profile grid sorts with this, so equal timestamps can
+ * never shuffle between loads depending on API return order.
+ */
+export function comparePostsNewest(a: RealPost, b: RealPost): number {
+  const ta = a.publish_at ?? a.created_at;
+  const tb = b.publish_at ?? b.created_at;
+  return tb - ta || b.id.localeCompare(a.id);
+}
+
+export function sortPostsNewest(posts: RealPost[]): RealPost[] {
+  return [...posts].sort(comparePostsNewest);
+}
+
 /** Active (<24h) stories only, deduped, newest first. */
 export function activeStories(posts: RealPost[], now = Date.now()): RealPost[] {
-  return dedupePosts(posts)
-    .filter((post) => isActiveStory(post, now))
-    .sort((a, b) => b.created_at - a.created_at);
+  return sortPostsNewest(
+    dedupePosts(posts).filter((post) => isActiveStory(post, now)),
+  );
 }
 
 export const MAX_MEDIA_BYTES = 25 * 1024 * 1024;
@@ -309,6 +361,8 @@ export async function createRealPost(input: {
   caption?: string;
   mediaKey?: string;
   mediaType?: string;
+  /** Epoch ms; future = scheduled (post/reel only). */
+  publishAt?: number;
 }): Promise<RealPost> {
   const res = await request<{ post: RealPost }>("/posts", {
     method: "POST",
@@ -317,8 +371,36 @@ export async function createRealPost(input: {
       ...(input.caption?.trim() ? { caption: input.caption.trim() } : {}),
       ...(input.mediaKey ? { media_key: input.mediaKey } : {}),
       ...(input.mediaType ? { media_type: input.mediaType } : {}),
+      ...(input.publishAt ? { publish_at: input.publishAt } : {}),
     },
   });
+  try {
+    // A scheduled post is not live yet: feed/profile/reels listeners
+    // must not insert it. It surfaces on its own when due.
+    window.dispatchEvent(
+      new CustomEvent(
+        res.post.scheduled ? "dixlen:post-scheduled" : "dixlen:post-published",
+        { detail: res.post },
+      ),
+    );
+  } catch {
+    /* non-browser context */
+  }
+  return res.post;
+}
+
+/** My not-yet-due posts/reels, soonest first (author-only). */
+export async function listScheduledPosts(): Promise<RealPost[]> {
+  const res = await request<{ posts: RealPost[] }>("/me/scheduled?limit=100");
+  return Array.isArray(res.posts) ? res.posts : [];
+}
+
+/** Cancel the schedule: publish this post right now. */
+export async function publishScheduledNow(id: string): Promise<RealPost> {
+  const res = await request<{ post: RealPost }>(
+    `/posts/${encodeURIComponent(id)}/publish`,
+    { method: "PATCH", body: {} },
+  );
   try {
     window.dispatchEvent(
       new CustomEvent("dixlen:post-published", { detail: res.post }),
@@ -327,6 +409,51 @@ export async function createRealPost(input: {
     /* non-browser context */
   }
   return res.post;
+}
+
+export interface PostInsights {
+  totals: {
+    post_count: number;
+    view_count: number;
+    like_count: number;
+    repost_count: number;
+    share_count: number;
+    message_share_count: number;
+    external_share_count: number;
+    scheduled_count: number;
+    follower_count: number;
+  };
+  posts: {
+    id: string;
+    kind: RealPostKind;
+    caption: string;
+    media_url: string | null;
+    media_type: string | null;
+    created_at: number;
+    publish_at: number;
+    view_count: number;
+    like_count: number;
+    repost_count: number;
+    share_count: number;
+  }[];
+}
+
+/** Real counts for my published posts/reels (author-only). */
+export async function getMyInsights(limit = 50): Promise<PostInsights> {
+  return request<PostInsights>(`/me/insights?limit=${limit}`);
+}
+
+/**
+ * Count an external share (copy link / native sheet). Share-to-chat
+ * is a post_share message and is counted from that row instead, so
+ * never call this for in-app shares.
+ */
+export async function recordPostShare(id: string): Promise<number> {
+  const res = await request<{ share_count: number }>(
+    `/posts/${encodeURIComponent(id)}/share`,
+    { method: "POST", body: {} },
+  );
+  return res.share_count ?? 0;
 }
 
 export async function listRealPosts(
@@ -362,6 +489,26 @@ export async function listUserPosts(
     : nonStoryPosts(posts);
 }
 
+/**
+ * One post by id (GET /posts/:id, public; a valid token
+ * personalizes liked/reposted state). Returns null on 404 —
+ * deleted post or expired story — and throws on network/server
+ * failure so the page can offer a retry instead of a false
+ * "not here". Notification taps land here, so this must work for
+ * posts far outside the recent-feed window.
+ */
+export async function getRealPost(id: string): Promise<RealPost | null> {
+  try {
+    const res = await request<{ post: RealPost }>(
+      `/posts/${encodeURIComponent(id)}`,
+    );
+    return res.post ?? null;
+  } catch (err) {
+    if (err instanceof RealApiError && err.status === 404) return null;
+    throw err;
+  }
+}
+
 /** Count one real view of a post/reel (server skips the author). */
 export async function recordPostView(id: string): Promise<number> {
   const res = await request<{ view_count: number }>(
@@ -373,13 +520,99 @@ export async function recordPostView(id: string): Promise<number> {
 
 export async function deleteRealPost(id: string): Promise<void> {
   await request(`/posts/${encodeURIComponent(id)}`, { method: "DELETE" });
+  try {
+    window.dispatchEvent(
+      new CustomEvent("dixlen:post-deleted", { detail: { id } }),
+    );
+  } catch {
+    /* non-browser context */
+  }
+}
+
+/** Edit my own post's caption (PATCH /posts/:id, author only). */
+export async function updatePostCaption(
+  id: string,
+  caption: string,
+): Promise<RealPost> {
+  const res = await request<{ post: RealPost }>(
+    `/posts/${encodeURIComponent(id)}`,
+    { method: "PATCH", body: { caption } },
+  );
+  try {
+    window.dispatchEvent(
+      new CustomEvent("dixlen:post-updated", { detail: res.post }),
+    );
+  } catch {
+    /* non-browser context */
+  }
+  return res.post;
+}
+
+// --- Post comments (backend migration 0015) ---------------------------
+// GET/POST /posts/:id/comments, DELETE /posts/:id/comments/:commentId.
+// The comment author deletes their own; the post author deletes any
+// comment on their post. Counts ride on every post object as
+// comment_count.
+
+export interface RealComment {
+  id: string;
+  post_id: string;
+  body: string;
+  created_at: number;
+  author_id: string;
+  mine?: boolean;
+  author: {
+    id: string;
+    username: string;
+    display_name: string;
+    avatar_url: string | null;
+    is_bot?: boolean;
+  };
+}
+
+export const MAX_COMMENT_CHARS = 1000;
+
+export async function listPostComments(
+  postId: string,
+  limit = 100,
+): Promise<{ comments: RealComment[]; comment_count: number }> {
+  const res = await request<{
+    comments?: RealComment[];
+    comment_count?: number;
+  }>(`/posts/${encodeURIComponent(postId)}/comments?limit=${limit}`);
+  const comments = Array.isArray(res.comments) ? res.comments : [];
+  return {
+    comments,
+    comment_count:
+      typeof res.comment_count === "number" ? res.comment_count : comments.length,
+  };
+}
+
+export async function createPostComment(
+  postId: string,
+  body: string,
+): Promise<{ comment: RealComment; comment_count: number }> {
+  return request(`/posts/${encodeURIComponent(postId)}/comments`, {
+    method: "POST",
+    body: { body },
+  });
+}
+
+export async function deletePostComment(
+  postId: string,
+  commentId: string,
+): Promise<{ comment_count: number }> {
+  return request(
+    `/posts/${encodeURIComponent(postId)}/comments/${encodeURIComponent(commentId)}`,
+    { method: "DELETE" },
+  );
 }
 
 export async function getPublicProfile(username: string): Promise<RealProfile> {
   const res = await request<{ user: RealProfile }>(
     `/users/${encodeURIComponent(username.toLowerCase())}`,
   );
-  return res.user;
+  return normalizeRealProfile(res.user);
 }
 
 export async function patchMe(input: {
@@ -465,6 +698,10 @@ export interface ProfileBundle {
   reposts: RealPost[];
   /** Active stories for the profile ring, when the backend sends them. */
   stories: RealPost[];
+  /** Saved-story highlights for the profile row (expired items included). */
+  highlights: Highlight[];
+  /** Active note bubble for the profile header, when visible. */
+  note: RealNote | null;
 }
 
 export async function getProfileBundle(
@@ -476,11 +713,13 @@ export async function getProfileBundle(
     reels?: RealPost[];
     reposts?: RealPost[];
     stories?: RealPost[];
+    highlights?: Highlight[];
+    note?: RealNote | null;
   }>(`/users/${encodeURIComponent(username.trim().toLowerCase())}`);
   const posts = Array.isArray(res.posts) ? res.posts : [];
   const reels = Array.isArray(res.reels) ? res.reels : [];
   return {
-    user: res.user,
+    user: normalizeRealProfile(res.user),
     // Profile grids are posts/reels only; stories go to the ring.
     posts: dedupePosts(posts).filter((post) => post.kind === "post"),
     reels: dedupePosts(reels).filter((post) => post.kind === "reel"),
@@ -490,6 +729,10 @@ export async function getProfileBundle(
       ...posts,
       ...reels,
     ]),
+    highlights: (Array.isArray(res.highlights) ? res.highlights : []).filter(
+      (h) => h && typeof h.id === "string" && Array.isArray(h.items),
+    ),
+    note: res.note ?? res.user.note ?? null,
   };
 }
 

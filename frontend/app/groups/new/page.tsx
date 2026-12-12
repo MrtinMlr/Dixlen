@@ -132,14 +132,16 @@ export default function NewGroupPage() {
 
         <div className="mt-5">
           <span className="text-sm font-bold text-vk-text dark:text-vk-dark-text">
-            Add people
+            Add {kind === "channel" ? "subscribers" : "members"}
           </span>
           <p className="mt-0.5 text-[13px] text-vk-text-alt dark:text-vk-dark-muted">
-            Optional. You can add people later from inside the conversation.
+            Optional. You can add{" "}
+            {kind === "channel" ? "subscribers" : "members"} later from
+            inside the conversation.
           </p>
 
           {members.length > 0 && (
-            <ul className="mt-3 flex flex-wrap gap-2" aria-label="Selected members">
+            <ul className="mt-3 flex flex-wrap gap-2" aria-label={kind === "channel" ? "Selected subscribers" : "Selected members"}>
               {members.map((member) => (
                 <li
                   key={member.username}
@@ -154,7 +156,7 @@ export default function NewGroupPage() {
                         prev.filter((m) => m.username !== member.username),
                       )
                     }
-                    className="flex h-6 w-6 items-center justify-center rounded-full transition-colors hover:bg-vk-violet/15 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-vk-violet"
+                    className="relative flex h-6 w-6 items-center justify-center rounded-full transition-colors after:absolute after:-inset-2.5 after:content-[''] hover:bg-vk-violet/15 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-vk-violet"
                   >
                     <IconX className="h-3.5 w-3.5" />
                   </button>

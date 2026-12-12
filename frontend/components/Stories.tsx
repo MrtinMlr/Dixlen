@@ -11,14 +11,18 @@ import {
 import { assetUrl } from "../lib/asset";
 import { useAuth } from "../lib/auth";
 import { timeAgo } from "../lib/api";
-import { AiBadge, BotAvatar } from "../lib/bot-avatar";
+import { AiBadge } from "../lib/bot-avatar";
+import { Avatar } from "./Avatar";
 import {
   activeStories,
   listRealPosts,
   listUserPosts,
   type RealPost,
 } from "../lib/posts-api";
-import { IconPlus, IconX } from "./icons";
+import { IconDots, IconPlus, IconSend, IconX } from "./icons";
+import { useRouter } from "next/navigation";
+import { RealApiError, replyToStory } from "../lib/real-api";
+import { SaveToHighlightSheet } from "./HighlightPicker";
 
 // Stories, Instagram model: posts with kind="story", visible for
 // 24 hours, and only here — never in the feed, Explore/search grids
@@ -44,7 +48,7 @@ export interface ViewerStory {
   caption?: string;
 }
 
-function realToViewerStory(post: RealPost): ViewerStory {
+export function realToViewerStory(post: RealPost): ViewerStory {
   return {
     id: post.id,
     username: post.author.username,
@@ -108,25 +112,47 @@ function useViewedStories(): [Set<string>, (id: string) => void] {
   return [viewed, markViewed];
 }
 
+export interface StoryMenuItem {
+  label: string;
+  danger?: boolean;
+  onClick: () => void;
+}
+
 export function StoryViewer({
   stories,
   startIndex,
   onClose,
   onViewed,
+  menuItems,
+  headerLabel,
+  onIndexChange,
 }: {
   stories: ViewerStory[];
   startIndex: number;
   onClose: () => void;
   onViewed: (id: string) => void;
+  /** Extra own-menu rows (highlight viewer: remove / rename / delete). */
+  menuItems?: StoryMenuItem[];
+  /** Shown next to the author instead of just the age (highlight title). */
+  headerLabel?: string;
+  onIndexChange?: (index: number) => void;
 }) {
+  const { realUser } = useAuth();
+  const router = useRouter();
   const [index, setIndex] = useState(startIndex);
+  const [reply, setReply] = useState("");
+  const [replyFocused, setReplyFocused] = useState(false);
+  const [replySending, setReplySending] = useState(false);
+  const [replyError, setReplyError] = useState("");
   const [progress, setProgress] = useState(0);
   const [paused, setPaused] = useState(false);
   const [holding, setHolding] = useState(false);
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [pickerOpen, setPickerOpen] = useState(false);
   const indexRef = useRef(index);
   indexRef.current = index;
   const pausedRef = useRef(false);
-  pausedRef.current = paused || holding;
+  pausedRef.current = paused || holding || menuOpen || pickerOpen || replyFocused || replySending;
   const videoRef = useRef<HTMLVideoElement>(null);
   const holdStartRef = useRef(0);
 
@@ -155,16 +181,28 @@ export function StoryViewer({
         onClose();
         return;
       }
+      setMenuOpen(false);
       setIndex(next);
       setProgress(0);
     },
     [onClose, stories.length],
   );
 
+  useEffect(() => {
+    onIndexChange?.(index);
+  }, [index, onIndexChange]);
+
   // Viewing a story marks its ring viewed, however you leave it.
   useEffect(() => {
     if (story) onViewed(story.id);
   }, [story, onViewed]);
+
+  // A half-typed reply belongs to the story it was typed against.
+  useEffect(() => {
+    setReply("");
+    setReplyError("");
+    setReplyFocused(false);
+  }, [index]);
 
   // Images: 5 seconds, then advance. Videos advance on `ended` and
   // drive the progress bar from playback time instead.
@@ -188,12 +226,14 @@ export function StoryViewer({
   useEffect(() => {
     const video = videoRef.current;
     if (!video) return;
-    if (paused || holding) video.pause();
+    if (paused || holding || menuOpen || pickerOpen || replyFocused) video.pause();
     else void video.play().catch(() => {});
-  }, [paused, holding, index]);
+  }, [paused, holding, menuOpen, pickerOpen, replyFocused, index]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      // Typing a reply: arrows/Escape belong to the input.
+      if ((e.target as HTMLElement | null)?.tagName === "INPUT") return;
       if (e.key === "Escape") onClose();
       if (e.key === "ArrowRight") go(1);
       if (e.key === "ArrowLeft") go(-1);
@@ -204,6 +244,38 @@ export function StoryViewer({
 
   if (!story) return null;
   const authorName = story.displayName ?? story.username;
+  const isOwnStory = Boolean(
+    realUser && story.username.toLowerCase() === realUser.username.toLowerCase(),
+  );
+  // Reply box: someone else's live story only. Highlight items can
+  // be past 24h -- those are expired and cannot take replies.
+  const storyExpired =
+    Date.now() - new Date(story.created_at).getTime() > 24 * 60 * 60 * 1000;
+  const canReply = Boolean(realUser) && !isOwnStory && !storyExpired;
+  const sendReply = async () => {
+    const text = reply.trim();
+    if (!text || replySending) return;
+    setReplySending(true);
+    setReplyError("");
+    try {
+      const { conversation_id } = await replyToStory(
+        story.username,
+        story.id,
+        text,
+      );
+      onClose();
+      router.push(
+        `/messages/thread?id=${encodeURIComponent(conversation_id)}&u=${encodeURIComponent(story.username)}&n=${encodeURIComponent(authorName)}`,
+      );
+    } catch (err) {
+      setReplyError(
+        err instanceof RealApiError
+          ? err.message
+          : "Could not send that reply. Try again.",
+      );
+      setReplySending(false);
+    }
+  };
 
   // Press-and-hold pauses (Instagram); a quick tap still navigates.
   const holdProps = (dir: 1 | -1) => ({
@@ -246,27 +318,22 @@ export function StoryViewer({
 
       {/* Header: author, time, pause, close */}
       <div className="flex items-center gap-2 px-3 pt-2">
-        {story.isBot ? (
-          <BotAvatar username={story.username} size={40} />
-        ) : story.avatarUrl ? (
-          <img
-            src={assetUrl(story.avatarUrl)}
-            alt=""
-            aria-hidden="true"
-            className="h-10 w-10 shrink-0 rounded-full object-cover"
-          />
-        ) : (
-          <span
-            aria-hidden="true"
-            className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-vk-violet text-sm font-bold text-white"
-          >
-            {story.username.charAt(0).toUpperCase()}
-          </span>
-        )}
-        <span className="flex min-w-0 flex-1 items-center gap-2 truncate text-sm font-bold text-white">
+        <Avatar
+          username={story.username}
+          displayName={story.displayName}
+          avatarUrl={story.avatarUrl}
+          isBot={story.isBot}
+          pixelSize={40}
+          ring={false}
+        />
+        <span
+          title={authorName}
+          className="flex min-w-0 flex-1 flex-wrap items-center gap-2 break-words text-sm font-bold text-white"
+        >
           {authorName}
           {story.isBot && <AiBadge />}
           <span className="ml-2 font-medium text-white/60">
+            {headerLabel ? `${headerLabel} · ` : ""}
             {timeAgo(story.created_at)}
           </span>
         </span>
@@ -278,6 +345,17 @@ export function StoryViewer({
         >
           {paused ? "Play" : "Pause"}
         </button>
+        {isOwnStory && (
+          <button
+            type="button"
+            onClick={() => setMenuOpen(true)}
+            aria-label="Story options"
+            aria-haspopup="menu"
+            className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full text-white transition-colors hover:bg-white/10"
+          >
+            <IconDots className="h-6 w-6" />
+          </button>
+        )}
         <button
           type="button"
           onClick={onClose}
@@ -337,6 +415,42 @@ export function StoryViewer({
         </p>
       )}
 
+      {/* Reply to this story: lands in the DM with the author as a
+          story_reply card. Never on your own story. */}
+      {canReply && (
+        <div className="px-4 pb-2">
+          <div className="flex items-center gap-2">
+            <input
+              value={reply}
+              onChange={(e) => setReply(e.target.value)}
+              onFocus={() => setReplyFocused(true)}
+              onBlur={() => setReplyFocused(false)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") void sendReply();
+                if (e.key === "Escape") e.currentTarget.blur();
+              }}
+              placeholder={`Reply to @${story.username}…`}
+              aria-label={`Reply to ${authorName}'s story`}
+              className="min-h-11 min-w-0 flex-1 rounded-full border border-white/40 bg-black/30 px-4 text-base text-white outline-none placeholder:text-white/60 focus:border-white"
+            />
+            <button
+              type="button"
+              onClick={() => void sendReply()}
+              disabled={replySending || !reply.trim()}
+              aria-label="Send story reply"
+              className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-vk-violet text-white transition-opacity disabled:opacity-40"
+            >
+              <IconSend className="h-5 w-5" />
+            </button>
+          </div>
+          {replyError && (
+            <p role="alert" className="mt-2 text-sm font-semibold text-red-300">
+              {replyError}
+            </p>
+          )}
+        </div>
+      )}
+
       {/* Labelled controls, so moving between stories never depends
           on guessing a tap zone. */}
       <div className="flex items-center justify-between gap-3 px-4 pb-[calc(1rem+env(safe-area-inset-bottom))]">
@@ -359,6 +473,64 @@ export function StoryViewer({
           {index === stories.length - 1 ? "Finish" : "Next"}
         </button>
       </div>
+
+      {/* Own-story menu: save to a highlight (before the 24h expiry
+          purge -- saved stories are exempt and stay on the profile),
+          plus caller rows in the highlight viewer. */}
+      {menuOpen && isOwnStory && (
+        <div className="absolute inset-0 z-10" role="menu" aria-label="Story options">
+          <button
+            type="button"
+            aria-label="Close story options"
+            onClick={() => setMenuOpen(false)}
+            className="absolute inset-0 cursor-default bg-black/50"
+          />
+          <div className="dx-sheet-up absolute inset-x-3 bottom-[calc(0.75rem+env(safe-area-inset-bottom))] overflow-hidden rounded-3xl bg-white p-2 dark:bg-vk-dark-card sm:inset-x-auto sm:right-4 sm:w-80">
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                setMenuOpen(false);
+                setPickerOpen(true);
+              }}
+              className="flex min-h-12 w-full items-center rounded-2xl px-4 text-left text-[15px] font-semibold text-vk-text transition-colors hover:bg-vk-highlight dark:text-vk-dark-text dark:hover:bg-vk-dark-alt"
+            >
+              Add to highlight
+            </button>
+            {(menuItems ?? []).map((item) => (
+              <button
+                key={item.label}
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  setMenuOpen(false);
+                  item.onClick();
+                }}
+                className={`flex min-h-12 w-full items-center rounded-2xl px-4 text-left text-[15px] font-semibold transition-colors hover:bg-vk-highlight dark:hover:bg-vk-dark-alt ${
+                  item.danger
+                    ? "text-vk-error"
+                    : "text-vk-text dark:text-vk-dark-text"
+                }`}
+              >
+                {item.label}
+              </button>
+            ))}
+            <button
+              type="button"
+              onClick={() => setMenuOpen(false)}
+              className="flex min-h-12 w-full items-center justify-center rounded-2xl px-4 text-[15px] font-semibold text-vk-text-alt transition-colors hover:bg-vk-highlight dark:text-vk-dark-muted dark:hover:bg-vk-dark-alt"
+            >
+              Cancel
+            </button>
+          </div>
+        </div>
+      )}
+      {pickerOpen && isOwnStory && (
+        <SaveToHighlightSheet
+          postId={story.id}
+          onClose={() => setPickerOpen(false)}
+        />
+      )}
     </div>
   );
 }
@@ -444,25 +616,16 @@ export function StoriesRow() {
 
   const circle = (story: ViewerStory, ringClass: string) => (
     <span className={`block shrink-0 rounded-full p-[2.5px] ${ringClass}`}>
-      {story.isBot ? (
-        <span className="block overflow-hidden rounded-full border-2 border-white dark:border-vk-dark-bg">
-          <BotAvatar username={story.username} size={56} />
-        </span>
-      ) : story.avatarUrl ? (
-        <img
-          src={assetUrl(story.avatarUrl)}
-          alt=""
-          aria-hidden="true"
-          className="h-14 w-14 rounded-full border-2 border-white object-cover dark:border-vk-dark-bg"
+      <span className="block overflow-hidden rounded-full border-2 border-white dark:border-vk-dark-bg">
+        <Avatar
+          username={story.username}
+          displayName={story.displayName}
+          avatarUrl={story.avatarUrl}
+          isBot={story.isBot}
+          size="md"
+          ring={false}
         />
-      ) : (
-        <span
-          aria-hidden="true"
-          className="flex h-14 w-14 items-center justify-center rounded-full border-2 border-white bg-vk-violet text-lg font-bold text-white dark:border-vk-dark-bg"
-        >
-          {story.username.charAt(0).toUpperCase()}
-        </span>
-      )}
+      </span>
     </span>
   );
 
@@ -489,25 +652,19 @@ export function StoriesRow() {
           >
             <span className="relative">
               <span className="block shrink-0 rounded-full bg-vk-border p-[2.5px] dark:bg-vk-dark-border">
-                {user.avatar_url ? (
-                  <img
-                    src={assetUrl(user.avatar_url)}
-                    alt=""
-                    aria-hidden="true"
-                    className="h-14 w-14 rounded-full border-2 border-white object-cover dark:border-vk-dark-bg"
+                <span className="block overflow-hidden rounded-full border-2 border-white dark:border-vk-dark-bg">
+                  <Avatar
+                    username={user.username}
+                    displayName={user.display_name}
+                    avatarUrl={user.avatar_url}
+                    size="md"
+                    ring={false}
                   />
-                ) : (
-                  <span
-                    aria-hidden="true"
-                    className="flex h-14 w-14 items-center justify-center rounded-full border-2 border-white bg-vk-violet text-lg font-bold text-white dark:border-vk-dark-bg"
-                  >
-                    {user.username.charAt(0).toUpperCase()}
-                  </span>
-                )}
+                </span>
               </span>
               {plusBadge}
             </span>
-            <span className="w-full truncate text-center text-xs text-vk-text-alt dark:text-vk-dark-muted">
+            <span className="w-full truncate text-center text-[13px] leading-5 text-vk-text-alt dark:text-vk-dark-muted">
               Add story
             </span>
           </button>
@@ -541,7 +698,8 @@ export function StoriesRow() {
                     : "bg-vk-violet",
                 )}
                 <span
-                  className={`w-16 truncate text-center text-xs ${
+                  title={name}
+                  className={`w-16 truncate text-center text-[13px] leading-5 ${
                     group.seen
                       ? "text-vk-text-alt2 dark:text-vk-dark-muted2"
                       : "font-medium text-vk-text dark:text-vk-dark-text"
@@ -555,7 +713,7 @@ export function StoriesRow() {
                   type="button"
                   onClick={openCreateStory}
                   aria-label="Add another story"
-                  className="absolute right-0 top-9 flex h-6 w-6 items-center justify-center rounded-full border-2 border-white bg-vk-violet text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-vk-violet dark:border-vk-dark-bg"
+                  className="absolute right-0 top-9 flex h-6 w-6 items-center justify-center rounded-full border-2 border-white bg-vk-violet text-white after:absolute after:-inset-2.5 after:content-[''] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-vk-violet dark:border-vk-dark-bg"
                 >
                   <IconPlus className="h-3.5 w-3.5" />
                 </button>
@@ -695,7 +853,7 @@ export function ProfileStoryAvatar({
           type="button"
           onClick={openCreateStory}
           aria-label={hasStory ? "Add another story" : "Add a story"}
-          className="absolute bottom-1 right-1 flex h-7 w-7 items-center justify-center rounded-full border-2 border-white bg-vk-violet text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-vk-violet dark:border-vk-dark-bg"
+          className="absolute bottom-1 right-1 flex h-7 w-7 items-center justify-center rounded-full border-2 border-white bg-vk-violet text-white after:absolute after:-inset-2 after:content-[''] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-vk-violet dark:border-vk-dark-bg"
         >
           <IconPlus className="h-4 w-4" />
         </button>

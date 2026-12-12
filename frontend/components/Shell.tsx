@@ -111,7 +111,7 @@ export function Shell({ children }: { children: React.ReactNode }) {
         }`}
       >
         <div
-          className={`mx-auto w-full min-w-0 max-w-[1120px] overflow-x-clip px-4 pt-4 sm:px-6 lg:pb-12 lg:pt-6 ${
+          className={`mx-auto w-full min-w-0 max-w-[1120px] overflow-x-clip px-4 pt-4 sm:px-6 lg:pb-12 lg:pt-6 2xl:max-w-[1280px] ${
             isThread
               ? "pb-0"
               : "pb-[calc(5.5rem+env(safe-area-inset-bottom))]"

@@ -130,7 +130,8 @@ export function EditProfile({
     <div className="fixed inset-0 z-[90]" role="dialog" aria-modal="true" aria-label="Edit profile">
       <button
         type="button"
-        aria-label="Close edit profile"
+        aria-hidden="true"
+        tabIndex={-1}
         onClick={onClose}
         className="dx-fade-in absolute inset-0 cursor-default bg-black/60"
       />

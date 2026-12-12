@@ -43,17 +43,19 @@ interface AuthState {
   token: string | null;
   loading: boolean;
   login: (login: string, password: string) => Promise<void>;
+  /** Resolves to the one-time recovery code, when the server sent one. */
   register: (
     username: string,
     email: string,
     password: string,
-  ) => Promise<void>;
+  ) => Promise<string | null>;
   logout: () => void;
   refreshMe: () => Promise<void>;
   /** Real account on the Cloudflare test backend, when signed in. */
   realUser: RealUser | null;
   loginReal: (username: string, password: string) => Promise<void>;
-  registerReal: (username: string, password: string) => Promise<void>;
+  /** Resolves to the one-time recovery code, when the server sent one. */
+  registerReal: (username: string, password: string) => Promise<string | null>;
 }
 
 const AuthContext = createContext<AuthState | null>(null);
@@ -200,13 +202,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const register = useCallback(
     async (username: string, email: string, password: string) => {
       if (IS_DEMO) {
-        const { user: real } = await realRegister(username, password);
+        const { user: real, recovery_code } = await realRegister(username, password);
         setRealUser(real);
-        return;
+        return recovery_code ?? null;
       }
-      await api.register({ username, email, password });
+      const { recovery_code } = await api.register({ username, email, password });
       // Register returns no token — sign in right away for a smooth start.
       await login(username, password);
+      return recovery_code ?? null;
     },
     [login],
   );
@@ -217,8 +220,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const registerReal = useCallback(async (username: string, password: string) => {
-    const { user: real } = await realRegister(username, password);
+    const { user: real, recovery_code } = await realRegister(username, password);
     setRealUser(real);
+    return recovery_code ?? null;
   }, []);
 
   const logout = useCallback(() => {

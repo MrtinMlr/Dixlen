@@ -37,6 +37,7 @@ import {
   IconX,
 } from "../../components/icons";
 import { EMOJI_LIST, REACTION_EMOJIS } from "../../components/StickerPanel";
+import { SafeImage, SafeVideo } from "../../components/SafeMedia";
 import { formatVoiceDuration } from "../../lib/chat-voice";
 import { listRealPosts } from "../../lib/posts-api";
 import {
@@ -452,7 +453,8 @@ export function Sheet({
     <div className="fixed inset-0 z-[90]" role="dialog" aria-modal="true" aria-label={label}>
       <button
         type="button"
-        aria-label={`Close ${label}`}
+        aria-hidden="true"
+        tabIndex={-1}
         onClick={onClose}
         className="dx-fade-in absolute inset-0 cursor-default bg-black/55"
       />
@@ -546,7 +548,8 @@ export function MessageContextMenu({
     <div className="fixed inset-0 z-[95]" role="menu" aria-label="Message actions">
       <button
         type="button"
-        aria-label="Close message actions"
+        aria-hidden="true"
+        tabIndex={-1}
         onClick={onClose}
         onContextMenu={(e) => {
           e.preventDefault();
@@ -1382,20 +1385,17 @@ export function PostShareCard({
     >
       <span className="relative block aspect-[9/13] w-full">
         {mediaUrl && isVideo ? (
-          <video
+          <SafeVideo
             src={mediaUrl}
-            muted
-            playsInline
-            preload="metadata"
-            aria-hidden="true"
+            caption={caption ?? undefined}
+            compact
             className="absolute inset-0 h-full w-full object-cover"
           />
         ) : mediaUrl ? (
-          <img
+          <SafeImage
             src={mediaUrl}
-            alt=""
-            aria-hidden="true"
-            loading="lazy"
+            caption={caption ?? undefined}
+            compact
             className="absolute inset-0 h-full w-full object-cover"
           />
         ) : (
@@ -1406,7 +1406,7 @@ export function PostShareCard({
             {caption || "Shared post"}
           </span>
         )}
-        <span className="absolute inset-0 bg-gradient-to-t from-black/70 via-transparent to-black/35" aria-hidden="true" />
+        <span className="pointer-events-none absolute inset-0 bg-gradient-to-t from-black/70 via-transparent to-black/35" aria-hidden="true" />
         <span className="absolute left-2.5 top-2.5 flex max-w-[calc(100%-1.25rem)] items-center gap-2">
           {authorAvatarUrl ? (
             <img
@@ -1424,7 +1424,7 @@ export function PostShareCard({
             {authorUsername ? `@${authorUsername}` : authorName || "Dixlen"}
           </span>
         </span>
-        <span className="absolute left-1/2 top-1/2 flex h-14 w-14 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full bg-black/45 text-white backdrop-blur-sm" aria-hidden="true">
+        <span className="pointer-events-none absolute left-1/2 top-1/2 flex h-14 w-14 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full bg-black/45 text-white backdrop-blur-sm" aria-hidden="true">
           <IconPlay className="ml-1 h-7 w-7" />
         </span>
         <span className="absolute inset-x-3 bottom-2.5 flex items-end justify-between gap-2">
@@ -1435,6 +1435,102 @@ export function PostShareCard({
         </span>
       </span>
     </Link>
+  );
+}
+
+/**
+ * Story-reply card for kind:"story_reply": the story preview the
+ * reply was sent against (live summary, or the send-time snapshot
+ * after the story expired), labelled honestly once it is gone.
+ * Not a link -- an expired story has nowhere to open.
+ */
+export function StoryReplyCard({
+  label,
+  caption,
+  mediaUrl,
+  mediaType,
+  authorUsername,
+  authorAvatarUrl,
+  expired,
+}: {
+  label: string;
+  caption?: string | null;
+  mediaUrl?: string | null;
+  mediaType?: string | null;
+  authorUsername?: string | null;
+  authorAvatarUrl?: string | null;
+  expired?: boolean;
+}) {
+  const isVideo =
+    Boolean(mediaUrl) &&
+    (mediaType?.startsWith("video/") ||
+      /\.(mp4|webm|mov)(?:[?#]|$)/i.test(mediaUrl ?? ""));
+  return (
+    <div className="w-44 max-w-full">
+      <p className="mb-1.5 text-xs font-semibold text-vk-text-alt dark:text-vk-dark-muted">
+        {label}
+      </p>
+      <div
+        className="relative block overflow-hidden rounded-[18px] bg-neutral-900 shadow-sm"
+        role="img"
+        aria-label={`${label}${expired ? ". Story expired" : ""}`}
+      >
+        <span className="relative block aspect-[9/13] w-full">
+          {mediaUrl && isVideo ? (
+            <SafeVideo
+              src={mediaUrl}
+              caption={caption ?? undefined}
+              compact
+              className={`absolute inset-0 h-full w-full object-cover ${expired ? "opacity-60" : ""}`}
+            />
+          ) : mediaUrl ? (
+            <SafeImage
+              src={mediaUrl}
+              caption={caption ?? undefined}
+              compact
+              className={`absolute inset-0 h-full w-full object-cover ${expired ? "opacity-60" : ""}`}
+            />
+          ) : (
+            <span
+              className="absolute inset-0 flex items-center justify-center px-4 text-center text-sm font-semibold text-white/85"
+              style={{ background: "linear-gradient(160deg,#615dfa,#312e81)" }}
+            >
+              {caption || "Story"}
+            </span>
+          )}
+          <span className="pointer-events-none absolute inset-0 bg-gradient-to-t from-black/70 via-transparent to-black/35" aria-hidden="true" />
+          <span className="absolute left-2.5 top-2.5 flex max-w-[calc(100%-1.25rem)] items-center gap-2">
+            {authorAvatarUrl ? (
+              <img
+                src={authorAvatarUrl}
+                alt=""
+                aria-hidden="true"
+                className="h-7 w-7 shrink-0 rounded-full object-cover ring-2 ring-white/70"
+              />
+            ) : (
+              <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-vk-violet text-[11px] font-bold text-white ring-2 ring-white/70" aria-hidden="true">
+                {(authorUsername || "?").charAt(0).toUpperCase()}
+              </span>
+            )}
+            <span className="min-w-0 truncate text-[13px] font-bold text-white">
+              {authorUsername ? `@${authorUsername}` : "Story"}
+            </span>
+          </span>
+          <span className="absolute inset-x-3 bottom-2.5 flex flex-col gap-1">
+            {expired && (
+              <span className="w-fit rounded-full bg-black/60 px-2 py-0.5 text-[11px] font-bold text-white">
+                Story expired
+              </span>
+            )}
+            {caption && mediaUrl ? (
+              <span className="line-clamp-2 text-[13px] font-medium leading-5 text-white">
+                {caption}
+              </span>
+            ) : null}
+          </span>
+        </span>
+      </div>
+    </div>
   );
 }
 

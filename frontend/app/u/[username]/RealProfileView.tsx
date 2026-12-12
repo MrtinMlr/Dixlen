@@ -11,7 +11,9 @@ import { useRouter } from "next/navigation";
 import { useState } from "react";
 import { Avatar } from "../../../components/Avatar";
 import { EditProfile } from "../../../components/EditProfile";
+import { Highlights } from "../../../components/Highlights";
 import { ProfileStoryAvatar } from "../../../components/Stories";
+import { ProfileNoteWrap } from "../../../components/Notes";
 import {
   ProfileTabBar,
   RealPostsPanel,
@@ -42,9 +44,10 @@ export default function RealProfileView({
   const [notice, setNotice] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  const [messageBusy, setMessageBusy] = useState(false);
   const [editOpen, setEditOpen] = useState(false);
   const [profile, setProfile] = useState<RealProfile>(bundle.user);
-  const [following, setFollowing] = useState(false);
+  const [following, setFollowing] = useState(Boolean(bundle.user.is_following));
   const [followers, setFollowers] = useState<number | null>(
     bundle.user.followers_count ?? null,
   );
@@ -55,9 +58,13 @@ export default function RealProfileView({
   const isBot = Boolean(profile.is_bot || bot);
   const displayName = profile.display_name || bot?.name || username;
   const bio = profile.bio || bot?.bio || "";
+  // Header "posts" = posts + reels (backend post_count, normalized
+  // to posts_count); the Posts tab shows that same combined grid.
   const postsTotal =
     profile.posts_count ?? bundle.posts.length + bundle.reels.length;
   const followingCount = profile.following_count ?? 0;
+  const isPrivateLocked =
+    Boolean(profile.is_private) && profile.can_view_content === false && !isOwn;
 
   const share = async () => {
     const url = shareProfileUrl(username);
@@ -71,7 +78,7 @@ export default function RealProfileView({
     } catch {
       try {
         await navigator.clipboard.writeText(url);
-        setNotice(`Profile link copied: ${url}`);
+        setNotice("Link copied");
       } catch {
         setNotice(url);
       }
@@ -79,12 +86,12 @@ export default function RealProfileView({
   };
 
   const message = async () => {
-    if (busy) return;
+    if (messageBusy) return;
     if (!realUser) {
       router.push(`/login?next=${encodeURIComponent(`/@${username}`)}`);
       return;
     }
-    setBusy(true);
+    setMessageBusy(true);
     setError("");
     try {
       const conversationId = await createDm(username);
@@ -95,7 +102,7 @@ export default function RealProfileView({
           ? err.message
           : "Could not open the conversation. Try again.",
       );
-      setBusy(false);
+      setMessageBusy(false);
     }
   };
 
@@ -133,6 +140,13 @@ export default function RealProfileView({
   return (
     <div className="mx-auto w-full min-w-0 max-w-2xl">
       <div className="flex items-center gap-5 px-1 pt-2 sm:gap-8">
+        <ProfileNoteWrap
+          username={username}
+          displayName={displayName}
+          avatarUrl={profile.avatar_url}
+          isOwn={isOwn}
+          initialNote={bundle.note ?? profile.note ?? null}
+        >
         <ProfileStoryAvatar
           username={username}
           displayName={displayName}
@@ -151,6 +165,7 @@ export default function RealProfileView({
             />
           )}
         </ProfileStoryAvatar>
+        </ProfileNoteWrap>
         <dl className="grid min-w-0 flex-1 grid-cols-3 text-center">
           {[
             [String(postsTotal), "posts"],
@@ -185,6 +200,12 @@ export default function RealProfileView({
         ) : (
           <p className="mt-1 text-sm text-vk-text-alt dark:text-vk-dark-muted">
             No bio yet.
+          </p>
+        )}
+        {isPrivateLocked && (
+          <p className="mt-2 rounded-[10px] bg-vk-highlight px-3.5 py-2.5 text-[13px] leading-5 text-vk-text dark:bg-vk-dark-alt dark:text-vk-dark-text">
+            This account is private. Follow @{username} to see their
+            posts, reels and stories. Following takes effect right away.
           </p>
         )}
         {isBot && (
@@ -229,11 +250,12 @@ export default function RealProfileView({
             <button
               type="button"
               onClick={() => void message()}
-              disabled={busy}
+              disabled={messageBusy}
+              aria-busy={messageBusy}
               className={`dx-btn min-h-11 flex-1 ${isBot ? "dx-btn-primary" : "dx-btn-secondary"}`}
             >
               <IconMessage className="h-4 w-4" />
-              Message
+              {messageBusy ? "Opening…" : "Message"}
             </button>
             <button
               type="button"
@@ -260,6 +282,12 @@ export default function RealProfileView({
         </p>
       )}
 
+      <Highlights
+        username={username}
+        isOwn={isOwn}
+        initialHighlights={bundle.highlights}
+      />
+
       <div className="mt-6">
         <ProfileTabBar tab={tab} onChange={setTab} />
       </div>
@@ -267,15 +295,15 @@ export default function RealProfileView({
       {tab === "posts" && (
         <RealPostsPanel
           username={username}
-          kind="post"
-          posts={bundle.posts}
+          kind="all"
+          posts={[...bundle.posts, ...bundle.reels]}
           hideCreateAction={!isOwn}
-          emptyTitle="No posts yet"
+          emptyTitle={isPrivateLocked ? "This account is private" : "No posts yet"}
           emptyBody={
             isBot
               ? `@${username} has not posted anything.`
               : isOwn
-                ? "Posts you publish with the + button will show up here."
+                ? "Posts and reels you publish with the + button will show up here."
                 : `@${username} has not posted yet.`
           }
         />
@@ -299,7 +327,14 @@ export default function RealProfileView({
       {tab === "reposts" && (
         <RepostsPanel username={username} real posts={bundle.reposts} />
       )}
-      {tab === "shop" && <ShopPanel username={username} real />}
+      {tab === "shop" && (
+        <ShopPanel
+          username={username}
+          real
+          isOwn={isOwn}
+          onMessage={isOwn || isBot ? undefined : () => void message()}
+        />
+      )}
 
       {isOwn && (
         <EditProfile

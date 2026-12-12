@@ -1,4 +1,4 @@
-// GroupTile: the one group card, used in the directory and Discover.
+// GroupTile: the one group card, used in the directory and Explore.
 // Scannable in one glance (Jakob): cover, name, privacy and member
 // count, one line of description, then a single Join / Joined action
 // when the caller wires one up. The whole text block is the link; the

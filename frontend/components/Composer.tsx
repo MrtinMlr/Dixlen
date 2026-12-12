@@ -105,8 +105,8 @@ const AUDIENCES: {
   },
   {
     key: "friends",
-    label: "Friends",
-    hint: "Only your friends can see this post.",
+    label: "Contacts",
+    hint: "Only your contacts, the people you talk to, can see this post.",
     icon: <IconUsers className="h-4 w-4" />,
   },
   {

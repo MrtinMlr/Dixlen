@@ -1,0 +1,280 @@
+"use client";
+
+// Own-post ... menu pieces shared by feed/profile/reels/post
+// detail: edit caption (PATCH /posts/:id) and delete own post
+// (DELETE /posts/:id). The dropdown flips up when the button sits
+// near the viewport bottom so the menu is never cut off.
+
+import { useEffect, useRef, useState } from "react";
+import {
+  MAX_CAPTION_CHARS,
+  deleteRealPost,
+  updatePostCaption,
+  type RealPost,
+} from "../lib/posts-api";
+import { RealApiError } from "../lib/real-api";
+import { IconDelete, IconDots, IconEdit } from "./icons";
+
+/** True when a menu of `menuHeight` would spill past the viewport. */
+export function menuOpensUp(button: HTMLElement | null, menuHeight = 220): boolean {
+  if (!button) return false;
+  const rect = button.getBoundingClientRect();
+  return window.innerHeight - rect.bottom < menuHeight && rect.top > menuHeight;
+}
+
+export function EditCaptionDialog({
+  post,
+  onClose,
+  onSaved,
+}: {
+  post: Pick<RealPost, "id" | "caption">;
+  onClose: () => void;
+  onSaved: (caption: string) => void;
+}) {
+  const [caption, setCaption] = useState(post.caption);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState("");
+  const areaRef = useRef<HTMLTextAreaElement>(null);
+
+  useEffect(() => {
+    areaRef.current?.focus();
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape") onClose();
+    };
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
+  }, [onClose]);
+
+  const save = async () => {
+    if (saving) return;
+    setSaving(true);
+    setError("");
+    try {
+      const updated = await updatePostCaption(post.id, caption.trim());
+      onSaved(updated.caption);
+      onClose();
+    } catch (err) {
+      setError(
+        err instanceof RealApiError ? err.message : "Could not save the caption.",
+      );
+      setSaving(false);
+    }
+  };
+
+  return (
+    <div
+      className="fixed inset-0 z-[100] flex items-end justify-center sm:items-center"
+      role="dialog"
+      aria-modal="true"
+      aria-label="Edit caption"
+    >
+      <button
+        type="button"
+        aria-label="Cancel editing"
+        onClick={onClose}
+        className="dx-fade-in absolute inset-0 cursor-default bg-black/55"
+      />
+      <div className="dx-sheet-up relative z-10 w-full max-w-[520px] rounded-t-[24px] bg-white p-5 pb-[calc(1.25rem+env(safe-area-inset-bottom))] shadow-2xl dark:bg-vk-dark-card sm:rounded-[24px] sm:pb-5">
+        <h2 className="text-[17px] font-bold text-vk-text dark:text-vk-dark-text">
+          Edit caption
+        </h2>
+        <label className="mt-3 block">
+          <span className="sr-only">Caption</span>
+          <textarea
+            ref={areaRef}
+            value={caption}
+            onChange={(event) => setCaption(event.target.value)}
+            maxLength={MAX_CAPTION_CHARS}
+            rows={5}
+            placeholder="Write a caption…"
+            className="dx-input w-full resize-y text-[15px] leading-6"
+          />
+        </label>
+        <p className="mt-1 text-right text-xs tabular-nums text-vk-text-alt2 dark:text-vk-dark-muted2">
+          {caption.length}/{MAX_CAPTION_CHARS}
+        </p>
+        {error && (
+          <p role="alert" className="mt-2 text-sm font-semibold text-vk-error">
+            {error}
+          </p>
+        )}
+        <div className="mt-4 flex gap-2">
+          <button
+            type="button"
+            onClick={onClose}
+            className="dx-btn dx-btn-secondary min-h-11 flex-1"
+          >
+            Cancel
+          </button>
+          <button
+            type="button"
+            onClick={() => void save()}
+            disabled={saving}
+            className="dx-btn dx-btn-primary min-h-11 flex-1 disabled:opacity-50"
+          >
+            {saving ? "Saving…" : "Save"}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/**
+ * The ... button + menu overlaid on a profile/explore grid tile.
+ * Only render it for the signed-in user's own posts. The tile link
+ * sits underneath; this button stops the tap from opening the post.
+ */
+export function OwnPostTileMenu({
+  post,
+  onDeleted,
+  onCaptionSaved,
+}: {
+  post: RealPost;
+  onDeleted?: (id: string) => void;
+  onCaptionSaved?: (id: string, caption: string) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const [opensUp, setOpensUp] = useState(false);
+  const [confirmingDelete, setConfirmingDelete] = useState(false);
+  const [editing, setEditing] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const wrapRef = useRef<HTMLDivElement>(null);
+  const buttonRef = useRef<HTMLButtonElement>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    const onDocClick = (event: MouseEvent) => {
+      if (wrapRef.current && !wrapRef.current.contains(event.target as Node)) {
+        setOpen(false);
+        setConfirmingDelete(false);
+      }
+    };
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        setOpen(false);
+        setConfirmingDelete(false);
+      }
+    };
+    document.addEventListener("mousedown", onDocClick);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("mousedown", onDocClick);
+      document.removeEventListener("keydown", onKey);
+    };
+  }, [open]);
+
+  const remove = async () => {
+    if (busy) return;
+    setBusy(true);
+    setError("");
+    try {
+      await deleteRealPost(post.id);
+      setOpen(false);
+      onDeleted?.(post.id);
+    } catch (err) {
+      setError(
+        err instanceof RealApiError ? err.message : "Could not delete this post.",
+      );
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div ref={wrapRef} className="absolute bottom-1.5 right-1.5 z-20">
+      <button
+        ref={buttonRef}
+        type="button"
+        aria-label="Your post options"
+        aria-expanded={open}
+        aria-haspopup="menu"
+        onClick={(event) => {
+          event.preventDefault();
+          event.stopPropagation();
+          setOpensUp(menuOpensUp(buttonRef.current, 200));
+          setConfirmingDelete(false);
+          setOpen((value) => !value);
+        }}
+        className="flex h-11 w-11 items-center justify-center rounded-full bg-black/55 text-white backdrop-blur-sm transition-colors hover:bg-black/70 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-vk-violet"
+      >
+        <IconDots className="h-5 w-5" />
+      </button>
+      {open && (
+        <div
+          role="menu"
+          aria-label="Your post options"
+          className={`dx-menu absolute right-0 z-30 w-56 max-w-[calc(100vw-2rem)] ${
+            opensUp ? "bottom-full mb-1" : "top-full mt-1"
+          }`}
+          onClick={(event) => event.stopPropagation()}
+        >
+          {confirmingDelete ? (
+            <div className="px-3 py-2">
+              <p className="text-[15px] font-bold text-vk-text dark:text-vk-dark-text">
+                Delete this post?
+              </p>
+              <p className="mt-1 text-sm leading-6 text-vk-text-alt dark:text-vk-dark-muted">
+                It will be removed for everyone, with its comments,
+                likes and reposts.
+              </p>
+              {error && (
+                <p role="alert" className="mt-2 text-sm font-semibold text-vk-error">
+                  {error}
+                </p>
+              )}
+              <div className="mt-3 flex gap-2">
+                <button
+                  type="button"
+                  onClick={() => setConfirmingDelete(false)}
+                  className="dx-btn dx-btn-secondary min-h-11 flex-1"
+                >
+                  Keep it
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void remove()}
+                  disabled={busy}
+                  className="dx-btn min-h-11 flex-1 bg-vk-error text-white hover:bg-vk-red-hover disabled:opacity-50"
+                >
+                  {busy ? "Deleting…" : "Delete"}
+                </button>
+              </div>
+            </div>
+          ) : (
+            <>
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  setOpen(false);
+                  setEditing(true);
+                }}
+                className="dx-menu-item"
+              >
+                <IconEdit className="h-4 w-4 shrink-0" />
+                Edit caption
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => setConfirmingDelete(true)}
+                className="dx-menu-item text-vk-error"
+              >
+                <IconDelete className="h-4 w-4 shrink-0" />
+                Delete post
+              </button>
+            </>
+          )}
+        </div>
+      )}
+      {editing && (
+        <EditCaptionDialog
+          post={post}
+          onClose={() => setEditing(false)}
+          onSaved={(caption) => onCaptionSaved?.(post.id, caption)}
+        />
+      )}
+    </div>
+  );
+}

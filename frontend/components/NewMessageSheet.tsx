@@ -432,7 +432,7 @@ function CreateFlow({
         />
         {!isGroup && (
           <p className="px-1 pt-2 text-[13px] text-vk-text-alt2 dark:text-vk-dark-muted2">
-            Only admins can post in a channel. Members can read and react.
+            Only admins can post in a channel. Subscribers can read and react.
           </p>
         )}
 
@@ -765,7 +765,8 @@ export function NewMessageSheet({
     >
       <button
         type="button"
-        aria-label="Close"
+        aria-hidden="true"
+        tabIndex={-1}
         onClick={onClose}
         className="dx-fade-in absolute inset-0 bg-black/45"
       />

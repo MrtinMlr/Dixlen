@@ -2,10 +2,10 @@
 
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { displayNameOf, timeAgo, type PostView } from "../lib/api";
 import { useAuth } from "../lib/auth";
-import { AiBadge, BotAvatar } from "../lib/bot-avatar";
+import { AiBadge } from "../lib/bot-avatar";
 import { botForUsername } from "../lib/bots";
 import {
   collectionsContaining,
@@ -18,16 +18,23 @@ import {
   toggleFavoriteAuthor,
 } from "../lib/local-social";
 import {
+  deleteRealPost,
+  recordPostShare,
   toggleLike,
   toggleRepost,
   type RealPost,
 } from "../lib/posts-api";
-import { profileHref } from "../lib/profile-link";
+import { profileHref, shareReelUrl } from "../lib/profile-link";
 import { RealApiError } from "../lib/real-api";
 import { Avatar } from "./Avatar";
+import { EditCaptionDialog, menuOpensUp } from "./OwnPostMenu";
+import { PostComments } from "./PostComments";
+import { MediaErrorState, SafeImage, SafeVideo } from "./SafeMedia";
 import {
   IconChat,
   IconChevronDown,
+  IconDelete,
+  IconEdit,
   IconCheck,
   IconDots,
   IconIgBookmark,
@@ -49,9 +56,10 @@ import {
 // the menu, grouped, with mute / block / report separated at the
 // bottom where they are easy to find but hard to hit by accident.
 //
-// There is no report, mute or block endpoint yet, in the demo or
-// the real API, so those flows say so plainly instead of faking
-// success. No level badge, Pro pill or points chip on the card:
+// Comments are real (backend migration 0015) and your own posts
+// get Edit caption / Delete in the menu. There is no report, mute
+// or block endpoint yet, so those flows say so plainly instead of
+// faking success. No level badge, Pro pill or points chip on the card:
 // gamification does not compete with the post itself.
 
 export const REACTIONS = [
@@ -90,8 +98,19 @@ function MediaTile({
   href: string;
 }) {
   const [failed, setFailed] = useState(false);
-  const darkTile = (
-    <div className="flex aspect-video w-full flex-col items-center justify-center bg-vk-text px-4 dark:bg-vk-dark-alt">
+  const [attempt, setAttempt] = useState(0);
+  const darkTile = failed ? (
+    <MediaErrorState
+      kind={media.kind === "video" ? "video" : "image"}
+      caption={media.title}
+      className="aspect-video w-full"
+      onRetry={() => {
+        setAttempt((n) => n + 1);
+        setFailed(false);
+      }}
+    />
+  ) : (
+    <div className="flex aspect-video w-full flex-col items-center justify-center bg-gradient-to-br from-vk-violet to-vk-text px-4 dark:to-vk-dark-alt">
       <span className="flex h-14 w-14 items-center justify-center rounded-full bg-white/20">
         {media.kind === "video" ? (
           <IconIgPlay className="ml-1 h-7 w-7 text-white" />
@@ -145,6 +164,7 @@ function MediaTile({
         <div className="flex aspect-video w-full flex-col items-center justify-center bg-vk-text px-4 dark:bg-vk-dark-alt">
           {media.url && !failed ? (
             <img
+              key={attempt}
               src={media.url}
               alt={media.title}
               className="h-40 w-40 max-w-full object-contain"
@@ -171,6 +191,7 @@ function MediaTile({
     return (
       <Link href={href} aria-label={`Open in Reels: ${media.title}`} className={`block ${BLEED}`}>
         <img
+          key={attempt}
           src={media.url}
           alt={media.title}
           className="block h-auto max-h-[560px] w-full object-cover"
@@ -337,7 +358,7 @@ function ActionSentence({ post }: { post: PostView }) {
 }
 
 type SafetyAction = "mute" | "block" | "report";
-type MenuView = "main" | "save" | "confirm" | "done";
+type MenuView = "main" | "save" | "confirm" | "done" | "delete";
 
 export function PostCard({
   post: initialPost,
@@ -355,8 +376,14 @@ export function PostCard({
   const loginHref = `/?next=${encodeURIComponent(pathname)}`;
   const [post, setPost] = useState(initialPost);
   const [commentsOpen, setCommentsOpen] = useState(defaultCommentsOpen);
-  const [comments, setComments] = useState<unknown[] | null>(null);
-  const [imageFailed, setImageFailed] = useState(false);
+  const [commentCount, setCommentCount] = useState(
+    realPost?.comment_count ?? initialPost.comments_count ?? 0,
+  );
+  const [menuOpensUpState, setMenuOpensUpState] = useState(false);
+  const [editingCaption, setEditingCaption] = useState(false);
+  const [deletingPost, setDeletingPost] = useState(false);
+  const [postDeleted, setPostDeleted] = useState(false);
+  const [captionOverride, setCaptionOverride] = useState<string | null>(null);
   const [menuOpen, setMenuOpen] = useState(false);
   const [menuView, setMenuView] = useState<MenuView>("main");
   const [safetyAction, setSafetyAction] = useState<SafetyAction>("report");
@@ -369,6 +396,7 @@ export function PostCard({
   const [repostBusy, setRepostBusy] = useState(false);
   const [actionError, setActionError] = useState("");
   const [linkCopied, setLinkCopied] = useState(false);
+  const [shareCount, setShareCount] = useState<number | null>(null);
   const [, setSaveTick] = useState(0);
   const menuRef = useRef<HTMLDivElement>(null);
   const pickerRef = useRef<HTMLDivElement>(null);
@@ -377,7 +405,9 @@ export function PostCard({
   // Tapping feed media opens the post in the Reels viewer at that
   // item (Martin, 2026-12-12); real posts deep-link by backend id.
   const reelsHref = `/reels?id=${encodeURIComponent(realPost?.id ?? post.id)}`;
-  const isOwnPost = me?.username === post.author.username;
+  const isOwnPost =
+    (realUser?.username ?? me?.username) === post.author.username;
+  const canManagePost = isOwnPost && Boolean(realPost) && Boolean(realUser);
 
   // Keep the card in sync when the feed refreshes the post (the
   // silent signed-in refresh merges in my_reaction and counts).
@@ -388,6 +418,9 @@ export function PostCard({
   useEffect(() => {
     setReposted(Boolean(realPost?.reposted_by_me));
     setRepostCount(realPost?.repost_count ?? 0);
+    if (typeof realPost?.comment_count === "number") {
+      setCommentCount(realPost.comment_count);
+    }
   }, [realPost]);
 
   useEffect(() => {
@@ -413,16 +446,6 @@ export function PostCard({
       document.removeEventListener("keydown", onKey);
     };
   }, [menuOpen, pickerOpen]);
-
-  const loadComments = useCallback(async () => {
-    // The real backend has no comments endpoint yet. Show the honest
-    // not-connected note instead of sample comments.
-    setComments([]);
-  }, []);
-
-  useEffect(() => {
-    if (commentsOpen && comments === null) void loadComments();
-  }, [commentsOpen, comments, loadComments]);
 
   // Only Like exists on the real backend; other reactions say so
   // instead of pretending to save.
@@ -521,6 +544,23 @@ export function PostCard({
     }
   };
 
+  const deleteOwnPost = async () => {
+    if (!realPost || deletingPost) return;
+    setDeletingPost(true);
+    setActionError("");
+    try {
+      await deleteRealPost(realPost.id);
+      setMenuOpen(false);
+      setPostDeleted(true);
+    } catch (err) {
+      setMenuOpen(false);
+      setActionError(
+        err instanceof RealApiError ? err.message : "Could not delete this post.",
+      );
+      setDeletingPost(false);
+    }
+  };
+
   const copyText = async (value: string, done: () => void) => {
     try {
       await navigator.clipboard.writeText(value);
@@ -531,27 +571,38 @@ export function PostCard({
   };
 
   const copyPostText = () =>
-    void copyText(post.body, () => {
+    void copyText(captionOverride ?? post.body, () => {
       setCopied(true);
       window.setTimeout(() => setCopied(false), 2000);
     });
 
   const sharePost = () =>
-    void copyText(`${window.location.origin}/posts/${post.id}`, () => {
+    void copyText(shareReelUrl(realPost?.id ?? post.id), () => {
       setLinkCopied(true);
       window.setTimeout(() => setLinkCopied(false), 2000);
+      // External share: count it for the author's insights. Own
+      // posts are skipped server-side; share-to-chat is counted
+      // from the post_share message instead.
+      if (realPost && realUser && !isOwnPost) {
+        void recordPostShare(realPost.id)
+          .then((count) => setShareCount(count))
+          .catch(() => {
+            /* counting must never break sharing */
+          });
+      }
     });
 
   const total = totalReactions(post.reaction_counts);
   const myReaction = REACTIONS.find((r) => r.key === post.my_reaction);
-  const shares = post.shares_count ?? 0;
+  const shares = shareCount ?? post.shares_count ?? 0;
   const audienceLabel =
     post.visibility === "friends"
-      ? "Friends only"
+      ? "Contacts only"
       : post.visibility === "close_friends"
         ? "Close Friends only"
         : null;
-  const showBody = post.body && !(post.poll && post.body === post.poll.question);
+  const displayBody = captionOverride ?? post.body;
+  const showBody = displayBody && !(post.poll && displayBody === post.poll.question);
   const myCollections = me ? collectionsFor(me.username) : [];
   const savedHere = me ? collectionsContaining(me.username, post.id) : [];
   const isSaved = me ? isPostSaved(me.username, post.id) : false;
@@ -601,6 +652,19 @@ export function PostCard({
   const actionBtn =
     "flex min-h-11 min-w-0 flex-1 items-center justify-center gap-1 rounded-full px-0.5 text-[13px] font-semibold transition-colors hover:bg-vk-highlight dark:hover:bg-vk-dark-alt sm:gap-1.5 sm:px-1 sm:text-sm";
 
+  if (postDeleted) {
+    return (
+      <article className="dx-card min-w-0 px-4 py-6 text-center sm:px-5" role="status">
+        <p className="text-[15px] font-bold text-vk-text dark:text-vk-dark-text">
+          Post deleted
+        </p>
+        <p className="mt-1 text-sm text-vk-text-alt dark:text-vk-dark-muted">
+          This post is gone for everyone.
+        </p>
+      </article>
+    );
+  }
+
   return (
     <article className="dx-card min-w-0 px-4 py-4 sm:px-5">
       {/* Header: avatar, name, handle and time, menu at the right. */}
@@ -610,23 +674,21 @@ export function PostCard({
           className="shrink-0 rounded-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-vk-violet"
           aria-label={`${author.name}'s profile`}
         >
-          {realPost?.author.is_bot || botForUsername(post.author.username) ? (
-            <BotAvatar username={post.author.username} size={44} />
-          ) : (
-            <Avatar
-              username={post.author.username}
-              displayName={post.author.display_name}
-              avatarUrl={post.author.avatar_url}
-              size="sm"
-              ring={false}
-            />
-          )}
+          <Avatar
+            username={post.author.username}
+            displayName={post.author.display_name}
+            avatarUrl={post.author.avatar_url}
+            isBot={Boolean(realPost?.author.is_bot)}
+            size="sm"
+            ring={false}
+          />
         </Link>
         <div className="min-w-0 flex-1">
           <p className="flex flex-wrap items-center gap-x-1.5 text-[15px] leading-5">
             <Link
               href={profileHref(post.author.username)}
-              className="max-w-full truncate font-bold text-vk-text hover:underline dark:text-vk-dark-text"
+              title={author.name}
+              className="max-w-full break-words font-bold text-vk-text hover:underline dark:text-vk-dark-text"
             >
               {author.name}
             </Link>
@@ -638,7 +700,9 @@ export function PostCard({
             <ActionSentence post={post} />
           </p>
           <p className="mt-0.5 flex flex-wrap items-center gap-x-1.5 text-[13px] text-vk-text-alt2 dark:text-vk-dark-muted2">
-            <span className="max-w-[160px] truncate">@{post.author.username}</span>
+            <span title={`@${post.author.username}`} className="break-all">
+              @{post.author.username}
+            </span>
             <span aria-hidden="true">·</span>
             <span>{timeAgo(post.created_at)}</span>
             {audienceLabel && (
@@ -653,8 +717,13 @@ export function PostCard({
         <div className="relative -mr-2 shrink-0" ref={menuRef}>
           <button
             type="button"
-            onClick={() => {
+            onClick={(event) => {
               setMenuView("main");
+              // Near the viewport bottom the menu flips up so it
+              // is never cut off below the fold.
+              setMenuOpensUpState(
+                menuOpensUp(event.currentTarget, 440),
+              );
               setMenuOpen((v) => !v);
             }}
             aria-label="Post options"
@@ -668,10 +737,41 @@ export function PostCard({
             <div
               role="menu"
               aria-label="Post options"
-              className="dx-menu absolute right-0 top-full z-50 mt-1 w-64 max-w-[calc(100vw-2rem)]"
+              className={`dx-menu absolute right-0 z-50 max-h-[70dvh] w-64 max-w-[calc(100vw-2rem)] overflow-y-auto ${
+                menuOpensUpState ? "bottom-full mb-1" : "top-full mt-1"
+              }`}
             >
               {menuView === "main" && (
                 <>
+                  {canManagePost && (
+                    <>
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={() => {
+                          setMenuOpen(false);
+                          setEditingCaption(true);
+                        }}
+                        className="dx-menu-item"
+                      >
+                        <IconEdit className="h-4 w-4 shrink-0" />
+                        Edit caption
+                      </button>
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={() => setMenuView("delete")}
+                        className="dx-menu-item text-vk-error"
+                      >
+                        <IconDelete className="h-4 w-4 shrink-0" />
+                        Delete post
+                      </button>
+                      <div
+                        className="my-1.5 border-t border-vk-divider dark:border-vk-dark-border"
+                        aria-hidden="true"
+                      />
+                    </>
+                  )}
                   <Link
                     href={profileHref(post.author.username)}
                     onClick={() => setMenuOpen(false)}
@@ -691,7 +791,7 @@ export function PostCard({
                   >
                     Copy link
                   </button>
-                  {post.body && (
+                  {(captionOverride ?? post.body) && (
                     <button
                       type="button"
                       role="menuitem"
@@ -792,6 +892,35 @@ export function PostCard({
                 </>
               )}
 
+              {menuView === "delete" && canManagePost && (
+                <div className="px-3 py-2">
+                  <p className="text-[15px] font-bold text-vk-text dark:text-vk-dark-text">
+                    Delete this post?
+                  </p>
+                  <p className="mt-1 text-sm leading-6 text-vk-text-alt dark:text-vk-dark-muted">
+                    It will be removed for everyone, with its
+                    comments, likes and reposts.
+                  </p>
+                  <div className="mt-3 flex gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setMenuView("main")}
+                      className="dx-btn dx-btn-secondary min-h-11 flex-1"
+                    >
+                      Keep it
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void deleteOwnPost()}
+                      disabled={deletingPost}
+                      className="dx-btn min-h-11 flex-1 bg-vk-error text-white hover:bg-vk-red-hover disabled:opacity-50"
+                    >
+                      {deletingPost ? "Deleting…" : "Delete"}
+                    </button>
+                  </div>
+                </div>
+              )}
+
               {menuView === "save" && me && (
                 <>
                   <button
@@ -823,7 +952,9 @@ export function PostCard({
                         }}
                         className="dx-menu-item justify-between"
                       >
-                        <span className="min-w-0 truncate">{c.name}</span>
+                        <span title={c.name} className="min-w-0 break-words">
+                          {c.name}
+                        </span>
                         {inHere && (
                           <IconCheck className="h-4 w-4 shrink-0 text-vk-violet" />
                         )}
@@ -926,10 +1057,10 @@ export function PostCard({
           <IconInfo className="mt-2.5 h-4 w-4 shrink-0 text-vk-text-alt dark:text-vk-dark-muted" />
           <p className="min-w-0 flex-1 py-2 text-sm leading-6 text-vk-text dark:text-vk-dark-text">
             {isFavoriteAuthor(post.author.username)
-              ? `${author.name} is in your Favorites, so their posts come first in Home.`
+              ? `${author.name} is in your Favorites, so their posts are collected in your Favorites tab.`
               : "This is one of the latest real posts on Dixlen."}{" "}
-            Home is newest first with Favorites boosted; Following is
-            newest first, with no suggestions.
+            Home, Following and Favorites are all newest first, with
+            no suggestions mixed in.
           </p>
           <button
             type="button"
@@ -944,7 +1075,7 @@ export function PostCard({
 
       {showBody && (
         <p className="mt-2 whitespace-pre-wrap break-words text-[15px] leading-6 text-vk-text dark:text-vk-dark-text">
-          {post.body}
+          {displayBody}
         </p>
       )}
 
@@ -958,14 +1089,13 @@ export function PostCard({
           aria-label="Open video in Reels"
           className={`relative block ${BLEED}`}
         >
-          <video
+          <SafeVideo
             src={realPost.media_url}
-            muted
-            playsInline
-            preload="metadata"
-            className="block max-h-[560px] w-full bg-black object-contain"
+            caption={realPost.caption}
+            className="block max-h-[560px] w-full bg-vk-highlight object-contain dark:bg-vk-dark-alt"
+            errorClassName="aspect-video w-full"
           />
-          <span className="absolute inset-0 flex items-center justify-center" aria-hidden="true">
+          <span className="pointer-events-none absolute inset-0 flex items-center justify-center" aria-hidden="true">
             <span className="flex h-14 w-14 items-center justify-center rounded-full bg-black/45">
               <IconIgPlay className="ml-1 h-7 w-7 text-white" />
             </span>
@@ -973,13 +1103,14 @@ export function PostCard({
         </Link>
       )}
 
-      {post.image_url && !imageFailed && !realPost?.media_type?.startsWith("video/") && (
+      {post.image_url && !realPost?.media_type?.startsWith("video/") && (
         <Link href={reelsHref} aria-label="Open photo in Reels" className={`block ${BLEED}`}>
-          <img
+          <SafeImage
             src={post.image_url}
             alt="Post image"
+            caption={realPost?.caption}
             className="block h-auto max-h-[560px] w-full object-cover"
-            onError={() => setImageFailed(true)}
+            errorClassName="aspect-[4/3] w-full"
           />
         </Link>
       )}
@@ -1050,8 +1181,8 @@ export function PostCard({
         >
           <IconChat className="h-5 w-5 shrink-0" />
           <span className="hidden truncate min-[420px]:inline">Comment</span>
-          {post.comments_count > 0 && (
-            <span className="tabular-nums">{post.comments_count}</span>
+          {commentCount > 0 && (
+            <span className="tabular-nums">{commentCount}</span>
           )}
         </button>
         <button
@@ -1100,18 +1231,43 @@ export function PostCard({
         </button>
       </div>
 
+      {linkCopied && (
+        <p
+          role="status"
+          className="dx-pop mt-2 w-fit rounded-full bg-vk-text px-4 py-2 text-sm font-medium text-white dark:bg-vk-dark-alt dark:text-vk-dark-text"
+        >
+          Link copied
+        </p>
+      )}
+
       {actionError && (
         <p role="alert" className="mt-1.5 text-sm font-semibold text-vk-error">
           {actionError}
         </p>
       )}
 
-      {commentsOpen && (
-        <p className="mt-2 border-t border-vk-divider pt-3 text-sm text-vk-text-alt dark:border-vk-dark-border dark:text-vk-dark-muted">
-          No comments yet. Comments are not connected yet.
-        </p>
-      )}
+      {commentsOpen &&
+        (realPost ? (
+          <div className="mt-2 border-t border-vk-divider pt-1 dark:border-vk-dark-border">
+            <PostComments
+              postId={realPost.id}
+              postAuthorUsername={post.author.username}
+              onCountChange={setCommentCount}
+            />
+          </div>
+        ) : (
+          <p className="mt-2 border-t border-vk-divider pt-3 text-sm text-vk-text-alt dark:border-vk-dark-border dark:text-vk-dark-muted">
+            Comments are not connected for this post yet.
+          </p>
+        ))}
 
+      {editingCaption && realPost && (
+        <EditCaptionDialog
+          post={{ id: realPost.id, caption: displayBody }}
+          onClose={() => setEditingCaption(false)}
+          onSaved={(caption) => setCaptionOverride(caption)}
+        />
+      )}
     </article>
   );
 }

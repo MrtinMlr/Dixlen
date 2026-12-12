@@ -54,6 +54,8 @@ export default function ProfileClient({ username }: { username: string }) {
             reels: [],
             reposts: [],
             stories: [],
+            highlights: [],
+            note: null,
           });
           setState("real");
           return;

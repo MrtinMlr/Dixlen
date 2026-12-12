@@ -57,11 +57,18 @@ export type RealMessageKind =
   | "file"
   | "gif"
   | "voice"
-  | "post_share";
+  | "post_share"
+  | "story_reply"
+  | "note_reply";
 
-/** Embedded post summary on kind:"post_share" messages. */
+/** Embedded post summary on kind:"post_share" / "story_reply" messages. */
 export interface RealPostSummary {
   id: string;
+  kind?: string | null;
+  created_at?: number | null;
+  author_username?: string | null;
+  author_display_name?: string | null;
+  author_avatar_url?: string | null;
   caption?: string | null;
   media_key?: string | null;
   media_url?: string | null;
@@ -122,6 +129,12 @@ export interface RealMessage {
   /** kind:"post_share" target + embedded summary. */
   post_id?: string | null;
   post?: RealPostSummary | null;
+  /** kind:"story_reply": story summary/snapshot + expiry flag. */
+  story?: RealPostSummary | null;
+  story_expired?: boolean;
+  /** kind:"story_reply"/"note_reply" context snapshot (server-derived). */
+  context_text?: string | null;
+  context_username?: string | null;
   /** kind:"voice" length in seconds. */
   duration?: number | null;
   sender?: RealSender | null;
@@ -300,12 +313,19 @@ async function request<T>(
   return data;
 }
 
+export interface RealRegisterResult {
+  token: string;
+  user: RealUser;
+  /** Shown once at signup; the only way back in (no email reset). */
+  recovery_code?: string;
+}
+
 export async function realRegister(
   username: string,
   password: string,
   displayName?: string,
-): Promise<{ token: string; user: RealUser }> {
-  const res = await request<{ token: string; user: RealUser }>("/auth/register", {
+): Promise<RealRegisterResult> {
+  const res = await request<RealRegisterResult>("/auth/register", {
     method: "POST",
     auth: false,
     body: {
@@ -329,6 +349,48 @@ export async function realLogin(
   });
   storeRealSession(res.token, res.user);
   return res;
+}
+
+/** Forgot password: username + recovery code -> new password.
+ *  Returns a NEW recovery code (the old one stops working). */
+export async function realResetPassword(
+  username: string,
+  recoveryCode: string,
+  newPassword: string,
+): Promise<{ recovery_code: string }> {
+  const res = await request<{ recovery_code?: string }>("/auth/reset-password", {
+    method: "POST",
+    auth: false,
+    body: {
+      username: username.trim().toLowerCase().replace(/^@/, ""),
+      recovery_code: recoveryCode.trim(),
+      new_password: newPassword,
+    },
+  });
+  if (!res.recovery_code) {
+    throw new RealApiError(
+      "Your password was reset, but the server did not return a new recovery code. Log in and generate one in Settings.",
+      200,
+      "bad_response",
+    );
+  }
+  return { recovery_code: res.recovery_code };
+}
+
+/** Settings: mint a fresh recovery code (invalidates the old one). */
+export async function realNewRecoveryCode(): Promise<{ recovery_code: string }> {
+  const res = await request<{ recovery_code?: string }>("/auth/recovery-code", {
+    method: "POST",
+    body: {},
+  });
+  if (!res.recovery_code) {
+    throw new RealApiError(
+      "The server did not return a recovery code. Try again.",
+      200,
+      "bad_response",
+    );
+  }
+  return { recovery_code: res.recovery_code };
 }
 
 export async function realMe(): Promise<RealUser> {
@@ -822,6 +884,100 @@ export async function sendPostShare(
         : {}),
     ...(options.replyToId ? { reply_to_id: options.replyToId } : {}),
   });
+}
+
+// --- Notes + story/note replies --------------------------------------
+// Notes: one <=60-char thought, 24h life, visible to followers and
+// DM contacts. Replies land in the DM with the author as
+// kind:"note_reply" / "story_reply" messages whose context snapshot
+// the backend derives from the note/story row itself.
+
+export const NOTE_MAX_CHARS = 60;
+
+export interface RealNote {
+  user_id: string;
+  username: string;
+  display_name: string;
+  avatar_url: string | null;
+  is_bot?: boolean;
+  body: string;
+  created_at: number;
+  expires_at: number;
+  is_own: boolean;
+}
+
+function normalizeNote(raw: Partial<RealNote> & { text?: string; note?: string }): RealNote {
+  return {
+    user_id: raw.user_id ?? "",
+    username: raw.username ?? "",
+    display_name: raw.display_name ?? raw.username ?? "",
+    avatar_url: realAvatarUrl(raw.avatar_url),
+    is_bot: Boolean(raw.is_bot),
+    body: raw.body ?? raw.text ?? raw.note ?? "",
+    created_at: raw.created_at ?? 0,
+    expires_at: raw.expires_at ?? 0,
+    is_own: Boolean(raw.is_own),
+  };
+}
+
+/** Inbox notes row: mine first, then following + DM contacts. */
+export async function listNotes(): Promise<RealNote[]> {
+  const res = await request<{ notes?: Array<Partial<RealNote>> }>("/notes");
+  const now = Date.now();
+  return (res.notes ?? [])
+    .map(normalizeNote)
+    .filter((n) => n.username && n.body && n.expires_at > now);
+}
+
+export async function setMyNote(text: string): Promise<RealNote> {
+  const res = await request<{ note: Partial<RealNote> }>("/me/note", {
+    method: "PUT",
+    body: { body: text.trim() },
+  });
+  const note = normalizeNote({ ...res.note, is_own: true });
+  try {
+    window.dispatchEvent(new CustomEvent("dixlen:note-changed"));
+  } catch { /* non-browser */ }
+  return note;
+}
+
+export async function deleteMyNote(): Promise<void> {
+  await request("/me/note", { method: "DELETE" });
+  try {
+    window.dispatchEvent(new CustomEvent("dixlen:note-changed"));
+  } catch { /* non-browser */ }
+}
+
+/** Reply to someone's note: opens (or reuses) the DM and sends a
+ *  kind:"note_reply" message carrying the note as context. */
+export async function replyToNote(
+  username: string,
+  text: string,
+): Promise<{ conversation_id: string; message: RealMessage }> {
+  const dm = await realCreateDm(username);
+  const sent = await realSend(dm.conversation_id, {
+    kind: "note_reply",
+    body: text.trim(),
+    client_id: newClientId(),
+  });
+  return { conversation_id: dm.conversation_id, message: sent.message };
+}
+
+/** Reply to a story: opens (or reuses) the DM with its author and
+ *  sends a kind:"story_reply" message with the story preview. */
+export async function replyToStory(
+  username: string,
+  storyId: string,
+  text: string,
+): Promise<{ conversation_id: string; message: RealMessage }> {
+  const dm = await realCreateDm(username);
+  const sent = await realSend(dm.conversation_id, {
+    kind: "story_reply",
+    post_id: storyId,
+    body: text.trim(),
+    client_id: newClientId(),
+  });
+  return { conversation_id: dm.conversation_id, message: sent.message };
 }
 
 // --- WebSocket --------------------------------------------------------

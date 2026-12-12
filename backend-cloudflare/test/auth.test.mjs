@@ -125,3 +125,55 @@ test("public key JWK coordinate length", async () => {
   assert.equal(validPublicKeyJwk({ ...jwk, x: jwk.x.slice(0, 42) }), null);
   assert.equal(validPublicKeyJwk({ ...jwk, crv: "P-384" }), null);
 });
+
+import {
+  generateRecoveryCode, normalizeRecoveryCode, hashRecoveryCode,
+  RECOVERY_CODE_ALPHABET, timingSafeEqual,
+} from "../src/auth.ts";
+
+test("recovery code format, alphabet, uniqueness", () => {
+  const seen = new Set();
+  for (let i = 0; i < 200; i++) {
+    const code = generateRecoveryCode();
+    assert.match(code, /^[A-Z2-9]{4}-[A-Z2-9]{4}-[A-Z2-9]{4}$/);
+    for (const ch of code.replace(/-/g, "")) {
+      assert.ok(RECOVERY_CODE_ALPHABET.includes(ch), ch);
+      assert.ok(!"01IO".includes(ch), ch);
+    }
+    seen.add(code);
+  }
+  assert.equal(RECOVERY_CODE_ALPHABET.length, 32);
+  assert.equal(seen.size, 200);
+});
+
+test("recovery code normalize: case/hyphens/spaces optional", () => {
+  const code = generateRecoveryCode();
+  const bare = code.replace(/-/g, "");
+  assert.equal(normalizeRecoveryCode(code), bare);
+  assert.equal(normalizeRecoveryCode(bare.toLowerCase()), bare);
+  assert.equal(normalizeRecoveryCode(` ${bare.slice(0, 4)} ${bare.slice(4, 8)} ${bare.slice(8)} `), bare);
+  assert.equal(normalizeRecoveryCode("ABCD-EFGH-JKLM"), "ABCDEFGHJKLM");
+  // Ambiguous / out-of-alphabet chars and wrong shapes rejected.
+  assert.equal(normalizeRecoveryCode("ABCD-EFGH-JKL0"), null);
+  assert.equal(normalizeRecoveryCode("ABCD-EFGH-JKLO"), null);
+  assert.equal(normalizeRecoveryCode("ABCD-EFGH-JKL1"), null);
+  assert.equal(normalizeRecoveryCode("ABCD-EFGH-JKLI"), null);
+  assert.equal(normalizeRecoveryCode("ABCD-EFGH"), null);
+  assert.equal(normalizeRecoveryCode("ABCD-EFGH-JKLM-N"), null);
+  assert.equal(normalizeRecoveryCode(""), null);
+  assert.equal(normalizeRecoveryCode(null), null);
+  assert.equal(normalizeRecoveryCode(123456789012), null);
+});
+
+test("recovery code hash: salted by username, deterministic", async () => {
+  const code = normalizeRecoveryCode(generateRecoveryCode());
+  const h1 = await hashRecoveryCode("alice", code);
+  assert.match(h1, /^[0-9a-f]{64}$/);
+  assert.equal(await hashRecoveryCode("alice", code), h1);
+  assert.notEqual(await hashRecoveryCode("bob", code), h1);
+  const other = normalizeRecoveryCode(generateRecoveryCode());
+  assert.notEqual(await hashRecoveryCode("alice", other), h1);
+  assert.ok(!h1.includes(code));
+  assert.equal(timingSafeEqual(h1, h1), true);
+  assert.equal(timingSafeEqual(h1, "0".repeat(64)), false);
+});

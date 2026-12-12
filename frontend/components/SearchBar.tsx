@@ -4,7 +4,7 @@ import { useRouter, useSearchParams } from "next/navigation";
 import { Suspense, useEffect, useRef, useState } from "react";
 import { IconIgSearch, IconX } from "./icons";
 
-// Persistent search in the top bar and on Discover. Submits to
+// Persistent search in the top bar and on Explore. Submits to
 // /search?q=<query>; on /search the field follows the URL. Escape
 // clears the field, or leaves it when it is already empty. Submitted
 // searches are remembered on this device so /search can offer them

@@ -1,5 +1,6 @@
-// Members: real people only. Search hits the backend user search;
-// with no query it shows people you already talk to (contacts).
+// Members: real people only (AI bots never list here). Search
+// hits the backend user search; with no query it shows your
+// contacts — people you already talk to.
 // There is no public member directory endpoint yet, and no sample
 // people are shown.
 "use client";
@@ -11,6 +12,7 @@ import { Avatar } from "../../components/Avatar";
 import { PageBanner } from "../../components/PageBanner";
 import { IconSearch } from "../../components/icons";
 import { useAuth } from "../../lib/auth";
+import { botForUsername } from "../../lib/bots";
 import { profileHref } from "../../lib/profile-link";
 import {
   createDm,
@@ -51,7 +53,7 @@ function PersonRow({ person, isOwn }: { person: SocialUser; isOwn: boolean }) {
         />
       </Link>
       <div className="min-w-0 flex-1 basis-40">
-        <h2 className="truncate text-[15px] font-bold text-vk-text dark:text-vk-dark-text">
+        <h2 title={name} className="truncate text-[15px] font-bold text-vk-text dark:text-vk-dark-text">
           <Link href={profileHref(person.username)} className="hover:underline">
             {name}
           </Link>
@@ -80,6 +82,7 @@ function PersonRow({ person, isOwn }: { person: SocialUser; isOwn: boolean }) {
           type="button"
           onClick={() => void message()}
           disabled={busy}
+          aria-busy={busy}
           className="dx-btn dx-btn-primary shrink-0 disabled:opacity-50"
         >
           {busy ? "Opening…" : "Message"}
@@ -107,7 +110,10 @@ export default function MembersPage() {
     let cancelled = false;
     listContacts()
       .then((people) => {
-        if (!cancelled) setContacts(people);
+        if (!cancelled)
+          setContacts(
+            people.filter((c) => !c.is_bot && !botForUsername(c.username)),
+          );
       })
       .catch(() => {
         /* contacts are a convenience; search still works */
@@ -156,7 +162,7 @@ export default function MembersPage() {
     <div className="mx-auto max-w-[760px]">
       <PageBanner
         title="Members"
-        subtitle="Find people by username. With no search, this shows people you already talk to."
+        subtitle="Find people by username. With no search, this shows your contacts."
       />
 
       <label className="relative block">
@@ -215,7 +221,7 @@ export default function MembersPage() {
         <>
           {!searchingNow && (
             <h2 className="mt-5 px-1 text-sm font-bold text-vk-text-alt dark:text-vk-dark-muted">
-              People you talk to
+              Your contacts
             </h2>
           )}
           <div className="dx-card mt-2 divide-y divide-vk-divider dark:divide-vk-dark-border">

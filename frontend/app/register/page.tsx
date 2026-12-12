@@ -40,6 +40,9 @@ async function registerAction(
       cache: "no-store",
       signal: AbortSignal.timeout(10000),
     });
+    const regData = reg.ok
+      ? ((await reg.json().catch(() => ({}))) as { recovery_code?: string })
+      : {};
     if (!reg.ok) {
       const data: unknown = await reg.json().catch(() => ({}));
       const msg =
@@ -66,6 +69,10 @@ async function registerAction(
       maxAge: 60 * 60 * 24 * 30,
       sameSite: "lax",
     });
+    // Show the one-time recovery code instead of redirecting past it.
+    if (regData.recovery_code) {
+      return { error: "", recoveryCode: regData.recovery_code };
+    }
   } catch {
     return { error: "Could not reach the server. Try again." };
   }

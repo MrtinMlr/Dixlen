@@ -9,9 +9,20 @@ export const metadata = {
 export default function TermsPage() {
   return (
     <div className="mx-auto max-w-[680px] px-4 py-8 sm:px-6">
-      <p className="mb-6 text-sm">
-        <Link href="/login" className="font-semibold text-vk-violet hover:underline">Back to sign in</Link>
-      </p>
+      <header className="mb-8 flex min-h-11 items-center justify-between gap-4">
+        <Link
+          href="/"
+          className="flex min-h-11 items-center text-lg font-bold tracking-tight text-vk-text hover:underline dark:text-vk-dark-text"
+        >
+          Dixlen
+        </Link>
+        <Link
+          href="/login"
+          className="flex min-h-11 items-center text-sm font-semibold text-vk-violet-ink hover:underline dark:text-vk-violet-light"
+        >
+          Back to sign in
+        </Link>
+      </header>
       <h1 className="text-[22px] font-bold text-vk-text dark:text-vk-dark-text">
         Terms
       </h1>
@@ -68,7 +79,7 @@ export default function TermsPage() {
             Dixlen is run as a small community project. We work to keep it
             running, but we cannot promise it will never go down or lose
             data. Keep copies of anything that matters to you. See also the{" "}
-            <Link href="/privacy" className="font-semibold text-vk-violet hover:underline">
+            <Link href="/privacy" className="font-semibold text-vk-violet-ink hover:underline dark:text-vk-violet-light">
               Privacy page
             </Link>
             .

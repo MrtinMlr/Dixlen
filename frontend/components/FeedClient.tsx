@@ -10,8 +10,7 @@ import { Avatar } from "./Avatar";
 import { IconCheck, IconChevronDown, IconInfo } from "./icons";
 import type { PostView } from "../lib/api";
 import { useAuth } from "../lib/auth";
-import { AiBadge, BotAvatar } from "../lib/bot-avatar";
-import { botForUsername } from "../lib/bots";
+import { AiBadge } from "../lib/bot-avatar";
 import {
   FAVORITES_MAX,
   toggleFavoriteAuthor,
@@ -21,6 +20,7 @@ import {
   dedupePosts,
   listRealPosts,
   nonStoryPosts,
+  sortPostsNewest,
   type RealPost,
 } from "../lib/posts-api";
 import { profileHref } from "../lib/profile-link";
@@ -39,9 +39,14 @@ import {
 // AI bots. No sample posts, people or groups render anywhere here.
 //
 // Following has no list endpoint on the backend yet, so it shows
-// your own posts plus posts by people you already message (the
-// closest real graph), newest first. Favorites is device-local
-// (lib/local-social.ts) and starts empty.
+// posts by your contacts — people you already message (the closest
+// real graph), newest first — never your own posts (Martin,
+// 2026-12-12 audit: Following showing your own post reads as
+// broken). Favorites is device-local (lib/local-social.ts) and
+// starts empty. Every tab uses the one deterministic order
+// (publish time desc, id tiebreak; lib/posts-api) — no Favorites
+// boost in Home, because favorites load from localStorage after
+// mount and boosting reshuffled the feed on every load (audit2).
 
 export interface FeedClientProps {
   /** Search query, read on the server and passed down. */
@@ -88,8 +93,9 @@ export function realToPostView(post: RealPost): PostView {
     visibility: "public",
     reaction_counts: post.like_count ? { like: post.like_count } : {},
     my_reaction: post.liked_by_me ? "like" : null,
-    comments_count: 0,
-    created_at: new Date(post.created_at).toISOString(),
+    comments_count: post.comment_count ?? post.comments_count ?? 0,
+    shares_count: post.share_count ?? 0,
+    created_at: new Date(post.publish_at ?? post.created_at).toISOString(),
   };
 }
 
@@ -128,25 +134,28 @@ function SuggestedRow({
         href={profileHref(person.username)}
         className="flex min-w-0 flex-1 items-center gap-3 rounded-xl transition-colors hover:bg-vk-highlight dark:hover:bg-vk-dark-alt"
       >
-        {person.isBot || botForUsername(person.username) ? (
-          <BotAvatar username={person.username} size={44} />
-        ) : (
-          <Avatar
-            username={person.username}
-            displayName={person.displayName}
-            avatarUrl={person.avatarUrl}
-            size="sm"
-            ring={false}
-          />
-        )}
+        <Avatar
+          username={person.username}
+          displayName={person.displayName}
+          avatarUrl={person.avatarUrl}
+          isBot={person.isBot}
+          size="sm"
+          ring={false}
+        />
         <span className="min-w-0">
           <span className="flex items-center gap-1.5">
-            <span className="truncate text-sm font-semibold text-vk-text dark:text-vk-dark-text">
+            <span
+              title={person.displayName}
+              className="break-words text-sm font-semibold text-vk-text dark:text-vk-dark-text"
+            >
               {person.displayName}
             </span>
             {person.isBot && <AiBadge />}
           </span>
-          <span className="block truncate text-[13px] text-vk-text-alt2 dark:text-vk-dark-muted2">
+          <span
+            title={`@${person.username} · ${person.reason}`}
+            className="block break-words text-[13px] text-vk-text-alt2 dark:text-vk-dark-muted2"
+          >
             @{person.username} · {person.reason}
           </span>
         </span>
@@ -168,6 +177,11 @@ export function FeedClient({ q }: FeedClientProps) {
   const { user, realUser } = useAuth();
   const router = useRouter();
   const [posts, setPosts] = useState<RealPost[]>([]);
+  // Newer posts found by the quiet poll, held back until tapped so
+  // the feed never reshuffles under the reader (audit2).
+  const [pendingPosts, setPendingPosts] = useState<RealPost[] | null>(null);
+  const postsRef = useRef<RealPost[]>([]);
+  postsRef.current = posts;
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [show, setShow] = useState<ShowFilter>("everything");
@@ -193,6 +207,7 @@ export function FeedClient({ q }: FeedClientProps) {
       const next = await listRealPosts({ kind: "post", limit: 60 });
       // Stories belong to the story row only; dedupe by id.
       setPosts(nonStoryPosts(next));
+      setPendingPosts(null);
       setError("");
     } catch (err) {
       setError(
@@ -205,14 +220,38 @@ export function FeedClient({ q }: FeedClientProps) {
     }
   }, []);
 
+  // Quiet poll: surface a "N new posts" pill instead of silently
+  // reordering the feed being read.
+  useEffect(() => {
+    const timer = window.setInterval(() => {
+      if (document.visibilityState !== "visible") return;
+      listRealPosts({ kind: "post", limit: 60 })
+        .then((next) => {
+          const fresh = nonStoryPosts(next);
+          const known = new Set(postsRef.current.map((p) => p.id));
+          if (fresh.some((p) => !known.has(p.id))) setPendingPosts(fresh);
+        })
+        .catch(() => {
+          /* a failed poll changes nothing on screen */
+        });
+    }, 60_000);
+    return () => window.clearInterval(timer);
+  }, []);
+
+  const newCount = pendingPosts
+    ? pendingPosts.filter((p) => !posts.some((old) => old.id === p.id)).length
+    : 0;
+
   useEffect(() => {
     void load(false);
     const onPublished = () => void load(false);
     window.addEventListener("dixlen:post-published", onPublished);
     window.addEventListener("dixlen:post-deleted", onPublished);
+    window.addEventListener("dixlen:post-updated", onPublished);
     return () => {
       window.removeEventListener("dixlen:post-published", onPublished);
       window.removeEventListener("dixlen:post-deleted", onPublished);
+      window.removeEventListener("dixlen:post-updated", onPublished);
     };
   }, [load]);
 
@@ -231,7 +270,7 @@ export function FeedClient({ q }: FeedClientProps) {
           setContactUsernames(contacts.map((c) => c.username));
       })
       .catch(() => {
-        /* Following falls back to your own posts */
+        /* Following stays empty until contacts load */
       });
     return () => {
       cancelled = true;
@@ -279,26 +318,17 @@ export function FeedClient({ q }: FeedClientProps) {
     }
   };
 
-  const tabPosts =
+  const tabPosts = sortPostsNewest(
     feedTab === "home"
-      ? [...posts].sort((a, b) => {
-          // Favorites first, then newest. Nothing else is ranked or
-          // suggested into Home: it is the latest real posts.
-          const favA = favorites.includes(a.author.username) ? 1 : 0;
-          const favB = favorites.includes(b.author.username) ? 1 : 0;
-          return favB - favA || b.created_at - a.created_at;
-        })
+      ? posts
       : feedTab === "following"
-        ? posts
-            .filter(
-              (p) =>
-                p.author.username === meUsername ||
-                contactUsernames.includes(p.author.username),
-            )
-            .sort((a, b) => b.created_at - a.created_at)
-        : posts
-            .filter((p) => favorites.includes(p.author.username))
-            .sort((a, b) => b.created_at - a.created_at);
+        ? posts.filter(
+            (p) =>
+              p.author.username !== meUsername &&
+              contactUsernames.includes(p.author.username),
+          )
+        : posts.filter((p) => favorites.includes(p.author.username)),
+  );
 
   const visiblePosts = dedupePosts(tabPosts).filter((p) => {
     if (p.kind === "story") return false;
@@ -343,8 +373,8 @@ export function FeedClient({ q }: FeedClientProps) {
       }
     : show !== "everything"
       ? {
-          title: `No ${showLabel.toLowerCase()} yet`,
-          body: "This filter is empty right now. Everything shows every post.",
+          title: `No ${showLabel.toLowerCase()} in ${feedTab === "home" ? "Home" : feedTab === "following" ? "Following" : "Favorites"} yet`,
+          body: "This filter is empty in this tab right now. Everything shows every post in the tab.",
           action: (
             <button
               type="button"
@@ -357,14 +387,18 @@ export function FeedClient({ q }: FeedClientProps) {
         }
       : feedTab === "following"
         ? {
-            title: "Nothing here yet",
-            body: "Posts by you and people you message will show up here, newest first. Follow people from the suggestions to find more.",
-            action: createCta,
+            title: "Nothing from people you follow yet",
+            body: "Following shows posts by your contacts, the people you message, newest first. Your own posts live on your profile, not here.",
+            action: (
+              <Link href="/search" className="dx-btn dx-btn-primary mt-4">
+                Find people in Explore
+              </Link>
+            ),
           }
         : feedTab === "favorites"
           ? {
               title: "No favorites yet",
-              body: `Pick up to ${FAVORITES_MAX} people. Their posts live here and come first in Home.`,
+              body: `Pick up to ${FAVORITES_MAX} people. Their posts are collected here, newest first.`,
               action: (
                 <button
                   type="button"
@@ -415,7 +449,7 @@ export function FeedClient({ q }: FeedClientProps) {
           Suggested people
         </h2>
         <Link
-          href="/discover"
+          href="/search"
           className="flex min-h-11 items-center text-sm font-semibold text-vk-violet hover:underline"
         >
           See all
@@ -443,8 +477,8 @@ export function FeedClient({ q }: FeedClientProps) {
   );
 
   return (
-    <div className="mx-auto grid w-full max-w-[1000px] justify-center gap-10 xl:grid-cols-[minmax(0,640px)_300px]">
-      <main className="w-full min-w-0 max-w-[640px] space-y-4 justify-self-center xl:justify-self-stretch">
+    <div className="mx-auto grid w-full max-w-[1100px] justify-center gap-10 xl:grid-cols-[minmax(0,700px)_300px] 2xl:max-w-[1180px] 2xl:grid-cols-[minmax(0,740px)_340px]">
+      <main className="w-full min-w-0 max-w-[700px] space-y-4 justify-self-center xl:justify-self-stretch 2xl:max-w-[740px]">
         <h1 className="sr-only">Home feed</h1>
 
         {feedTab === "home" && !q && <StoriesRow />}
@@ -474,7 +508,14 @@ export function FeedClient({ q }: FeedClientProps) {
                   type="button"
                   role="tab"
                   aria-selected={feedTab === t.key}
-                  onClick={() => setFeedTab(t.key)}
+                  onClick={() => {
+                    setFeedTab(t.key);
+                    // The media filter is per-tab: carrying "Photos"
+                    // into Following/Favorites made those tabs look
+                    // empty when they were only filtered (audit2).
+                    setShow("everything");
+                    setFilterOpen(false);
+                  }}
                   aria-label={
                     t.key === "favorites" && favorites.length > 0
                       ? `Favorites, ${favorites.length}`
@@ -564,15 +605,16 @@ export function FeedClient({ q }: FeedClientProps) {
                 <strong className="font-semibold text-vk-text dark:text-vk-dark-text">
                   Home
                 </strong>{" "}
-                is the latest real posts on Dixlen, newest first, with your
-                Favorites boosted to the top. Nothing is sample content.
+                is the latest real posts on Dixlen, newest first. The
+                order never changes between loads, and nothing is
+                sample content.
               </li>
               <li>
                 <strong className="font-semibold text-vk-text dark:text-vk-dark-text">
                   Following
                 </strong>{" "}
-                is your own posts and posts by people you message, newest
-                first.
+                is posts by your contacts, the people you message,
+                newest first. Your own posts are on your profile.
               </li>
               <li>
                 <strong className="font-semibold text-vk-text dark:text-vk-dark-text">
@@ -603,7 +645,10 @@ export function FeedClient({ q }: FeedClientProps) {
                       key={username}
                       className="flex min-h-11 items-center justify-between gap-3 py-1"
                     >
-                      <span className="min-w-0 truncate text-sm font-medium text-vk-text dark:text-vk-dark-text">
+                      <span
+                        title={label}
+                        className="min-w-0 break-words text-sm font-medium text-vk-text dark:text-vk-dark-text"
+                      >
                         {label}
                       </span>
                       <button
@@ -631,7 +676,10 @@ export function FeedClient({ q }: FeedClientProps) {
 
         {q && (
           <div className="flex items-center justify-between gap-3">
-            <p className="min-w-0 truncate text-sm font-semibold text-vk-text dark:text-vk-dark-text">
+            <p
+              title={q}
+              className="min-w-0 break-words text-sm font-semibold text-vk-text dark:text-vk-dark-text"
+            >
               Results for “{q}”: {visiblePosts.length} post
               {visiblePosts.length === 1 ? "" : "s"}
             </p>
@@ -641,6 +689,23 @@ export function FeedClient({ q }: FeedClientProps) {
               className="flex min-h-11 shrink-0 items-center text-sm font-semibold text-vk-violet hover:underline"
             >
               Clear
+            </button>
+          </div>
+        )}
+
+        {newCount > 0 && pendingPosts && (
+          <div className="flex justify-center">
+            <button
+              type="button"
+              onClick={() => {
+                setPosts(pendingPosts);
+                setPendingPosts(null);
+                window.scrollTo({ top: 0, behavior: "smooth" });
+              }}
+              className="dx-pop flex min-h-11 items-center rounded-full bg-vk-violet px-5 text-sm font-bold text-white shadow-vk-over transition-colors hover:bg-vk-violet-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-vk-violet"
+              role="status"
+            >
+              {newCount} new post{newCount === 1 ? "" : "s"} — tap to show
             </button>
           </div>
         )}
@@ -698,9 +763,22 @@ export function FeedClient({ q }: FeedClientProps) {
             realPost={post}
           />
         ))}
+
+        {!loading && !error && visiblePosts.length > 0 && (
+          <div className="px-4 py-8 text-center" role="status">
+            <p className="text-[15px] font-bold text-vk-text dark:text-vk-dark-text">
+              {q ? "End of results" : "You're all caught up"}
+            </p>
+            <p className="mx-auto mt-1 max-w-sm text-sm leading-6 text-vk-text-alt dark:text-vk-dark-muted">
+              {q
+                ? "That is every post matching your search."
+                : "You have seen every post here. New posts will appear at the top."}
+            </p>
+          </div>
+        )}
       </main>
 
-      <aside className="hidden w-[300px] space-y-8 xl:block">
+      <aside className="hidden w-[300px] space-y-8 xl:block 2xl:w-[340px]">
         {suggestedSection}
       </aside>
     </div>

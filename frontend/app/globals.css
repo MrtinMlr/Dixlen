@@ -34,6 +34,12 @@
   --color-vk-violet-hover: #504ce0;
   --color-vk-violet-dark: #45437f;
   --color-vk-violet-soft: #eeeeff;
+  /* Violet as TEXT: brand #615dfa is only 4.14:1 on the dark bg and
+     4.11:1 on violet-soft, below WCAG AA for normal text. Ink is
+     7.15:1 on white / 6.24:1 on violet-soft; light is 8.5:1 on the
+     dark bg / 7.13:1 on dark-alt. Use these for violet text/links. */
+  --color-vk-violet-ink: #453fd6;
+  --color-vk-violet-light: #a5a1ff;
   /* Cyan: legacy token only, not a second accent */
   --color-vk-cyan: #23d2e2;
   --color-vk-cyan-hover: #1bc5d4;
@@ -59,6 +65,8 @@
   --color-vk-progress-track: #e6e6ec;
   /* Status */
   --color-vk-error: #d92d3a;
+  /* Error text on dark surfaces (#d92d3a is 3.84:1 there); 8.14:1. */
+  --color-vk-error-light: #ff8a94;
   --color-vk-online: #1a9e4b;
   /* Social brand colours (auth/share surfaces only) */
   --color-vk-fb: #3763d2;
@@ -235,11 +243,11 @@ button:focus-visible,
     transform: none;
   }
   .dx-btn-primary {
-    background: #615dfa;
+    background: #504ce0;
     color: #fff;
   }
   .dx-btn-primary:hover:not(:disabled) {
-    background: #504ce0;
+    background: #453fd6;
   }
   .dx-btn-secondary {
     background: #f0f0f3;
@@ -346,6 +354,11 @@ button:focus-visible,
     gap: 0.25rem;
     border-bottom: 1px solid #ececf0;
     overflow-x: auto;
+    /* overflow-x:auto alone makes overflow-y compute to auto too,
+       and the active underline sat 1px below the row — together
+       they grew a stray vertical scrollbar beside the feed tabs
+       on classic-scrollbar browsers (Martin, 2026-12-12 audit). */
+    overflow-y: hidden;
     scrollbar-width: none;
   }
   .dark .dx-tabs {
@@ -391,7 +404,7 @@ button:focus-visible,
     content: "";
     position: absolute;
     left: 50%;
-    bottom: -1px;
+    bottom: 0;
     width: 3.5rem;
     max-width: 80%;
     height: 3px;
@@ -404,7 +417,8 @@ button:focus-visible,
     display: inline-flex;
     align-items: center;
     gap: 0.375rem;
-    min-height: 2.25rem;
+    /* 44px touch target (audit2); call sites no longer need min-h-11. */
+    min-height: 2.75rem;
     padding: 0.375rem 0.875rem;
     border-radius: 999px;
     border: 1px solid #e2e2e8;

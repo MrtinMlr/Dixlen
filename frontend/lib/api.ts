@@ -283,7 +283,7 @@ async function request<T>(
 
 export const api = {
   register: (body: { username: string; email: string; password: string }) =>
-    request<{ user: AuthUser }>("/auth/register", {
+    request<{ user: AuthUser; recovery_code?: string }>("/auth/register", {
       method: "POST",
       body,
     }),
@@ -291,6 +291,21 @@ export const api = {
     request<{ token: string; user: AuthUser }>("/auth/login", {
       method: "POST",
       body,
+    }),
+  resetPassword: (body: {
+    username: string;
+    recovery_code: string;
+    new_password: string;
+  }) =>
+    request<{ recovery_code: string }>("/auth/reset-password", {
+      method: "POST",
+      body,
+    }),
+  newRecoveryCode: (token: string) =>
+    request<{ recovery_code: string }>("/auth/recovery-code", {
+      method: "POST",
+      token,
+      body: {},
     }),
   me: (token: string) => request<MeView>("/me", { token }),
   profile: (username: string) =>
