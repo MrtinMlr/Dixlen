@@ -3,9 +3,11 @@
 // Real profile (Martin, 2026-12-12): other people's profiles render
 // from the backend bundle (GET /users/:username) with Posts / Reels
 // / Reposts / Shop tabs; AI bots get the same page with a logo
-// avatar, AI badge, honest replies-not-connected note and a Message
-// button into the bot DM. Share copies the /@username link. Own
-// profile is reachable here too (/@ownname) with Edit profile.
+// avatar, AI badge, honest replies-not-connected note, a Message
+// button into the bot DM and the same Follow/Following button as
+// people (bots can be followed and unfollowed). Share copies the
+// /@username link. Own profile is reachable here too (/@ownname)
+// with Edit profile.
 
 import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
@@ -24,6 +26,7 @@ import {
 } from "../../../components/ProfileTabs";
 import { IconMessage } from "../../../components/icons";
 import { useAuth } from "../../../lib/auth";
+import { loginHref } from "../../../lib/login-href";
 import { AiBadge, BotAvatar } from "../../../lib/bot-avatar";
 import { botForUsername } from "../../../lib/bots";
 import {
@@ -57,7 +60,14 @@ export default function RealProfileView({
   const [messageBusy, setMessageBusy] = useState(false);
   const [editOpen, setEditOpen] = useState(false);
   const [profile, setProfile] = useState<RealProfile>(bundle.user);
-  const [following, setFollowing] = useState(Boolean(bundle.user.is_following));
+  // null = follow state unknown (bundle carried no is_following):
+  // the button stays disabled rather than showing an enabled
+  // "Follow" whose tap could silently unfollow (endpoint toggles).
+  const [following, setFollowing] = useState<boolean | null>(
+    typeof bundle.user.is_following === "boolean"
+      ? bundle.user.is_following
+      : null,
+  );
   const [confirmingUnfollow, setConfirmingUnfollow] = useState(false);
   const [followList, setFollowList] = useState<
     "followers" | "following" | null
@@ -135,7 +145,7 @@ export default function RealProfileView({
   const message = async () => {
     if (messageBusy) return;
     if (!realUser) {
-      router.push(`/login?next=${encodeURIComponent(`/@${username}`)}`);
+      router.push(loginHref(`/@${username}${typeof window !== "undefined" ? window.location.search : ""}`));
       return;
     }
     setMessageBusy(true);
@@ -171,9 +181,9 @@ export default function RealProfileView({
   }, [username]);
 
   const follow = async () => {
-    if (busy || followBusyRef.current) return;
+    if (busy || followBusyRef.current || following === null) return;
     if (!realUser) {
-      router.push(`/login?next=${encodeURIComponent(`/@${username}`)}`);
+      router.push(loginHref(`/@${username}${typeof window !== "undefined" ? window.location.search : ""}`));
       return;
     }
     followBusyRef.current = true;
@@ -322,8 +332,7 @@ export default function RealProfileView({
           </>
         ) : (
           <>
-            {!isBot &&
-              (confirmingUnfollow ? (
+            {confirmingUnfollow ? (
                 <>
                   <button
                     type="button"
@@ -352,25 +361,31 @@ export default function RealProfileView({
                   onClick={() =>
                     following ? setConfirmingUnfollow(true) : void follow()
                   }
-                  disabled={busy}
+                  disabled={busy || (following === null && Boolean(realUser))}
                   aria-busy={busy}
-                  aria-pressed={following}
+                  aria-pressed={following ?? undefined}
                   aria-label={
-                    following
-                      ? `Following @${username}. Tap to unfollow`
-                      : `Follow @${username}`
+                    following === null && realUser
+                      ? `Checking follow status for @${username}`
+                      : following
+                        ? `Following @${username}. Tap to unfollow`
+                        : `Follow @${username}`
                   }
                   className={`dx-btn min-h-11 flex-1 ${following ? "dx-btn-secondary" : "dx-btn-primary"}`}
                 >
-                  {following ? "Following" : "Follow"}
+                  {following === null && realUser
+                    ? "…"
+                    : following
+                      ? "Following"
+                      : "Follow"}
                 </button>
-              ))}
+              )}
             <button
               type="button"
               onClick={() => void message()}
               disabled={messageBusy}
               aria-busy={messageBusy}
-              className={`dx-btn min-h-11 flex-1 ${isBot ? "dx-btn-primary" : "dx-btn-secondary"}`}
+              className="dx-btn dx-btn-secondary min-h-11 flex-1"
             >
               <IconMessage className="h-4 w-4" />
               {messageBusy

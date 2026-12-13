@@ -238,9 +238,14 @@ export function StoryViewer({
   }, [index, story?.id]);
 
   // Viewing a story marks its ring viewed, however you leave it.
+  const onViewedRef = useRef(onViewed);
+  onViewedRef.current = onViewed;
   useEffect(() => {
-    if (story) onViewed(story.id);
-  }, [story, onViewed]);
+    if (story?.id) onViewedRef.current(story.id);
+    // story object identity changes when parents remap their list;
+    // only the id is a new view.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [story?.id]);
 
   // A half-typed reply belongs to the story it was typed against.
   useEffect(() => {
@@ -252,6 +257,8 @@ export function StoryViewer({
   // Images: 5 seconds, then advance. Videos advance on `ended` and
   // drive the progress bar from playback time instead.
   const progressRef = useRef(0);
+  const goRef = useRef(go);
+  goRef.current = go;
   useEffect(() => {
     progressRef.current = 0;
     setProgress(0);
@@ -260,20 +267,40 @@ export function StoryViewer({
       if (pausedRef.current) return;
       progressRef.current += 2;
       if (progressRef.current >= 100) {
-        go(1);
+        goRef.current(1);
         return;
       }
       setProgress(progressRef.current);
     }, 100);
     return () => window.clearInterval(t);
-  }, [index, go, isVideo, mediaLoaded]);
+    // go via ref: inline onClose props change its identity on every
+    // parent render, which must not restart the story clock.
+  }, [index, isVideo, mediaLoaded]);
 
   useEffect(() => {
     const video = videoRef.current;
     if (!video) return;
-    if (paused || holding || menuOpen || pickerOpen || replyFocused) video.pause();
+    if (
+      paused ||
+      holding ||
+      menuOpen ||
+      pickerOpen ||
+      replyFocused ||
+      confirmingDelete ||
+      deleting
+    )
+      video.pause();
     else void video.play().catch(() => {});
-  }, [paused, holding, menuOpen, pickerOpen, replyFocused, index]);
+  }, [
+    paused,
+    holding,
+    menuOpen,
+    pickerOpen,
+    replyFocused,
+    confirmingDelete,
+    deleting,
+    index,
+  ]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {

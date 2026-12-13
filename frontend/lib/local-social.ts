@@ -96,6 +96,13 @@ export function toggleFavoriteAuthor(username: string): boolean {
   return true;
 }
 
+/** Drop the device-local list (after it migrated to the account). */
+export function clearLocalFavorites() {
+  cache.favorites = [];
+  writeJson(FAVORITES_KEY, cache.favorites);
+  emit();
+}
+
 // --- Saved collections ----------------------------------------------
 
 export interface LocalCollection {

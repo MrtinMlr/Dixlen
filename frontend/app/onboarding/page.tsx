@@ -15,6 +15,7 @@ import { useRouter, useSearchParams } from "next/navigation";
 import { Suspense, useEffect, useState } from "react";
 import { Avatar } from "../../components/Avatar";
 import { api } from "../../lib/api";
+import { loginHref } from "../../lib/login-href";
 import { useAuth } from "../../lib/auth";
 import { MAX_BIO_CHARS, patchMe } from "../../lib/posts-api";
 import { profileHref } from "../../lib/profile-link";
@@ -74,9 +75,15 @@ function Onboarding() {
 
   useEffect(() => {
     if (!loading && !user) {
-      router.replace(`/login?next=${encodeURIComponent("/onboarding")}`);
+      router.replace(
+        loginHref(
+          destination && destination !== "/"
+            ? `/onboarding?next=${encodeURIComponent(destination)}`
+            : "/onboarding",
+        ),
+      );
     }
-  }, [loading, user, router]);
+  }, [loading, user, router, destination]);
 
   useEffect(() => {
     try {
@@ -116,10 +123,12 @@ function Onboarding() {
       setFollowing((prev) => {
         const next = { ...prev };
         for (const p of realPeople) {
+          // Unknown state seeds nothing: an enabled "Follow" on
+          // someone already followed would silently unfollow.
           const following =
             followSeedOverride(p.username, seedStartedAt) ??
-            Boolean(p.isFollowing);
-          next[p.username] = following;
+            (p.followState === "unknown" ? undefined : p.isFollowing);
+          if (following !== undefined) next[p.username] = following;
         }
         return next;
       });
@@ -143,7 +152,10 @@ function Onboarding() {
     );
 
   const toggleFollow = async (username: string) => {
-    if (followBusy[username]) return;
+    // Fail-safe: unknown state (seed lookup failed / no
+    // is_following) must never toggle -- the endpoint toggles, so
+    // an enabled "Follow" could silently unfollow.
+    if (followBusy[username] || !(username in following)) return;
     const next = !following[username];
     setFollowing((f) => ({ ...f, [username]: next }));
     setFollowBusy((f) => ({ ...f, [username]: true }));
@@ -341,13 +353,22 @@ function Onboarding() {
                 ) : (
                   <button
                     type="button"
-                    disabled={followBusy[person.username]}
+                    disabled={
+                      followBusy[person.username] ||
+                      !(person.username in following)
+                    }
                     aria-busy={Boolean(followBusy[person.username])}
-                    aria-pressed={Boolean(following[person.username])}
+                    aria-pressed={
+                      person.username in following
+                        ? Boolean(following[person.username])
+                        : undefined
+                    }
                     aria-label={
-                      following[person.username]
-                        ? `Following @${person.username}. Tap to unfollow`
-                        : `Follow @${person.username}`
+                      !(person.username in following)
+                        ? `Checking follow status for @${person.username}`
+                        : following[person.username]
+                          ? `Following @${person.username}. Tap to unfollow`
+                          : `Follow @${person.username}`
                     }
                     onClick={() =>
                       following[person.username]
@@ -360,7 +381,11 @@ function Onboarding() {
                         : "dx-btn dx-btn-primary min-h-11 shrink-0 px-4 text-sm"
                     }
                   >
-                    {following[person.username] ? "Following" : "Follow"}
+                    {!(person.username in following)
+                      ? "…"
+                      : following[person.username]
+                        ? "Following"
+                        : "Follow"}
                   </button>
                 )}
               </li>

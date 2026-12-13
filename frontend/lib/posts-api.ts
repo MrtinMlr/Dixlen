@@ -96,6 +96,11 @@ export interface RealPost {
   comments_count?: number;
   view_count?: number;
   share_count?: number;
+  /** Saved/bookmarked state (migration 0019), server truth. */
+  save_count?: number;
+  poster_key?: string | null;
+  poster_url?: string | null;
+  saved_by_me?: boolean;
   publish_at?: number;
   scheduled?: boolean;
   created_at: number;
@@ -280,6 +285,22 @@ function patchPostCaches(
         : data,
     );
   }
+  // The paged feed cache ({posts, next_before}) gets the same patch
+  // so a cache-first paint never resurrects pre-toggle save/like
+  // state; the cursor is untouched.
+  updateStaleCache<RealPostsPage>("feed-posts-page-v1", (data) =>
+    data && Array.isArray(data.posts)
+      ? {
+          ...data,
+          posts:
+            patch === null
+              ? data.posts.filter((post) => post.id !== postId)
+              : data.posts.map((post) =>
+                  post.id === postId ? { ...post, ...patch } : post,
+                ),
+        }
+      : data,
+  );
   // Shared in-memory reconcile: every mounted list (feed tabs,
   // profile grids, search, saved) merges the server-confirmed patch
   // into its own copy, so repost/like/comment state can never go
@@ -663,6 +684,8 @@ export async function createRealPost(input: {
    * Generated here only as a fallback for callers without a draft.
    */
   clientId?: string;
+  /** Client-captured reel poster frame (uploaded image key). */
+  posterKey?: string;
 }): Promise<RealPost> {
   // A reel is video-only; never send a photo as one (audit-6). The
   // server enforces this too, from the stored media type.
@@ -685,6 +708,7 @@ export async function createRealPost(input: {
       ...(input.mediaKey ? { media_key: input.mediaKey } : {}),
       ...(input.mediaType ? { media_type: input.mediaType } : {}),
       ...(input.publishAt ? { publish_at: input.publishAt } : {}),
+      ...(input.posterKey ? { poster_key: input.posterKey } : {}),
     },
   });
   if (!res.post?.id) {
@@ -820,22 +844,152 @@ export async function recordPostShare(id: string): Promise<number> {
   return count;
 }
 
-export async function listRealPosts(
-  options: { kind?: RealPostKind; limit?: number } = {},
-): Promise<RealPost[]> {
+export interface RealPostsPage {
+  posts: RealPost[];
+  /** Cursor for the next page (pass as `before`); null = exhausted. */
+  next_before: number | null;
+  /** Id tiebreak for next_before (same-ms posts); pass as `beforeId`. */
+  next_before_id: string | null;
+}
+
+/**
+ * One page of GET /posts. `scope: "following"` is real follows only
+ * (backend follows table, not DM contacts); `scope: "favorites"` is
+ * favorite authors only (backend favorite_users). `before`/`beforeId`
+ * are the previous page's next_before/next_before_id cursor pair --
+ * the id tiebreak keeps same-millisecond posts from being skipped.
+ */
+export async function listRealPostsPage(
+  options: {
+    kind?: RealPostKind;
+    limit?: number;
+    scope?: "all" | "following" | "favorites";
+    before?: number | null;
+    beforeId?: string | null;
+  } = {},
+): Promise<RealPostsPage> {
   const params = new URLSearchParams();
   if (options.kind) params.set("kind", options.kind);
+  if (options.scope) params.set("scope", options.scope);
+  if (typeof options.before === "number" && Number.isFinite(options.before)) {
+    params.set("before", String(options.before));
+    if (options.beforeId) params.set("before_id", options.beforeId);
+  }
   params.set("limit", String(options.limit ?? 60));
-  const res = await request<{ posts: RealPost[] }>(`/posts?${params}`);
+  const res = await request<{
+    posts: RealPost[];
+    next_before?: unknown;
+    next_before_id?: unknown;
+  }>(`/posts?${params}`);
   const posts = Array.isArray(res.posts) ? res.posts : [];
   // Client-side belt to the backend contract: default/explore/feed
   // lists never carry stories; an explicit kind filters to it.
   // Expiry for kind=story is enforced by the story surfaces via
   // activeStories() so management lists can still see old stories.
   const visible = visiblePosts(posts, getStoredRealUser()?.username);
-  return options.kind
-    ? visible.filter((post) => post.kind === options.kind)
-    : nonStoryPosts(visible);
+  return {
+    posts: options.kind
+      ? visible.filter((post) => post.kind === options.kind)
+      : nonStoryPosts(visible),
+    next_before:
+      typeof res.next_before === "number" && Number.isFinite(res.next_before)
+        ? res.next_before
+        : null,
+    next_before_id:
+      typeof res.next_before_id === "string" && res.next_before_id
+        ? res.next_before_id
+        : null,
+  };
+}
+
+/** Favorite authors on the account (GET /me/favorites), oldest first. */
+export async function listFavoriteAuthors(): Promise<string[]> {
+  const res = await request<{
+    favorites?: { username?: unknown }[];
+  }>("/me/favorites");
+  return (Array.isArray(res.favorites) ? res.favorites : [])
+    .map((f) => (typeof f.username === "string" ? f.username : ""))
+    .filter(Boolean);
+}
+
+/**
+ * Add/remove a favorite author. POST and DELETE are both idempotent
+ * desired-state writes (no toggle), so a retry can never flip the
+ * state back. Resolves to the server's confirmed state.
+ */
+export async function setFavoriteAuthor(
+  username: string,
+  favorite: boolean,
+): Promise<boolean> {
+  const res = await request<{ favorite?: unknown }>("/me/favorites", {
+    method: favorite ? "POST" : "DELETE",
+    body: { username: username.trim().toLowerCase().replace(/^@/, "") },
+  });
+  return typeof res.favorite === "boolean" ? res.favorite : favorite;
+}
+
+export async function listRealPosts(
+  options: { kind?: RealPostKind; limit?: number } = {},
+): Promise<RealPost[]> {
+  return (await listRealPostsPage(options)).posts;
+}
+
+/**
+ * My saved posts from the account (GET /me/saved-posts), most
+ * recently saved first — backend order is kept, not re-sorted.
+ */
+export async function listSavedPosts(limit = 50): Promise<RealPost[]> {
+  const res = await request<{ posts: RealPost[] }>(
+    `/me/saved-posts?limit=${limit}`,
+  );
+  const posts = Array.isArray(res.posts) ? res.posts : [];
+  return nonStoryPosts(
+    visiblePosts(posts, getStoredRealUser()?.username),
+  );
+}
+
+export interface PostSaveState {
+  saved: boolean;
+  save_count: number;
+  post: RealPost | null;
+}
+
+/**
+ * Save/unsave on the account. POST /posts/:id/save TOGGLES and
+ * DELETE unsaves idempotently, so pass the known current state:
+ * known-saved goes through DELETE (a POST would toggle it off),
+ * known-unsaved/unknown through POST. The response state is
+ * authoritative; caches and mounted lists are patched with
+ * saved_by_me/save_count, and a dixlen:post-save-changed event
+ * ({id, saved, save_count, post}) fires for the Saved surface.
+ */
+export async function togglePostSave(
+  id: string,
+  knownSaved?: boolean,
+): Promise<PostSaveState> {
+  const res = await request<{
+    saved?: boolean;
+    saved_by_me?: boolean;
+    save_count?: number;
+    post?: RealPost | null;
+  }>(`/posts/${encodeURIComponent(id)}/save`, {
+    method: knownSaved ? "DELETE" : "POST",
+    body: {},
+  });
+  const saved = Boolean(res.saved_by_me ?? res.saved);
+  const saveCount =
+    typeof res.save_count === "number" ? res.save_count : 0;
+  patchPostCaches(id, { saved_by_me: saved, save_count: saveCount });
+  try {
+    window.dispatchEvent(
+      new CustomEvent("dixlen:post-save-changed", {
+        detail: { id, saved, save_count: saveCount, post: res.post ?? null },
+      }),
+    );
+  } catch {
+    /* non-browser context */
+  }
+  return { saved, save_count: saveCount, post: res.post ?? null };
 }
 
 export async function listUserPosts(

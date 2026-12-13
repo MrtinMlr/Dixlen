@@ -48,6 +48,7 @@ import {
   reactionCountsOf,
   recordPostShare,
   recordPostView,
+  togglePostSave,
   toggleRepost,
   visiblePosts,
   type PostEngagementDetail,
@@ -69,12 +70,7 @@ import {
   type SocialUser,
 } from "../../lib/social-api";
 import { profileHref, shareReelUrl } from "../../lib/profile-link";
-import {
-  isPostSaved,
-  purgeSavedPost,
-  toggleSavedPost,
-  useCollections,
-} from "../../lib/local-social";
+import { purgeSavedPost } from "../../lib/local-social";
 import {
   MediaErrorState,
   SafeImage,
@@ -103,15 +99,16 @@ interface ReelItem {
   headline: string;
   caption: string;
   image: string;
-  duration: number;
   likes: number;
   reposts: number;
   shares: number;
   saves: number;
+  savedByMe: boolean;
   friend: boolean;
   commentCount: number;
   mediaUrl?: string | null;
   mediaType?: string | null;
+  posterUrl?: string | null;
   kind: RealPost["kind"];
   myReaction: ReactionKey | null;
   reactionCounts: Record<string, number>;
@@ -139,11 +136,15 @@ function realToReel(post: RealPost): ReelItem {
     headline: "",
     caption: post.caption,
     image: post.media_url ?? "",
-    duration: 30,
+    // poster_url lands with the backend poster support; older
+    // payloads simply have no field (cast until RealPost grows it).
+    posterUrl:
+      (post as RealPost & { poster_url?: string | null }).poster_url ?? null,
     likes: Math.max(0, (post.like_count ?? 0) - (post.liked_by_me ? 1 : 0)),
     reposts: post.repost_count ?? 0,
     shares: post.share_count ?? 0,
-    saves: 0,
+    saves: Math.max(0, (post.save_count ?? 0) - (post.saved_by_me ? 1 : 0)),
+    savedByMe: Boolean(post.saved_by_me),
     friend: false,
     commentCount: post.comment_count ?? post.comments_count ?? 0,
     mediaUrl: post.media_url,
@@ -194,8 +195,8 @@ export default function ReelsPage() {
   return (
     <Suspense
       fallback={
-        <div className="flex h-dvh items-center justify-center bg-black text-white">
-          <p className="text-sm font-medium text-white/70">Loading reels…</p>
+        <div className="flex h-dvh items-center justify-center bg-white text-vk-text dark:bg-black dark:text-white">
+          <p className="text-sm font-medium text-black/60 dark:text-white/70">Loading reels…</p>
         </div>
       }
     >
@@ -339,6 +340,15 @@ function ReelsInner() {
                 ? Boolean(myReactionOf(post))
                 : prev.has(post.id);
               if (mine) next.add(post.id);
+            });
+            return next;
+          });
+          setSavedIds((prev) => {
+            const next = new Set(
+              [...prev].filter((id) => !posts.some((post) => post.id === id)),
+            );
+            posts.forEach((post) => {
+              if (post.saved_by_me) next.add(post.id);
             });
             return next;
           });
@@ -515,19 +525,25 @@ function ReelsInner() {
   // Default: the active reel loops (Martin, 2026-12-12). The
   // playback sheet can still opt into advancing at the end.
   const [autoplayNext, setAutoplayNext] = useState(false);
+  // Progress single writer (2026-12-13): `elapsed` is ONLY ever set
+  // from the active video element's own currentTime (onTimeUpdate
+  // via onVideoTime) or reset to 0 when the active reel changes.
+  // The old 100ms interval that also incremented it (and reset at a
+  // hardcoded 30s) fought the element and made the bar jump/reset
+  // on any reel that was not exactly 30 seconds.
   const [elapsed, setElapsed] = useState(0);
   // Real duration of the active video reel once metadata loads
-  // (0 = unknown; photo reels keep the fixed stage duration).
+  // (0 = unknown yet; progress stays 0 until it is known).
   const [videoDuration, setVideoDuration] = useState(0);
   const [sheet, setSheet] = useState<Sheet>(null);
   const [notice, setNotice] = useState("");
   const [burst, setBurst] = useState<{ id: string; n: number } | null>(null);
   const [liked, setLiked] = useState<Set<string>>(new Set());
-  // Saved is the shared device store (lib/local-social): the same
-  // one the feed bookmark and the Saved page read, so saving a
-  // reel here really lands in Saved.
+  // Saved is account-backed (backend post_saves): seeded from
+  // saved_by_me in the payload, toggled via togglePostSave, so a
+  // reel saved here lands in the backend Saved page.
   const meUsername = realUser?.username ?? user?.username ?? null;
-  useCollections(meUsername);
+  const [savedIds, setSavedIds] = useState<Set<string>>(new Set());
   const [reposted, setReposted] = useState<Set<string>>(new Set());
   // Follow state per author username (audit-6): the post payload
   // carries no author is_following, so this set is seeded from the
@@ -566,13 +582,13 @@ function ReelsInner() {
 
   // Seed each distinct reel author's real Following state from
   // their profile bundle (is_following). No cancellation on list
-  // changes: an author marked seeded must always reach "known",
-  // or their button would stay disabled; applying a result twice
-  // is idempotent, and the button cannot be tapped (so no local
-  // toggle can race the lookup) until it lands. A failed lookup
-  // still marks the author known -- the button falls back to
-  // "Follow" instead of staying dead -- and unmarks them seeded
-  // so the next reels load retries.
+  // changes: applying a result twice is idempotent, and the
+  // button cannot be tapped (so no local toggle can race the
+  // lookup) until it lands. A failed lookup (or a bundle without
+  // is_following) stays UNKNOWN -- the button stays disabled,
+  // because an enabled "Follow" on someone already followed
+  // would silently unfollow (the endpoint toggles) -- and
+  // unmarks them seeded so the next reels load retries.
   useEffect(() => {
     if (!realUser) return;
     if (followSeededForRef.current !== realUser.username) {
@@ -591,21 +607,25 @@ function ReelsInner() {
       const seedStartedAt = Date.now();
       getProfileBundle(username)
         .then((bundle) => {
+          const override = followSeedOverride(username, seedStartedAt);
+          if (
+            override === undefined &&
+            typeof bundle.user.is_following !== "boolean"
+          ) {
+            followSeededRef.current.delete(username);
+            return;
+          }
+          const following = override ?? Boolean(bundle.user.is_following);
           setFollowing((prev) => {
             const next = new Set(prev);
-            const following =
-              followSeedOverride(username, seedStartedAt) ??
-              Boolean(bundle.user.is_following);
             if (following) next.add(username);
             else next.delete(username);
             return next;
           });
+          setFollowKnown((prev) => new Set(prev).add(username));
         })
         .catch(() => {
           followSeededRef.current.delete(username);
-        })
-        .finally(() => {
-          setFollowKnown((prev) => new Set(prev).add(username));
         });
     }
   }, [realReels, deepItem, realUser]);
@@ -615,8 +635,6 @@ function ReelsInner() {
   const activeIsVideo = Boolean(
     reel?.mediaType?.startsWith("video/") && reel?.mediaUrl,
   );
-  const activeDuration =
-    activeIsVideo && videoDuration > 0 ? videoDuration : (reel?.duration ?? 30);
   const setPlaying = useCallback(
     (next: boolean | ((prev: boolean) => boolean)) => {
       if (!reel) return;
@@ -853,28 +871,10 @@ function ReelsInner() {
     };
   }, [hasReels]);
 
-  // Progress comes from the video element itself (ReelVideo
-  // reports real currentTime/duration), so the bar can never move
-  // over a black, unstarted video — and static photo reels show
-  // no progress bar at all.
-  useEffect(() => {
-    // Static (photo) reels have no progress clock at all.
-    if (!playing || sheet || !reel || !activeIsVideo) return;
-    const timer = window.setInterval(() => {
-      setElapsed((prev) => {
-        const next = prev + 0.1;
-        if (next >= reel.duration) {
-          if (autoplayNext && active < reels.length - 1) {
-            window.setTimeout(() => goTo(active + 1), 0);
-            return 0;
-          }
-          return 0;
-        }
-        return next;
-      });
-    }, 100);
-    return () => window.clearInterval(timer);
-  }, [playing, sheet, reel, autoplayNext, active, reels.length, goTo, activeIsVideo]);
+  // No progress timer: the bar is driven solely by the video
+  // element (currentTime / real duration), and advancing at the
+  // end is the element's own `ended` event (onVideoEnded below),
+  // so pause, buffering and loop all stay truthful for free.
 
   // Desktop mouse wheel: one notch = one reel. Native scrolling
   // into a mandatory-snap scroller either snapped back (small
@@ -1317,7 +1317,9 @@ function ReelsInner() {
         showNotice("Log in to follow");
         return;
       }
-      if (followBusyRef.current.has(username)) return;
+      // Fail-safe: never toggle on unknown state (could unfollow).
+      if (followBusyRef.current.has(username) || !followKnown.has(username))
+        return;
       const wasFollowing = following.has(username);
       followBusyRef.current.add(username);
       setFollowBusy((prev) => new Set(prev).add(username));
@@ -1357,7 +1359,7 @@ function ReelsInner() {
           });
         });
     },
-    [realUser, showNotice, following],
+    [realUser, showNotice, following, followKnown],
   );
 
   const onMediaTap = (target: ReelItem, index: number) => {
@@ -1391,8 +1393,8 @@ function ReelsInner() {
 
   if (deepState === "pending") {
     return (
-      <div className="flex h-dvh items-center justify-center bg-black text-white">
-        <p className="text-sm font-medium text-white/70" role="status">
+      <div className="flex h-dvh items-center justify-center bg-white text-vk-text dark:bg-black dark:text-white">
+        <p className="text-sm font-medium text-black/60 dark:text-white/70" role="status">
           Opening post…
         </p>
       </div>
@@ -1400,16 +1402,16 @@ function ReelsInner() {
   }
   if (!reel) {
     return (
-      <div className="relative flex h-[calc(100dvh-4rem-env(safe-area-inset-bottom))] flex-col items-center justify-center bg-black px-6 text-center text-white lg:h-dvh">
+      <div className="relative flex h-[calc(100dvh-4rem-env(safe-area-inset-bottom))] flex-col items-center justify-center bg-white px-6 text-center text-vk-text dark:bg-black dark:text-white lg:h-dvh">
         <h1 className="sr-only">Reels</h1>
         {reelsLoading ? (
-          <p className="text-sm font-medium text-white/70" role="status">
+          <p className="text-sm font-medium text-black/60 dark:text-white/70" role="status">
             Loading reels…
           </p>
         ) : reelsError ? (
           <>
             <h2 className="text-lg font-bold">Reels could not load</h2>
-            <p className="mt-2 max-w-sm text-sm leading-6 text-white/70">
+            <p className="mt-2 max-w-sm text-sm leading-6 text-black/60 dark:text-white/70">
               {reelsError}
             </p>
             <button
@@ -1431,7 +1433,7 @@ function ReelsInner() {
                     ? "No reels from friends yet"
                     : "No reels yet"}
             </h2>
-            <p className="mt-2 max-w-sm text-sm leading-6 text-white/70">
+            <p className="mt-2 max-w-sm text-sm leading-6 text-black/60 dark:text-white/70">
               {deepState === "missing"
                 ? "It may have been deleted, or the link is from an older version of Dixlen."
                 : deepState === "error"
@@ -1454,7 +1456,7 @@ function ReelsInner() {
                 <button
                   type="button"
                   onClick={goToReels}
-                  className="dx-btn min-h-11 bg-white/10 px-5 text-white"
+                  className="dx-btn min-h-11 bg-black/5 px-5 text-vk-text dark:bg-white/10 dark:text-white"
                 >
                   Go to reels
                 </button>
@@ -1474,7 +1476,7 @@ function ReelsInner() {
                 <button
                   type="button"
                   onClick={() => switchFeed(false)}
-                  className="dx-btn min-h-11 bg-white/10 px-5 text-white"
+                  className="dx-btn min-h-11 bg-black/5 px-5 text-vk-text dark:bg-white/10 dark:text-white"
                 >
                   All reels
                 </button>
@@ -1487,7 +1489,7 @@ function ReelsInner() {
   }
 
   return (
-    <div className="relative bg-black text-white">
+    <div className="relative bg-white text-vk-text dark:bg-black dark:text-white">
       <h1 className="sr-only">Reels</h1>
       <div
         ref={scrollerRef}
@@ -1517,8 +1519,8 @@ function ReelsInner() {
               if (index === active && autoplayNext) goTo(active + 1);
             }}
             progress={
-              index === active
-                ? Math.min(1, elapsed / Math.max(1, activeDuration))
+              index === active && videoDuration > 0
+                ? Math.min(1, Math.max(0, elapsed / videoDuration))
                 : 0
             }
             burst={burst?.id === item.id ? burst.n : 0}
@@ -1529,7 +1531,7 @@ function ReelsInner() {
               0,
             )}
             onReact={(reaction) => reactReel(item, reaction)}
-            saved={meUsername ? isPostSaved(meUsername, item.id) : false}
+            saved={savedIds.has(item.id)}
             reposted={reposted.has(item.id)}
             following={following.has(item.author.username)}
             followKnown={
@@ -1554,8 +1556,29 @@ function ReelsInner() {
                 showNotice("Log in to save");
                 return;
               }
-              const nowSaved = toggleSavedPost(meUsername, item.id);
-              showNotice(nowSaved ? "Saved" : "Removed from saved");
+              const was = savedIds.has(item.id);
+              setSavedIds((prev) => {
+                const next = new Set(prev);
+                if (was) next.delete(item.id); else next.add(item.id);
+                return next;
+              });
+              togglePostSave(item.id, was)
+                .then((res) => {
+                  setSavedIds((prev) => {
+                    const next = new Set(prev);
+                    if (res.saved) next.add(item.id); else next.delete(item.id);
+                    return next;
+                  });
+                  showNotice(res.saved ? "Saved" : "Removed from saved");
+                })
+                .catch(() => {
+                  setSavedIds((prev) => {
+                    const next = new Set(prev);
+                    if (was) next.add(item.id); else next.delete(item.id);
+                    return next;
+                  });
+                  showNotice("Could not save. Please retry.");
+                });
             }}
             onMore={() => setSheet("more")}
             onFollow={() => followReel(item.author.username)}
@@ -1565,20 +1588,22 @@ function ReelsInner() {
 
 
       {/* Fixed top bar: + / Reels / Friends stay put while reels
-          scroll underneath (Martin, 2026-12-12). The gradient
-          scrim + strong shadow keep the white header readable
-          over bright video tops in both themes (it previously
-          washed out, worst in dark mode). */}
+          scroll underneath (Martin, 2026-12-12), theme-aware
+          since 2026-12-13 (light bar in light mode; gradient
+          scrim + white text in dark mode). */}
       <div
         aria-hidden="true"
-        className="pointer-events-none absolute inset-x-0 top-0 z-20 h-28 bg-gradient-to-b from-black/60 via-black/30 to-transparent lg:mx-auto lg:w-[calc(min(100dvh,820px)*9/16)]"
+        className="pointer-events-none absolute inset-x-0 top-0 z-20 h-28 bg-gradient-to-b from-black/60 via-black/30 to-transparent opacity-0 dark:opacity-100 lg:mx-auto lg:w-[calc(min(100dvh,820px)*9/16)]"
       />
-      <div className="pointer-events-none absolute inset-x-0 top-0 z-30 mx-auto flex w-full items-start px-4 pt-[calc(0.75rem+env(safe-area-inset-top))] lg:w-[calc(min(100dvh,820px)*9/16)]">
+      {/* Theme-aware top bar: in light mode it is a real light bar
+          (white surface, dark text, hairline) over the video; in
+          dark mode it stays the transparent overlay on the scrim. */}
+      <div className="pointer-events-none absolute inset-x-0 top-0 z-30 mx-auto flex w-full items-start border-b border-black/10 bg-white/90 px-4 pb-1 pt-[calc(0.75rem+env(safe-area-inset-top))] backdrop-blur dark:border-transparent dark:bg-transparent dark:pb-0 dark:backdrop-blur-none lg:w-[calc(min(100dvh,820px)*9/16)]">
         <button
           type="button"
           aria-label="Create"
           onClick={() => window.dispatchEvent(new Event("dixlen:create"))}
-          className="pointer-events-auto flex h-11 w-11 items-center justify-center rounded-full text-white drop-shadow-[0_1px_8px_rgba(0,0,0,0.85)]"
+          className="pointer-events-auto flex h-11 w-11 items-center justify-center rounded-full text-vk-text dark:text-white dark:drop-shadow-[0_1px_8px_rgba(0,0,0,0.85)]"
         >
           <IconPlus className="h-8 w-8" />
         </button>
@@ -1587,8 +1612,10 @@ function ReelsInner() {
             type="button"
             onClick={() => switchFeed(false)}
             aria-pressed={!friendsOnly}
-            className={`flex min-h-11 items-center gap-1 text-[20px] font-bold drop-shadow-[0_1px_8px_rgba(0,0,0,0.85)] ${
-              friendsOnly ? "text-white/85" : "text-white"
+            className={`flex min-h-11 items-center gap-1 text-[20px] font-bold dark:drop-shadow-[0_1px_8px_rgba(0,0,0,0.85)] ${
+              friendsOnly
+                ? "text-black/55 dark:text-white/85"
+                : "text-vk-text dark:text-white"
             }`}
           >
             Reels
@@ -1598,8 +1625,10 @@ function ReelsInner() {
             type="button"
             onClick={() => switchFeed(true)}
             aria-pressed={friendsOnly}
-            className={`flex min-h-11 items-center gap-2 text-[20px] font-semibold drop-shadow-[0_1px_8px_rgba(0,0,0,0.85)] ${
-              friendsOnly ? "text-white" : "text-white/85"
+            className={`flex min-h-11 items-center gap-2 text-[20px] font-semibold dark:drop-shadow-[0_1px_8px_rgba(0,0,0,0.85)] ${
+              friendsOnly
+                ? "text-vk-text dark:text-white"
+                : "text-black/55 dark:text-white/85"
             }`}
           >
             Friends
@@ -1637,7 +1666,7 @@ function ReelsInner() {
           aria-label="Previous reel"
           disabled={active <= 0}
           onClick={() => goTo(active - 1)}
-          className="flex h-11 w-11 items-center justify-center rounded-full bg-white/10 text-white backdrop-blur-sm transition-colors hover:bg-white/20 disabled:opacity-35"
+          className="flex h-11 w-11 items-center justify-center rounded-full bg-black/5 text-vk-text backdrop-blur-sm transition-colors hover:bg-black/10 disabled:opacity-35 dark:bg-white/10 dark:text-white dark:hover:bg-white/20"
         >
           <IconChevronDown className="h-6 w-6 rotate-180" />
         </button>
@@ -1646,7 +1675,7 @@ function ReelsInner() {
           aria-label="Next reel"
           disabled={active >= reels.length - 1}
           onClick={() => goTo(active + 1)}
-          className="flex h-11 w-11 items-center justify-center rounded-full bg-white/10 text-white backdrop-blur-sm transition-colors hover:bg-white/20 disabled:opacity-35"
+          className="flex h-11 w-11 items-center justify-center rounded-full bg-black/5 text-vk-text backdrop-blur-sm transition-colors hover:bg-black/10 disabled:opacity-35 dark:bg-white/10 dark:text-white dark:hover:bg-white/20"
         >
           <IconChevronDown className="h-6 w-6" />
         </button>
@@ -1917,9 +1946,9 @@ function ReelVideo(props: {
     else video.pause();
   }, [props.isActive, props.playing, props.muted, props.src, attemptPlay]);
 
-  // No thumbnail/poster field exists on posts, so the first frame
-  // is the poster: the #t=0.1 media fragment makes browsers paint
-  // it before playback (Safari especially shows black otherwise).
+  // With a server poster_url the <video poster> paints instantly;
+  // without one the #t=0.1 media fragment makes browsers paint the
+  // first frame before playback (Safari shows black otherwise).
   const retrySrc = mediaRetryUrl(props.src, attempt);
   const srcWithFirstFrame =
     retrySrc.startsWith("http") && !retrySrc.includes("#")
@@ -2057,7 +2086,7 @@ function ReelStage(props: {
       ref={props.sectionRef}
       data-index={props.index}
       aria-label={`Reel by ${reel.author.username}`}
-      className="flex h-full snap-start snap-always items-center justify-center bg-black"
+      className="flex h-full snap-start snap-always items-center justify-center bg-white dark:bg-black"
       style={{ scrollSnapAlign: "start", scrollSnapStop: "always" }}
     >
       <div className="relative h-full w-full overflow-hidden bg-neutral-900 lg:aspect-[9/16] lg:h-[min(100dvh,820px)] lg:w-auto lg:max-w-[calc(100vw-8rem)] lg:rounded-2xl xl:max-w-[calc(100vw-18rem)]">
@@ -2078,9 +2107,11 @@ function ReelStage(props: {
               src={reel.mediaUrl}
               caption={reel.caption}
               poster={
-                reel.image && reel.image !== reel.mediaUrl
-                  ? assetUrl(reel.image)
-                  : undefined
+                reel.posterUrl
+                  ? assetUrl(reel.posterUrl)
+                  : reel.image && reel.image !== reel.mediaUrl
+                    ? assetUrl(reel.image)
+                    : undefined
               }
               isActive={props.isActive}
               playing={props.playing && props.isActive}
@@ -2360,7 +2391,11 @@ function ReelStage(props: {
                       : "border-white/80 bg-black/20 text-white hover:bg-black/40"
                   }`}
                 >
-                  {props.following ? "Following" : "Follow"}
+                  {!props.followKnown
+                    ? "…"
+                    : props.following
+                      ? "Following"
+                      : "Follow"}
                 </button>
               ))}
           </div>

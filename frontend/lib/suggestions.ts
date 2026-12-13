@@ -18,12 +18,16 @@ export interface SuggestedPerson {
   /** One quiet reason line, e.g. "Posted recently" / "AI chat". */
   reason: string;
   /**
-   * Whether I already follow them. Only resolved when the caller
-   * asks (withFollowState) — the profile bundle is the one endpoint
-   * that carries is_following, so it costs one request per person.
-   * Without it a card for someone already followed wrongly reads
-   * "Follow" and tapping it silently unfollows them.
+   * Whether I already follow them, EXPLICITLY three-state. Only
+   * resolved when the caller asks (withFollowState) — the profile
+   * bundle is the one endpoint that carries is_following, so it
+   * costs one request per person. "unknown" (not asked, lookup
+   * failed, or still pending) must render a DISABLED neutral
+   * button: an enabled "Follow" for someone already followed
+   * silently unfollows them on tap, because the endpoint toggles.
    */
+  followState: "following" | "not-following" | "unknown";
+  /** Compat mirror of followState; set only when the state is known. */
   isFollowing?: boolean;
 }
 
@@ -48,6 +52,7 @@ export function suggestedFromPosts(
       avatarUrl: author.avatar_url,
       isBot: Boolean(author.is_bot),
       reason: author.is_bot ? "AI chat" : "Posted recently",
+      followState: "unknown",
     });
   }
   return people;
@@ -60,6 +65,7 @@ export function botSuggestions(exclude: Set<string>): SuggestedPerson[] {
     avatarUrl: null,
     isBot: true,
     reason: "AI chat",
+    followState: "unknown" as const,
   }));
 }
 
@@ -93,19 +99,28 @@ export async function loadSuggestedPeople(
       avatarUrl: contact.avatar_url,
       isBot: contact.is_bot,
       reason: contact.is_bot ? "AI chat" : "You message each other",
+      followState: "unknown",
     });
   }
   const picked = [...people, ...botSuggestions(seen)].slice(0, limit);
   if (!options.withFollowState) return picked;
   // Seed the real Following state so the button never lies about
-  // someone already followed. A failed lookup leaves isFollowing
-  // undefined (button reads Follow, as before) rather than failing
-  // the whole list.
+  // someone already followed. A failed lookup (or a bundle without
+  // is_following) leaves followState "unknown" — consumers disable
+  // the button rather than showing an enabled "Follow" that could
+  // silently unfollow — instead of failing the whole list.
   return Promise.all(
     picked.map(async (person) => {
       try {
         const bundle = await getProfileBundle(person.username);
-        return { ...person, isFollowing: Boolean(bundle.user.is_following) };
+        if (typeof bundle.user.is_following !== "boolean") return person;
+        return {
+          ...person,
+          isFollowing: bundle.user.is_following,
+          followState: bundle.user.is_following
+            ? ("following" as const)
+            : ("not-following" as const),
+        };
       } catch {
         return person;
       }

@@ -4,6 +4,7 @@ import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
 import { displayNameOf, timeAgo, type PostView } from "../lib/api";
+import { loginHref as loginHrefFor } from "../lib/login-href";
 import { useAuth } from "../lib/auth";
 import { AiBadge } from "../lib/bot-avatar";
 import { botForUsername } from "../lib/bots";
@@ -27,6 +28,7 @@ import {
   reactionCountsOf,
   type PostEngagementDetail,
   recordPostShare,
+  togglePostSave,
   toggleRepost,
   type ReactionKey,
   type RealPost,
@@ -388,7 +390,7 @@ export function PostCard({
   const { user: me, realUser } = useAuth();
   const router = useRouter();
   const pathname = usePathname();
-  const loginHref = `/?next=${encodeURIComponent(pathname)}`;
+  const loginHref = loginHrefFor();
   const [post, setPost] = useState(initialPost);
   const [commentsOpen, setCommentsOpen] = useState(defaultCommentsOpen);
   const [commentCount, setCommentCount] = useState(
@@ -947,7 +949,13 @@ export function PostCard({
   const savedHere = me
     ? collectionsContaining(me.username, effectivePostId)
     : [];
-  const isSaved = useIsPostSaved(me?.username, effectivePostId);
+  const localSaved = useIsPostSaved(me?.username, effectivePostId);
+  // Real posts save to the account (backend post_saves, Saved page
+  // reads GET /me/saved-posts); demo posts keep device-local saves.
+  const [backendSaved, setBackendSaved] = useState<boolean | null>(
+    realPost ? Boolean(realPost.saved_by_me) : null,
+  );
+  const isSaved = realPost ? Boolean(backendSaved) : localSaved;
   const authorIsFavorite = !isOwnPost && isFavoriteAuthor(post.author.username);
 
   // Footer Save: one tap saves to your first collection (creating
@@ -956,6 +964,14 @@ export function PostCard({
   const toggleSave = () => {
     if (!me) {
       router.push(loginHref);
+      return;
+    }
+    if (realPost) {
+      const was = Boolean(backendSaved);
+      setBackendSaved(!was);
+      togglePostSave(effectivePostId, was)
+        .then((res) => setBackendSaved(res.saved))
+        .catch(() => setBackendSaved(was));
       return;
     }
     toggleSavedPost(me.username, effectivePostId);

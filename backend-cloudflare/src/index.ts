@@ -22,6 +22,7 @@ import {
   timingSafeEqual, verifyJwt, verifyPassword, type JwtPayload,
 } from "./auth";
 import { checkRateLimit, clientIp, type RateLimitResult } from "./ratelimit";
+import { callGemini, type BotHistoryTurn } from "./bot";
 import {
   validBio, validCiphertext, validClientId, validDisplayName, validDurationMs,
   validEmoji, validGifRef, validGifUrl, validIv, validMessageBody, validPassword,
@@ -34,6 +35,9 @@ export interface Env {
   MEDIA?: R2Bucket;
   JWT_SECRET: string;
   ALLOWED_ORIGINS: string;
+  // Optional AI provider secret (bot wake-on-message). Absent =
+  // bots honestly offline. Added via secure secret flow only.
+  GEMINI_API_KEY?: string;
 }
 
 // Throwaway accounts created by live checks / wiring probes. They must
@@ -352,7 +356,34 @@ async function readJson(request: Request): Promise<Record<string, unknown> | nul
 async function authenticate(request: Request, env: Env): Promise<JwtPayload | null> {
   const header = request.headers.get("Authorization") ?? "";
   if (!header.startsWith("Bearer ")) return null;
-  return verifyJwt(header.slice(7), env.JWT_SECRET);
+  const payload = await verifyJwt(header.slice(7), env.JWT_SECRET);
+  if (!payload) return null;
+  // Token revocation (migration 0021): the tv claim must still
+  // equal users.token_version. Password change / recovery reset /
+  // logout-all bump the version, killing every older token.
+  // 15s in-isolate cache bounds the D1 read cost (one indexed row)
+  // and the revocation delay in a warm isolate; a fresh isolate
+  // rejects immediately. Pre-0021 tokens have no tv and read as 0.
+  const row = await authUserRow(env, payload.sub);
+  if (!row) return null;
+  if ((payload.tv ?? 0) !== row.token_version) return null;
+  return { ...payload, username: row.username };
+}
+
+interface AuthUserRow { id: string; username: string; token_version: number }
+async function authUserRow(env: Env, userId: string): Promise<AuthUserRow | null> {
+  const cached = cacheGet<AuthUserRow>(`auth:${userId}`);
+  if (cached) return cached;
+  const row = await env.DB.prepare(
+    "SELECT id, username, token_version FROM users WHERE id = ? AND is_bot = 0",
+  ).bind(userId).first<AuthUserRow>().catch(() => null);
+  if (row) cacheSet(`auth:${userId}`, row, 15_000);
+  return row;
+}
+// After a token_version bump in this isolate, drop the cached row
+// so the very next request here re-reads the new version.
+function invalidateAuthCache(userId: string): void {
+  isolateCache.delete(`auth:${userId}`);
 }
 
 function mediaUrl(origin: string, key: string | null): string | null {
@@ -1545,6 +1576,40 @@ const BLOCKED_CONTENT_TYPES = new Set([
   "text/x-html", "application/x-html",
 ]);
 
+// Magic-byte sniffing: the stored/served type is what the bytes
+// ARE, never what the client claims (a renamed HTML file declared
+// as video/mp4 must not become a reel, and vice versa). Returns
+// null for unrecognized bytes; callers then fall back to the
+// declared type only for non-media kinds, and reject declared
+// image/video/audio that does not sniff as that family.
+function sniffContentType(bytes: Uint8Array): string | null {
+  const b = bytes;
+  const ascii = (off: number, len: number) =>
+    String.fromCharCode(...b.subarray(off, off + len));
+  if (b.length >= 3 && b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff) return "image/jpeg";
+  if (b.length >= 8 && b[0] === 0x89 && ascii(1, 3) === "PNG") return "image/png";
+  if (b.length >= 6 && (ascii(0, 6) === "GIF87a" || ascii(0, 6) === "GIF89a")) return "image/gif";
+  if (b.length >= 12 && ascii(0, 4) === "RIFF" && ascii(8, 4) === "WEBP") return "image/webp";
+  if (b.length >= 12 && ascii(0, 4) === "RIFF" && ascii(8, 4) === "WAVE") return "audio/wav";
+  if (b.length >= 12 && ascii(4, 4) === "ftyp") {
+    const brand = ascii(8, 4);
+    if (brand.startsWith("M4A") || brand.startsWith("M4B")) return "audio/mp4";
+    if (brand === "avif" || brand === "avis") return "image/avif";
+    if (brand === "heic" || brand === "heix" || brand === "mif1") return "image/heic";
+    return "video/mp4";
+  }
+  if (b.length >= 4 && b[0] === 0x1a && b[1] === 0x45 && b[2] === 0xdf && b[3] === 0xa3) return "video/webm";
+  if (b.length >= 4 && ascii(0, 4) === "OggS") return "audio/ogg";
+  if (b.length >= 3 && ascii(0, 3) === "ID3") return "audio/mpeg";
+  if (b.length >= 2 && b[0] === 0xff && (b[1] & 0xe0) === 0xe0) return "audio/mpeg";
+  if (b.length >= 5 && ascii(0, 5) === "%PDF-") return "application/pdf";
+  // SVG is text: sniff the first 512 bytes for an <svg root.
+  const head = ascii(0, Math.min(512, b.length)).toLowerCase();
+  if (head.includes("<svg")) return "image/svg+xml";
+  if (head.includes("<!doctype html") || head.includes("<html")) return "text/html";
+  return null;
+}
+
 function normalizeContentType(raw: string): string {
   const type = raw.split(";")[0].trim().toLowerCase();
   return /^[a-z0-9!#$&^_.+-]+\/[a-z0-9!#$&^_.+-]+$/.test(type)
@@ -1794,13 +1859,56 @@ async function serveMedia(request: Request, env: Env, key: string): Promise<Resp
 // and add per-user rate limits before enabling — every reply costs
 // real API money. Until then the sender gets a bot:offline event.
 async function maybeBotReply(
-  env: Env, conversationId: string, bot: UserRow,
-): Promise<{ system_note: string; bot_offline: { username: string } }> {
-  const note = `${bot.display_name} is not connected yet. Your message is saved; replies will start once the AI integration is live.`;
-  await broadcast(env, conversationId, {
-    type: "bot:offline", username: bot.username, display_name: bot.display_name, system_note: note,
-  });
-  return { system_note: note, bot_offline: { username: bot.username } };
+  env: Env, conversationId: string, bot: UserRow, origin: string,
+  senderId: string,
+): Promise<{ system_note: string; bot_offline: { username: string } } | { bot_replied: true } | null> {
+  // No provider key configured: honest offline, never a fake reply.
+  if (!env.GEMINI_API_KEY) {
+    const note = `${bot.display_name} is not connected yet. Your message is saved; replies will start once the AI integration is live.`;
+    await broadcast(env, conversationId, {
+      type: "bot:offline", username: bot.username, display_name: bot.display_name, system_note: note,
+    });
+    return { system_note: note, bot_offline: { username: bot.username } };
+  }
+  // Cost guard: 10 wakes/min per sender, 30/min per bot.
+  const perUser = await checkRateLimit(env.DB, `bot_wake:${senderId}`, 10);
+  const perBot = await checkRateLimit(env.DB, `bot_wake_bot:${bot.id}`, 30);
+  if (!perUser.allowed || !perBot.allowed) return null;
+  // Recent plain-text history only. Encrypted rows are skipped:
+  // the server cannot (and must not) read them.
+  const { results } = await env.DB.prepare(
+    `SELECT sender_id, body FROM messages
+     WHERE conversation_id = ? AND deleted_at IS NULL AND enc = 0
+       AND kind = 'text' AND body != ''
+     ORDER BY created_at DESC, id DESC LIMIT 20`,
+  ).bind(conversationId).all<{ sender_id: string; body: string }>();
+  const history: BotHistoryTurn[] = results.reverse().map((r) => ({
+    role: r.sender_id === bot.id ? "model" as const : "user" as const,
+    text: r.body,
+  }));
+  if (history.length === 0) return null;
+  const reply = await callGemini(env.GEMINI_API_KEY, bot.display_name, history)
+    .catch(() => null);
+  if (!reply) {
+    const note = `${bot.display_name} could not reply just now. Please try again in a moment.`;
+    await broadcast(env, conversationId, {
+      type: "bot:offline", username: bot.username, display_name: bot.display_name, system_note: note,
+    });
+    return { system_note: note, bot_offline: { username: bot.username } };
+  }
+  const id = crypto.randomUUID();
+  const now = Date.now();
+  await env.DB.prepare(
+    `INSERT INTO messages (id, conversation_id, sender_id, body, kind,
+       client_id, created_at) VALUES (?, ?, ?, ?, 'text', ?, ?)`,
+  ).bind(id, conversationId, bot.id, reply, `bot-${id}`, now).run();
+  const stored = await getMessage(env, id);
+  if (stored) {
+    await broadcast(env, conversationId, {
+      type: "message:new", message: serializeMessage(stored, origin, []),
+    });
+  }
+  return { bot_replied: true };
 }
 
 export default {
@@ -1828,9 +1936,18 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
       });
     }
     if (path === "/health") {
+      // Light DB touch, cached 60s per isolate so health polling
+      // cannot burn the D1 daily quota; db:"error" (still 200, so
+      // uptime checks see the Worker) when the probe fails.
+      let db = cacheGet<string>("health:db");
+      if (!db) {
+        db = await env.DB.prepare("SELECT 1 AS ok").first()
+          .then(() => "ok").catch(() => "error");
+        cacheSet("health:db", db, 60_000);
+      }
       return json(request, env, {
-        ok: true, api_version: 5, media_storage: env.MEDIA ? "r2" : "d1",
-        max_media_bytes: MAX_MEDIA_BYTES,
+        ok: true, api_version: 6, media_storage: env.MEDIA ? "r2" : "d1",
+        max_media_bytes: MAX_MEDIA_BYTES, db,
       });
     }
 
@@ -1916,10 +2033,11 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
       if (!limit.allowed) return rateLimited(request, env, limit);
       const row = await env.DB.prepare(
         `SELECT id, username, display_name, bio, avatar_key, is_bot, is_private, public_key, created_at,
-                password_hash, password_salt, password_iterations
+                password_hash, password_salt, password_iterations, token_version
          FROM users WHERE username = ?`,
       ).bind(username).first<UserRow & {
         password_hash: string | null; password_salt: string | null; password_iterations: number | null;
+        token_version: number;
       }>();
       // Same error AND same PBKDF2 cost for unknown user, bot
       // account and wrong password: without the dummy hash, the
@@ -1942,7 +2060,7 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
         return error(request, env, 401, "bad_credentials", "Wrong username or password.");
       }
       await ensureSavedConversation(env, row.id, row.created_at);
-      const token = await signJwt(row.id, row.username, env.JWT_SECRET);
+      const token = await signJwt(row.id, row.username, env.JWT_SECRET, row.token_version);
       return json(request, env, { token, user: publicUser(row, origin) });
     }
 
@@ -1956,10 +2074,9 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
     // password rehash and a fresh recovery code land in one
     // compare-and-swap UPDATE keyed on the old hash, so replaying
     // the same code (even concurrently) cannot reset twice.
-    // Honest limit: JWTs are stateless with no revocation, so
-    // sessions issued before the reset stay valid until their
-    // 7-day expiry; resetting the password does not kick out an
-    // attacker who already holds a token.
+    // The UPDATE also bumps token_version (migration 0021), so
+    // every session issued before the reset is revoked — an
+    // attacker holding an old token is kicked out.
     if (path === "/auth/reset-password" && method === "POST") {
       const body = await readJson(request);
       if (!body) return error(request, env, 400, "bad_json", "Invalid JSON body.");
@@ -1996,7 +2113,8 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
       const updated = await env.DB.prepare(
         `UPDATE users
          SET password_hash = ?, password_salt = ?,
-             password_iterations = ?, recovery_code_hash = ?
+             password_iterations = ?, recovery_code_hash = ?,
+             token_version = token_version + 1
          WHERE id = ? AND recovery_code_hash = ?
          RETURNING id`,
       ).bind(
@@ -2007,6 +2125,7 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
         // Lost a race: the code was consumed by a concurrent reset.
         return error(request, env, 401, "bad_recovery", "Wrong username or recovery code.");
       }
+      invalidateAuthCache(row.id);
       return json(request, env, { ok: true, recovery_code: recoveryCode });
     }
 
@@ -2145,10 +2264,8 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
     // WebSocket upgrade cannot set Authorization headers from the
     // browser. Preferred: a short-lived (60s), single-use ticket
     // minted via POST /conversations/:id/ws-ticket (Bearer auth),
-    // passed as ?ticket=. The long-lived JWT in ?token= still works
-    // as a legacy fallback until the frontend switches; it is the
-    // weaker path (URLs land in logs/history) and should be removed
-    // once no client uses it.
+    // passed as ?ticket=. The legacy long-lived JWT in ?token= was
+    // removed 2026-12-13 (URLs land in logs/history); ticket only.
     const wsMatch = path.match(/^\/conversations\/([^/]+)\/ws$/);
     let auth: JwtPayload | null = null;
     if (wsMatch) {
@@ -2174,37 +2291,28 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
           .first<{ user_id: string }>().catch(() => null);
         if (claimed) {
           const ticketUser = await env.DB.prepare(
-            "SELECT username FROM users WHERE id = ? AND is_bot = 0",
-          ).bind(claimed.user_id).first<{ username: string }>();
+            "SELECT username, token_version FROM users WHERE id = ? AND is_bot = 0",
+          ).bind(claimed.user_id).first<{ username: string; token_version: number }>();
           if (ticketUser) {
             auth = {
               sub: claimed.user_id, username: ticketUser.username,
               iat: Math.floor(now / 1000), exp: Math.floor(now / 1000) + 60,
+              tv: ticketUser.token_version,
             };
           }
         }
-      } else {
-        auth = await verifyJwt(url.searchParams.get("token") ?? "", env.JWT_SECRET);
       }
     } else {
       auth = await authenticate(request, env);
     }
     if (!auth) return error(request, env, 401, "unauthorized", "Log in first.");
-    // The token alone is not enough: the account must still exist
-    // and not be a bot. (No revocation list yet — a stolen JWT is
-    // valid until its 7-day expiry; deleting the account is the
-    // only kill switch. See README security notes.)
-    // Account-exists check on every authed request: 60s in-isolate
-    // cache (a deleted account's token dies within a minute in
-    // this isolate, immediately in any fresh one).
-    let authUser = cacheGet<{ id: string; username: string }>(`auth:${auth.sub}`);
-    if (!authUser) {
-      authUser = await env.DB.prepare(
-        "SELECT id, username FROM users WHERE id = ? AND is_bot = 0",
-      ).bind(auth.sub).first<{ id: string; username: string }>() ?? undefined;
-      if (authUser) cacheSet(`auth:${auth.sub}`, authUser, 60_000);
+    // The token alone is not enough: the account must still exist,
+    // not be a bot, and its token_version must still match the
+    // token's tv claim (revocation, migration 0021; 15s cache).
+    const authUser = await authUserRow(env, auth.sub);
+    if (!authUser || (auth.tv ?? 0) !== authUser.token_version) {
+      return error(request, env, 401, "unauthorized", "Log in first.");
     }
-    if (!authUser) return error(request, env, 401, "unauthorized", "Log in first.");
     auth = { ...auth, username: authUser.username };
     const me = auth.sub;
 
@@ -2227,6 +2335,98 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
         "UPDATE users SET recovery_code_hash = ? WHERE id = ?",
       ).bind(recoveryCodeHash, me).run();
       return json(request, env, { ok: true, recovery_code: recoveryCode });
+    }
+
+    // Change password while logged in. Bumps token_version, so
+    // every other session is revoked; the response carries a
+    // fresh token so THIS device stays logged in.
+    if (path === "/auth/change-password" && method === "POST") {
+      const limit = await checkRateLimit(env.DB, `change_password:${me}`, 5);
+      if (!limit.allowed) return rateLimited(request, env, limit);
+      const body = await readJson(request);
+      if (!body || !validPassword(body.current_password) ||
+          !validPassword(body.new_password)) {
+        return error(request, env, 400, "bad_password",
+          "Passwords must be 8-128 characters.");
+      }
+      const row = await env.DB.prepare(
+        `SELECT password_hash, password_salt, password_iterations
+         FROM users WHERE id = ?`,
+      ).bind(me).first<{
+        password_hash: string | null; password_salt: string | null;
+        password_iterations: number | null;
+      }>();
+      const ok = row?.password_hash && row.password_salt &&
+        row.password_iterations
+        ? await verifyPassword(body.current_password as string,
+            row.password_hash, row.password_salt, row.password_iterations)
+        : false;
+      if (!ok) {
+        return error(request, env, 401, "bad_credentials",
+          "Current password is wrong.");
+      }
+      const hashed = await hashPassword(body.new_password as string);
+      const updated = await env.DB.prepare(
+        `UPDATE users SET password_hash = ?, password_salt = ?,
+             password_iterations = ?, token_version = token_version + 1
+         WHERE id = ? RETURNING token_version`,
+      ).bind(hashed.hash, hashed.salt, hashed.iterations, me)
+        .first<{ token_version: number }>();
+      invalidateAuthCache(me);
+      const token = await signJwt(me, auth.username, env.JWT_SECRET,
+        updated?.token_version ?? 0);
+      return json(request, env, { ok: true, token });
+    }
+
+    // Log out everywhere: bump token_version (all existing tokens
+    // die, including this one) and hand back a fresh token so the
+    // current device can stay signed in if it wants to. Clients
+    // that truly log out just discard it.
+    if (path === "/auth/logout-all" && method === "POST") {
+      const limit = await checkRateLimit(env.DB, `logout_all:${me}`, 5);
+      if (!limit.allowed) return rateLimited(request, env, limit);
+      const updated = await env.DB.prepare(
+        `UPDATE users SET token_version = token_version + 1
+         WHERE id = ? RETURNING token_version`,
+      ).bind(me).first<{ token_version: number }>();
+      invalidateAuthCache(me);
+      const token = await signJwt(me, auth.username, env.JWT_SECRET,
+        updated?.token_version ?? 0);
+      return json(request, env, { ok: true, token });
+    }
+
+    // E2E private-key backup: opaque client-encrypted blob
+    // (passphrase-derived AES-GCM on device; server stores only
+    // ciphertext and can never decrypt it). PUT replaces, GET
+    // returns {blob, updated_at} or 404, DELETE removes.
+    if (path === "/me/key-backup" && method === "PUT") {
+      const limit = await checkRateLimit(env.DB, `key_backup:${me}`, 10);
+      if (!limit.allowed) return rateLimited(request, env, limit);
+      const body = await readJson(request);
+      const blob = typeof body?.blob === "string" ? body.blob : "";
+      if (!blob || blob.length > 65536) {
+        return error(request, env, 400, "bad_blob",
+          "blob must be a non-empty string up to 64 KB.");
+      }
+      const now = Date.now();
+      await env.DB.prepare(
+        `INSERT INTO key_backups (user_id, blob, updated_at) VALUES (?, ?, ?)
+         ON CONFLICT(user_id) DO UPDATE SET blob = excluded.blob,
+           updated_at = excluded.updated_at`,
+      ).bind(me, blob, now).run();
+      return json(request, env, { ok: true, updated_at: now });
+    }
+    if (path === "/me/key-backup" && method === "GET") {
+      const row = await env.DB.prepare(
+        "SELECT blob, updated_at FROM key_backups WHERE user_id = ?",
+      ).bind(me).first<{ blob: string; updated_at: number }>();
+      if (!row) return error(request, env, 404, "not_found", "No key backup.");
+      return json(request, env, row);
+    }
+    if (path === "/me/key-backup" && method === "DELETE") {
+      await env.DB.prepare("DELETE FROM key_backups WHERE user_id = ?")
+        .bind(me).run();
+      return json(request, env, { ok: true });
     }
 
     // --- Notifications --------------------------------------------------
@@ -2802,6 +3002,10 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
         env.DB.prepare("DELETE FROM notes WHERE user_id = ?").bind(me),
         env.DB.prepare("DELETE FROM saved_gifs WHERE user_id = ?").bind(me),
         env.DB.prepare("DELETE FROM close_friends WHERE user_id = ? OR friend_id = ?").bind(me, me),
+        env.DB.prepare("DELETE FROM favorite_users WHERE user_id = ? OR favorite_id = ?").bind(me, me),
+        env.DB.prepare("DELETE FROM key_backups WHERE user_id = ?").bind(me),
+        env.DB.prepare(`DELETE FROM message_hides WHERE user_id = ?
+             OR message_id IN (${myMessages})`).bind(me, me),
         env.DB.prepare("DELETE FROM blocks WHERE blocker_id = ? OR blocked_id = ?").bind(me, me),
         env.DB.prepare("DELETE FROM reports WHERE reporter_id = ? OR reported_id = ?").bind(me, me),
         env.DB.prepare("DELETE FROM follows WHERE follower_id = ? OR followee_id = ?").bind(me, me),
@@ -3069,6 +3273,66 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
       ).bind(me, target.id, Date.now()).run();
       return json(request, env, {
         ok: true, username: target.username, close_friend: true,
+        user: publicUser(target, origin),
+      }, existing ? 200 : 201);
+    }
+
+
+    // Favorite authors (migration 0022): backs the feed Favorites
+    // tab server-side (was localStorage-only). Same shape as
+    // close-friends; feed reads them via GET /posts?scope=favorites.
+    if (path === "/me/favorites" && method === "GET") {
+      const { results } = await env.DB.prepare(
+        `SELECT u.id, u.username, u.display_name, u.bio, u.avatar_key,
+                u.is_bot, u.is_private, u.public_key, u.created_at,
+                f.created_at AS added_at
+         FROM favorite_users f JOIN users u ON u.id = f.favorite_id
+         WHERE f.user_id = ?
+         ORDER BY f.created_at ASC, u.username ASC LIMIT 500`,
+      ).bind(me).all<UserRow & { added_at: number }>();
+      return json(request, env, {
+        favorites: results.map((u) => ({ ...publicUser(u, origin), added_at: u.added_at })),
+      });
+    }
+    if (path === "/me/favorites" && (method === "POST" || method === "DELETE")) {
+      const favLimit = await checkRateLimit(env.DB, `favorites:${me}`, 60);
+      if (!favLimit.allowed) return rateLimited(request, env, favLimit);
+      const body = await readJson(request);
+      const username = typeof body?.username === "string"
+        ? body.username.trim().toLowerCase().replace(/^@/, "") : "";
+      if (!username) return error(request, env, 400, "bad_username", "Send {username}.");
+      const target = await env.DB.prepare(
+        "SELECT id, username, display_name, bio, avatar_key, is_bot, is_private, public_key, created_at FROM users WHERE username = ?",
+      ).bind(username).first<UserRow>();
+      if (!target) return error(request, env, 404, "not_found", "No such user.");
+      if (target.id === me) {
+        return error(request, env, 400, "self_action", "You cannot favorite yourself.");
+      }
+      if (method === "DELETE") {
+        const res = await env.DB.prepare(
+          "DELETE FROM favorite_users WHERE user_id = ? AND favorite_id = ?",
+        ).bind(me, target.id).run();
+        return json(request, env, {
+          ok: true, username: target.username, favorite: false,
+          removed: (res.meta.changes ?? 0) > 0,
+        });
+      }
+      const existing = await env.DB.prepare(
+        "SELECT 1 AS ok FROM favorite_users WHERE user_id = ? AND favorite_id = ?",
+      ).bind(me, target.id).first();
+      if (!existing) {
+        const count = await env.DB.prepare(
+          "SELECT COUNT(*) AS n FROM favorite_users WHERE user_id = ?",
+        ).bind(me).first<{ n: number }>();
+        if ((count?.n ?? 0) >= 500) {
+          return error(request, env, 400, "favorites_full", "Favorites is capped at 500 people.");
+        }
+      }
+      await env.DB.prepare(
+        "INSERT OR IGNORE INTO favorite_users (user_id, favorite_id, created_at) VALUES (?, ?, ?)",
+      ).bind(me, target.id, Date.now()).run();
+      return json(request, env, {
+        ok: true, username: target.username, favorite: true,
         user: publicUser(target, origin),
       }, existing ? 200 : 201);
     }
@@ -3437,6 +3701,8 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
     }
 
     if (path === "/users/search" && method === "GET") {
+      const searchLimit = await checkRateLimit(env.DB, `search:${me}`, 60);
+      if (!searchLimit.allowed) return rateLimited(request, env, searchLimit);
       // People-picker endpoint (New Message sheet, add-member).
       // AI bots ARE included when the query matches their username
       // or display name (they are real DM/group members); only
@@ -3456,6 +3722,8 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
     }
 
     if (path === "/search" && method === "GET") {
+      const searchLimit = await checkRateLimit(env.DB, `search:${me}`, 60);
+      if (!searchLimit.allowed) return rateLimited(request, env, searchLimit);
       const rawQ = (url.searchParams.get("q") ?? "").trim().toLowerCase();
       if (rawQ.length < 1) return json(request, env, { users: [], posts: [] });
       const q = rawQ.replace(/([%_\\])/g, "\\$1");
@@ -3575,6 +3843,10 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
 
     // --- Media upload ---------------------------------------------------
     if (path === "/media" && method === "POST") {
+      // 30 uploads/min per user: upload spam fills D1 (media is
+      // chunked there until R2 is enabled).
+      const uploadLimit = await checkRateLimit(env.DB, `upload:${me}`, 30);
+      if (!uploadLimit.allowed) return rateLimited(request, env, uploadLimit);
       // Raw body + Content-Type + X-Filename, or multipart file field
       // (file/media/upload) — both are accepted so either client works.
       let contentType = request.headers.get("Content-Type") ?? "application/octet-stream";
@@ -3603,6 +3875,20 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
         return error(request, env, 413, "too_large", "Media must be at most 25 MB.");
       }
       contentType = normalizeContentType(contentType);
+      // Sniffed type wins over the declared one. Declared media
+      // (image/video/audio) whose bytes sniff as something else
+      // (or nothing recognizable) is rejected, so a spoofed
+      // video/mp4 can never pass the reel check downstream.
+      const sniffed = sniffContentType(new Uint8Array(bytes));
+      // EBML is both WebM video and WebM audio (browser voice
+      // notes): a declared audio/* keeps its family.
+      if (sniffed === "video/webm" && contentType.startsWith("audio/")) {
+        contentType = "audio/webm";
+      } else if (sniffed) contentType = sniffed;
+      else if (/^(image|video|audio)\//.test(contentType)) {
+        return error(request, env, 400, "bad_type",
+          "That file does not look like the media type it claims to be.");
+      }
       if (BLOCKED_CONTENT_TYPES.has(contentType)) {
         return error(request, env, 400, "bad_type", "HTML/JS uploads are not allowed.");
       }
@@ -3638,6 +3924,8 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
     // enrichment of a replayed post is best-effort, and client_id
     // makes any retry safe.
     if (path === "/posts" && method === "POST") {
+      const postLimit = await checkRateLimit(env.DB, `posts_create:${me}`, 30);
+      if (!postLimit.allowed) return rateLimited(request, env, postLimit);
       const body = await readJson(request);
       if (!body) return error(request, env, 400, "bad_json", "Invalid JSON body.");
       let clientId: string | null = null;
@@ -3740,16 +4028,37 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
             "That is a photo, and reels need a video. Publish it as a post instead.");
         }
       }
+      // Optional client-captured poster frame for reels (the
+      // Worker cannot decode video; the client grabs a frame and
+      // uploads it as an image via POST /media first). Validated
+      // as an existing image media object, like media_key.
+      let posterKey: string | null = null;
+      if (typeof body.poster_key === "string" && body.poster_key) {
+        if (!/^[A-Za-z0-9][A-Za-z0-9/_.-]*$/.test(body.poster_key) ||
+            body.poster_key.includes("..")) {
+          return error(request, env, 400, "bad_poster_key",
+            "poster_key must be a key returned by POST /media.");
+        }
+        const posterType = await env.DB.prepare(
+          "SELECT content_type FROM media_objects WHERE key = ?",
+        ).bind(body.poster_key).first<{ content_type: string }>()
+          .then((o) => o?.content_type ?? null).catch(() => null);
+        if (!posterType?.startsWith("image/")) {
+          return error(request, env, 400, "bad_poster_key",
+            "poster_key must be an uploaded image.");
+        }
+        posterKey = body.poster_key;
+      }
       const post: PostRow = {
         id: crypto.randomUUID(), author_id: me, kind, caption,
         media_key: mediaKey, media_type: mediaType, created_at: nowMs,
         publish_at: publishAt, views: 0, external_share_count: 0,
-        client_id: clientId,
+        client_id: clientId, poster_key: posterKey,
       };
       try {
         await env.DB.prepare(
-          "INSERT INTO posts (id, author_id, kind, caption, media_key, media_type, created_at, publish_at, client_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-        ).bind(post.id, post.author_id, post.kind, post.caption, post.media_key, post.media_type, post.created_at, post.publish_at, post.client_id).run();
+          "INSERT INTO posts (id, author_id, kind, caption, media_key, media_type, created_at, publish_at, client_id, poster_key) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        ).bind(post.id, post.author_id, post.kind, post.caption, post.media_key, post.media_type, post.created_at, post.publish_at, post.client_id, post.poster_key).run();
       } catch (err) {
         // Lost the race against a concurrent submit with the same
         // client_id (unique index), or the INSERT committed but
@@ -3785,6 +4094,26 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
       // is the story tray and only returns stories under 24h old.
       const clauses: string[] = [visibleAuthorSql()];
       const binds: unknown[] = [];
+      // scope=following: only authors I follow (real follows, not
+      // DM contacts). Own posts included so the tab is never
+      // mysteriously missing my own new post.
+      const scope = url.searchParams.get("scope");
+      if (scope === "following") {
+        clauses.push(`(p.author_id = ? OR EXISTS (
+          SELECT 1 FROM follows ff
+          WHERE ff.follower_id = ? AND ff.followee_id = p.author_id))`);
+        binds.push(me, me);
+      } else if (scope === "favorites") {
+        // Favorite authors only (migration 0022); own posts
+        // included, same as following.
+        clauses.push(`(p.author_id = ? OR EXISTS (
+          SELECT 1 FROM favorite_users fu
+          WHERE fu.user_id = ? AND fu.favorite_id = p.author_id))`);
+        binds.push(me, me);
+      } else if (scope !== null && scope !== "all") {
+        return error(request, env, 400, "bad_scope",
+          "scope must be all, following or favorites.");
+      }
       if (kind === "story") {
         clauses.push("p.kind = 'story'", "p.created_at > ?");
         binds.push(storyCutoff());
@@ -3794,9 +4123,28 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
       } else {
         clauses.push("p.kind != 'story'");
       }
-      if (Number.isFinite(before)) { clauses.push("COALESCE(p.publish_at, p.created_at) < ?"); binds.push(before); }
+      // Cursor: ?before=<ms>&before_id=<id> (both from the previous
+      // page's next_before/next_before_id). The id tie-break keeps
+      // same-millisecond posts from being skipped or repeated;
+      // before alone still works (legacy, tie-unsafe).
+      const beforeId = url.searchParams.get("before_id") ?? "";
+      if (Number.isFinite(before) && beforeId) {
+        clauses.push(`(COALESCE(p.publish_at, p.created_at) < ?
+          OR (COALESCE(p.publish_at, p.created_at) = ? AND p.id < ?))`);
+        binds.push(before, before, beforeId);
+      } else if (Number.isFinite(before)) {
+        clauses.push("COALESCE(p.publish_at, p.created_at) < ?");
+        binds.push(before);
+      }
       const posts = await fetchPosts(env, origin, me, clauses.join(" AND "), binds, limit);
-      return json(request, env, { posts });
+      const lastPost = posts.length === limit && posts.length > 0
+        ? posts[posts.length - 1] : null;
+      return json(request, env, {
+        posts,
+        next_before: lastPost
+          ? (lastPost.publish_at ?? lastPost.created_at) : null,
+        next_before_id: lastPost ? lastPost.id : null,
+      });
     }
 
     const repostMatch = path.match(/^\/posts\/([^/]+)\/repost$/);
@@ -3824,13 +4172,19 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
           userId: post.author_id, actorId: me, type: "repost", postId,
         });
       } else {
-        await env.DB.prepare(
-          "INSERT INTO reposts (user_id, post_id, created_at) VALUES (?, ?, ?)",
+        // INSERT OR IGNORE: a concurrent double-tap that also saw
+        // "no existing" must not 500 on the PK. The loser of the
+        // race reads back reposted=true (idempotent desired
+        // state) and does not re-notify.
+        const res = await env.DB.prepare(
+          "INSERT OR IGNORE INTO reposts (user_id, post_id, created_at) VALUES (?, ?, ?)",
         ).bind(me, postId, Date.now()).run();
         reposted = true;
-        await notify(env, {
-          userId: post.author_id, actorId: me, type: "repost", postId,
-        });
+        if (res.meta.changes > 0) {
+          await notify(env, {
+            userId: post.author_id, actorId: me, type: "repost", postId,
+          });
+        }
       }
       const count = await env.DB.prepare(
         "SELECT COUNT(*) AS n FROM reposts WHERE post_id = ?",
@@ -4904,15 +5258,23 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
       }
 
       if (sub === "/participants" && method === "GET") {
+        // Optional ?q= member search (username/display name);
+        // bots are participants too and stay searchable.
+        const rawQ = (url.searchParams.get("q") ?? "").trim().toLowerCase();
+        const qClause = rawQ
+          ? " AND (u.username LIKE ? ESCAPE '\\' OR LOWER(u.display_name) LIKE ? ESCAPE '\\')"
+          : "";
+        const like = `%${rawQ.replace(/([%_\\])/g, "\\$1")}%`;
         const { results } = await env.DB.prepare(
           `SELECT u.id, u.username, u.display_name, u.bio, u.avatar_key, u.is_bot, u.is_private, u.public_key, u.created_at, p.role,
                   n.nickname AS nickname
            FROM participants p JOIN users u ON u.id = p.user_id
            LEFT JOIN conversation_nicknames n
              ON n.conversation_id = p.conversation_id AND n.setter_id = ? AND n.target_id = u.id
-           WHERE p.conversation_id = ?
+           WHERE p.conversation_id = ?${qClause}
            ORDER BY CASE p.role WHEN 'owner' THEN 0 WHEN 'admin' THEN 1 ELSE 2 END, u.username`,
-        ).bind(me, conversationId).all<UserRow & { role: string; nickname: string | null }>();
+        ).bind(me, conversationId, ...(rawQ ? [like, like] : []))
+          .all<UserRow & { role: string; nickname: string | null }>();
         return json(request, env, {
           participants: results.map((u) => ({
             ...publicUser(u, origin), role: u.role, nickname: u.nickname ?? null,
@@ -4965,6 +5327,105 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
         });
       }
 
+      // Remove a member (owner/admin only; the owner cannot be
+      // removed — they leave or delete the group instead; admins
+      // cannot remove other admins, only the owner can).
+      const removeMatch = sub.match(/^\/participants\/([^/]+)$/);
+      if (removeMatch && method === "DELETE") {
+        if (isSaved) return savedPermanent();
+        if (conv.kind === "dm") {
+          return error(request, env, 400, "dm_fixed", "You cannot remove people from a DM.");
+        }
+        if (role !== "owner" && role !== "admin") {
+          return error(request, env, 403, "forbidden", "Only the owner or an admin can remove members.");
+        }
+        const targetName = decodeURIComponent(removeMatch[1]).toLowerCase();
+        const target = await env.DB.prepare(
+          `SELECT u.id, u.username, p.role FROM participants p
+           JOIN users u ON u.id = p.user_id
+           WHERE p.conversation_id = ? AND u.username = ?`,
+        ).bind(conversationId, targetName)
+          .first<{ id: string; username: string; role: string }>();
+        if (!target) return error(request, env, 404, "not_found", "No such member.");
+        if (target.id === me) {
+          return error(request, env, 400, "use_leave", "Use leave to remove yourself.");
+        }
+        if (target.role === "owner") {
+          return error(request, env, 403, "forbidden", "The owner cannot be removed.");
+        }
+        if (target.role === "admin" && role !== "owner") {
+          return error(request, env, 403, "forbidden", "Only the owner can remove an admin.");
+        }
+        await env.DB.batch([
+          env.DB.prepare(
+            "DELETE FROM conversation_nicknames WHERE conversation_id = ? AND (setter_id = ? OR target_id = ?)",
+          ).bind(conversationId, target.id, target.id),
+          env.DB.prepare(
+            "DELETE FROM conversation_prefs WHERE conversation_id = ? AND user_id = ?",
+          ).bind(conversationId, target.id),
+          env.DB.prepare(
+            "DELETE FROM participants WHERE conversation_id = ? AND user_id = ?",
+          ).bind(conversationId, target.id),
+        ]);
+        const meta = await conversationMeta();
+        await broadcast(env, conversationId, {
+          type: "participants:update", conversation_id: conversationId,
+          added: [], removed: [target.username],
+          member_count: meta.member_count,
+        });
+        return json(request, env, {
+          ok: true, removed: target.username,
+          member_count: meta.member_count, conversation: meta,
+        });
+      }
+
+      // Delete the whole group/channel (owner only, irreversible:
+      // messages, reactions, participants all go). Distinct from
+      // DELETE /conversations/:id, which only hides it for me.
+      if (sub === "/delete-group" && method === "POST") {
+        if (isSaved) return savedPermanent();
+        if (conv.kind === "dm") {
+          return error(request, env, 400, "dm_fixed", "DMs cannot be deleted for both sides.");
+        }
+        if (role !== "owner") {
+          return error(request, env, 403, "forbidden", "Only the owner can delete the group.");
+        }
+        await broadcast(env, conversationId, {
+          type: "conversation:deleted", conversation_id: conversationId,
+        });
+        await env.DB.batch([
+          env.DB.prepare(
+            `DELETE FROM message_reactions WHERE message_id IN (
+               SELECT id FROM messages WHERE conversation_id = ?)`,
+          ).bind(conversationId),
+          env.DB.prepare(
+            `DELETE FROM message_hides WHERE message_id IN (
+               SELECT id FROM messages WHERE conversation_id = ?)`,
+          ).bind(conversationId),
+          env.DB.prepare(
+            `UPDATE messages SET reply_to_id = NULL WHERE reply_to_id IN (
+               SELECT id FROM messages WHERE conversation_id = ?)`,
+          ).bind(conversationId),
+          env.DB.prepare("DELETE FROM messages WHERE conversation_id = ?")
+            .bind(conversationId),
+          env.DB.prepare("DELETE FROM notifications WHERE conversation_id = ?")
+            .bind(conversationId),
+          env.DB.prepare("DELETE FROM ws_tickets WHERE conversation_id = ?")
+            .bind(conversationId),
+          env.DB.prepare("DELETE FROM conversation_nicknames WHERE conversation_id = ?")
+            .bind(conversationId),
+          env.DB.prepare("DELETE FROM conversation_prefs WHERE conversation_id = ?")
+            .bind(conversationId),
+          env.DB.prepare("DELETE FROM participants WHERE conversation_id = ?")
+            .bind(conversationId),
+          env.DB.prepare("DELETE FROM conversations WHERE id = ?")
+            .bind(conversationId),
+        ]);
+        return json(request, env, {
+          ok: true, deleted: true, conversation_id: conversationId,
+        });
+      }
+
       // Group/channel avatar. Owner/admin only; DMs have no avatar
       // of their own (the other user's avatar is the picture).
       // Multipart file/avatar field, or a raw image body — same
@@ -4998,6 +5459,8 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
           return error(request, env, 413, "too_large", "Avatar must be at most 5 MB.");
         }
         contentType = normalizeContentType(contentType);
+        const sniffedAvatar = sniffContentType(new Uint8Array(bytes));
+        if (sniffedAvatar) contentType = sniffedAvatar;
         if (!contentType.startsWith("image/")) {
           return error(request, env, 400, "bad_type", "Avatar must be an image.");
         }
@@ -5066,8 +5529,10 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
           "SELECT cleared_before_at FROM conversation_prefs WHERE user_id = ? AND conversation_id = ?",
         ).bind(me, conversationId).first<{ cleared_before_at: number | null }>();
         const clearedBefore = pref?.cleared_before_at ?? 0;
-        const clauses = ["m.conversation_id = ?", "m.created_at > ?"];
-        const binds: unknown[] = [conversationId, clearedBefore];
+        const clauses = ["m.conversation_id = ?", "m.created_at > ?",
+          `NOT EXISTS (SELECT 1 FROM message_hides h
+                       WHERE h.message_id = m.id AND h.user_id = ?)`];
+        const binds: unknown[] = [conversationId, clearedBefore, me];
         if (Number.isFinite(before)) { clauses.push("m.created_at < ?"); binds.push(before); }
         const { results } = await env.DB.prepare(
           `${messageSelect()} WHERE ${clauses.join(" AND ")}
@@ -5339,15 +5804,34 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
           });
         }
 
-        // Bot DM: no fake reply — honest offline note + WS event.
+        // Bot wake-on-message: DM partner is a bot, or a group
+        // message @mentions a bot participant. Without a provider
+        // key this is the honest offline note; with one, the bot
+        // replies for real (see maybeBotReply).
         let botNote: Awaited<ReturnType<typeof maybeBotReply>> | null = null;
         if (dmOther?.is_bot === 1) {
-          botNote = await maybeBotReply(env, conversationId, dmOther);
+          botNote = await maybeBotReply(env, conversationId, dmOther, origin, me);
+        } else if ((conv.kind === "group" || conv.kind === "channel") &&
+                   typeof body.body === "string") {
+          const mention = body.body.match(/@([a-z0-9_]{2,30})/i);
+          if (mention) {
+            const botRow = await env.DB.prepare(
+              `SELECT u.id, u.username, u.display_name, u.bio, u.avatar_key,
+                      u.is_bot, u.is_private, u.public_key, u.created_at
+               FROM participants p JOIN users u ON u.id = p.user_id
+               WHERE p.conversation_id = ? AND u.is_bot = 1
+                 AND u.username = ?`,
+            ).bind(conversationId, mention[1].toLowerCase())
+              .first<UserRow>();
+            if (botRow) {
+              botNote = await maybeBotReply(env, conversationId, botRow, origin, me);
+            }
+          }
         }
         return json(request, env, { message, ...(botNote ?? {}) }, 201);
       }
 
-      const msgMatch = sub.match(/^\/messages\/([^/]+)(\/reactions|\/forward)?$/);
+      const msgMatch = sub.match(/^\/messages\/([^/]+)(\/reactions|\/forward|\/hide)?$/);
       if (msgMatch) {
         const messageId = decodeURIComponent(msgMatch[1]);
         const action = msgMatch[2] ?? "";
@@ -5395,6 +5879,23 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
             type: "message:deleted", conversation_id: conversationId, message_id: messageId, message,
           });
           return json(request, env, { ok: true, message });
+        }
+
+        // Hide-for-me (server-side, migration 0022): the message
+        // disappears from MY history on every device; everyone
+        // else still sees it. DELETE un-hides.
+        if (action === "/hide" && method === "POST") {
+          await env.DB.prepare(
+            `INSERT OR IGNORE INTO message_hides (user_id, message_id, created_at)
+             VALUES (?, ?, ?)`,
+          ).bind(me, messageId, Date.now()).run();
+          return json(request, env, { ok: true, hidden: true, message_id: messageId });
+        }
+        if (action === "/hide" && method === "DELETE") {
+          await env.DB.prepare(
+            "DELETE FROM message_hides WHERE user_id = ? AND message_id = ?",
+          ).bind(me, messageId).run();
+          return json(request, env, { ok: true, hidden: false, message_id: messageId });
         }
 
         if (action === "/reactions" && (method === "POST" || method === "DELETE")) {
@@ -5711,6 +6212,7 @@ interface PostRow {
   external_share_count?: number;
   // Idempotency key from POST /posts (migration 0017).
   client_id?: string | null;
+  poster_key?: string | null;
 }
 
 function serializePost(
@@ -5739,6 +6241,8 @@ function serializePost(
     caption: post.caption,
     media_key: post.media_key,
     media_url: mediaUrl(origin, post.media_key),
+    poster_key: post.poster_key ?? null,
+    poster_url: mediaUrl(origin, post.poster_key ?? null),
     media_type: post.media_type,
     created_at: post.created_at,
     author_id: post.author_id,

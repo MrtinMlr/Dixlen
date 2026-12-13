@@ -31,6 +31,14 @@ function check(name, cond, extra = "") {
   console.log(`ok ${name}`);
 }
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+async function wsTicketConnect(path, token) {
+  const t = await api("POST", `${path}/ws-ticket`, { token, json: {} });
+  check("ws ticket", t.status === 201 && !!t.data.ticket, JSON.stringify(t.data));
+  const sock = new WebSocket(`${BASE.replace(/^http/, "ws")}${path}/ws?ticket=${encodeURIComponent(t.data.ticket)}`);
+  await new Promise((resolve, reject) => { sock.onopen = resolve; sock.onerror = reject; setTimeout(() => reject(new Error("ws timeout")), 8000); });
+  return sock;
+}
+
 // {id, token} for every post this run creates (any author), filled
 // by api() below; deleted by the runner after main() settles.
 const createdPosts = [];
@@ -138,10 +146,10 @@ const mediaKey = r.data.key;
 // Real image/video media for posts/reels/stories: the server now
 // validates kind against the stored type (audit-6), so text/plain
 // can no longer pose as a post photo or a reel.
-r = await api("POST", "/media", { token: a.token, raw: Buffer.from("fake-png-bytes"), headers: { "Content-Type": "image/png", "X-Filename": "photo.png" } });
+r = await api("POST", "/media", { token: a.token, raw: Buffer.concat([png, Buffer.from("-photo")]), headers: { "Content-Type": "image/png", "X-Filename": "photo.png" } });
 check("image media upload", r.status === 201 && r.data.key, JSON.stringify(r.data));
 const imageKey = r.data.key;
-r = await api("POST", "/media", { token: a.token, raw: Buffer.from("fake-mp4-bytes"), headers: { "Content-Type": "video/mp4", "X-Filename": "clip.mp4" } });
+r = await api("POST", "/media", { token: a.token, raw: Buffer.concat([Buffer.from([0,0,0,24]), Buffer.from("ftypisom"), Buffer.from("-clip")]), headers: { "Content-Type": "video/mp4", "X-Filename": "clip.mp4" } });
 check("video media upload", r.status === 201 && r.data.key, JSON.stringify(r.data));
 const videoKey = r.data.key;
 mediaRes = await fetch(`${BASE}/media/${mediaKey}`);
@@ -168,10 +176,8 @@ r = await api("PATCH", `${dmPath}/messages/${m1}`, { token: a.token, json: { bod
 check("edit own", r.status === 200 && r.data.message.body === "first (edited)" && r.data.message.edited_at > 0);
 
 // WebSocket: connect as b, then a reacts/pins/edits -> events arrive
-const wsUrl = `${BASE.replace(/^http/, "ws")}${dmPath}/ws?token=${b.token}`;
 const events = [];
-const ws = new WebSocket(wsUrl);
-await new Promise((resolve, reject) => { ws.onopen = resolve; ws.onerror = reject; setTimeout(() => reject(new Error("ws timeout")), 8000); });
+const ws = await wsTicketConnect(dmPath, b.token);
 ws.onmessage = (e) => { try { events.push(JSON.parse(e.data)); } catch {} };
 check("ws connect", true);
 r = await api("POST", `${dmPath}/messages/${m1}/reactions`, { token: a.token, json: { emoji: "🔥" } });
@@ -437,9 +443,13 @@ r = await api("POST", "/conversations/dm", { token: a.token, json: { username: c
 const dmAC = `/conversations/${encodeURIComponent(r.data.conversation_id)}`;
 r = await api("PUT", `${dmAC}/disappearing`, { token: a.token, json: { seconds: 123 } });
 check("disappearing bad seconds = 400", r.status === 400 && r.data.error.code === "bad_seconds");
-const ws2 = new WebSocket(`${BASE.replace(/^http/, "ws")}${dmAC}/ws?token=${c.token}`);
+// c's original token was revoked by the password resets above
+// (token_version bump) — re-login for a fresh one.
+r = await api("POST", "/auth/login", { json: { username: c.username, password: "test-password-3" } });
+check("re-login c after revocation", r.status === 200 && !!r.data.token);
+c.token = r.data.token;
+const ws2 = await wsTicketConnect(dmAC, c.token);
 const events2 = [];
-await new Promise((resolve, reject) => { ws2.onopen = resolve; ws2.onerror = reject; setTimeout(() => reject(new Error("ws2 timeout")), 8000); });
 ws2.onmessage = (e) => { try { events2.push(JSON.parse(e.data)); } catch {} };
 r = await api("PUT", `${dmAC}/disappearing`, { token: a.token, json: { seconds: 1 } });
 check("disappearing set 1s", r.status === 200 && r.data.disappearing_seconds === 1 && r.data.conversation.disappearing_seconds === 1);
@@ -491,7 +501,7 @@ for (const mb of [4.5, 9]) {
   const size = Math.floor(mb * 1024 * 1024);
   const bytes = Buffer.alloc(size);
   for (let i = 0; i < size; i += 997) bytes[i] = (i / 997) % 251;
-  bytes[size - 1] = 0xab;
+  bytes[0] = 0xff; bytes[1] = 0xd8; bytes[2] = 0xff; bytes[size - 1] = 0xab;
   const t0 = Date.now();
   r = await api("POST", "/media", { token: a.token, raw: bytes, headers: { "Content-Type": "image/jpeg", "X-Filename": "big.jpg" } });
   check(`large upload ${mb}MB`, r.status === 201 && r.data.size === size, `${r.status} ${JSON.stringify(r.data).slice(0, 160)}`);
@@ -502,12 +512,12 @@ for (const mb of [4.5, 9]) {
 // Multipart upload also accepted
 {
   const form = new FormData();
-  form.append("file", new Blob([Buffer.from("multipart-bytes")], { type: "image/png" }), "m.png");
+  form.append("file", new Blob([Buffer.concat([png, Buffer.from("multipart-bytes")])], { type: "image/png" }), "m.png");
   const res = await fetch(BASE + "/media", { method: "POST", headers: { Authorization: `Bearer ${a.token}`, Origin: "https://mrtinmlr.github.io" }, body: form });
   const data = await res.json();
   check("multipart media upload", res.status === 201 && data.content_type === "image/png" && data.name === "m.png", JSON.stringify(data));
   const got = await (await fetch(data.url)).text();
-  check("multipart bytes", got === "multipart-bytes");
+  check("multipart bytes", got.endsWith("multipart-bytes"));
 }
 // Error responses are JSON with CORS
 r = await api("POST", "/media", { token: a.token, raw: Buffer.alloc(0), headers: { "Content-Type": "image/jpeg" } });
@@ -517,7 +527,7 @@ check("empty upload JSON error + CORS", r.status === 400 && r.data.error.code ==
 // --- v4: E2E key directory, encrypted DM text, post share,
 // voice, saved GIFs ---
 r = await api("GET", "/health");
-check("health api_version 5", r.data.api_version === 5, JSON.stringify(r.data));
+check("health api_version 6 + db ok", r.data.api_version === 6 && r.data.db === "ok", JSON.stringify(r.data));
 r = await api("GET", `/users/${c.username}/public-key`, { token: a.token });
 check("public-key null before publish", r.status === 200 && r.data.username === c.username && r.data.public_key === null, JSON.stringify(r.data));
 r = await api("GET", `/users/${b.username}/public-key`);
@@ -567,9 +577,8 @@ const ciphertext = b64(cipherBytes);
 const ivB64 = b64(ivBytes);
 check("ciphertext is not plaintext", ciphertext !== secret && !ciphertext.includes(secret));
 
-const ws3 = new WebSocket(`${BASE.replace(/^http/, "ws")}${dmPath}/ws?token=${b.token}`);
+const ws3 = await wsTicketConnect(dmPath, b.token);
 const events3 = [];
-await new Promise((resolve, reject) => { ws3.onopen = resolve; ws3.onerror = reject; setTimeout(() => reject(new Error("ws3 timeout")), 8000); });
 ws3.onmessage = (e) => { try { events3.push(JSON.parse(e.data)); } catch {} };
 
 r = await api("POST", `${dmPath}/messages`, { token: a.token, json: { body: ciphertext, enc: 1, iv: ivB64, client_id: `enc1-${suffix}` } });
@@ -642,7 +651,7 @@ r = await api("POST", `${dmPath}/messages`, { token: b.token, json: { kind: "pos
 check("post_share without post_id 400", r.status === 400 && r.data.error.code === "bad_post_id");
 
 // Voice note: upload audio, then kind=voice with duration_ms
-r = await api("POST", "/media", { token: a.token, raw: Buffer.from("fake-opus-audio-bytes"), headers: { "Content-Type": "audio/webm", "X-Filename": "voice.webm" } });
+r = await api("POST", "/media", { token: a.token, raw: Buffer.concat([Buffer.from([0x1a,0x45,0xdf,0xa3]), Buffer.from("-opus-voice")]), headers: { "Content-Type": "audio/webm", "X-Filename": "voice.webm" } });
 check("voice media upload", r.status === 201 && r.data.key, JSON.stringify(r.data));
 const voiceKey = r.data.key;
 r = await api("POST", `${dmPath}/messages`, { token: a.token, json: { kind: "voice", media_key: voiceKey, media_mime: "audio/webm", media_size: 21, duration_ms: 2345, client_id: `v1-${suffix}` } });
@@ -1137,8 +1146,8 @@ check("ws ticket reuse rejected (single-use)",
   !(await wsConnect(`${dmPath}/ws?ticket=${encodeURIComponent(ticket1)}`)));
 check("ws garbage ticket rejected",
   !(await wsConnect(`${dmPath}/ws?ticket=not-a-real-ticket`)));
-check("ws legacy ?token= still works",
-  await wsConnect(`${dmPath}/ws?token=${b.token}`));
+check("ws legacy ?token= rejected (ticket-only)",
+  !(await wsConnect(`${dmPath}/ws?token=${b.token}`)));
 
 // Rate limit: login 10/min per IP+username (fresh username).
 {

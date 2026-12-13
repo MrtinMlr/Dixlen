@@ -89,7 +89,8 @@ export default function ProfileClient({ username }: { username: string }) {
       </div>
     );
   }
-  if (state === "real" && bundle) return <RealProfileView bundle={bundle} />;
+  if (state === "real" && bundle)
+    return <RealProfileView key={bundle.user.username} bundle={bundle} />;
   if (state === "error") {
     return (
       <div className="dx-card mx-auto max-w-2xl px-4 py-16 text-center">

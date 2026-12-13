@@ -6,9 +6,9 @@
 // attach sheet, long-press context menu, swipe-to-reply, forward
 // picker, channel mute bar and bot system notes. Everything here is
 // wired to the Cloudflare backend (lib/real-api.ts); the only
-// device-local bits are the wallpaper choice, drafts and
-// "hide for me" on other people's messages (the backend only lets
-// you delete your own). Shared UI pieces live in ChatBits.tsx.
+// device-local bits are the wallpaper choice and drafts. "Hide for
+// me" is server-side now (lib/group-api.ts), so it follows the
+// account across devices. Shared UI pieces live in ChatBits.tsx.
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
@@ -75,6 +75,7 @@ import {
   realMarkRead,
   realMediaUrl,
   realAvatarUrl,
+  peekStaleCache,
   realMuteConversation,
   realPinMessage,
   saveGif,
@@ -86,6 +87,7 @@ import {
   type RealMessage,
   type RealSocket,
 } from "../../lib/real-api";
+import { hideMessageForMe } from "../../lib/group-api";
 import {
   AttachSheet,
   ConfirmDialog,
@@ -479,12 +481,20 @@ function RealRow({
   );
 }
 
+// Last list this tab painted. Module cache seeds first paint on
+// remount (reading sessionStorage in a state initializer would
+// disagree with the static-export HTML); the session stale cache
+// realListConversations writes is peeked in load() below.
+let cachedConversations: RealConversation[] | null = null;
+
 export function RealMessagesList() {
   const { realUser } = useAuth();
   const router = useRouter();
   const { peer: groupPeer, clearPeer: clearGroupPeer } = useGroupHandoff();
-  const [conversations, setConversations] = useState<RealConversation[]>([]);
-  const [loading, setLoading] = useState(true);
+  const [conversations, setConversations] = useState<RealConversation[]>(
+    () => cachedConversations ?? [],
+  );
+  const [loading, setLoading] = useState(() => !cachedConversations);
   const [error, setError] = useState("");
   // Slow-load state (audit-7): the resilient loader can retry for
   // ~2 minutes behind the skeleton. After 12s with nothing on
@@ -493,7 +503,7 @@ export function RealMessagesList() {
   const [slowLoad, setSlowLoad] = useState(false);
   const loadSeqRef = useRef(0);
   const loadInFlightRef = useRef(false);
-  const hasConversationsRef = useRef(false);
+  const hasConversationsRef = useRef(Boolean(cachedConversations?.length));
   const [query, setQuery] = useState("");
   const [composeOpen, setComposeOpen] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<RealConversation | null>(null);
@@ -521,6 +531,21 @@ export function RealMessagesList() {
       setError("");
       if (!hasConversationsRef.current) setLoading(true);
     }
+    // First paint from cache: paint the session stale list (written
+    // by realListConversations) immediately, then reconcile with the
+    // server. The skeleton only shows when there is nothing cached,
+    // and only until the slow-load cutoff swaps it for error+Retry.
+    if (!hasConversationsRef.current) {
+      const cached = peekStaleCache<RealConversation[]>("conversations", {
+        storage: "session",
+      });
+      if (cached && cached.data.length > 0) {
+        cachedConversations = cached.data;
+        hasConversationsRef.current = true;
+        setConversations(cached.data);
+        setLoading(false);
+      }
+    }
     const slowTimer = window.setTimeout(() => {
       if (loadSeqRef.current === seq && !hasConversationsRef.current)
         setSlowLoad(true);
@@ -529,6 +554,7 @@ export function RealMessagesList() {
       const rows = await realListConversations();
       if (loadSeqRef.current !== seq) return;
       hasConversationsRef.current = rows.length > 0;
+      cachedConversations = rows;
       setConversations(rows);
       setError("");
       setSlowLoad(false);
@@ -602,9 +628,13 @@ export function RealMessagesList() {
     setBusy(true);
     try {
       await realDeleteChat(deleteTarget.conversation_id);
-      setConversations((prev) =>
-        prev.filter((x) => x.conversation_id !== deleteTarget.conversation_id),
-      );
+      setConversations((prev) => {
+        const next = prev.filter(
+          (x) => x.conversation_id !== deleteTarget.conversation_id,
+        );
+        cachedConversations = next;
+        return next;
+      });
       setDeleteTarget(null);
     } catch (err) {
       setError(errorText(err, "Could not delete that chat."));
@@ -707,7 +737,7 @@ export function RealMessagesList() {
             Try again
           </button>
         </div>
-      ) : loading ? (
+      ) : loading && conversations.length === 0 ? (
         <div className="mt-4 space-y-2" aria-label="Loading conversations">
           {[0, 1, 2].map((i) => (
             <div key={i} className="flex items-center gap-3 px-2 py-2">
@@ -1316,13 +1346,16 @@ export function RealThread({
       window.removeEventListener("dixlen:conversation-avatar", onAvatar);
   }, [id]);
 
-  // Device-local hidden messages ("hide for me") + draft.
+  // Hidden messages ("hide for me") are server-side now: history
+  // already excludes them, hiddenIds only covers the optimistic
+  // hide in this session. Drop the old device-local list so a stale
+  // entry can never hide a message the server would show.
   useEffect(() => {
+    setHiddenIds([]);
     try {
-      const raw = window.localStorage.getItem(`dixlen-hidden-${id}`);
-      setHiddenIds(raw ? (JSON.parse(raw) as string[]) : []);
+      window.localStorage.removeItem(`dixlen-hidden-${id}`);
     } catch {
-      setHiddenIds([]);
+      /* storage unavailable */
     }
     try {
       setBody(window.sessionStorage.getItem(`dixlen-real-draft-${id}`) ?? "");
@@ -1951,17 +1984,18 @@ export function RealThread({
     }
   };
 
-  const hideForMe = (msg: RealMessage) => {
-    setHiddenIds((prev) => {
-      const next = [...prev, msg.id];
-      try {
-        window.localStorage.setItem(`dixlen-hidden-${id}`, JSON.stringify(next));
-      } catch {
-        /* device-local only */
-      }
-      return next;
-    });
-    showNotice("Hidden on this device only");
+  const hideForMe = async (msg: RealMessage) => {
+    // Optimistic, then the server call: hide-for-me is account-wide
+    // (every device), so a failure must put the message back and say
+    // so instead of silently keeping a device-local hide.
+    setHiddenIds((prev) => (prev.includes(msg.id) ? prev : [...prev, msg.id]));
+    try {
+      await hideMessageForMe(id, msg.id);
+      showNotice("Hidden for you on all your devices");
+    } catch (err) {
+      setHiddenIds((prev) => prev.filter((x) => x !== msg.id));
+      setError(errorText(err, "Could not hide that message. It is still visible to you."));
+    }
   };
 
   const runConfirm = async () => {
@@ -2109,7 +2143,7 @@ export function RealThread({
         label: "Hide for me",
         icon: menuIcons.delete,
         danger: true,
-        onClick: () => hideForMe(msg),
+        onClick: () => void hideForMe(msg),
       });
     }
     return actions;
@@ -2617,6 +2651,26 @@ export function RealThread({
               style={{ WebkitTouchCallout: "none" }}
             >
               {content}
+              {isMine(m) && !m.deleted_at && !m.id.startsWith("tmp-") && (
+                <button
+                  type="button"
+                  aria-label="Message actions, including Delete"
+                  aria-haspopup="menu"
+                  title="Message actions"
+                  onPointerDown={(e) => e.stopPropagation()}
+                  onDoubleClick={(e) => e.stopPropagation()}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    const r = e.currentTarget.getBoundingClientRect();
+                    openContextMenu(m, r.left, r.bottom);
+                  }}
+                  className={`dx-press absolute top-0 z-10 flex h-9 w-9 items-center justify-center rounded-full bg-black/25 text-white opacity-80 backdrop-blur-sm transition-opacity hover:opacity-100 focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-vk-violet dark:bg-white/20 ${
+                    mine ? "-left-10" : "-right-10"
+                  }`}
+                >
+                  <IconChevronDown className="h-5 w-5" />
+                </button>
+              )}
               {doubleTap.burstId === m.id && <HeartBurst key={doubleTap.burstKey} />}
               {reactions.length > 0 && (
                 <div className={`relative z-10 -mt-2.5 flex flex-wrap gap-1 px-2 ${mine ? "justify-end" : "justify-start"}`}>
@@ -2762,14 +2816,10 @@ export function RealThread({
           {!isChannel && !isSaved && (
             <button
               type="button"
-              onClick={() =>
-                showNotice(
-                  "Voice calls are not connected yet, so nothing was started. Voice messages work: use the mic in the composer.",
-                )
-              }
-              aria-label="Voice call (not connected yet)"
-              title="Voice call (not connected yet)"
-              className="dx-press flex h-11 w-11 items-center justify-center rounded-full text-vk-text hover:bg-vk-hover dark:text-vk-dark-text dark:hover:bg-vk-dark-border"
+              disabled
+              aria-label="Calls not available yet"
+              title="Calls not available yet"
+              className="flex h-11 w-11 cursor-not-allowed items-center justify-center rounded-full text-vk-text opacity-40 dark:text-vk-dark-text"
             >
               <IconPhone className="h-5 w-5" />
             </button>

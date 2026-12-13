@@ -38,7 +38,10 @@ import {
   applyEngagementToList,
   dedupePosts,
   getRealPost,
+  hasActiveRealSession,
   listRealPosts,
+  listSavedPosts,
+  togglePostSave,
   nonStoryPosts,
   sortPostsNewest,
   visiblePosts,
@@ -123,6 +126,10 @@ function SearchInner() {
   const [exploreLoading, setExploreLoading] = useState(true);
   const [suggested, setSuggested] = useState<SuggestedPerson[]>([]);
   const [followed, setFollowed] = useState<Set<string>>(new Set());
+  // Usernames whose follow state is KNOWN; suggested-but-unknown
+  // renders a disabled "…" button, never an enabled "Follow" that
+  // could silently unfollow (the endpoint toggles).
+  const [knownFollow, setKnownFollow] = useState<Set<string>>(new Set());
   const [followBusy, setFollowBusy] = useState<string | null>(null);
   const [confirmUnfollow, setConfirmUnfollow] = useState<string | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
@@ -210,17 +217,23 @@ function SearchInner() {
         // never "Follow" (which would unfollow on tap). Merge, and
         // never overwrite a toggle confirmed after the seed started
         // -- that flipped buttons back on their own (audit-7).
+        const known = new Set<string>();
         setFollowed((prev) => {
           const next = new Set(prev);
           for (const person of people) {
             const following =
               followSeedOverride(person.username, seedStartedAt) ??
-              person.isFollowing;
+              (person.followState === "unknown"
+                ? undefined
+                : person.followState === "following");
+            if (following === undefined) continue;
+            known.add(person.username);
             if (following) next.add(person.username);
-            else if (following === false) next.delete(person.username);
+            else next.delete(person.username);
           }
           return next;
         });
+        setKnownFollow((prev) => new Set([...prev, ...known]));
       })
       .catch(() => {
         /* suggestions are optional; the grid still works */
@@ -234,6 +247,7 @@ function SearchInner() {
     const onFollowChanged = (event: Event) => {
       const detail = (event as CustomEvent<FollowChangedDetail>).detail;
       if (!detail) return;
+      setKnownFollow((prev) => new Set(prev).add(detail.username));
       setFollowed((prev) => {
         const updated = new Set(prev);
         if (detail.following) updated.add(detail.username);
@@ -247,7 +261,8 @@ function SearchInner() {
   }, []);
 
   const followSuggested = async (username: string, next: boolean) => {
-    if (followBusy) return;
+    // Fail-safe: never toggle on unknown state (could unfollow).
+    if (followBusy || !knownFollow.has(username)) return;
     setFollowBusy(username);
     // Optimistic: the button flips to Following (or back to Follow
     // after a confirmed unfollow) on tap, not seconds later when
@@ -288,6 +303,7 @@ function SearchInner() {
         setExploreRealPosts((prev) => prev.filter((post) => post.id !== id));
         setRealPostResults((prev) => prev.filter((post) => post.id !== id));
         setFetchedSaved((prev) => prev.filter((post) => post.id !== id));
+        setBackendSaved((prev) => prev.filter((post) => post.id !== id));
       }
       void loadExplore();
     };
@@ -296,6 +312,11 @@ function SearchInner() {
       if (!detail) return;
       setExploreRealPosts((prev) => applyEngagementToList(prev, detail));
       setRealPostResults((prev) => applyEngagementToList(prev, detail));
+      setBackendSaved((prev) =>
+        detail.patch?.saved_by_me === false
+          ? prev.filter((post) => post.id !== detail.id)
+          : applyEngagementToList(prev, detail),
+      );
     };
     window.addEventListener("dixlen:post-published", onPublished);
     window.addEventListener("dixlen:post-deleted", onDeleted);
@@ -470,17 +491,74 @@ function SearchInner() {
   };
 
   const meUsername = realUser?.username ?? user?.username ?? null;
-  // Saved reads the same device store every bookmark writes
-  // (lib/local-social), reactively. Saved posts are fetched by id
-  // when they are outside the Explore window: filtering Explore
-  // alone made older/reel saves vanish from this page.
+  // Saved is account-backed in real mode: GET /me/saved-posts is
+  // the source of truth (most recently saved first), unsave goes
+  // through DELETE /posts/:id/save. The device-local collections
+  // store is only the demo-mode fallback, labelled as such below.
+  const savedIsBackend = Boolean(realUser) && hasActiveRealSession();
   useCollections(meUsername);
-  const savedIds = meUsername ? savedPostIds(meUsername) : [];
+  const savedIds =
+    !savedIsBackend && meUsername ? savedPostIds(meUsername) : [];
   const [fetchedSaved, setFetchedSaved] = useState<RealPost[]>([]);
+  const [backendSaved, setBackendSaved] = useState<RealPost[]>([]);
   const [savedLoading, setSavedLoading] = useState(false);
+  const [savedError, setSavedError] = useState("");
+  const [saveBusyId, setSaveBusyId] = useState<string | null>(null);
+  const [savedReloadTick, setSavedReloadTick] = useState(0);
+
+  useEffect(() => {
+    if (!showSaved || !savedIsBackend) return;
+    let cancelled = false;
+    setSavedLoading(true);
+    setSavedError("");
+    listSavedPosts(100)
+      .then((posts) => {
+        if (!cancelled)
+          setBackendSaved(posts.filter((post) => post.kind !== "story"));
+      })
+      .catch(() => {
+        if (!cancelled)
+          setSavedError(
+            "Your saved posts could not be loaded. Check your connection and try again.",
+          );
+      })
+      .finally(() => {
+        if (!cancelled) setSavedLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [showSaved, savedIsBackend, realUser?.username, savedReloadTick]);
+
+  // A save/unsave on another surface (feed card, reels) agrees here
+  // at once: unsaved leaves the grid, newly saved joins the front.
+  useEffect(() => {
+    const onSaveChanged = (event: Event) => {
+      const detail = (
+        event as CustomEvent<{
+          id?: string;
+          saved?: boolean;
+          post?: RealPost | null;
+        }>
+      ).detail;
+      if (!detail?.id) return;
+      setBackendSaved((prev) => {
+        if (!detail.saved)
+          return prev.filter((post) => post.id !== detail.id);
+        if (prev.some((post) => post.id === detail.id)) return prev;
+        return detail.post ? [detail.post, ...prev] : prev;
+      });
+    };
+    window.addEventListener("dixlen:post-save-changed", onSaveChanged);
+    return () =>
+      window.removeEventListener("dixlen:post-save-changed", onSaveChanged);
+  }, []);
+
   const savedIdsKey = savedIds.join(",");
   useEffect(() => {
-    if (!showSaved || !meUsername) return;
+    // Demo fallback only: fetch device-saved posts by id when they
+    // are outside the Explore window.
+    if (!showSaved || savedIsBackend || !meUsername) return;
     const ids = savedIdsKey ? savedIdsKey.split(",") : [];
     const known = new Set(exploreRealPosts.map((post) => post.id));
     const missing = ids.filter((id) => !known.has(id)).slice(0, 100);
@@ -508,22 +586,60 @@ function SearchInner() {
     };
     // exploreRealPosts identity changes on load; ids are the input.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [showSaved, meUsername, savedIdsKey]);
-  const savedPosts = meUsername
-    ? sortPostsNewest(
-        dedupePosts([...exploreRealPosts, ...fetchedSaved]).filter(
-          (post) =>
-            post.kind !== "story" && isPostSaved(meUsername, post.id),
-        ),
-      )
-    : [];
+  }, [showSaved, savedIsBackend, meUsername, savedIdsKey]);
+  const savedPosts = savedIsBackend
+    ? dedupePosts(backendSaved).filter((post) => post.kind !== "story")
+    : meUsername
+      ? sortPostsNewest(
+          dedupePosts([...exploreRealPosts, ...fetchedSaved]).filter(
+            (post) =>
+              post.kind !== "story" && isPostSaved(meUsername, post.id),
+          ),
+        )
+      : [];
   const toggleSave = useCallback(
-    (id: string) => {
-      if (!meUsername) return;
-      toggleSavedPost(meUsername, id);
-      setSaveTick((v) => v + 1);
+    async (id: string) => {
+      if (!meUsername || saveBusyId) return;
+      if (!savedIsBackend) {
+        toggleSavedPost(meUsername, id);
+        setSaveTick((v) => v + 1);
+        return;
+      }
+      // Backend unsave: optimistic removal, restored exactly if the
+      // server disagrees/fails. saved_by_me in the response decides.
+      const removed = backendSaved.find((post) => post.id === id);
+      const removedIndex = backendSaved.findIndex((post) => post.id === id);
+      setSaveBusyId(id);
+      setSavedError("");
+      setBackendSaved((prev) => prev.filter((post) => post.id !== id));
+      try {
+        const res = await togglePostSave(id, true);
+        if (res.saved && removed) {
+          setBackendSaved((prev) => {
+            const next = [...prev];
+            next.splice(Math.min(removedIndex, next.length), 0, {
+              ...removed,
+              saved_by_me: true,
+              save_count: res.save_count,
+            });
+            return next;
+          });
+        }
+      } catch {
+        if (removed) {
+          setBackendSaved((prev) => {
+            if (prev.some((post) => post.id === id)) return prev;
+            const next = [...prev];
+            next.splice(Math.min(removedIndex, next.length), 0, removed);
+            return next;
+          });
+        }
+        setSavedError("Could not remove that saved post. Try again.");
+      } finally {
+        setSaveBusyId(null);
+      }
     },
-    [meUsername],
+    [meUsername, saveBusyId, savedIsBackend, backendSaved],
   );
 
   const trimmed = query.trim();
@@ -718,13 +834,22 @@ function SearchInner() {
                 ) : (
                   <button
                     type="button"
-                    disabled={followBusy === person.username}
+                    disabled={
+                      followBusy === person.username ||
+                      !knownFollow.has(person.username)
+                    }
                     aria-busy={followBusy === person.username}
-                    aria-pressed={followed.has(person.username)}
+                    aria-pressed={
+                      knownFollow.has(person.username)
+                        ? followed.has(person.username)
+                        : undefined
+                    }
                     aria-label={
-                      followed.has(person.username)
-                        ? `Following @${person.username}. Tap to unfollow`
-                        : `Follow @${person.username}`
+                      !knownFollow.has(person.username)
+                        ? `Checking follow status for @${person.username}`
+                        : followed.has(person.username)
+                          ? `Following @${person.username}. Tap to unfollow`
+                          : `Follow @${person.username}`
                     }
                     onClick={() =>
                       followed.has(person.username)
@@ -733,7 +858,11 @@ function SearchInner() {
                     }
                     className="dx-chip mt-3 min-h-11 w-full justify-center"
                   >
-                    {followed.has(person.username) ? "Following" : "Follow"}
+                    {!knownFollow.has(person.username)
+                      ? "…"
+                      : followed.has(person.username)
+                        ? "Following"
+                        : "Follow"}
                   </button>
                 )}
               </li>
@@ -746,44 +875,84 @@ function SearchInner() {
         (showSaved ? (
           savedPosts.length === 0 ? (
             <div className="py-12 text-center">
-              {!savedLoading && savedIds.length === 0 && (
+              {!savedLoading && !savedError && (
                 <h2 className="text-base font-bold text-vk-text dark:text-vk-dark-text">
                   Nothing saved yet
                 </h2>
               )}
-              <p className="mt-1 text-sm text-vk-text-alt dark:text-vk-dark-muted">
+              <p
+                role={savedError ? "alert" : undefined}
+                className="mt-1 text-sm text-vk-text-alt dark:text-vk-dark-muted"
+              >
                 {savedLoading
                   ? "Loading your saved posts…"
-                  : savedIds.length > 0
-                    ? "Your saved posts could not be loaded. They may have been deleted."
-                    : "Tap the bookmark on any post or reel and it will show up here."}
+                  : savedError
+                    ? savedError
+                    : savedIds.length > 0
+                      ? "Your saved posts could not be loaded. They may have been deleted."
+                      : "Tap the bookmark on any post or reel and it will show up here."}
               </p>
-              <button
-                type="button"
-                onClick={() => setShowSaved(false)}
-                className="dx-btn dx-btn-primary mt-4 min-h-11 px-5"
-              >
-                Explore Dixlen
-              </button>
+              {!savedIsBackend && (
+                <p className="mt-1 text-[13px] text-vk-text-alt dark:text-vk-dark-muted">
+                  In demo mode, saved posts stay on this device only.
+                </p>
+              )}
+              {savedError ? (
+                <button
+                  type="button"
+                  onClick={() => setSavedReloadTick((v) => v + 1)}
+                  className="dx-btn dx-btn-primary mt-4 min-h-11 px-5"
+                >
+                  Try again
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => setShowSaved(false)}
+                  className="dx-btn dx-btn-primary mt-4 min-h-11 px-5"
+                >
+                  Explore Dixlen
+                </button>
+              )}
             </div>
           ) : (
-            <ExploreGrid>
-              {savedPosts.map((post) => (
-                <div key={post.id} className="relative">
-                  <RealPostTile post={post} />
-                  <button
-                    type="button"
-                    onClick={() => toggleSave(post.id)}
-                    aria-label="Remove from saved"
-                    className="absolute right-0 top-0 flex h-11 w-11 items-center justify-center text-white"
-                  >
-                    <span className="flex h-8 w-8 items-center justify-center rounded-full bg-black/45">
-                      <IconIgBookmark filled className="h-4 w-4" />
-                    </span>
-                  </button>
-                </div>
-              ))}
-            </ExploreGrid>
+            <>
+              {!savedIsBackend && (
+                <p className="mx-auto max-w-5xl px-1 pb-3 text-[13px] text-vk-text-alt dark:text-vk-dark-muted">
+                  In demo mode, saved posts stay on this device only.
+                </p>
+              )}
+              {savedError && (
+                <p
+                  role="alert"
+                  className="mx-auto mb-3 max-w-5xl px-1 text-sm font-semibold text-vk-error"
+                >
+                  {savedError}
+                </p>
+              )}
+              <ExploreGrid>
+                {savedPosts.map((post) => (
+                  <div key={post.id} className="relative">
+                    <RealPostTile post={post} />
+                    <button
+                      type="button"
+                      onClick={() => void toggleSave(post.id)}
+                      disabled={saveBusyId === post.id}
+                      aria-busy={saveBusyId === post.id}
+                      aria-label="Remove from saved"
+                      className="absolute right-0 top-0 flex h-11 w-11 items-center justify-center text-white"
+                    >
+                      <span className="flex h-8 w-8 items-center justify-center rounded-full bg-black/45">
+                        <IconIgBookmark
+                          filled={post.saved_by_me !== false}
+                          className="h-4 w-4"
+                        />
+                      </span>
+                    </button>
+                  </div>
+                ))}
+              </ExploreGrid>
+            </>
           )
         ) : exploreRealPosts.length > 0 ? (
           <section aria-label="Explore">

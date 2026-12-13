@@ -10,6 +10,7 @@
 // parallel backend lands, and failures surface as honest messages.
 
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import {
   useCallback,
   useEffect,
@@ -29,11 +30,15 @@ import {
   IconDots,
   IconIgHeart,
   IconLink,
+  IconDelete,
+  IconLeaveGroup,
   IconLock,
   IconMute,
+  IconRemoveUser,
   IconReport,
   IconSearch,
   IconUser,
+  IconUserPlus,
   IconUsers,
   IconX,
 } from "../../components/icons";
@@ -41,10 +46,21 @@ import {
   REAL_API_URL,
   RealApiError,
   getRealToken,
+  getStoredRealUser,
   realAvatarUrl,
   realListConversations,
+  realSearchUsers,
   uploadConversationAvatar,
+  type RealUser,
 } from "../../lib/real-api";
+import {
+  addParticipants,
+  deleteGroup,
+  leaveConversation,
+  listParticipants,
+  removeParticipant,
+  type ConversationParticipant,
+} from "../../lib/group-api";
 import { Sheet, WALLPAPERS, WallpaperLayer } from "./ChatBits";
 
 // --- Backend helpers -----------------------------------------------------
@@ -416,7 +432,7 @@ export function disappearingLabel(seconds: number | null | undefined): string {
 
 // --- Profile sheet -----------------------------------------------------------
 
-type SheetView = "main" | "theme" | "disappearing" | "privacy" | "nicknames" | "report" | "encryption";
+type SheetView = "main" | "theme" | "disappearing" | "privacy" | "nicknames" | "report" | "encryption" | "members";
 
 /** Encryption state for the profile sheet (real thread supplies it). */
 export interface ChatEncryptionInfo {
@@ -532,6 +548,22 @@ export function ChatProfileSheet(props: ChatProfileSheetProps) {
     avatarUrl: string | null;
   } | null>(null);
   const [avatarProgress, setAvatarProgress] = useState<number | null>(null);
+  const router = useRouter();
+  // Members view (groups/channels): server-searched list incl. bots,
+  // add picker, remove/leave/delete with confirms.
+  const [members, setMembers] = useState<ConversationParticipant[]>([]);
+  const [membersLoading, setMembersLoading] = useState(false);
+  const [memberQuery, setMemberQuery] = useState("");
+  const [addQuery, setAddQuery] = useState("");
+  const [addResults, setAddResults] = useState<RealUser[]>([]);
+  const [addSearching, setAddSearching] = useState(false);
+  const [confirmRemove, setConfirmRemove] =
+    useState<ConversationParticipant | null>(null);
+  const [confirmLeave, setConfirmLeave] = useState(false);
+  const [confirmDeleteGroup, setConfirmDeleteGroup] = useState(false);
+  const [deleteGroupText, setDeleteGroupText] = useState("");
+  const membersSeqRef = useRef(0);
+  const addSeqRef = useRef(0);
   const avatarInputRef = useRef<HTMLInputElement>(null);
 
   // Resolve the group/channel behind this sheet. Props win; missing
@@ -629,12 +661,79 @@ export function ChatProfileSheet(props: ChatProfileSheetProps) {
       setError("");
       setNotice("");
       setConfirmBlock(false);
+      setMemberQuery("");
+      setAddQuery("");
+      setAddResults([]);
+      setConfirmRemove(null);
+      setConfirmLeave(false);
+      setConfirmDeleteGroup(false);
+      setDeleteGroupText("");
       setNicknameDraft(nickname ?? "");
       setBlockedState(blocked ?? null);
     }
     // Reset only when the sheet opens, not on every prop change.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open ]);
+
+  const groupId =
+    groupInfo?.id ??
+    conversationId ??
+    (typeof window !== "undefined"
+      ? new URLSearchParams(window.location.search).get("id")
+      : null);
+  const myUsername = getStoredRealUser()?.username ?? null;
+
+  const loadMembers = useCallback(
+    async (query: string) => {
+      if (!groupId) return;
+      const seq = ++membersSeqRef.current;
+      setMembersLoading(true);
+      try {
+        const rows = await listParticipants(groupId, query);
+        if (membersSeqRef.current !== seq) return;
+        setMembers(rows);
+      } catch (err) {
+        if (membersSeqRef.current !== seq) return;
+        setError(
+          err instanceof Error ? err.message : "Could not load members.",
+        );
+      } finally {
+        if (membersSeqRef.current === seq) setMembersLoading(false);
+      }
+    },
+    [groupId],
+  );
+
+  // Member search is server-side (?q=, bots included), debounced.
+  useEffect(() => {
+    if (!open || view !== "members") return;
+    const t = window.setTimeout(() => void loadMembers(memberQuery), 250);
+    return () => window.clearTimeout(t);
+  }, [open, view, memberQuery, loadMembers]);
+
+  // Add-member picker: search real accounts (bots included when the
+  // server returns them); typing a full username and tapping Add
+  // works even when search finds nothing.
+  useEffect(() => {
+    if (!open || view !== "members") return;
+    const q = addQuery.trim().replace(/^@/, "");
+    if (q.length < 2) return;
+    const seq = ++addSeqRef.current;
+    const t = window.setTimeout(() => {
+      setAddSearching(true);
+      realSearchUsers(q)
+        .then((rows) => {
+          if (addSeqRef.current === seq) setAddResults(rows);
+        })
+        .catch(() => {
+          if (addSeqRef.current === seq) setAddResults([]);
+        })
+        .finally(() => {
+          if (addSeqRef.current === seq) setAddSearching(false);
+        });
+    }, 300);
+    return () => window.clearTimeout(t);
+  }, [open, view, addQuery]);
 
   if (!open) return null;
 
@@ -653,6 +752,29 @@ export function ChatProfileSheet(props: ChatProfileSheetProps) {
     } finally {
       setBusy(false);
     }
+  };
+
+  const groupKindLabel = groupInfo?.kind === "channel" ? "channel" : "group";
+  const effectiveRole = groupInfo?.role ?? myRole;
+  const canModerateMembers = effectiveRole === "owner" || effectiveRole === "admin";
+  const canAddMembers =
+    canModerateMembers || groupInfo?.kind === "group" || !groupInfo;
+
+  const addMember = async (rawUsername: string) => {
+    const name = rawUsername.trim().toLowerCase().replace(/^@/, "");
+    if (!name || !groupId) return;
+    await run(async () => {
+      const updated = await addParticipants(groupId, [name]);
+      if (updated) setMembers(updated);
+      else await loadMembers(memberQuery);
+      setAddQuery("");
+      setAddResults([]);
+    }, `@${name} added to this ${groupKindLabel}.`);
+  };
+
+  const exitToMessages = () => {
+    onClose();
+    router.push("/messages");
   };
 
   const actionBtn =
@@ -973,6 +1095,23 @@ export function ChatProfileSheet(props: ChatProfileSheetProps) {
                 <IconChevronRight className="h-5 w-5 shrink-0 text-vk-text-alt2" />
               </button>
             )}
+            {mode === "real" && !username && groupInfo?.kind !== "saved" && (
+              <button type="button" onClick={() => setView("members")} className={rowBtn}>
+                <span className={rowIcon}>
+                  <IconUsers className="h-5 w-5" />
+                </span>
+                <span className="min-w-0 flex-1">
+                  <span className="block text-[15px] font-medium text-vk-text dark:text-vk-dark-text">
+                    Members
+                  </span>
+                  <span className="block truncate text-[13px] text-vk-text-alt dark:text-vk-dark-muted">
+                    Search, add or remove members
+                    {effectiveRole ? ` · you are ${effectiveRole}` : ""}
+                  </span>
+                </span>
+                <IconChevronRight className="h-5 w-5 shrink-0 text-vk-text-alt2" />
+              </button>
+            )}
           </div>
 
           {feedback}
@@ -1088,6 +1227,317 @@ export function ChatProfileSheet(props: ChatProfileSheetProps) {
                 </ul>
               ))}
           </div>
+        </div>
+      )}
+
+      {view === "members" && (
+        <div>
+          {backRow}
+          {header(groupInfo?.kind === "channel" ? "Subscribers" : "Members")}
+          <div className="mt-3 flex h-12 items-center gap-2 rounded-full bg-vk-highlight pl-4 pr-1.5 dark:bg-vk-dark-alt">
+            <IconSearch className="h-5 w-5 shrink-0 text-vk-text-alt2 dark:text-vk-dark-muted" />
+            <input
+              type="search"
+              value={memberQuery}
+              onChange={(e) => setMemberQuery(e.target.value)}
+              placeholder="Search members"
+              aria-label="Search members"
+              className="min-w-0 flex-1 bg-transparent text-base text-vk-text outline-none placeholder:text-vk-text-alt2 dark:text-vk-dark-text [&::-webkit-search-cancel-button]:hidden"
+            />
+          </div>
+
+          {membersLoading && members.length === 0 ? (
+            <p role="status" className="py-8 text-center text-sm text-vk-text-alt dark:text-vk-dark-muted">
+              Loading members…
+            </p>
+          ) : members.length === 0 ? (
+            <p className="py-8 text-center text-sm text-vk-text-alt dark:text-vk-dark-muted">
+              {memberQuery.trim()
+                ? `No members match “${memberQuery.trim()}”.`
+                : "No members to show."}
+            </p>
+          ) : (
+            <ul className="mt-2">
+              {members.map((member) => {
+                const isSelf =
+                  member.is_self ||
+                  (myUsername !== null &&
+                    member.username.toLowerCase() === myUsername.toLowerCase());
+                const canRemove =
+                  canModerateMembers &&
+                  !isSelf &&
+                  member.role !== "owner" &&
+                  // Admins cannot remove other admins (server rule);
+                  // only the owner can.
+                  !(member.role === "admin" && effectiveRole !== "owner");
+                return (
+                  <li
+                    key={member.user_id ?? member.username}
+                    className="flex min-h-14 items-center gap-3 rounded-[16px] px-2 py-1.5"
+                  >
+                    <Avatar
+                      username={member.username}
+                      displayName={member.display_name}
+                      avatarUrl={member.avatar_url}
+                      size="sm"
+                      ring={false}
+                    />
+                    <span className="min-w-0 flex-1">
+                      <span className="flex items-center gap-1.5 truncate text-[15px] font-medium text-vk-text dark:text-vk-dark-text">
+                        <span className="truncate">
+                          {member.display_name || member.username}
+                          {isSelf ? " (you)" : ""}
+                        </span>
+                        {member.is_bot && (
+                          <span className="shrink-0 rounded-full bg-vk-violet-soft px-1.5 py-0.5 text-[10px] font-bold text-vk-violet dark:bg-vk-dark-alt dark:text-vk-cyan-light">
+                            BOT
+                          </span>
+                        )}
+                      </span>
+                      <span className="block truncate text-[13px] text-vk-text-alt dark:text-vk-dark-muted">
+                        @{member.username}
+                        {member.role ? ` · ${member.role}` : ""}
+                      </span>
+                    </span>
+                    {canRemove && (
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => setConfirmRemove(member)}
+                        aria-label={`Remove @${member.username} from this ${groupKindLabel}`}
+                        className="dx-press flex h-11 w-11 shrink-0 items-center justify-center rounded-full text-vk-red hover:bg-vk-highlight disabled:opacity-50 dark:hover:bg-vk-dark-alt"
+                      >
+                        <IconRemoveUser className="h-5 w-5" />
+                      </button>
+                    )}
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+
+          {confirmRemove && (
+            <div className="mt-3 rounded-[18px] bg-vk-highlight px-4 py-3.5 dark:bg-vk-dark-alt" role="alertdialog" aria-label={`Remove @${confirmRemove.username}`}>
+              <p className="text-sm font-semibold text-vk-text dark:text-vk-dark-text">
+                Remove @{confirmRemove.username} from this {groupKindLabel}?
+              </p>
+              <p className="mt-0.5 text-sm text-vk-text-alt dark:text-vk-dark-muted">
+                They will lose access to this {groupKindLabel}. You can add
+                them back later.
+              </p>
+              <div className="mt-3 flex gap-2">
+                <button type="button" onClick={() => setConfirmRemove(null)} className="dx-btn dx-btn-secondary flex-1">
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => {
+                    const target = confirmRemove;
+                    void run(async () => {
+                      if (!groupId) throw new Error("This conversation is not loaded yet.");
+                      const updated = await removeParticipant(groupId, target.username);
+                      setConfirmRemove(null);
+                      if (updated) setMembers(updated);
+                      else await loadMembers(memberQuery);
+                    }, `@${target.username} removed.`);
+                  }}
+                  className="dx-btn dx-btn-danger flex-1"
+                >
+                  {busy ? "Working…" : "Remove"}
+                </button>
+              </div>
+            </div>
+          )}
+
+          {canAddMembers && (
+            <div className="mt-5 border-t border-vk-divider pt-4 dark:border-vk-dark-border">
+              <h3 className="flex items-center gap-2 text-[15px] font-bold text-vk-text dark:text-vk-dark-text">
+                <IconUserPlus className="h-5 w-5" /> Add member
+              </h3>
+              <div className="mt-2 flex gap-2">
+                <input
+                  type="text"
+                  value={addQuery}
+                  onChange={(e) => setAddQuery(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") void addMember(addQuery);
+                  }}
+                  placeholder="Username"
+                  aria-label="Username to add"
+                  autoComplete="off"
+                  className="dx-input min-w-0 flex-1"
+                />
+                <button
+                  type="button"
+                  disabled={busy || !addQuery.trim()}
+                  onClick={() => void addMember(addQuery)}
+                  className="dx-btn dx-btn-primary shrink-0 px-5"
+                >
+                  Add
+                </button>
+              </div>
+              {addSearching && (
+                <p role="status" className="pt-2 text-sm text-vk-text-alt dark:text-vk-dark-muted">
+                  Searching…
+                </p>
+              )}
+              {addQuery.trim().replace(/^@/, "").length >= 2 && addResults.length > 0 && (
+                <ul className="mt-1">
+                  {addResults.map((candidate) => {
+                    const already = members.some(
+                      (m) => m.username.toLowerCase() === candidate.username.toLowerCase(),
+                    );
+                    return (
+                      <li key={candidate.id} className="flex min-h-14 items-center gap-3 rounded-[16px] px-2 py-1.5">
+                        <Avatar
+                          username={candidate.username}
+                          displayName={candidate.display_name}
+                          avatarUrl={candidate.avatar_url}
+                          size="sm"
+                          ring={false}
+                        />
+                        <span className="min-w-0 flex-1">
+                          <span className="flex items-center gap-1.5 truncate text-[15px] font-medium text-vk-text dark:text-vk-dark-text">
+                            <span className="truncate">{candidate.display_name || candidate.username}</span>
+                            {candidate.is_bot && (
+                              <span className="shrink-0 rounded-full bg-vk-violet-soft px-1.5 py-0.5 text-[10px] font-bold text-vk-violet dark:bg-vk-dark-alt dark:text-vk-cyan-light">
+                                BOT
+                              </span>
+                            )}
+                          </span>
+                          <span className="block truncate text-[13px] text-vk-text-alt dark:text-vk-dark-muted">
+                            @{candidate.username}
+                          </span>
+                        </span>
+                        <button
+                          type="button"
+                          disabled={busy || already}
+                          onClick={() => void addMember(candidate.username)}
+                          className="dx-btn dx-btn-secondary shrink-0 px-4 disabled:opacity-50"
+                        >
+                          {already ? "Added" : "Add"}
+                        </button>
+                      </li>
+                    );
+                  })}
+                </ul>
+              )}
+            </div>
+          )}
+
+          <div className="mt-5 space-y-1 border-t border-vk-divider pt-3 dark:border-vk-dark-border">
+            {(confirmLeave ? (
+                <div className="rounded-[18px] bg-vk-highlight px-4 py-3.5 dark:bg-vk-dark-alt" role="alertdialog" aria-label={`Leave this ${groupKindLabel}`}>
+                  <p className="text-sm font-semibold text-vk-text dark:text-vk-dark-text">
+                    Leave this {groupKindLabel}?
+                  </p>
+                  <p className="mt-0.5 text-sm text-vk-text-alt dark:text-vk-dark-muted">
+                    You will stop receiving its messages. Someone in the{" "}
+                    {groupKindLabel} would have to add you back.
+                    {effectiveRole === "owner"
+                      ? " As owner, leaving hands ownership to the next admin or member."
+                      : ""}
+                  </p>
+                  <div className="mt-3 flex gap-2">
+                    <button type="button" onClick={() => setConfirmLeave(false)} className="dx-btn dx-btn-secondary flex-1">
+                      Cancel
+                    </button>
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() =>
+                        void run(async () => {
+                          if (!groupId) throw new Error("This conversation is not loaded yet.");
+                          await leaveConversation(groupId);
+                          exitToMessages();
+                        }, `You left this ${groupKindLabel}.`)
+                      }
+                      className="dx-btn dx-btn-danger flex-1"
+                    >
+                      {busy ? "Working…" : "Leave"}
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => setConfirmLeave(true)}
+                  className={`${rowBtn} text-vk-red`}
+                >
+                  <span className={rowIcon}>
+                    <IconLeaveGroup className="h-5 w-5" />
+                  </span>
+                  <span className="flex-1 text-[15px] font-semibold">
+                    Leave {groupKindLabel}
+                  </span>
+                </button>
+              ))}
+
+            {effectiveRole === "owner" &&
+              (confirmDeleteGroup ? (
+                <div className="rounded-[18px] bg-vk-highlight px-4 py-3.5 dark:bg-vk-dark-alt" role="alertdialog" aria-label={`Delete this ${groupKindLabel}`}>
+                  <p className="text-sm font-semibold text-vk-red">
+                    Delete this {groupKindLabel} for everyone?
+                  </p>
+                  <p className="mt-0.5 text-sm text-vk-text-alt dark:text-vk-dark-muted">
+                    This permanently deletes the {groupKindLabel} and its
+                    history for every member. It cannot be undone. Type
+                    DELETE to confirm.
+                  </p>
+                  <input
+                    type="text"
+                    value={deleteGroupText}
+                    onChange={(e) => setDeleteGroupText(e.target.value)}
+                    placeholder="DELETE"
+                    aria-label="Type DELETE to confirm"
+                    autoComplete="off"
+                    className="dx-input mt-3"
+                  />
+                  <div className="mt-3 flex gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setConfirmDeleteGroup(false);
+                        setDeleteGroupText("");
+                      }}
+                      className="dx-btn dx-btn-secondary flex-1"
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="button"
+                      disabled={busy || deleteGroupText.trim() !== "DELETE"}
+                      onClick={() =>
+                        void run(async () => {
+                          if (!groupId) throw new Error("This conversation is not loaded yet.");
+                          await deleteGroup(groupId);
+                          exitToMessages();
+                        }, `This ${groupKindLabel} was deleted.`)
+                      }
+                      className="dx-btn dx-btn-danger flex-1 disabled:opacity-50"
+                    >
+                      {busy ? "Working…" : `Delete ${groupKindLabel}`}
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => setConfirmDeleteGroup(true)}
+                  className={`${rowBtn} text-vk-red`}
+                >
+                  <span className={rowIcon}>
+                    <IconDelete className="h-5 w-5" />
+                  </span>
+                  <span className="flex-1 text-[15px] font-semibold">
+                    Delete {groupKindLabel}
+                  </span>
+                </button>
+              ))}
+          </div>
+
+          {feedback}
         </div>
       )}
 

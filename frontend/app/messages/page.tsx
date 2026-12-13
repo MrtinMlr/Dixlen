@@ -6,6 +6,7 @@
 
 import Link from "next/link";
 import { useAuth } from "../../lib/auth";
+import { loginHref } from "../../lib/login-href";
 import { RealMessagesList } from "./RealChat";
 
 export default function MessagesPage() {
@@ -29,7 +30,7 @@ export default function MessagesPage() {
           Your conversations are tied to your account. Sign in to read
           and reply.
         </p>
-        <Link href="/login" className="dx-btn dx-btn-primary mt-4">
+        <Link href={loginHref()} className="dx-btn dx-btn-primary mt-4">
           Go to sign in
         </Link>
       </div>

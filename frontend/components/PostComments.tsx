@@ -10,6 +10,7 @@
 import Link from "next/link";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { timeAgo } from "../lib/api";
+import { loginHref } from "../lib/login-href";
 import { useAuth } from "../lib/auth";
 import {
   MAX_COMMENT_CHARS,
@@ -364,7 +365,7 @@ export function PostComments({
           </form>
         ) : (
           <p className={`pb-1 text-sm ${muted}`}>
-            <Link href="/login" className="font-semibold text-vk-violet hover:underline">
+            <Link href={loginHref()} className="font-semibold text-vk-violet hover:underline">
               Log in
             </Link>{" "}
             to join the conversation.

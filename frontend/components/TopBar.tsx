@@ -4,7 +4,7 @@ import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
 import { useAuth } from "../lib/auth";
-import { currentTheme, toggleTheme } from "../lib/theme";
+import { toggleTheme, useTheme } from "../lib/theme";
 import { useUnread } from "../lib/useUnread";
 import { profileHref } from "../lib/profile-link";
 import { Avatar } from "./Avatar";
@@ -36,49 +36,20 @@ function Badge({ count }: { count: number }) {
 }
 
 
-// Live badge override: the notifications page announces the exact
-// new unread total ("dixlen:notifications-read" with detail.unread)
-// the moment Mark all read / a tap lands, so the bell clears
-// instantly instead of waiting for useUnread's refetch (which also
-// waits on the conversations request). The override holds only
-// until the server count moves off the value it replaced, then the
-// server count is truth again.
-function useLiveNotifications(serverCount: number): number {
-  const [override, setOverride] = useState<{
-    count: number;
-    base: number;
-  } | null>(null);
-  useEffect(() => {
-    if (override && serverCount !== override.base) setOverride(null);
-  }, [serverCount, override]);
-  useEffect(() => {
-    const onRead = (event: Event) => {
-      const unread = (event as CustomEvent<{ unread?: unknown }>).detail
-        ?.unread;
-      if (typeof unread === "number") {
-        setOverride({ count: Math.max(0, unread), base: serverCount });
-      }
-    };
-    window.addEventListener("dixlen:notifications-read", onRead);
-    return () =>
-      window.removeEventListener("dixlen:notifications-read", onRead);
-  }, [serverCount]);
-  return override?.count ?? serverCount;
-}
-
 export function TopBar() {
   const { user, loading, logout } = useAuth();
   const router = useRouter();
   const pathname = usePathname();
-  const { notifications: serverNotifications } = useUnread();
-  const notifications = useLiveNotifications(serverNotifications);
-  const [theme, setThemeState] = useState<"dark" | "light">("light");
+  // Bell badge: the shared useUnread store is the single source
+  // (it applies mark-read events instantly and reconciles with
+  // the server), so the bell, rail and mobile heart never differ.
+  const { notifications } = useUnread();
+  // Theme comes from the single store (lib/theme.ts): toggling it
+  // here, in Settings, or in another tab updates this label live.
+  const theme = useTheme();
   const [menuOpen, setMenuOpen] = useState(false);
+  const [confirmingLogout, setConfirmingLogout] = useState(false);
   const accountButtonRef = useRef<HTMLButtonElement>(null);
-
-  useEffect(() => {
-    setThemeState(currentTheme());
-  }, []);
 
   // Navigating anywhere (bottom nav, rail, links) closes the menu.
   useEffect(() => {
@@ -97,12 +68,13 @@ export function TopBar() {
   }, [menuOpen]);
 
   const onToggleTheme = () => {
-    setThemeState(toggleTheme());
+    toggleTheme();
     setMenuOpen(false);
   };
 
   const onLogout = () => {
     logout();
+    setConfirmingLogout(false);
     setMenuOpen(false);
     router.push("/login");
   };
@@ -244,7 +216,10 @@ export function TopBar() {
                   <div className="border-t border-vk-divider dark:border-vk-dark-border">
                     <button
                       type="button"
-                      onClick={onLogout}
+                      onClick={() => {
+                        setMenuOpen(false);
+                        setConfirmingLogout(true);
+                      }}
                       className="flex min-h-11 w-full items-center gap-2.5 px-4 py-2.5 text-left text-sm font-semibold text-vk-red hover:bg-vk-highlight dark:hover:bg-vk-dark-alt"
                     >
                       <IconLogout className="h-5 w-5" />
@@ -264,6 +239,40 @@ export function TopBar() {
           </Link>
         )}
       </div>
+      {confirmingLogout && (
+        <div
+          className="fixed inset-0 z-[90] flex items-center justify-center bg-black/55 px-4"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Confirm sign out"
+        >
+          <div className="w-full max-w-sm rounded-3xl bg-white p-5 shadow-2xl dark:bg-vk-dark-card">
+            <h2 className="text-[17px] font-bold text-vk-text dark:text-vk-dark-text">
+              Sign out of Dixlen?
+            </h2>
+            <p className="mt-2 text-sm leading-6 text-vk-text-alt dark:text-vk-dark-muted">
+              You will need your password (or your recovery code) to sign
+              back in on this device.
+            </p>
+            <div className="mt-5 flex gap-2">
+              <button
+                type="button"
+                onClick={() => setConfirmingLogout(false)}
+                className="dx-btn min-h-11 flex-1 bg-vk-highlight font-semibold text-vk-text dark:bg-vk-dark-alt dark:text-vk-dark-text"
+              >
+                Stay signed in
+              </button>
+              <button
+                type="button"
+                onClick={onLogout}
+                className="min-h-11 flex-1 rounded-full bg-red-500 px-4 font-semibold text-white"
+              >
+                Sign out
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </header>
   );
 }

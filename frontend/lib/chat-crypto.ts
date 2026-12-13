@@ -1,9 +1,14 @@
 // End-to-end encryption for real DMs (client side).
 //
-// Scheme: one ECDH P-256 device keypair per account on this device.
-// The private key is generated non-extractable and stored in
-// IndexedDB, so page scripts (including ours after generation) can
-// use it for derivation but never read its bytes. The public JWK is
+// Scheme: one ECDH P-256 device keypair per account on this device,
+// stored in IndexedDB. Keys created before 2026-12-13 are
+// non-extractable (page scripts can derive with them but never read
+// their bytes) and therefore CANNOT be backed up or moved. Keys
+// created from 2026-12-13 on are extractable so the owner can make
+// an encrypted key backup (exportKeyBackup below); that is a real
+// tradeoff -- any script running on this origin could export the
+// private key -- accepted so a lost device no longer means lost
+// message history. The public JWK is
 // uploaded with PUT /me/public-key; the peer's is fetched from
 // GET /users/:username/public-key.
 //
@@ -13,9 +18,12 @@
 // { body: base64(ciphertext), enc: 1, iv: base64(iv) }.
 //
 // Honest limits (also stated in the chat profile UI):
-// - One key per device/account, no multi-device sync or key backup:
-//   a new device (or cleared site data) creates a new key and old
-//   encrypted messages show "Can't decrypt on this device".
+// - One key per device/account, no multi-device sync. An encrypted
+//   key backup exists (Settings): restore it on a new device to
+//   keep decrypting. Without a backup (or with a pre-2026-12-13
+//   non-extractable key, which cannot be backed up), a new device
+//   creates a new key and old encrypted messages show "Can't
+//   decrypt on this device".
 // - Only message text/captions are encrypted. Media bytes, sticker
 //   ids, GIF urls, post ids and voice durations go through the
 //   existing server-readable paths.
@@ -68,11 +76,13 @@ export function deviceKey(username: string): Promise<StoredKey> {
         s.get(name),
       ).catch(() => undefined);
       if (existing?.privateKey && existing.publicJwk?.x) return existing;
-      // extractable=false: private key non-extractable, public key
-      // stays exportable (WebCrypto guarantees that split for ECDH).
+      // extractable=true (2026-12-13): new keys must be exportable
+      // or the encrypted key backup below is impossible. Existing
+      // non-extractable keys are untouched and keep working here;
+      // they just cannot be backed up (exportKeyBackup says so).
       const pair = await crypto.subtle.generateKey(
         { name: "ECDH", namedCurve: "P-256" },
-        false,
+        true,
         ["deriveBits"],
       );
       const jwk = (await crypto.subtle.exportKey(
@@ -267,3 +277,174 @@ export async function decryptText(
 }
 
 export const UNDECRYPTABLE = "Can't decrypt on this device";
+
+// --- Encrypted key backup -------------------------------------------
+//
+// The private key JWK is encrypted on this device with a key derived
+// from the user's backup passphrase (PBKDF2-SHA256, 310k iterations
+// -> AES-GCM-256, fresh salt + IV per backup). Only the resulting
+// opaque blob { v, salt, iv, ciphertext } (base64 fields) goes to
+// the server (PUT /me/key-backup); the server never sees the
+// passphrase or the key. A lost passphrase means the backup is
+// unrecoverable -- there is no reset, by design.
+
+export class KeyBackupError extends Error {
+  code: "non-extractable" | "wrong-passphrase" | "bad-blob" | "no-key";
+  constructor(
+    code: KeyBackupError["code"],
+    message: string,
+  ) {
+    super(message);
+    this.code = code;
+  }
+}
+
+const BACKUP_PBKDF2_ITERATIONS = 310_000;
+
+async function backupAesKey(
+  passphrase: string,
+  salt: Uint8Array,
+): Promise<CryptoKey> {
+  const material = await crypto.subtle.importKey(
+    "raw",
+    new TextEncoder().encode(passphrase),
+    "PBKDF2",
+    false,
+    ["deriveKey"],
+  );
+  return crypto.subtle.deriveKey(
+    {
+      name: "PBKDF2",
+      hash: "SHA-256",
+      salt: salt as BufferSource,
+      iterations: BACKUP_PBKDF2_ITERATIONS,
+    },
+    material,
+    { name: "AES-GCM", length: 256 },
+    false,
+    ["encrypt", "decrypt"],
+  );
+}
+
+/**
+ * Encrypt this device's private key under `passphrase`; resolves to
+ * the opaque blob string to store server-side. Throws
+ * KeyBackupError("non-extractable") for keys created before
+ * extractable keys existed -- those genuinely cannot leave the
+ * device, and no code path here pretends otherwise.
+ */
+export async function exportKeyBackup(
+  username: string,
+  passphrase: string,
+): Promise<string> {
+  const { privateKey } = await deviceKey(username);
+  let jwk: JsonWebKey;
+  try {
+    jwk = await crypto.subtle.exportKey("jwk", privateKey);
+  } catch {
+    throw new KeyBackupError(
+      "non-extractable",
+      "This device's message key was created before key backup existed and cannot be exported. It keeps working on this device, but it cannot be backed up or moved.",
+    );
+  }
+  if (!jwk.d || !jwk.x || !jwk.y) {
+    throw new KeyBackupError(
+      "non-extractable",
+      "This device's message key cannot be exported, so it cannot be backed up.",
+    );
+  }
+  const salt = crypto.getRandomValues(new Uint8Array(16));
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const key = await backupAesKey(passphrase, salt);
+  const plaintext = new TextEncoder().encode(
+    JSON.stringify({
+      username: username.trim().toLowerCase(),
+      jwk: { kty: "EC", crv: "P-256", x: jwk.x, y: jwk.y, d: jwk.d },
+    }),
+  );
+  const ciphertext = await crypto.subtle.encrypt(
+    { name: "AES-GCM", iv: iv as BufferSource },
+    key,
+    plaintext,
+  );
+  return JSON.stringify({
+    v: 1,
+    salt: b64(salt),
+    iv: b64(iv),
+    ciphertext: b64(ciphertext),
+  });
+}
+
+/**
+ * Decrypt a backup blob with `passphrase` and install the key as
+ * this device's key for the account (replacing any key here), then
+ * upload its public half so peers encrypt to the restored key.
+ * Throws KeyBackupError on a wrong passphrase / malformed blob /
+ * backup belonging to a different account; nothing is installed
+ * unless decryption and validation fully succeed.
+ */
+export async function importKeyBackup(
+  username: string,
+  blob: string,
+  passphrase: string,
+): Promise<PublicJwk> {
+  let parsed: { v?: unknown; salt?: unknown; iv?: unknown; ciphertext?: unknown };
+  try {
+    parsed = JSON.parse(blob) as typeof parsed;
+  } catch {
+    throw new KeyBackupError("bad-blob", "That key backup is not readable.");
+  }
+  if (
+    parsed.v !== 1 ||
+    typeof parsed.salt !== "string" ||
+    typeof parsed.iv !== "string" ||
+    typeof parsed.ciphertext !== "string"
+  ) {
+    throw new KeyBackupError("bad-blob", "That key backup is not readable.");
+  }
+  let plaintext: ArrayBuffer;
+  try {
+    const key = await backupAesKey(passphrase, unb64(parsed.salt));
+    plaintext = await crypto.subtle.decrypt(
+      { name: "AES-GCM", iv: unb64(parsed.iv) as BufferSource },
+      key,
+      unb64(parsed.ciphertext) as BufferSource,
+    );
+  } catch {
+    throw new KeyBackupError(
+      "wrong-passphrase",
+      "That passphrase did not unlock the backup. Check it and try again.",
+    );
+  }
+  let payload: { username?: unknown; jwk?: JsonWebKey };
+  try {
+    payload = JSON.parse(new TextDecoder().decode(plaintext)) as typeof payload;
+  } catch {
+    throw new KeyBackupError("bad-blob", "That key backup is not readable.");
+  }
+  const name = username.trim().toLowerCase();
+  if (payload.username !== name) {
+    throw new KeyBackupError(
+      "bad-blob",
+      "That backup belongs to a different account, so it was not installed.",
+    );
+  }
+  const jwk = payload.jwk;
+  if (!jwk?.d || !jwk.x || !jwk.y) {
+    throw new KeyBackupError("bad-blob", "That key backup is not readable.");
+  }
+  const privateKey = await crypto.subtle.importKey(
+    "jwk",
+    { kty: "EC", crv: "P-256", x: jwk.x, y: jwk.y, d: jwk.d },
+    { name: "ECDH", namedCurve: "P-256" },
+    true,
+    ["deriveBits"],
+  );
+  const publicJwk: PublicJwk = { kty: "EC", crv: "P-256", x: jwk.x, y: jwk.y };
+  const stored: StoredKey = { privateKey, publicJwk };
+  await idb((store) => store.put(stored, name));
+  keyCache.set(name, Promise.resolve(stored));
+  uploadedFor.delete(name);
+  await ensurePublicKeyUploaded(username);
+  return publicJwk;
+}

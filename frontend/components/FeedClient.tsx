@@ -13,6 +13,7 @@ import { useAuth } from "../lib/auth";
 import { AiBadge } from "../lib/bot-avatar";
 import {
   FAVORITES_MAX,
+  clearLocalFavorites,
   purgeSavedPost,
   toggleFavoriteAuthor,
   useFavorites,
@@ -20,7 +21,10 @@ import {
 import {
   applyEngagementToList,
   dedupePosts,
+  listFavoriteAuthors,
   listRealPosts,
+  listRealPostsPage,
+  setFavoriteAuthor,
   myReactionOf,
   nonStoryPosts,
   reactionCountsOf,
@@ -28,12 +32,12 @@ import {
   type PostEngagementDetail,
   visiblePosts as filterVisiblePosts,
   type RealPost,
+  type RealPostsPage,
 } from "../lib/posts-api";
 import { profileHref } from "../lib/profile-link";
 import { RealApiError, peekStaleCache, resilientLoad } from "../lib/real-api";
 import {
   followSeedOverride,
-  listContacts,
   toggleFollowUser,
   type FollowChangedDetail,
 } from "../lib/social-api";
@@ -49,15 +53,22 @@ import {
 // honest empty state with a create CTA and suggested real people /
 // AI bots. No sample posts, people or groups render anywhere here.
 //
-// Following has no list endpoint on the backend yet, so it shows
-// posts by your contacts — people you already message (the closest
-// real graph), newest first — never your own posts (Martin,
-// 2026-12-12 audit: Following showing your own post reads as
-// broken). Favorites is device-local (lib/local-social.ts) and
-// starts empty. Every tab uses the one deterministic order
-// (publish time desc, id tiebreak; lib/posts-api) — no Favorites
-// boost in Home, because favorites load from localStorage after
-// mount and boosting reshuffled the feed on every load (audit2).
+// Following is GET /posts?scope=following — posts by people you
+// actually follow (backend follows table, not DM contacts) —
+// newest first, never your own posts (Martin, 2026-12-12 audit:
+// Following showing your own post reads as broken; the backend
+// includes them, the tab filters them out). Favorites is
+// account-backed (GET /me/favorites + scope=favorites) for real
+// sessions; a device-local list from before that endpoint existed
+// migrates up once, and the local store remains only as the
+// no-real-session fallback, labelled as such. Every tab paginates
+// with the next_before/next_before_id cursor (Load more).
+// Every tab uses the one deterministic order (publish time desc,
+// id tiebreak; lib/posts-api) — no Favorites boost in Home, because
+// favorites load from localStorage after mount and boosting
+// reshuffled the feed on every load (audit2).
+
+const FEED_PAGE_SIZE = 30;
 
 export interface FeedClientProps {
   /** Search query, read on the server and passed down. */
@@ -137,7 +148,8 @@ function SuggestedRow({
   onFollow,
 }: {
   person: SuggestedPerson;
-  following: boolean;
+  /** null = follow state unknown: disabled, never an enabled Follow. */
+  following: boolean | null;
   busy: boolean;
   onFollow: () => void;
 }) {
@@ -200,18 +212,20 @@ function SuggestedRow({
       ) : (
         <button
           type="button"
-          disabled={busy}
+          disabled={busy || following === null}
           aria-busy={busy}
-          aria-pressed={following}
+          aria-pressed={following ?? undefined}
           aria-label={
-            following
-              ? `Following @${person.username}. Tap to unfollow`
-              : `Follow @${person.username}`
+            following === null
+              ? `Checking follow status for @${person.username}`
+              : following
+                ? `Following @${person.username}. Tap to unfollow`
+                : `Follow @${person.username}`
           }
           onClick={() => (following ? setConfirmingUnfollow(true) : onFollow())}
           className="dx-chip min-h-11 shrink-0"
         >
-          {following ? "Following" : "Follow"}
+          {following === null ? "…" : following ? "Following" : "Follow"}
         </button>
       )}
     </li>
@@ -246,6 +260,8 @@ function mergeFreshPosts(
       comment_count: local.comment_count,
       comments_count: local.comments_count,
       share_count: local.share_count,
+      save_count: local.save_count,
+      saved_by_me: local.saved_by_me,
     };
   });
 }
@@ -268,11 +284,47 @@ export function FeedClient({ q }: FeedClientProps) {
     "home",
   );
   const [howOpen, setHowOpen] = useState(false);
-  const favorites = useFavorites();
+  const localFavorites = useFavorites();
+  // Account favorites (null = not loaded / no real session: the
+  // device-local list is the honest fallback until the server
+  // answers, and permanently when there is no real session).
+  const [backendFavorites, setBackendFavorites] = useState<string[] | null>(
+    null,
+  );
+  const favorites = backendFavorites ?? localFavorites;
+  const favoritesAreBackend = backendFavorites !== null;
   const [favoriteCapNote, setFavoriteCapNote] = useState("");
+  const [favoriteBusy, setFavoriteBusy] = useState<string | null>(null);
   const [suggested, setSuggested] = useState<SuggestedPerson[]>([]);
-  const [contactUsernames, setContactUsernames] = useState<string[]>([]);
   const [followed, setFollowed] = useState<Set<string>>(new Set());
+  // Usernames whose follow state is KNOWN (seeded from the server,
+  // toggled here, or changed on another surface). Anyone suggested
+  // but not in this set renders a disabled "…" button: an enabled
+  // "Follow" on unknown state could silently unfollow.
+  const [knownFollow, setKnownFollow] = useState<Set<string>>(new Set());
+  // Pagination cursors (next_before + id tiebreak); null = exhausted.
+  const [nextBefore, setNextBefore] = useState<number | null>(null);
+  const [nextBeforeId, setNextBeforeId] = useState<string | null>(null);
+  const [followingPosts, setFollowingPosts] = useState<RealPost[]>([]);
+  const [followingNextBefore, setFollowingNextBefore] =
+    useState<number | null>(null);
+  const [followingNextBeforeId, setFollowingNextBeforeId] = useState<
+    string | null
+  >(null);
+  const [followingLoading, setFollowingLoading] = useState(false);
+  const [followingError, setFollowingError] = useState("");
+  const [favoritePosts, setFavoritePosts] = useState<RealPost[]>([]);
+  const [favoritesNextBefore, setFavoritesNextBefore] = useState<
+    number | null
+  >(null);
+  const [favoritesNextBeforeId, setFavoritesNextBeforeId] = useState<
+    string | null
+  >(null);
+  const [favoritesLoading, setFavoritesLoading] = useState(false);
+  const [favoritesError, setFavoritesError] = useState("");
+  const [loadingMore, setLoadingMore] = useState(false);
+  const loadingMoreRef = useRef(false);
+  const [loadMoreError, setLoadMoreError] = useState("");
   const [followBusy, setFollowBusy] = useState<string | null>(null);
   const followBusyRef = useRef<string | null>(null);
   // Last local engagement per post: a poll/load snapshot that
@@ -299,22 +351,54 @@ export function FeedClient({ q }: FeedClientProps) {
     const startedAt = Date.now();
     if (showLoading) setLoading(true);
     try {
-      const cached = peekStaleCache<RealPost[]>("feed-posts");
-      if (cached && postsRef.current.length === 0)
+      const cached = peekStaleCache<RealPostsPage>("feed-posts-page-v1");
+      if (cached && postsRef.current.length === 0) {
         // Filter test-pattern authors out of the cache paint too:
         // they must never flash in and vanish on the fresh list.
-        setPosts(nonStoryPosts(filterVisiblePosts(cached.data, meUsernameRef.current)));
-      const { data: next, stale } = await resilientLoad("feed-posts", () =>
-        listRealPosts({ kind: "post", limit: 60 }),
+        setPosts(
+          nonStoryPosts(
+            filterVisiblePosts(cached.data.posts, meUsernameRef.current),
+          ),
+        );
+        setNextBefore(cached.data.next_before);
+        setNextBeforeId(cached.data.next_before_id ?? null);
+      }
+      const { data: page, stale } = await resilientLoad(
+        "feed-posts-page-v1",
+        () => listRealPostsPage({ kind: "post", limit: FEED_PAGE_SIZE }),
       );
-      setPosts((prev) =>
-        mergeFreshPosts(
+      const fresh = nonStoryPosts(
+        filterVisiblePosts(page.posts, meUsernameRef.current),
+      );
+      setPosts((prev) => {
+        const merged = mergeFreshPosts(
           prev,
-          nonStoryPosts(filterVisiblePosts(next, meUsernameRef.current)),
+          fresh,
           startedAt,
           engagementAtRef.current,
-        ),
-      );
+        );
+        // Keep already-loaded older pages across a refresh: only
+        // posts strictly older than this first page (and only when
+        // a next page exists) survive; anything else the fresh
+        // page omitted is gone, not resurrected.
+        if (page.next_before === null || fresh.length === 0) return merged;
+        const freshIds = new Set(fresh.map((post) => post.id));
+        const oldestFresh = Math.min(
+          ...fresh.map((post) => post.publish_at ?? post.created_at),
+        );
+        const older = prev.filter(
+          (post) =>
+            !freshIds.has(post.id) &&
+            (post.publish_at ?? post.created_at) < oldestFresh,
+        );
+        return dedupePosts([...merged, ...older]);
+      });
+      // A stale page's cursor is only trusted when nothing newer
+      // was loaded on top of it; a fresh page always resets it.
+      if (!stale || postsRef.current.length === 0) {
+        setNextBefore(page.next_before);
+        setNextBeforeId(page.next_before_id);
+      }
       setFeedStale(stale);
       setPendingPosts(null);
       setError("");
@@ -337,7 +421,7 @@ export function FeedClient({ q }: FeedClientProps) {
     const timer = window.setInterval(() => {
       if (document.visibilityState !== "visible") return;
       const startedAt = Date.now();
-      listRealPosts({ kind: "post", limit: 60 })
+      listRealPosts({ kind: "post", limit: FEED_PAGE_SIZE })
         .then((next) => {
           const fresh = nonStoryPosts(
             filterVisiblePosts(next, meUsernameRef.current),
@@ -377,6 +461,8 @@ export function FeedClient({ q }: FeedClientProps) {
       if (id) {
         purgeSavedPost(id);
         setPosts((prev) => prev.filter((post) => post.id !== id));
+        setFollowingPosts((prev) => prev.filter((post) => post.id !== id));
+        setFavoritePosts((prev) => prev.filter((post) => post.id !== id));
         setPendingPosts((prev) =>
           prev ? prev.filter((post) => post.id !== id) : prev,
         );
@@ -388,6 +474,8 @@ export function FeedClient({ q }: FeedClientProps) {
       if (!detail) return;
       engagementAtRef.current.set(detail.id, Date.now());
       setPosts((prev) => applyEngagementToList(prev, detail));
+      setFollowingPosts((prev) => applyEngagementToList(prev, detail));
+      setFavoritePosts((prev) => applyEngagementToList(prev, detail));
       setPendingPosts((prev) =>
         prev ? applyEngagementToList(prev, detail) : prev,
       );
@@ -416,6 +504,7 @@ export function FeedClient({ q }: FeedClientProps) {
         // confirm, never "Follow" (which silently unfollowed). Only
         // the suggested usernames are reconciled; anyone else in the
         // set keeps their local state.
+        const known = new Set<string>();
         setFollowed((prev) => {
           const next = new Set(prev);
           for (const person of people) {
@@ -425,23 +514,25 @@ export function FeedClient({ q }: FeedClientProps) {
               person.username,
               seedStartedAt,
             );
-            const following = override ?? person.isFollowing;
+            const following =
+              override ??
+              (person.followState === "unknown"
+                ? undefined
+                : person.followState === "following");
+            // Unknown stays unknown: no entry in knownFollow, so
+            // the button renders disabled instead of an enabled
+            // "Follow" that could silently unfollow.
+            if (following === undefined) continue;
+            known.add(person.username);
             if (following) next.add(person.username);
-            else if (following === false) next.delete(person.username);
+            else next.delete(person.username);
           }
           return next;
         });
+        setKnownFollow((prev) => new Set([...prev, ...known]));
       })
       .catch(() => {
         /* suggestions stay empty; the feed itself still works */
-      });
-    listContacts()
-      .then((contacts) => {
-        if (!cancelled)
-          setContactUsernames(contacts.map((c) => c.username));
-      })
-      .catch(() => {
-        /* Following stays empty until contacts load */
       });
     return () => {
       cancelled = true;
@@ -471,6 +562,7 @@ export function FeedClient({ q }: FeedClientProps) {
     const onFollowChanged = (event: Event) => {
       const detail = (event as CustomEvent<FollowChangedDetail>).detail;
       if (!detail) return;
+      setKnownFollow((prev) => new Set(prev).add(detail.username));
       setFollowed((prev) => {
         const next = new Set(prev);
         if (detail.following) next.add(detail.username);
@@ -484,7 +576,8 @@ export function FeedClient({ q }: FeedClientProps) {
   }, []);
 
   const follow = async (username: string) => {
-    if (followBusyRef.current) return;
+    // Fail-safe: never toggle on unknown state (could unfollow).
+    if (followBusyRef.current || !knownFollow.has(username)) return;
     followBusyRef.current = username;
     const wasFollowing = followed.has(username);
     setFollowBusy(username);
@@ -523,16 +616,293 @@ export function FeedClient({ q }: FeedClientProps) {
     }
   };
 
+  // Following tab: real follows via scope=following, loaded lazily
+  // on first open and refreshed on each open (first page; older
+  // loaded pages are kept the same way Home keeps them).
+  const loadFollowing = useCallback(async () => {
+    const startedAt = Date.now();
+    setFollowingLoading(true);
+    try {
+      const page = await listRealPostsPage({
+        kind: "post",
+        limit: FEED_PAGE_SIZE,
+        scope: "following",
+      });
+      const fresh = nonStoryPosts(
+        filterVisiblePosts(page.posts, meUsernameRef.current),
+      );
+      setFollowingPosts((prev) => {
+        const merged = mergeFreshPosts(
+          prev,
+          fresh,
+          startedAt,
+          engagementAtRef.current,
+        );
+        if (page.next_before === null || fresh.length === 0) return merged;
+        const freshIds = new Set(fresh.map((post) => post.id));
+        const oldestFresh = Math.min(
+          ...fresh.map((post) => post.publish_at ?? post.created_at),
+        );
+        const older = prev.filter(
+          (post) =>
+            !freshIds.has(post.id) &&
+            (post.publish_at ?? post.created_at) < oldestFresh,
+        );
+        return dedupePosts([...merged, ...older]);
+      });
+      setFollowingNextBefore(page.next_before);
+      setFollowingNextBeforeId(page.next_before_id);
+      setFollowingError("");
+    } catch (err) {
+      setFollowingError(
+        err instanceof RealApiError
+          ? err.message
+          : "Could not load Following. Check your connection.",
+      );
+    } finally {
+      setFollowingLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (feedTab === "following") void loadFollowing();
+  }, [feedTab, loadFollowing]);
+
+  // Account favorites: load once per real session. A device-local
+  // list from before the endpoint existed migrates up (idempotent
+  // POSTs, so a partial migration simply retries next load) and is
+  // cleared only when every name landed; until then the local list
+  // stays the displayed fallback. A load failure keeps the local
+  // fallback too -- never an empty list pretending to be truth.
+  const favoritesLoadedForRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!realUser || favoritesLoadedForRef.current === realUser.username)
+      return;
+    favoritesLoadedForRef.current = realUser.username;
+    let cancelled = false;
+    (async () => {
+      try {
+        const server = await listFavoriteAuthors();
+        const local = localFavorites.filter(
+          (name) =>
+            name !== realUser.username &&
+            !server.some((s) => s.toLowerCase() === name.toLowerCase()),
+        );
+        const migrated: string[] = [];
+        for (const name of local) {
+          try {
+            if (await setFavoriteAuthor(name, true)) migrated.push(name);
+          } catch {
+            /* stays local; retried on a later load */
+          }
+        }
+        if (cancelled) return;
+        if (local.length > 0 && migrated.length === local.length)
+          clearLocalFavorites();
+        setBackendFavorites([...server, ...migrated]);
+      } catch {
+        if (!cancelled) favoritesLoadedForRef.current = null;
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+    // localFavorites is read once at load; later local edits are
+    // the no-session fallback path, not a migration source.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [realUser]);
+
+  const toggleFavorite = async (username: string) => {
+    if (favoriteBusy) return;
+    setFavoriteCapNote("");
+    if (!favoritesAreBackend) {
+      const ok = toggleFavoriteAuthor(username);
+      setFavoriteCapNote(
+        ok ? "" : `Favorites is full (${FAVORITES_MAX}). Remove one first.`,
+      );
+      return;
+    }
+    const wasFavorite = favorites.includes(username);
+    if (!wasFavorite && favorites.length >= FAVORITES_MAX) {
+      setFavoriteCapNote(
+        `Favorites is full (${FAVORITES_MAX}). Remove one first.`,
+      );
+      return;
+    }
+    setFavoriteBusy(username);
+    setBackendFavorites((prev) =>
+      prev === null
+        ? prev
+        : wasFavorite
+          ? prev.filter((name) => name !== username)
+          : [...prev, username],
+    );
+    try {
+      const confirmed = await setFavoriteAuthor(username, !wasFavorite);
+      setBackendFavorites((prev) =>
+        prev === null
+          ? prev
+          : confirmed
+            ? prev.includes(username)
+              ? prev
+              : [...prev, username]
+            : prev.filter((name) => name !== username),
+      );
+      // The Favorites tab reads scope=favorites: refetch so an
+      // added/removed author's posts agree with the list at once.
+      if (feedTab === "favorites") void loadFavoritesTab();
+    } catch (err) {
+      setBackendFavorites((prev) =>
+        prev === null
+          ? prev
+          : wasFavorite
+            ? prev.includes(username)
+              ? prev
+              : [...prev, username]
+            : prev.filter((name) => name !== username),
+      );
+      setFavoriteCapNote(
+        err instanceof Error
+          ? err.message
+          : "That favorite could not be saved. Try again.",
+      );
+    } finally {
+      setFavoriteBusy(null);
+    }
+  };
+
+  // Favorites tab: scope=favorites for real sessions (own posts
+  // filtered out, like Following); the device-local fallback
+  // filters Home posts by the local list, as before.
+  const loadFavoritesTab = useCallback(async () => {
+    if (!favoritesAreBackend) return;
+    const startedAt = Date.now();
+    setFavoritesLoading(true);
+    try {
+      const page = await listRealPostsPage({
+        kind: "post",
+        limit: FEED_PAGE_SIZE,
+        scope: "favorites",
+      });
+      const fresh = nonStoryPosts(
+        filterVisiblePosts(page.posts, meUsernameRef.current),
+      );
+      setFavoritePosts((prev) => {
+        const merged = mergeFreshPosts(
+          prev,
+          fresh,
+          startedAt,
+          engagementAtRef.current,
+        );
+        if (page.next_before === null || fresh.length === 0) return merged;
+        const freshIds = new Set(fresh.map((post) => post.id));
+        const oldestFresh = Math.min(
+          ...fresh.map((post) => post.publish_at ?? post.created_at),
+        );
+        const older = prev.filter(
+          (post) =>
+            !freshIds.has(post.id) &&
+            (post.publish_at ?? post.created_at) < oldestFresh,
+        );
+        return dedupePosts([...merged, ...older]);
+      });
+      setFavoritesNextBefore(page.next_before);
+      setFavoritesNextBeforeId(page.next_before_id);
+      setFavoritesError("");
+    } catch (err) {
+      setFavoritesError(
+        err instanceof RealApiError
+          ? err.message
+          : "Could not load Favorites. Check your connection.",
+      );
+    } finally {
+      setFavoritesLoading(false);
+    }
+  }, [favoritesAreBackend]);
+
+  useEffect(() => {
+    if (feedTab === "favorites") void loadFavoritesTab();
+  }, [feedTab, loadFavoritesTab]);
+
+  // Load more: each tab pages through its own cursor (the local
+  // Favorites fallback pages Home, since it filters Home posts).
+  // Append deduped by id, stop at next_before null.
+  const activeNextBefore =
+    feedTab === "following"
+      ? followingNextBefore
+      : feedTab === "favorites" && favoritesAreBackend
+        ? favoritesNextBefore
+        : nextBefore;
+  const activeNextBeforeId =
+    feedTab === "following"
+      ? followingNextBeforeId
+      : feedTab === "favorites" && favoritesAreBackend
+        ? favoritesNextBeforeId
+        : nextBeforeId;
+  const loadMore = async () => {
+    if (loadingMoreRef.current || activeNextBefore === null) return;
+    loadingMoreRef.current = true;
+    setLoadingMore(true);
+    setLoadMoreError("");
+    const forFollowing = feedTab === "following";
+    const forFavorites = feedTab === "favorites" && favoritesAreBackend;
+    try {
+      const page = await listRealPostsPage({
+        kind: "post",
+        limit: FEED_PAGE_SIZE,
+        scope: forFollowing
+          ? "following"
+          : forFavorites
+            ? "favorites"
+            : undefined,
+        before: activeNextBefore,
+        beforeId: activeNextBeforeId,
+      });
+      const fresh = nonStoryPosts(
+        filterVisiblePosts(page.posts, meUsernameRef.current),
+      );
+      const append = (prev: RealPost[]) => {
+        const freshById = new Map(fresh.map((post) => [post.id, post]));
+        const updated = prev.map((post) => freshById.get(post.id) ?? post);
+        const knownIds = new Set(prev.map((post) => post.id));
+        return dedupePosts([
+          ...updated,
+          ...fresh.filter((post) => !knownIds.has(post.id)),
+        ]);
+      };
+      if (forFollowing) {
+        setFollowingPosts(append);
+        setFollowingNextBefore(page.next_before);
+        setFollowingNextBeforeId(page.next_before_id);
+      } else if (forFavorites) {
+        setFavoritePosts(append);
+        setFavoritesNextBefore(page.next_before);
+        setFavoritesNextBeforeId(page.next_before_id);
+      } else {
+        setPosts(append);
+        setNextBefore(page.next_before);
+        setNextBeforeId(page.next_before_id);
+      }
+    } catch (err) {
+      setLoadMoreError(
+        err instanceof RealApiError
+          ? err.message
+          : "Could not load more posts. Try again.",
+      );
+    } finally {
+      loadingMoreRef.current = false;
+      setLoadingMore(false);
+    }
+  };
+
   const tabPosts = sortPostsNewest(
     feedTab === "home"
       ? posts
       : feedTab === "following"
-        ? posts.filter(
-            (p) =>
-              p.author.username !== meUsername &&
-              contactUsernames.includes(p.author.username),
-          )
-        : posts.filter((p) => favorites.includes(p.author.username)),
+        ? followingPosts.filter((p) => p.author.username !== meUsername)
+        : favoritesAreBackend
+          ? favoritePosts.filter((p) => p.author.username !== meUsername)
+          : posts.filter((p) => favorites.includes(p.author.username)),
   );
 
   const visiblePosts = dedupePosts(tabPosts).filter((p) => {
@@ -593,10 +963,7 @@ export function FeedClient({ q }: FeedClientProps) {
       : feedTab === "following"
         ? {
             title: "Nothing from people you follow yet",
-            body:
-              posts.some((p) => p.author.username === meUsername)
-                ? "Following shows posts by your contacts, the people you message, newest first. Your own posts and reels are not shown here on purpose; they live on your profile."
-                : "Following shows posts by your contacts, the people you message, newest first. Your own posts live on your profile, not here.",
+            body: "Following shows posts by people you follow, newest first. Your own posts live on your profile, not here.",
             action: (
               <Link href="/search" className="dx-btn dx-btn-primary mt-4">
                 Find people in Explore
@@ -605,8 +972,14 @@ export function FeedClient({ q }: FeedClientProps) {
           }
         : feedTab === "favorites"
           ? {
-              title: "No favorites yet",
-              body: `Pick up to ${FAVORITES_MAX} people. Their posts are collected here, newest first.`,
+              title:
+                favorites.length > 0
+                  ? "No posts from your favorites yet"
+                  : "No favorites yet",
+              body:
+                favorites.length > 0
+                  ? "When your favorites publish, their posts are collected here, newest first."
+                  : `Pick up to ${FAVORITES_MAX} people. Their posts are collected here, newest first. ${favoritesAreBackend ? "Favorites are saved on your account." : "Favorites are saved on this device only."}`,
               action: (
                 <button
                   type="button"
@@ -650,6 +1023,19 @@ export function FeedClient({ q }: FeedClientProps) {
     return out;
   })();
 
+  const tabLoading =
+    feedTab === "following"
+      ? followingLoading
+      : feedTab === "favorites" && favoritesAreBackend
+        ? favoritesLoading
+        : loading;
+  const tabError =
+    feedTab === "following"
+      ? followingError
+      : feedTab === "favorites" && favoritesAreBackend
+        ? favoritesError
+        : error;
+
   const suggestedSection = suggested.length > 0 && (
     <section aria-label="Suggested people">
       <div className="flex items-center justify-between gap-2">
@@ -674,7 +1060,11 @@ export function FeedClient({ q }: FeedClientProps) {
             <SuggestedRow
               key={person.username}
               person={person}
-              following={followed.has(person.username)}
+              following={
+                knownFollow.has(person.username)
+                  ? followed.has(person.username)
+                  : null
+              }
               busy={followBusy === person.username}
               onFollow={() => void follow(person.username)}
             />
@@ -826,14 +1216,17 @@ export function FeedClient({ q }: FeedClientProps) {
                 <strong className="font-semibold text-vk-text dark:text-vk-dark-text">
                   Following
                 </strong>{" "}
-                is posts by your contacts, the people you message,
-                newest first. Your own posts are on your profile.
+                is posts by people you follow, newest first. Your
+                own posts are on your profile.
               </li>
               <li>
                 <strong className="font-semibold text-vk-text dark:text-vk-dark-text">
                   Favorites
                 </strong>{" "}
-                holds up to {FAVORITES_MAX} people you pick on this device.
+                holds up to {FAVORITES_MAX} people you pick.{" "}
+                {favoritesAreBackend
+                  ? "Favorites are saved on your account, so they follow you across devices."
+                  : "Favorites are saved on this device only, not on your account."}
               </li>
             </ul>
 
@@ -867,17 +1260,16 @@ export function FeedClient({ q }: FeedClientProps) {
                       <button
                         type="button"
                         aria-pressed={fav}
-                        onClick={() => {
-                          const ok = toggleFavoriteAuthor(username);
-                          setFavoriteCapNote(
-                            ok
-                              ? ""
-                              : `Favorites is full (${FAVORITES_MAX}). Remove one first.`,
-                          );
-                        }}
-                        className="dx-chip min-h-11 shrink-0"
+                        aria-busy={favoriteBusy === username}
+                        disabled={favoriteBusy !== null}
+                        onClick={() => void toggleFavorite(username)}
+                        className="dx-chip min-h-11 shrink-0 disabled:opacity-50"
                       >
-                        {fav ? "Favorited" : "Add to favorites"}
+                        {favoriteBusy === username
+                          ? "Saving…"
+                          : fav
+                            ? "Favorited"
+                            : "Add to favorites"}
                       </button>
                     </li>
                   );
@@ -911,7 +1303,13 @@ export function FeedClient({ q }: FeedClientProps) {
             <button
               type="button"
               onClick={() => {
-                setPosts(pendingPosts);
+                setPosts((prev) => {
+                  const pendingIds = new Set(pendingPosts.map((p) => p.id));
+                  return dedupePosts([
+                    ...pendingPosts,
+                    ...prev.filter((p) => !pendingIds.has(p.id)),
+                  ]);
+                });
                 setPendingPosts(null);
                 window.scrollTo({ top: 0, behavior: "smooth" });
               }}
@@ -923,7 +1321,8 @@ export function FeedClient({ q }: FeedClientProps) {
           </div>
         )}
 
-        {loading && visiblePosts.length === 0 && (
+        {tabLoading &&
+          visiblePosts.length === 0 && (
           <div className="space-y-4" aria-busy="true">
             <p className="sr-only" role="status">
               Loading the feed
@@ -934,25 +1333,54 @@ export function FeedClient({ q }: FeedClientProps) {
           </div>
         )}
 
-        {!loading && error && (
-          <div className="dx-card px-4 py-5 text-center sm:px-5" role="alert">
-            <h2 className="text-[15px] font-bold text-vk-text dark:text-vk-dark-text">
-              The feed could not load
-            </h2>
-            <p className="mx-auto mt-1 max-w-sm text-sm leading-6 text-vk-text-alt dark:text-vk-dark-muted">
-              {error}
-            </p>
-            <button
-              type="button"
-              onClick={() => void load()}
-              className="dx-btn dx-btn-primary mt-4"
-            >
-              Try again
-            </button>
-          </div>
-        )}
+        {feedTab !== "home"
+          ? !tabLoading &&
+            tabError &&
+            visiblePosts.length === 0 && (
+              <div className="dx-card px-4 py-5 text-center sm:px-5" role="alert">
+                <h2 className="text-[15px] font-bold text-vk-text dark:text-vk-dark-text">
+                  {feedTab === "following"
+                    ? "Following could not load"
+                    : "Favorites could not load"}
+                </h2>
+                <p className="mx-auto mt-1 max-w-sm text-sm leading-6 text-vk-text-alt dark:text-vk-dark-muted">
+                  {tabError}
+                </p>
+                <button
+                  type="button"
+                  onClick={() =>
+                    void (feedTab === "following"
+                      ? loadFollowing()
+                      : loadFavoritesTab())
+                  }
+                  className="dx-btn dx-btn-primary mt-4"
+                >
+                  Try again
+                </button>
+              </div>
+            )
+          : !loading &&
+            error && (
+              <div className="dx-card px-4 py-5 text-center sm:px-5" role="alert">
+                <h2 className="text-[15px] font-bold text-vk-text dark:text-vk-dark-text">
+                  The feed could not load
+                </h2>
+                <p className="mx-auto mt-1 max-w-sm text-sm leading-6 text-vk-text-alt dark:text-vk-dark-muted">
+                  {error}
+                </p>
+                <button
+                  type="button"
+                  onClick={() => void load()}
+                  className="dx-btn dx-btn-primary mt-4"
+                >
+                  Try again
+                </button>
+              </div>
+            )}
 
-        {!loading && !error && visiblePosts.length === 0 && (
+        {!tabLoading &&
+          !tabError &&
+          visiblePosts.length === 0 && (
           <>
             <div className="dx-card px-4 py-10 text-center sm:px-5">
               <h2 className="text-base font-bold text-vk-text dark:text-vk-dark-text">
@@ -977,7 +1405,31 @@ export function FeedClient({ q }: FeedClientProps) {
           />
         ))}
 
-        {!loading && !error && visiblePosts.length > 0 && (
+        {activeNextBefore !== null &&
+          !(feedTab === "favorites" && favorites.length === 0) &&
+          !tabLoading && (
+          <div className="px-4 py-6 text-center">
+            {loadMoreError && (
+              <p role="alert" className="mb-3 text-sm font-semibold text-vk-error">
+                {loadMoreError}
+              </p>
+            )}
+            <button
+              type="button"
+              onClick={() => void loadMore()}
+              disabled={loadingMore}
+              aria-busy={loadingMore}
+              className="dx-btn dx-btn-secondary min-h-11 px-6"
+            >
+              {loadingMore ? "Loading…" : "Load more posts"}
+            </button>
+          </div>
+        )}
+
+        {!tabLoading &&
+          !tabError &&
+          activeNextBefore === null &&
+          visiblePosts.length > 0 && (
           <div className="px-4 py-8 text-center" role="status">
             <p className="text-[15px] font-bold text-vk-text dark:text-vk-dark-text">
               {q ? "End of results" : "You're all caught up"}

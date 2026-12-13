@@ -60,15 +60,18 @@ export interface JwtPayload {
   username: string;
   iat: number;
   exp: number;
+  // Token version (migration 0021): must equal users.token_version.
+  // Absent on pre-0021 tokens, which read as version 0.
+  tv?: number;
 }
 
 async function hmacKey(secret: string) {
   return crypto.subtle.importKey("raw", enc.encode(secret), { name: "HMAC", hash: "SHA-256" }, false, ["sign", "verify"]);
 }
 
-export async function signJwt(userId: string, username: string, secret: string, nowSeconds = Math.floor(Date.now() / 1000)): Promise<string> {
+export async function signJwt(userId: string, username: string, secret: string, tokenVersion = 0, nowSeconds = Math.floor(Date.now() / 1000)): Promise<string> {
   const header = base64UrlEncode(enc.encode(JSON.stringify({ alg: "HS256", typ: "JWT" })));
-  const payload: JwtPayload = { sub: userId, username, iat: nowSeconds, exp: nowSeconds + JWT_TTL_SECONDS };
+  const payload: JwtPayload = { sub: userId, username, iat: nowSeconds, exp: nowSeconds + JWT_TTL_SECONDS, tv: tokenVersion };
   const body = base64UrlEncode(enc.encode(JSON.stringify(payload)));
   const data = `${header}.${body}`;
   const sig = await crypto.subtle.sign("HMAC", await hmacKey(secret), enc.encode(data));
@@ -103,6 +106,8 @@ export async function verifyJwt(token: string, secret: string, nowSeconds = Math
     if (typeof payload.iat !== "number" || !Number.isFinite(payload.iat)) return null;
     if (typeof payload.exp !== "number" || !Number.isFinite(payload.exp)) return null;
     if (payload.purpose !== undefined) return null;
+    if (payload.tv !== undefined &&
+        (!Number.isInteger(payload.tv) || (payload.tv as number) < 0)) return null;
     if (payload.exp <= nowSeconds) return null;
     if (payload.iat > nowSeconds + 60) return null;
     if (payload.exp - payload.iat > JWT_TTL_SECONDS + 60) return null;

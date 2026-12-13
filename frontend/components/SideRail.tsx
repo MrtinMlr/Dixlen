@@ -4,6 +4,7 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
 import { useAuth } from "../lib/auth";
+import { useTheme } from "../lib/theme";
 import { profileHref } from "../lib/profile-link";
 import { normalizePathname } from "../lib/pathname";
 import { useUnread } from "../lib/useUnread";
@@ -75,43 +76,13 @@ const MORE_GROUPS: {
 const MORE_LINKS = MORE_GROUPS.flatMap((g) => g.links);
 
 
-// Live badge override: the notifications page announces the exact
-// new unread total ("dixlen:notifications-read" with detail.unread)
-// the moment Mark all read / a tap lands, so the bell clears
-// instantly instead of waiting for useUnread's refetch (which also
-// waits on the conversations request). The override holds only
-// until the server count moves off the value it replaced, then the
-// server count is truth again.
-function useLiveNotifications(serverCount: number): number {
-  const [override, setOverride] = useState<{
-    count: number;
-    base: number;
-  } | null>(null);
-  useEffect(() => {
-    if (override && serverCount !== override.base) setOverride(null);
-  }, [serverCount, override]);
-  useEffect(() => {
-    const onRead = (event: Event) => {
-      const unread = (event as CustomEvent<{ unread?: unknown }>).detail
-        ?.unread;
-      if (typeof unread === "number") {
-        setOverride({ count: Math.max(0, unread), base: serverCount });
-      }
-    };
-    window.addEventListener("dixlen:notifications-read", onRead);
-    return () =>
-      window.removeEventListener("dixlen:notifications-read", onRead);
-  }, [serverCount]);
-  return override?.count ?? serverCount;
-}
-
 export function SideRail() {
   const { user } = useAuth();
   const pathname = normalizePathname(usePathname());
-  const { messages, notifications: serverNotifications } = useUnread();
-  const notifications = useLiveNotifications(serverNotifications);
+  const { messages, notifications } = useUnread();
   const [createOpen, setCreateOpen] = useState(false);
   const [moreOpen, setMoreOpen] = useState(false);
+  const [mobileMoreOpen, setMobileMoreOpen] = useState(false);
   const moreButtonRef = useRef<HTMLButtonElement>(null);
   // Escape closes the More menu and returns focus to its button
   // (audit-7); it previously only closed on outside click / link tap.
@@ -125,6 +96,14 @@ export function SideRail() {
     document.addEventListener("keydown", onKey);
     return () => document.removeEventListener("keydown", onKey);
   }, [moreOpen]);
+  useEffect(() => {
+    if (!mobileMoreOpen) return;
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setMobileMoreOpen(false);
+    };
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
+  }, [mobileMoreOpen]);
   // /@name links land on /u/?username=name (static export), so the
   // profile highlight must read the query — otherwise every /u page
   // lit Profile, whoever it belonged to. Read from location, not
@@ -159,6 +138,10 @@ export function SideRail() {
   // Notifications lives in More, so More is what lights there.
   const searchActive = isActive("/search") || isActive("/discover");
   const reelsActive = isActive("/reels");
+  // Reels chrome follows the theme (light bar in light mode, black
+  // in dark) -- theme from the single store, never a local mirror.
+  const theme = useTheme();
+  const reelsDark = reelsActive && theme === "dark";
   // Inside a conversation the mobile bottom nav hides (Telegram/IG):
   // the thread is full-height (visualViewport) and its composer sits
   // at the very bottom — a fixed nav over it made chatting impossible.
@@ -370,26 +353,26 @@ export function SideRail() {
       {/* Mobile bottom nav, Instagram order (Martin, 2026-12-11):
           Home, Search, Reels centre (square-play, no Add), Messages
           paper plane, Profile avatar. Selected item sits in a pill.
-          On Reels the bar is black with white icons like Instagram;
-          elsewhere it follows the app theme. */}
+          On Reels the bar follows the theme too (light in light
+          mode, black with white icons in dark). */}
       <nav
         className={`fixed inset-x-0 bottom-0 z-[80] h-[calc(4rem+env(safe-area-inset-bottom))] transform-gpu items-center justify-around px-2 pb-[env(safe-area-inset-bottom)] lg:hidden ${
           isThread ? "hidden" : "flex"
         } ${
-          reelsActive
+          reelsDark
             ? "bg-black text-white"
             : "border-t border-vk-divider bg-white shadow-[0_-1px_12px_rgba(0,0,0,0.06)] dark:border-vk-dark-border dark:bg-vk-dark-card"
         }`}
         aria-label="Sections"
       >
-        <IgNavItem href="/" label="Home" active={homeActive} dark={reelsActive}>
+        <IgNavItem href="/" label="Home" active={homeActive} dark={reelsDark}>
           <IconIgHome filled={homeActive} className="h-6 w-6" />
         </IgNavItem>
         <IgNavItem
           href="/search"
           label="Search"
           active={searchActive}
-          dark={reelsActive}
+          dark={reelsDark}
           onClick={
             searchActive
               ? () =>
@@ -399,7 +382,7 @@ export function SideRail() {
         >
           <IconIgSearch filled={searchActive} className="h-6 w-6" />
         </IgNavItem>
-        <IgNavItem href="/reels" label="Reels" active={reelsActive} dark={reelsActive}>
+        <IgNavItem href="/reels" label="Reels" active={reelsActive} dark={reelsDark}>
           <IconReels filled={reelsActive} className="h-6 w-6" />
         </IgNavItem>
         <IgNavItem
@@ -407,16 +390,39 @@ export function SideRail() {
           label="Messages"
           active={isActive("/messages")}
           badge={messages}
-          dark={reelsActive}
+          dark={reelsDark}
         >
           <IconIgChat filled={isActive("/messages")} className="h-6 w-6" />
         </IgNavItem>
+        <button
+          type="button"
+          onClick={() => setMobileMoreOpen(true)}
+          aria-haspopup="dialog"
+          aria-expanded={mobileMoreOpen}
+          aria-label={notifications > 0 ? `More sections, ${notifications} unread notifications` : "More sections"}
+          className={`relative flex h-11 min-w-0 flex-1 items-center justify-center rounded-full transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-vk-violet ${
+            moreActive
+              ? reelsDark
+                ? "dx-nav-pill bg-white/20 text-white"
+                : "dx-nav-pill bg-vk-highlight text-vk-text dark:bg-white/15 dark:text-white"
+              : reelsDark
+                ? "text-white"
+                : "text-vk-text-alt2 dark:text-vk-dark-muted"
+          }`}
+        >
+          <span className="relative flex h-6 w-6 items-center justify-center">
+            <IconDots className="h-6 w-6" />
+            {notifications > 0 && (
+              <span className="absolute -right-1 -top-1 h-2.5 w-2.5 rounded-full bg-vk-red ring-2 ring-white dark:ring-vk-dark-card" />
+            )}
+          </span>
+        </button>
         {user ? (
           <Link
             href={profileHref(user.username)}
             aria-label="Profile"
             aria-current={isProfileActive ? "page" : undefined}
-            className={`flex h-11 w-16 items-center justify-center rounded-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-vk-violet ${
+            className={`flex h-11 min-w-0 flex-1 items-center justify-center rounded-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-vk-violet ${
               isProfileActive
                 ? reelsActive
                   ? "dx-nav-pill bg-white/20"
@@ -437,11 +443,74 @@ export function SideRail() {
             </span>
           </Link>
         ) : (
-          <IgNavItem href="/login" label="Sign in" active={pathname === "/login"} dark={reelsActive}>
+          <IgNavItem href="/login" label="Sign in" active={pathname === "/login"} dark={reelsDark}>
             <IconUser className="h-6 w-6" />
           </IgNavItem>
         )}
       </nav>
+
+      {/* Mobile More sheet: Groups/Contacts/Notifications/Settings/
+          Create were desktop-only (rail More) or buried in the
+          profile menu; on mobile they live here, one tap from the
+          bottom bar on every surface. */}
+      {mobileMoreOpen && (
+        <div className="fixed inset-0 z-[90] lg:hidden" role="dialog" aria-modal="true" aria-label="More sections">
+          <button
+            type="button"
+            aria-hidden="true"
+            tabIndex={-1}
+            onClick={() => setMobileMoreOpen(false)}
+            className="absolute inset-0 cursor-default bg-black/40"
+          />
+          <div className="dx-sheet-up absolute inset-x-0 bottom-0 max-h-[85dvh] overflow-y-auto rounded-t-[24px] bg-white px-4 pb-[calc(1rem+env(safe-area-inset-bottom))] pt-2 dark:bg-vk-dark-card">
+            <div aria-hidden="true" className="mx-auto mb-2 h-1 w-10 rounded-full bg-vk-border dark:bg-vk-dark-border" />
+            <h2 className="px-1 pb-1 text-lg font-bold text-vk-text dark:text-vk-dark-text">More</h2>
+            <button
+              type="button"
+              onClick={() => {
+                setMobileMoreOpen(false);
+                setCreateOpen(true);
+              }}
+              className="dx-press mt-1 flex min-h-14 w-full items-center gap-3 rounded-[16px] bg-vk-violet px-4 text-left font-bold text-white"
+            >
+              <IconPlus className="h-5 w-5" /> Create
+            </button>
+            {MORE_GROUPS.map((group) => (
+              <div key={group.label} className="mt-3">
+                <p className="px-1 pb-1 text-xs font-semibold text-vk-text-alt2 dark:text-vk-dark-muted2">
+                  {group.label}
+                </p>
+                {group.links.map((item) => {
+                  const active = isActive(item.href);
+                  return (
+                    <Link
+                      key={item.href}
+                      href={item.href}
+                      onClick={() => setMobileMoreOpen(false)}
+                      aria-current={active ? "page" : undefined}
+                      className={`dx-press flex min-h-14 w-full items-center gap-3 rounded-[16px] px-3 text-left text-[15px] font-medium hover:bg-vk-highlight dark:hover:bg-vk-dark-alt ${
+                        active
+                          ? "bg-vk-violet-soft font-semibold text-vk-violet dark:bg-vk-violet/15 dark:text-vk-cyan-light"
+                          : "text-vk-text dark:text-vk-dark-text"
+                      }`}
+                    >
+                      <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-vk-highlight text-vk-text-alt dark:bg-vk-dark-alt dark:text-vk-dark-muted">
+                        {item.icon}
+                      </span>
+                      <span className="min-w-0 flex-1">{item.label}</span>
+                      {item.href === "/notifications" && notifications > 0 && (
+                        <span className="flex h-5 min-w-5 items-center justify-center rounded-full bg-vk-red px-1.5 text-[11px] font-bold leading-none text-white">
+                          {notifications > 99 ? "99+" : notifications}
+                        </span>
+                      )}
+                    </Link>
+                  );
+                })}
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
 
       {/* Create sheet: Instagram Create menu + real publishing.
           Every + (rail, mobile headers, Reels) opens this one sheet
@@ -511,7 +580,7 @@ function IgNavItem({
       onClick={onClick}
       aria-current={active ? "page" : undefined}
       aria-label={badge ? `${label}, ${badge} unread` : label}
-      className={`relative flex h-11 w-16 items-center justify-center rounded-full transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-vk-violet ${
+      className={`relative flex h-11 min-w-0 flex-1 items-center justify-center rounded-full transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-vk-violet ${
         active
           ? dark
             ? "dx-nav-pill bg-white/20 text-white"

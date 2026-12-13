@@ -15,7 +15,7 @@ import { PageBanner } from "../../components/PageBanner";
 import { IconSearch } from "../../components/icons";
 import { useAuth } from "../../lib/auth";
 import { AiBadge } from "../../lib/bot-avatar";
-import { botForUsername } from "../../lib/bots";
+import { AI_BOTS, botForUsername } from "../../lib/bots";
 import { profileHref } from "../../lib/profile-link";
 import { realListConversations } from "../../lib/real-api";
 import {
@@ -196,7 +196,25 @@ export default function MembersPage() {
       searchUsers(q)
         .then((users) => {
           if (searchSeq.current !== seq) return;
-          setResults(users);
+          // Bots are members too: searchUsers filters them out, so
+          // merge matching AI accounts (AI badge renders from
+          // is_bot) instead of pretending they do not exist.
+          const needle = q.toLowerCase().replace(/^@/, "");
+          const seen = new Set(users.map((u) => u.username));
+          const bots: SocialUser[] = AI_BOTS.filter(
+            (b) =>
+              !seen.has(b.username) &&
+              (b.username.includes(needle) ||
+                b.name.toLowerCase().includes(needle)),
+          ).map((b) => ({
+            id: `bot-${b.username}`,
+            username: b.username,
+            display_name: b.name,
+            avatar_url: null,
+            is_bot: true,
+            bio: b.bio,
+          }));
+          setResults([...users, ...bots]);
           setError("");
         })
         .catch(() => {

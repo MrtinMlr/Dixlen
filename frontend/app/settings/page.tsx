@@ -50,11 +50,21 @@ import {
   IconUserCheck,
 } from "../../components/icons";
 import { api, ApiError } from "../../lib/api";
+import { loginHref } from "../../lib/login-href";
 import {
+  REAL_API_URL,
+  RealApiError,
+  getRealToken,
   realNewRecoveryCode,
   realSearchUsers,
+  storeRealSession,
   type RealUser,
 } from "../../lib/real-api";
+import {
+  KeyBackupError,
+  exportKeyBackup,
+  importKeyBackup,
+} from "../../lib/chat-crypto";
 import {
   addCloseFriend,
   DEFAULT_NOTIFICATION_PREFS,
@@ -83,7 +93,7 @@ import {
   listUserPosts,
   type RealProfile,
 } from "../../lib/posts-api";
-import { currentTheme, setTheme } from "../../lib/theme";
+import { setTheme, useTheme } from "../../lib/theme";
 
 const PREFS_KEY = "dixlen_notif_prefs";
 const CHAT_PREFS_KEY = "dixlen-chat-prefs-v1";
@@ -219,7 +229,7 @@ export default function SettingsPage() {
     null,
   );
   const [prefsError, setPrefsError] = useState("");
-  const [theme, setThemeState] = useState<"dark" | "light">("light");
+  const theme = useTheme();
   const [isPrivate, setIsPrivate] = useState<boolean | null>(null);
   const [privacyBusy, setPrivacyBusy] = useState(false);
   const [blocked, setBlocked] = useState<SettingsUser[] | null>(null);
@@ -238,13 +248,35 @@ export default function SettingsPage() {
   const [exportBusy, setExportBusy] = useState(false);
   const [exportError, setExportError] = useState("");
   const [exportDone, setExportDone] = useState(false);
+  // One confirm dialog for every destructive/session action here
+  // (recovery-code rotate, log out, log out everywhere, delete key
+  // backup): nothing in that class fires on a single tap any more.
+  const [confirmAction, setConfirmAction] = useState<{
+    title: string;
+    body: string;
+    confirmLabel: string;
+    run: () => void | Promise<void>;
+  } | null>(null);
+  const [confirmBusy, setConfirmBusy] = useState(false);
+  const [confirmError, setConfirmError] = useState("");
+  const [currentPassword, setCurrentPassword] = useState("");
+  const [newPassword, setNewPassword] = useState("");
+  const [passwordBusy, setPasswordBusy] = useState(false);
+  const [passwordMsg, setPasswordMsg] = useState("");
+  const [passwordError, setPasswordError] = useState("");
+  const [backupPassphrase, setBackupPassphrase] = useState("");
+  const [backupPassphraseConfirm, setBackupPassphraseConfirm] = useState("");
+  const [restorePassphrase, setRestorePassphrase] = useState("");
+  const [backupBusy, setBackupBusy] = useState(false);
+  const [backupMsg, setBackupMsg] = useState("");
+  const [backupError, setBackupError] = useState("");
   const [deletePassword, setDeletePassword] = useState("");
   const [deleteConfirming, setDeleteConfirming] = useState(false);
   const [deleteBusy, setDeleteBusy] = useState(false);
   const [deleteError, setDeleteError] = useState("");
 
   useEffect(() => {
-    if (!loading && !user) router.replace("/login");
+    if (!loading && !user) router.replace(loginHref("/settings"));
   }, [loading, user, router]);
 
   useEffect(() => {
@@ -261,7 +293,6 @@ export default function SettingsPage() {
       setSavedForm(next);
     }
     setPrefs(loadPrefsCache());
-    setThemeState(currentTheme());
     setChatLists(loadChatLists());
     setRealProfile(getStoredRealProfile());
     // Deep links: /settings#archive, #scheduled, #insights
@@ -386,9 +417,10 @@ export default function SettingsPage() {
     }
   };
 
+  // lib/theme.ts is the single source: setTheme notifies every
+  // subscriber (this page, TopBar, other tabs) at once.
   const pickTheme = (next: "dark" | "light") => {
     setTheme(next);
-    setThemeState(next);
   };
 
   const unmute = (id: string) => {
@@ -497,6 +529,180 @@ export default function SettingsPage() {
     }
   };
 
+  // Direct calls for the 2026-12-13 auth/key-backup endpoints
+  // (no wrappers in lib/real-api.ts yet; same Bearer + error shape
+  // as lib/settings-api.ts).
+  const authRequest = async <T,>(
+    path: string,
+    options: { method?: string; body?: unknown } = {},
+  ): Promise<T> => {
+    const headers: Record<string, string> = {
+      "Content-Type": "application/json",
+    };
+    const realToken = getRealToken();
+    if (realToken) headers["Authorization"] = `Bearer ${realToken}`;
+    let res: Response;
+    try {
+      res = await fetch(`${REAL_API_URL}${path}`, {
+        method: options.method ?? "GET",
+        headers,
+        body:
+          options.body !== undefined ? JSON.stringify(options.body) : undefined,
+      });
+    } catch {
+      throw new RealApiError(
+        "Could not reach the Dixlen server. Check your connection and try again.",
+        0,
+        "network",
+      );
+    }
+    const data = (await res.json().catch(() => ({}))) as {
+      error?: { code?: string; message?: string } | string;
+      message?: string;
+    } & T;
+    if (!res.ok) {
+      const serverMessage =
+        typeof data.error === "string"
+          ? data.error
+          : (data.error?.message ?? data.message);
+      throw new RealApiError(
+        serverMessage || `Request failed (${res.status})`,
+        res.status,
+        typeof data.error === "object" ? (data.error?.code ?? "") : "",
+      );
+    }
+    return data;
+  };
+
+  const doChangePassword = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!realUser || passwordBusy || !currentPassword || !newPassword) return;
+    setPasswordError("");
+    setPasswordMsg("");
+    setPasswordBusy(true);
+    try {
+      const res = await authRequest<{ ok: boolean; token: string }>(
+        "/auth/change-password",
+        {
+          method: "POST",
+          body: {
+            current_password: currentPassword,
+            new_password: newPassword,
+          },
+        },
+      );
+      // The server revoked every other session; this device keeps
+      // going on the fresh token it returned.
+      if (res.token) storeRealSession(res.token, realUser);
+      setCurrentPassword("");
+      setNewPassword("");
+      setPasswordMsg(
+        "Password changed. Every other signed-in device has been signed out.",
+      );
+    } catch (err) {
+      setPasswordError(
+        err instanceof Error
+          ? err.message
+          : "Your password could not be changed. Try again.",
+      );
+    } finally {
+      setPasswordBusy(false);
+    }
+  };
+
+  const doLogoutEverywhere = async () => {
+    await authRequest<{ ok: boolean; token: string }>("/auth/logout-all", {
+      method: "POST",
+      body: {},
+    });
+    // Every session (including this one) is revoked server-side;
+    // clear this device and land on the login page.
+    logout();
+    router.replace("/login");
+  };
+
+  const doCreateKeyBackup = async () => {
+    if (!realUser || backupBusy) return;
+    setBackupError("");
+    setBackupMsg("");
+    if (backupPassphrase.length < 8) {
+      setBackupError("Use a backup passphrase of at least 8 characters.");
+      return;
+    }
+    if (backupPassphrase !== backupPassphraseConfirm) {
+      setBackupError("The two passphrases do not match.");
+      return;
+    }
+    setBackupBusy(true);
+    try {
+      const blob = await exportKeyBackup(realUser.username, backupPassphrase);
+      await authRequest("/me/key-backup", {
+        method: "PUT",
+        body: { blob },
+      });
+      setBackupPassphrase("");
+      setBackupPassphraseConfirm("");
+      setBackupMsg(
+        "Encrypted key backup saved. Only ciphertext is on the server; your passphrase never leaves this device.",
+      );
+    } catch (err) {
+      setBackupError(
+        err instanceof KeyBackupError || err instanceof Error
+          ? err.message
+          : "The key backup could not be saved. Try again.",
+      );
+    } finally {
+      setBackupBusy(false);
+    }
+  };
+
+  const doRestoreKeyBackup = async () => {
+    if (!realUser || backupBusy || !restorePassphrase) return;
+    setBackupError("");
+    setBackupMsg("");
+    setBackupBusy(true);
+    try {
+      const res = await authRequest<{ blob?: string | null }>(
+        "/me/key-backup",
+      );
+      if (!res.blob) {
+        setBackupError("There is no key backup on the server for this account.");
+        return;
+      }
+      await importKeyBackup(realUser.username, res.blob, restorePassphrase);
+      setRestorePassphrase("");
+      setBackupMsg(
+        "Message key restored on this device. Older encrypted messages should decrypt here now.",
+      );
+    } catch (err) {
+      setBackupError(
+        err instanceof Error
+          ? err.message
+          : "The key backup could not be restored. Try again.",
+      );
+    } finally {
+      setBackupBusy(false);
+    }
+  };
+
+  const doDeleteKeyBackup = async () => {
+    setBackupError("");
+    setBackupMsg("");
+    setBackupBusy(true);
+    try {
+      await authRequest("/me/key-backup", { method: "DELETE" });
+      setBackupMsg("Key backup deleted from the server.");
+    } catch (err) {
+      setBackupError(
+        err instanceof Error
+          ? err.message
+          : "The key backup could not be deleted. Try again.",
+      );
+    } finally {
+      setBackupBusy(false);
+    }
+  };
+
   const copyInviteLink = async () => {
     if (!user) return;
     const link = invites?.invite_link || inviteLinkFor(user.username);
@@ -581,6 +787,22 @@ export default function SettingsPage() {
             icon: <IconLock className={iconCls} />,
             keywords: "recovery code password forgot reset security",
             panel: "recovery-code",
+          },
+          {
+            id: "change-password",
+            label: "Change password",
+            sub: "Signs out every other device",
+            icon: <IconLock className={iconCls} />,
+            keywords: "change password security sign out devices sessions",
+            panel: "change-password",
+          },
+          {
+            id: "key-backup",
+            label: "Message key backup",
+            sub: "Encrypted backup of your chat key",
+            icon: <IconLock className={iconCls} />,
+            keywords: "key backup encryption e2e messages restore passphrase",
+            panel: "key-backup",
           },
           {
             id: "invite",
@@ -771,15 +993,36 @@ export default function SettingsPage() {
         title: "",
         rows: [
           {
+            id: "logout-everywhere",
+            label: "Log out everywhere",
+            sub: "Revoke every signed-in session",
+            icon: <IconLogout className={iconCls} />,
+            keywords: "log out everywhere all devices sessions revoke",
+            danger: true,
+            onClick: () =>
+              setConfirmAction({
+                title: "Log out everywhere?",
+                body: "Every signed-in session for your account, including this device, will be signed out. You will need your password to sign back in.",
+                confirmLabel: "Log out everywhere",
+                run: doLogoutEverywhere,
+              }),
+          },
+          {
             id: "logout",
             label: "Log out",
             icon: <IconLogout className={iconCls} />,
             keywords: "log out sign out exit",
             danger: true,
-            onClick: () => {
-              logout();
-              router.replace("/login");
-            },
+            onClick: () =>
+              setConfirmAction({
+                title: "Log out of Dixlen?",
+                body: "You will need your password (or your recovery code) to sign back in on this device.",
+                confirmLabel: "Log out",
+                run: () => {
+                  logout();
+                  router.replace("/login");
+                },
+              }),
           },
         ],
       },
@@ -935,12 +1178,179 @@ export default function SettingsPage() {
             <button
               type="button"
               disabled={recoveryBusy}
-              onClick={() => void generateRecoveryCode()}
+              onClick={() =>
+                setConfirmAction({
+                  title: "Generate a new recovery code?",
+                  body: "Your old recovery code will stop working immediately. The new code is shown once; if you lose it and forget your password, there is no way back into your account.",
+                  confirmLabel: "Generate new code",
+                  run: generateRecoveryCode,
+                })
+              }
               className="dx-btn dx-btn-primary min-h-11"
             >
               {recoveryBusy ? "Generating…" : "Generate new recovery code"}
             </button>
           </div>
+        );
+      case "change-password":
+        return realUser ? (
+          <form onSubmit={(e) => void doChangePassword(e)} className="space-y-3">
+            <p className="text-sm leading-6 text-vk-text-alt dark:text-vk-dark-muted">
+              Changing your password signs out every other device. This
+              device stays signed in.
+            </p>
+            <div>
+              <label htmlFor="current-password" className="dx-label">
+                Current password
+              </label>
+              <input
+                id="current-password"
+                type="password"
+                autoComplete="current-password"
+                value={currentPassword}
+                onChange={(e) => setCurrentPassword(e.target.value)}
+                className="dx-input"
+              />
+            </div>
+            <div>
+              <label htmlFor="new-password" className="dx-label">
+                New password
+              </label>
+              <input
+                id="new-password"
+                type="password"
+                autoComplete="new-password"
+                value={newPassword}
+                onChange={(e) => setNewPassword(e.target.value)}
+                className="dx-input"
+              />
+            </div>
+            {passwordError && (
+              <p role="alert" className="rounded-[10px] border border-vk-error/30 bg-red-50 px-4 py-3 text-sm font-medium text-vk-error dark:bg-red-950/40 dark:text-vk-error-light">
+                {passwordError}
+              </p>
+            )}
+            {passwordMsg && (
+              <p role="status" className="text-sm font-medium text-vk-text-alt dark:text-vk-dark-muted">
+                {passwordMsg}
+              </p>
+            )}
+            <button
+              type="submit"
+              disabled={passwordBusy || !currentPassword || !newPassword}
+              className="dx-btn dx-btn-primary min-h-11"
+            >
+              {passwordBusy ? "Changing…" : "Change password"}
+            </button>
+          </form>
+        ) : (
+          <p className="text-sm leading-6 text-vk-text-alt dark:text-vk-dark-muted">
+            Log in with a real account to change your password.
+          </p>
+        );
+      case "key-backup":
+        return realUser ? (
+          <div className="space-y-4">
+            <p className="text-sm leading-6 text-vk-text-alt dark:text-vk-dark-muted">
+              Your encrypted messages are locked to this device&apos;s
+              message key. A key backup encrypts that key with a
+              passphrase you choose, on this device, and stores only
+              the ciphertext on the server. The server never sees your
+              passphrase or your key. If you lose the passphrase, the
+              backup cannot be recovered by anyone, including Dixlen.
+            </p>
+            {backupError && (
+              <p role="alert" className="rounded-[10px] border border-vk-error/30 bg-red-50 px-4 py-3 text-sm font-medium text-vk-error dark:bg-red-950/40 dark:text-vk-error-light">
+                {backupError}
+              </p>
+            )}
+            {backupMsg && (
+              <p role="status" className="text-sm font-medium text-vk-text-alt dark:text-vk-dark-muted">
+                {backupMsg}
+              </p>
+            )}
+            <div className="space-y-3">
+              <div>
+                <label htmlFor="backup-passphrase" className="dx-label">
+                  Backup passphrase
+                </label>
+                <input
+                  id="backup-passphrase"
+                  type="password"
+                  autoComplete="new-password"
+                  value={backupPassphrase}
+                  onChange={(e) => setBackupPassphrase(e.target.value)}
+                  className="dx-input"
+                />
+              </div>
+              <div>
+                <label htmlFor="backup-passphrase-confirm" className="dx-label">
+                  Repeat passphrase
+                </label>
+                <input
+                  id="backup-passphrase-confirm"
+                  type="password"
+                  autoComplete="new-password"
+                  value={backupPassphraseConfirm}
+                  onChange={(e) => setBackupPassphraseConfirm(e.target.value)}
+                  className="dx-input"
+                />
+              </div>
+              <button
+                type="button"
+                disabled={backupBusy || !backupPassphrase}
+                onClick={() => void doCreateKeyBackup()}
+                className="dx-btn dx-btn-primary min-h-11"
+              >
+                {backupBusy ? "Working…" : "Create encrypted backup"}
+              </button>
+            </div>
+            <div className="space-y-3 border-t border-vk-divider pt-4 dark:border-vk-dark-border">
+              <div>
+                <label htmlFor="restore-passphrase" className="dx-label">
+                  Restore on this device
+                </label>
+                <input
+                  id="restore-passphrase"
+                  type="password"
+                  autoComplete="current-password"
+                  placeholder="Backup passphrase"
+                  value={restorePassphrase}
+                  onChange={(e) => setRestorePassphrase(e.target.value)}
+                  className="dx-input"
+                />
+              </div>
+              <div className="flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  disabled={backupBusy || !restorePassphrase}
+                  onClick={() => void doRestoreKeyBackup()}
+                  className="dx-btn dx-btn-secondary min-h-11 px-4"
+                >
+                  Restore key backup
+                </button>
+                <button
+                  type="button"
+                  disabled={backupBusy}
+                  onClick={() =>
+                    setConfirmAction({
+                      title: "Delete your key backup?",
+                      body: "The encrypted backup will be removed from the server. If this device is lost afterwards, your older encrypted messages cannot be recovered.",
+                      confirmLabel: "Delete backup",
+                      run: doDeleteKeyBackup,
+                    })
+                  }
+                  className="min-h-11 rounded-full bg-red-50 px-4 font-semibold text-vk-red dark:bg-red-950/40"
+                >
+                  Delete backup
+                </button>
+              </div>
+            </div>
+          </div>
+        ) : (
+          <p className="text-sm leading-6 text-vk-text-alt dark:text-vk-dark-muted">
+            Log in with a real account to back up your message key.
+          </p>
         );
       case "invite":
         return realUser ? (
@@ -1740,6 +2150,69 @@ export default function SettingsPage() {
           </div>
         </section>
       ))}
+
+      {confirmAction && (
+        <div
+          className="fixed inset-0 z-[90] flex items-center justify-center bg-black/55 px-4"
+          role="dialog"
+          aria-modal="true"
+          aria-label={confirmAction.title}
+        >
+          <div className="w-full max-w-sm rounded-3xl bg-white p-5 shadow-2xl dark:bg-vk-dark-card">
+            <h2 className="text-[17px] font-bold text-vk-text dark:text-vk-dark-text">
+              {confirmAction.title}
+            </h2>
+            <p className="mt-2 text-sm leading-6 text-vk-text-alt dark:text-vk-dark-muted">
+              {confirmAction.body}
+            </p>
+            {confirmError && (
+              <p role="alert" className="mt-3 rounded-[10px] border border-vk-error/30 bg-red-50 px-4 py-3 text-sm font-medium text-vk-error dark:bg-red-950/40 dark:text-vk-error-light">
+                {confirmError}
+              </p>
+            )}
+            <div className="mt-5 flex gap-2">
+              <button
+                type="button"
+                disabled={confirmBusy}
+                onClick={() => {
+                  setConfirmError("");
+                  setConfirmAction(null);
+                }}
+                className="dx-btn min-h-11 flex-1 bg-vk-highlight font-semibold text-vk-text dark:bg-vk-dark-alt dark:text-vk-dark-text"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={confirmBusy}
+                onClick={() => {
+                  const action = confirmAction;
+                  setConfirmBusy(true);
+                  setConfirmError("");
+                  void Promise.resolve(action.run())
+                    .then(() => {
+                      setConfirmAction(null);
+                    })
+                    .catch((err: unknown) => {
+                      // Stay open with the real error visible.
+                      setConfirmError(
+                        err instanceof Error
+                          ? err.message
+                          : "That could not be done. Try again.",
+                      );
+                    })
+                    .finally(() => {
+                      setConfirmBusy(false);
+                    });
+                }}
+                className="min-h-11 flex-1 rounded-full bg-red-500 px-4 font-semibold text-white disabled:opacity-60"
+              >
+                {confirmBusy ? "Working…" : confirmAction.confirmLabel}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       <EditProfile
         open={editOpen}

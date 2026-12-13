@@ -1247,10 +1247,11 @@ export function connectConversation(
     const token = getRealToken();
     if (!token) return;
     const wsBase = REAL_API_URL.replace(/^http/, "ws");
-    // Prefer a short-lived single-use ticket so the long-lived JWT
-    // never sits in a URL (logs/history). Fall back to ?token= only
-    // if ticket minting fails (older backend).
-    let authQuery = `token=${encodeURIComponent(token)}`;
+    // Short-lived single-use ticket only: the long-lived JWT must
+    // never sit in a URL (logs/history). The legacy ?token=
+    // fallback was removed server-side 2026-12-13; if ticket
+    // minting fails, schedule a reconnect instead.
+    let authQuery = "";
     try {
       const res = await request<{ ticket?: string }>(
         `/conversations/${encodeURIComponent(conversationId)}/ws-ticket`,
@@ -1258,7 +1259,13 @@ export function connectConversation(
       );
       if (res.ticket) authQuery = `ticket=${encodeURIComponent(res.ticket)}`;
     } catch {
-      /* token fallback */
+      /* retry below */
+    }
+    if (!authQuery) {
+      if (!closed) {
+        reconnectTimer = window.setTimeout(connect, 3000);
+      }
+      return;
     }
     if (closed) return;
     socket = new WebSocket(

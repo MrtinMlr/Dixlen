@@ -1,7 +1,7 @@
 "use client";
 
 import { usePathname, useRouter } from "next/navigation";
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import { MobileHeader } from "./MobileHeader";
 import { SideRail } from "./SideRail";
 import { TopBar } from "./TopBar";
@@ -9,6 +9,7 @@ import { useAuth } from "../lib/auth";
 import { DixlenLogo } from "./DixlenLogo";
 import { normalizePathname } from "../lib/pathname";
 import { getRealToken } from "../lib/real-api";
+import { loginHref } from "../lib/login-href";
 
 // Shared shell (2026-12-06 rebuild): a slim top bar on EVERY app
 // page (logo, persistent search, notifications bell, avatar menu —
@@ -45,7 +46,8 @@ const PUBLIC_PATHS = [
 export function Shell({ children }: { children: React.ReactNode }) {
   const pathname = normalizePathname(usePathname());
   const router = useRouter();
-  const { user, loading } = useAuth();
+  const { user, loading, logout } = useAuth();
+  const [loopBroken, setLoopBroken] = useState(false);
   const isPublic = PUBLIC_PATHS.includes(pathname);
   const bare = isPublic || pathname === "/onboarding";
   const immersive = pathname === "/reels";
@@ -60,12 +62,47 @@ export function Shell({ children }: { children: React.ReactNode }) {
   // is never delayed by this.
   const hadUserRef = useRef(false);
   useEffect(() => {
-    if (user) hadUserRef.current = true;
+    if (user) {
+      hadUserRef.current = true;
+      // A restored session ends any redirect-loop accounting.
+      try {
+        window.sessionStorage.removeItem("dixlen:login-redirects");
+      } catch {
+        /* storage unavailable */
+      }
+    }
   }, [user]);
   useEffect(() => {
     if (isPublic || loading || user) return;
-    const toLogin = () =>
-      router.replace(`/login?next=${encodeURIComponent(pathname)}`);
+    const toLogin = () => {
+      // Loop breaker: if /login keeps sending us back here while
+      // auth still resolves signed-out (stale cookie vs dead local
+      // session), stop bouncing and offer recovery instead of an
+      // infinite / <-> /login loop.
+      try {
+        const raw = window.sessionStorage.getItem("dixlen:login-redirects");
+        const prev = raw
+          ? (JSON.parse(raw) as { count?: number; at?: number })
+          : null;
+        const recent = prev && Date.now() - (prev.at ?? 0) < 15_000;
+        const count = recent ? (prev.count ?? 0) + 1 : 1;
+        if (count > 2) {
+          setLoopBroken(true);
+          return;
+        }
+        window.sessionStorage.setItem(
+          "dixlen:login-redirects",
+          JSON.stringify({ count, at: Date.now() }),
+        );
+      } catch {
+        /* storage unavailable: redirect as before */
+      }
+      // Preserve path AND query (e.g. /search?saved=1, /reels?id=…):
+      // dropping the query landed people on the wrong view after
+      // login. loginHref reads window.location at redirect time so
+      // no useSearchParams/Suspense boundary is needed in the shell.
+      router.replace(loginHref());
+    };
     let hasToken = false;
     try {
       hasToken = getRealToken() !== null;
@@ -94,6 +131,54 @@ export function Shell({ children }: { children: React.ReactNode }) {
   // image + CSS spinner, no client state), so it renders identically
   // on the server and the client: no hydration mismatch. The logo src
   // is baked in at build time with the demo basePath (assetUrl()).
+  if (loopBroken && !loading && !user) {
+    return (
+      <div id="main-content" tabIndex={-1} className="flex min-h-screen flex-col items-center justify-center gap-4 bg-vk-bg px-4 text-center outline-none dark:bg-vk-dark-bg">
+        <DixlenLogo className="h-20 w-20" />
+        <h1 className="text-xl font-bold text-vk-text dark:text-vk-dark-text">
+          Your session could not be restored
+        </h1>
+        <p className="max-w-sm text-sm leading-6 text-vk-text-alt dark:text-vk-dark-muted">
+          Dixlen kept bouncing between sign-in and the app, so it
+          stopped. Reload to try again, or sign out on this device
+          and sign back in.
+        </p>
+        <div className="flex flex-wrap justify-center gap-2">
+          <button
+            type="button"
+            className="dx-btn dx-btn-primary min-h-11 px-5"
+            onClick={() => {
+              try {
+                window.sessionStorage.removeItem("dixlen:login-redirects");
+              } catch {
+                /* ignore */
+              }
+              window.location.reload();
+            }}
+          >
+            Reload
+          </button>
+          <button
+            type="button"
+            className="dx-btn dx-btn-secondary min-h-11 px-5"
+            onClick={() => {
+              try {
+                window.sessionStorage.removeItem("dixlen:login-redirects");
+              } catch {
+                /* ignore */
+              }
+              const href = loginHref();
+              logout();
+              router.replace(href);
+            }}
+          >
+            Sign out and sign in again
+          </button>
+        </div>
+      </div>
+    );
+  }
+
   if (loading || !user) {
     return (
       <div id="main-content" tabIndex={-1} className="flex min-h-screen flex-col items-center justify-center gap-4 bg-vk-bg px-4 outline-none dark:bg-vk-dark-bg">
@@ -120,7 +205,7 @@ export function Shell({ children }: { children: React.ReactNode }) {
 
   if (immersive) {
     return (
-      <div className="min-h-full bg-black">
+      <div className="min-h-full bg-white dark:bg-black">
         <SideRail />
         <main id="main-content" tabIndex={-1} className="outline-none lg:pl-20 xl:pl-60">{children}</main>
       </div>

@@ -8,6 +8,7 @@ import Link from "next/link";
 import { Suspense } from "react";
 import { useSearchParams } from "next/navigation";
 import { useAuth } from "../../../lib/auth";
+import { loginHref } from "../../../lib/login-href";
 import { RealThread } from "../RealChat";
 
 function RealThreadPageInner() {
@@ -26,7 +27,7 @@ function RealThreadPageInner() {
           This is a real conversation. Sign in with your real account to
           open it.
         </p>
-        <Link href="/login" className="dx-btn dx-btn-primary mt-4">
+        <Link href={loginHref()} className="dx-btn dx-btn-primary mt-4">
           Go to sign in
         </Link>
       </div>

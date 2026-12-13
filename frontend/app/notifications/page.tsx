@@ -23,6 +23,7 @@ import {
   IconUserPlus,
 } from "../../components/icons";
 import { timeAgo } from "../../lib/api";
+import { loginHref } from "../../lib/login-href";
 import {
   listNotifications,
   markAllNotificationsRead,
@@ -301,7 +302,7 @@ export default function NotificationsPage() {
             Notifications belong to your account: likes, new followers,
             reposts, comments and messages show up here.
           </p>
-          <Link href="/login" className="dx-btn dx-btn-primary mt-5">
+          <Link href={loginHref()} className="dx-btn dx-btn-primary mt-5">
             Log in
           </Link>
         </div>

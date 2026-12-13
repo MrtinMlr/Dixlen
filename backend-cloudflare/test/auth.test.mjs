@@ -10,10 +10,11 @@ test("password hash roundtrip", async () => {
 });
 
 test("jwt sign/verify, tamper and expiry rejected", async () => {
-  const token = await signJwt("user-1", "marina", "test-secret", 1_700_000_000);
+  const token = await signJwt("user-1", "marina", "test-secret", 3, 1_700_000_000);
   const payload = await verifyJwt(token, "test-secret", 1_700_000_100);
   assert.equal(payload.sub, "user-1");
   assert.equal(payload.username, "marina");
+  assert.equal(payload.tv, 3);
   assert.equal(await verifyJwt(token, "other-secret", 1_700_000_100), null);
   assert.equal(await verifyJwt(token + "x", "test-secret", 1_700_000_100), null);
   assert.equal(await verifyJwt(token, "test-secret", 1_700_000_000 + 31 * 24 * 3600), null);

@@ -17,6 +17,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
 import { useAuth } from "../lib/auth";
+import { loginHref } from "../lib/login-href";
 import {
   MAX_CAPTION_CHARS,
   MAX_MEDIA_BYTES,
@@ -27,6 +28,7 @@ import {
   type RealPost,
   type RealPostKind,
 } from "../lib/posts-api";
+import { uploadReelPoster } from "../lib/reel-poster";
 import { RealApiError } from "../lib/real-api";
 import { StoryViewer, realToViewerStory } from "./Stories";
 import {
@@ -240,7 +242,7 @@ export function CreateSheet({
                   posts, reels and stories are real.
                 </p>
                 <Link
-                  href="/login"
+                  href={loginHref()}
                   onClick={onClose}
                   className="dx-btn dx-btn-primary mt-3 min-h-11 px-5"
                 >
@@ -595,6 +597,11 @@ function RealComposer({
         }
       }
       stage = "create";
+      // Reel poster: capture+upload a frame (decoration only;
+      // null on any failure, never blocks publishing).
+      const posterKey = kind === "reel" && file
+        ? await uploadReelPoster(file)
+        : null;
       const post = await createRealPost({
         kind,
         caption,
@@ -602,6 +609,7 @@ function RealComposer({
         mediaType,
         publishAt,
         clientId,
+        posterKey: posterKey ?? undefined,
       });
       // Success is only ever shown on the server's confirmed post.
       draftRef.current = null;

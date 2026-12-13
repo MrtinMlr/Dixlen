@@ -2,7 +2,6 @@
 
 import Link from "next/link";
 import { assetUrl } from "../lib/asset";
-import { IconChat, IconReels, IconUsers } from "./icons";
 import { PUBLIC_LINKS } from "./PublicPage";
 
 // Auth shell (Martin, 2026-12-12): Instagram-style landing. Mobile is
@@ -11,19 +10,21 @@ import { PUBLIC_LINKS } from "./PublicPage";
 // a quiet card on the right, instead of a narrow strip in empty
 // space. Preview uses existing artwork only; no stats, no fake
 // users. The form component owns the wordmark and tagline.
-const FEATURES = [
+//
+// Antislop pass (Martin approved, 2026-12-13): one specific headline
+// instead of a slogan, the audience named (Iranian creators first,
+// international platform), no decorative icon tiles, and no equal
+// feature rows. The most important feature, private encrypted chat,
+// is shown in full with its limits; the rest is a plain list. Every
+// claim here is checkable: DM text encryption and its limits are in
+// lib/chat-crypto.ts, the code is public under AGPL-3.0, and there
+// are no ads or advertising cookies (see the Privacy page).
+const SECONDARY = [
   {
-    icon: IconUsers,
     title: "Groups and channels",
-    body: "Small rooms for the people and topics you actually care about.",
+    body: "Run a small group or channel for the people who actually follow your work.",
   },
   {
-    icon: IconChat,
-    title: "Real conversations",
-    body: "Direct messages and group chat, without the noise of a giant feed.",
-  },
-  {
-    icon: IconReels,
     title: "Posts, reels and stories",
     body: "Share photos and video with your people, and keep the moments that matter in highlights.",
   },
@@ -40,14 +41,16 @@ export function LandingShell({
       <main id="main-content" tabIndex={-1} className="mx-auto grid w-full max-w-[400px] flex-1 content-center py-10 outline-none lg:max-w-6xl lg:grid-cols-[1.05fr_0.95fr] lg:items-center lg:gap-16 lg:py-16">
         <section className="hidden lg:block" aria-label="About Dixlen">
           <h2 className="max-w-md text-[40px] font-bold leading-[1.12] tracking-tight text-vk-text dark:text-vk-dark-text">
-            Your people. Your groups.{" "}
+            Your DM text, readable by{" "}
             <span className="text-vk-violet-ink dark:text-vk-violet-light">
-              Your place.
+              exactly two people.
             </span>
           </h2>
           <p className="mt-4 max-w-md text-[16px] leading-7 text-vk-text-alt dark:text-vk-dark-muted">
-            Dixlen is a community built around small groups and real
-            conversation, not endless scrolling.
+            Dixlen is an international community built with Iranian
+            creators first. Post your work, run your own group or
+            channel, and talk to people directly, with no ads in
+            between.
           </p>
           <img
             src={assetUrl("/landing-community.jpg")}
@@ -58,22 +61,55 @@ export function LandingShell({
             decoding="async"
             className="mt-8 aspect-[16/9] w-full rounded-[18px] border border-vk-border object-cover dark:border-vk-dark-border"
           />
-          <ul className="mt-8 space-y-5">
-            {FEATURES.map(({ icon: Icon, title, body }) => (
-              <li key={title} className="flex gap-4">
-                <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-vk-violet-soft text-vk-violet-ink dark:bg-vk-dark-alt dark:text-vk-violet-light">
-                  <Icon className="h-5 w-5" />
+          <div className="mt-8 rounded-[18px] border border-vk-border bg-white p-6 dark:border-vk-dark-border dark:bg-vk-dark-card">
+            <h3 className="text-[17px] font-bold text-vk-text dark:text-vk-dark-text">
+              Private chat, with the limits stated
+            </h3>
+            <p className="mt-2 text-sm leading-6 text-vk-text-alt dark:text-vk-dark-muted">
+              When you and the other person both have encryption keys,
+              DM text is encrypted on your device before it leaves it.
+              The server stores ciphertext it cannot read, so a leaked
+              database does not hand over the conversation.
+            </p>
+            <p className="mt-3 text-sm leading-6 text-vk-text-alt dark:text-vk-dark-muted">
+              What it does not cover: media files, and group or channel
+              messages, which are members-only but not end-to-end
+              encrypted. If the other person has no key yet, the app
+              labels the chat instead of pretending it is encrypted.
+            </p>
+          </div>
+          <ul className="mt-6">
+            {SECONDARY.map(({ title, body }) => (
+              <li
+                key={title}
+                className="border-t border-vk-border py-4 text-sm leading-6 dark:border-vk-dark-border"
+              >
+                <span className="font-bold text-vk-text dark:text-vk-dark-text">
+                  {title}.{" "}
                 </span>
-                <span>
-                  <span className="block text-[15px] font-bold text-vk-text dark:text-vk-dark-text">
-                    {title}
-                  </span>
-                  <span className="mt-0.5 block max-w-md text-sm leading-6 text-vk-text-alt dark:text-vk-dark-muted">
-                    {body}
-                  </span>
+                <span className="text-vk-text-alt dark:text-vk-dark-muted">
+                  {body}
                 </span>
               </li>
             ))}
+            <li className="border-t border-vk-border py-4 text-sm leading-6 dark:border-vk-dark-border">
+              <span className="font-bold text-vk-text dark:text-vk-dark-text">
+                Check the code yourself.{" "}
+              </span>
+              <span className="text-vk-text-alt dark:text-vk-dark-muted">
+                Dixlen is open source under AGPL-3.0, with no ads and no
+                advertising cookies. Anyone can read how it works on{" "}
+                <a
+                  href="https://github.com/MrtinMlr/Dixlen"
+                  target="_blank"
+                  rel="noreferrer"
+                  className="font-semibold text-vk-violet-ink hover:underline dark:text-vk-violet-light"
+                >
+                  GitHub
+                </a>
+                .
+              </span>
+            </li>
           </ul>
         </section>
         <div className="w-full lg:rounded-[18px] lg:border lg:border-vk-border lg:bg-white lg:p-10 lg:shadow-vk-card dark:lg:border-vk-dark-border dark:lg:bg-vk-dark-card">

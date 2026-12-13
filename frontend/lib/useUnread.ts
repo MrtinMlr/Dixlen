@@ -1,68 +1,216 @@
 "use client";
 
 import { usePathname } from "next/navigation";
-import { useCallback, useEffect, useState } from "react";
+import { useEffect, useSyncExternalStore } from "react";
 import { api } from "./api";
 import { useAuth } from "./auth";
 import { notificationsUnreadCount } from "./notifications-api";
 import { getRealToken, realListConversations } from "./real-api";
 
-// Unread badge counts for the header and mobile nav (messages +
-// notifications). Real accounts read the Cloudflare backend:
-// conversation unread sums + GET /notifications/unread-count. The
-// legacy token path stays for the non-real build. Fetched on mount,
-// on every navigation, and whenever the notifications page marks
-// things read ("dixlen:notifications-read"); silent on failure so
-// badges just stay hidden/as-is instead of erroring the chrome.
+// Unread badge counts (messages + notifications) as ONE shared store.
+//
+// TopBar, SideRail and MobileHeader each mount useUnread(); they used
+// to fetch independently, so the bell, the rail dot and the mobile
+// heart could disagree and each navigation fired up to three
+// conversations + unread-count requests. Now there is a single
+// module-level state, a single in-flight fetch, one 30s poll while
+// any subscriber is mounted, and one mark-read listener — every
+// surface renders the same count and new notifications land while
+// staying on the page. The hook API ({ messages, notifications,
+// refresh }) is unchanged, so existing callers need no edits.
+//
+// Real accounts read the Cloudflare backend: conversation unread
+// sums + GET /notifications/unread-count. The legacy token path
+// stays for the non-real build. Silent on failure so badges just
+// stay as-is instead of erroring the chrome.
+
+interface UnreadState {
+  messages: number;
+  notifications: number;
+}
+
+let state: UnreadState = { messages: 0, notifications: 0 };
+const listeners = new Set<() => void>();
+
+// Who the counts belong to. A login/logout/account switch resets the
+// counts immediately and invalidates any fetch still in flight for
+// the previous identity, so badges never show another account's mail.
+let identity = "";
+let demoToken: string | null = null;
+let authReady = false;
+
+let inFlight: Promise<void> | null = null;
+let refreshQueued = false;
+let lastFetchAt = 0;
+let pollTimer: number | null = null;
+let globalListenersBound = false;
+
+function emit() {
+  for (const listener of listeners) listener();
+}
+
+function setState(patch: Partial<UnreadState>) {
+  const next = { ...state, ...patch };
+  if (next.messages === state.messages && next.notifications === state.notifications) {
+    return;
+  }
+  state = next;
+  emit();
+}
+
+async function fetchCounts(forIdentity: string): Promise<void> {
+  try {
+    if (getRealToken()) {
+      const [convs, notifCount] = await Promise.all([
+        realListConversations().catch(() => null),
+        notificationsUnreadCount().catch(() => null),
+      ]);
+      if (identity !== forIdentity) return;
+      if (convs) {
+        setState({ messages: convs.reduce((a, c) => a + (c.unread ?? 0), 0) });
+      }
+      if (notifCount !== null) setState({ notifications: notifCount });
+      return;
+    }
+    if (!demoToken) {
+      if (identity === forIdentity) setState({ messages: 0, notifications: 0 });
+      return;
+    }
+    const token = demoToken;
+    const [convs, notifs] = await Promise.all([
+      api.conversations(token).catch(() => null),
+      api.notifications(token, 1, 0).catch(() => null),
+    ]);
+    if (identity !== forIdentity) return;
+    if (convs) {
+      setState({
+        messages: convs.conversations.reduce(
+          (a, c) => a + (c.unread_count ?? 0),
+          0,
+        ),
+      });
+    }
+    if (notifs) setState({ notifications: notifs.unread_count ?? 0 });
+  } catch {
+    /* badges stay as-is */
+  }
+}
+
+/**
+ * Refresh the shared counts. Concurrent callers share one fetch;
+ * unforced calls within a few seconds of the last fetch are dropped
+ * (three chrome instances navigating at once must not triple-fetch).
+ * A forced call during an in-flight fetch queues exactly one
+ * follow-up, so a mark-read that lands mid-fetch is not lost.
+ */
+function refreshUnread(force = false): Promise<void> {
+  if (!authReady) return Promise.resolve();
+  if (inFlight) {
+    if (force) refreshQueued = true;
+    return inFlight;
+  }
+  if (!force && Date.now() - lastFetchAt < 3_000) return Promise.resolve();
+  lastFetchAt = Date.now();
+  const forIdentity = identity;
+  inFlight = fetchCounts(forIdentity).finally(() => {
+    inFlight = null;
+    if (refreshQueued) {
+      refreshQueued = false;
+      void refreshUnread(true);
+    }
+  });
+  return inFlight;
+}
+
+function bindGlobalListeners() {
+  if (globalListenersBound || typeof window === "undefined") return;
+  globalListenersBound = true;
+  // Mark-read: the notifications page announces the exact new total
+  // (detail.unread) so every badge clears instantly, then a forced
+  // refetch reconciles with the server. Without a total (the
+  // notifications-api announce), the refetch alone does it.
+  window.addEventListener("dixlen:notifications-read", (event) => {
+    const unread = (event as CustomEvent<{ unread?: unknown }>).detail?.unread;
+    if (typeof unread === "number") {
+      setState({ notifications: Math.max(0, unread) });
+    }
+    void refreshUnread(true);
+  });
+  // A chat was cleared/deleted: its unread contribution is gone.
+  window.addEventListener("dixlen:history-cleared", () => {
+    void refreshUnread(true);
+  });
+  // Coming back to the tab is when stale badges are most visible.
+  window.addEventListener("focus", () => void refreshUnread());
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "visible") void refreshUnread();
+  });
+}
+
+function subscribe(listener: () => void): () => void {
+  listeners.add(listener);
+  bindGlobalListeners();
+  if (pollTimer === null && typeof window !== "undefined") {
+    // One poll for all surfaces: new notifications/messages update
+    // the badges while staying on the page, no navigation needed.
+    pollTimer = window.setInterval(() => {
+      if (document.visibilityState === "visible") void refreshUnread(true);
+    }, 30_000);
+  }
+  return () => {
+    listeners.delete(listener);
+    if (listeners.size === 0 && pollTimer !== null) {
+      window.clearInterval(pollTimer);
+      pollTimer = null;
+    }
+  };
+}
+
+function getSnapshot(): UnreadState {
+  return state;
+}
+
+const SERVER_SNAPSHOT: UnreadState = { messages: 0, notifications: 0 };
+function getServerSnapshot(): UnreadState {
+  return SERVER_SNAPSHOT;
+}
+
 export function useUnread() {
   const { token, realUser, loading } = useAuth();
   const pathname = usePathname();
-  const [messages, setMessages] = useState(0);
-  const [notifications, setNotifications] = useState(0);
+  const { messages, notifications } = useSyncExternalStore(
+    subscribe,
+    getSnapshot,
+    getServerSnapshot,
+  );
 
-  const refresh = useCallback(async () => {
-    try {
-      if (getRealToken()) {
-        const [convs, notifCount] = await Promise.all([
-          realListConversations().catch(() => null),
-          notificationsUnreadCount().catch(() => null),
-        ]);
-        if (convs) {
-          setMessages(convs.reduce((a, c) => a + (c.unread ?? 0), 0));
-        }
-        if (notifCount !== null) setNotifications(notifCount);
-        return;
-      }
-      if (!token) {
-        setMessages(0);
-        setNotifications(0);
-        return;
-      }
-      const [convs, notifs] = await Promise.all([
-        api.conversations(token).catch(() => null),
-        api.notifications(token, 1, 0).catch(() => null),
-      ]);
-      if (convs) {
-        setMessages(
-          convs.conversations.reduce((a, c) => a + (c.unread_count ?? 0), 0),
-        );
-      }
-      if (notifs) setNotifications(notifs.unread_count ?? 0);
-    } catch {
-      /* badges stay as-is */
-    }
-  }, [token]);
-
+  // Publish the current identity to the store. Real token presence is
+  // read from storage at fetch time (as before); the demo token only
+  // exists in auth state, so the hook hands it over.
   useEffect(() => {
     if (loading) return;
-    void refresh();
-  }, [loading, pathname, realUser, refresh]);
+    const nextIdentity = realUser
+      ? `real:${realUser.id}`
+      : token
+        ? "demo"
+        : "none";
+    demoToken = token;
+    authReady = true;
+    if (nextIdentity !== identity) {
+      identity = nextIdentity;
+      refreshQueued = false;
+      setState({ messages: 0, notifications: 0 });
+      lastFetchAt = 0;
+    }
+    void refreshUnread();
+  }, [loading, token, realUser]);
 
+  // Navigation is a natural reconcile point (throttled + deduped in
+  // the store, so the three chrome instances cost one fetch).
   useEffect(() => {
-    const onRead = () => void refresh();
-    window.addEventListener("dixlen:notifications-read", onRead);
-    return () => window.removeEventListener("dixlen:notifications-read", onRead);
-  }, [refresh]);
+    if (loading) return;
+    void refreshUnread();
+  }, [loading, pathname]);
 
-  return { messages, notifications, refresh };
+  return { messages, notifications, refresh: () => refreshUnread(true) };
 }

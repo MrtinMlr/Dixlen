@@ -13,10 +13,13 @@ import {
   IconCompose,
   IconIgBookmark,
   IconIgHeart,
+  IconFriends,
   IconIgSearch,
   IconLogout,
   IconMenu,
+  IconPlus,
   IconSettings,
+  IconUsers,
 } from "./icons";
 
 // Instagram-style mobile header (Martin, 2026-12-12): no logo mark,
@@ -62,43 +65,13 @@ function Badge({ count }: { count: number }) {
 }
 
 
-// Live badge override: the notifications page announces the exact
-// new unread total ("dixlen:notifications-read" with detail.unread)
-// the moment Mark all read / a tap lands, so the bell clears
-// instantly instead of waiting for useUnread's refetch (which also
-// waits on the conversations request). The override holds only
-// until the server count moves off the value it replaced, then the
-// server count is truth again.
-function useLiveNotifications(serverCount: number): number {
-  const [override, setOverride] = useState<{
-    count: number;
-    base: number;
-  } | null>(null);
-  useEffect(() => {
-    if (override && serverCount !== override.base) setOverride(null);
-  }, [serverCount, override]);
-  useEffect(() => {
-    const onRead = (event: Event) => {
-      const unread = (event as CustomEvent<{ unread?: unknown }>).detail
-        ?.unread;
-      if (typeof unread === "number") {
-        setOverride({ count: Math.max(0, unread), base: serverCount });
-      }
-    };
-    window.addEventListener("dixlen:notifications-read", onRead);
-    return () =>
-      window.removeEventListener("dixlen:notifications-read", onRead);
-  }, [serverCount]);
-  return override?.count ?? serverCount;
-}
-
 export function MobileHeader() {
   const pathname = normalizePathname(usePathname());
   const router = useRouter();
   const { user, logout } = useAuth();
-  const { notifications: serverNotifications } = useUnread();
-  const notifications = useLiveNotifications(serverNotifications);
+  const { notifications } = useUnread();
   const [menuOpen, setMenuOpen] = useState(false);
+  const [confirmingLogout, setConfirmingLogout] = useState(false);
   const menuButtonRef = useRef<HTMLButtonElement>(null);
   // Own profile is usually NOT /profile: nav links use /@username,
   // which the static export serves via the 404 redirect to
@@ -163,7 +136,7 @@ export function MobileHeader() {
         onClick={() => setMenuOpen(false)}
         className="fixed inset-0 z-40 cursor-default bg-transparent"
       />
-      <div className="dx-menu absolute right-2 top-full z-50 mt-1 w-60">
+      <div className="dx-menu absolute right-2 top-full z-50 mt-1 max-h-[80dvh] w-60 overflow-y-auto">
         <div className="border-b border-vk-divider px-4 py-3 dark:border-vk-dark-border">
           <p className="truncate text-sm font-bold text-vk-text dark:text-vk-dark-text">
             {user.display_name ?? user.username}
@@ -172,10 +145,11 @@ export function MobileHeader() {
             @{user.username}
           </p>
         </div>
-        {/* Profile menu, cleaned up (Martin, 2026-12-12): only items
-            that go somewhere real. No My profile (you are on it), no
-            theme toggle (it lives in Settings), no Notifications
-            (the heart on home owns that). */}
+        {/* Account menu: everything secondary must be reachable on
+            mobile — Settings, Notifications, Groups, Contacts and
+            Create live here as well as in the bottom-bar More sheet
+            (SideRail). No My profile (you are on it), no theme
+            toggle (it lives in Settings). */}
         <Link
           href="/settings"
           onClick={() => setMenuOpen(false)}
@@ -184,6 +158,46 @@ export function MobileHeader() {
           <IconSettings className="h-5 w-5 text-vk-text-alt dark:text-vk-dark-muted" />
           Settings
         </Link>
+        <Link
+          href="/notifications"
+          onClick={() => setMenuOpen(false)}
+          className="dx-menu-item"
+        >
+          <IconIgHeart className="h-5 w-5 text-vk-text-alt dark:text-vk-dark-muted" />
+          Notifications
+          {notifications > 0 && (
+            <span className="ml-auto flex h-5 min-w-5 items-center justify-center rounded-full bg-vk-red px-1.5 text-[11px] font-bold leading-none text-white">
+              {notifications > 99 ? "99+" : notifications}
+            </span>
+          )}
+        </Link>
+        <Link
+          href="/groups"
+          onClick={() => setMenuOpen(false)}
+          className="dx-menu-item"
+        >
+          <IconUsers className="h-5 w-5 text-vk-text-alt dark:text-vk-dark-muted" />
+          Groups
+        </Link>
+        <Link
+          href="/friends"
+          onClick={() => setMenuOpen(false)}
+          className="dx-menu-item"
+        >
+          <IconFriends className="h-5 w-5 text-vk-text-alt dark:text-vk-dark-muted" />
+          Contacts
+        </Link>
+        <button
+          type="button"
+          onClick={() => {
+            setMenuOpen(false);
+            create();
+          }}
+          className="dx-menu-item w-full text-left"
+        >
+          <IconPlus className="h-5 w-5 text-vk-text-alt dark:text-vk-dark-muted" />
+          Create
+        </button>
         <Link
           href="/search?saved=1"
           onClick={() => setMenuOpen(false)}
@@ -201,18 +215,47 @@ export function MobileHeader() {
           Archive
         </Link>
         <div className="border-t border-vk-divider dark:border-vk-dark-border">
-          <button
-            type="button"
-            onClick={() => {
-              logout();
-              setMenuOpen(false);
-              router.push("/login");
-            }}
-            className="dx-menu-item w-full text-left font-semibold text-vk-red"
-          >
-            <IconLogout className="h-5 w-5" />
-            Log out
-          </button>
+          {confirmingLogout ? (
+            <div className="px-4 py-3" role="alertdialog" aria-label="Confirm log out">
+              <p className="text-sm font-semibold text-vk-text dark:text-vk-dark-text">
+                Log out of Dixlen?
+              </p>
+              <p className="mt-0.5 text-[13px] leading-5 text-vk-text-alt dark:text-vk-dark-muted">
+                You will need your password (or recovery code) to sign
+                back in on this device.
+              </p>
+              <div className="mt-3 flex gap-2">
+                <button
+                  type="button"
+                  onClick={() => setConfirmingLogout(false)}
+                  className="dx-btn dx-btn-secondary min-h-11 flex-1"
+                >
+                  Stay
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    logout();
+                    setConfirmingLogout(false);
+                    setMenuOpen(false);
+                    router.push("/login");
+                  }}
+                  className="dx-btn min-h-11 flex-1 bg-vk-error font-semibold text-white"
+                >
+                  Log out
+                </button>
+              </div>
+            </div>
+          ) : (
+            <button
+              type="button"
+              onClick={() => setConfirmingLogout(true)}
+              className="dx-menu-item w-full text-left font-semibold text-vk-red"
+            >
+              <IconLogout className="h-5 w-5" />
+              Log out
+            </button>
+          )}
         </div>
       </div>
     </>

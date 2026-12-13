@@ -308,7 +308,7 @@ export function Highlights({
 
       {open && open.item_count > 0 && (
         <StoryViewer
-          key={`${open.id}-${open.item_count}-${open.title}`}
+          key={open.id}
           stories={open.items.map(realToViewerStory)}
           startIndex={Math.min(viewerIndex, open.items.length - 1)}
           headerLabel={open.title}
