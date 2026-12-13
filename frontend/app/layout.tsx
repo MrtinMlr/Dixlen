@@ -110,6 +110,22 @@ const JSON_LD = {
 
 // Sets the initial theme class before first paint (no flash). Reads the
 // saved preference, falls back to the OS setting.
+// iOS installed-app startup images (generated at build time by
+// scripts/generate-icons.mjs into public/splash/). Media queries
+// match CSS pixels + pixel ratio per device class, light and dark.
+const APPLE_SPLASH: Array<[number, number, number, number]> = [
+  // [imageW, imageH, cssW, cssH] with ratio = imageW / cssW
+  [1290, 2796, 430, 932],
+  [1179, 2556, 393, 852],
+  [1170, 2532, 390, 844],
+  [1242, 2688, 414, 896],
+  [828, 1792, 414, 896],
+  [750, 1334, 375, 667],
+  [1536, 2048, 768, 1024],
+  [1668, 2388, 834, 1194],
+  [2048, 2732, 1024, 1366],
+];
+
 const THEME_INIT_SCRIPT = `(function(){try{var t=localStorage.getItem('dixlen-theme');if(t==='dark'||(!t&&window.matchMedia('(prefers-color-scheme: dark)').matches)){document.documentElement.classList.add('dark')}}catch(e){}})();`;
 
 export default function RootLayout({ children }: LayoutProps<"/">) {
@@ -127,6 +143,18 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
             root-relative at a domain root. The manifest's own URLs
             are relative, so they resolve correctly under either. */}
         <link rel="manifest" href={assetUrl("/manifest.webmanifest")} />
+        {APPLE_SPLASH.flatMap(([w, h, cssW, cssH]) =>
+          [false, true].map((dark) => (
+            <link
+              key={`${w}x${h}-${dark ? "dark" : "light"}`}
+              rel="apple-touch-startup-image"
+              href={assetUrl(
+                `/splash/apple-${w}x${h}${dark ? "-dark" : ""}.png`,
+              )}
+              media={`(device-width: ${cssW}px) and (device-height: ${cssH}px) and (-webkit-device-pixel-ratio: ${w / cssW}) and (orientation: portrait) and (prefers-color-scheme: ${dark ? "dark" : "light"})`}
+            />
+          )),
+        )}
         {/* The API is a separate origin; warm the connection before
             the first feed/messages fetch needs it. */}
         <link

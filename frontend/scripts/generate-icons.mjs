@@ -11,12 +11,33 @@ import sharp from "sharp";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const svg = readFileSync(join(root, "public/logo.svg"));
-// Maskable: full-bleed violet with the mark inside the safe zone.
+// Maskable: full-bleed violet, mark well inside the safe zone.
+// Android also derives the PWA splash from this icon, so the mark
+// sits at ~47% of the canvas height (Instagram-like proportion)
+// instead of filling the screen edge to edge.
 const maskableSvg = Buffer.from(
   svg.toString().replace('rx="22"', 'rx="0"').replace(
-    '<mask', '<g transform="translate(10 10) scale(0.8)"><mask',
+    '<mask', '<g transform="translate(17 17) scale(0.66)"><mask',
   ).replace('</svg>', '</g></svg>'),
 );
+// Apple touch startup images: quiet field matching the app
+// background, modest centered tile + wordmark, light and dark.
+const markInner = svg.toString()
+  .replace(/<svg[^>]*>/, "").replace("</svg>", "");
+const splashSvg = (w, h, dark) => {
+  const tile = Math.round(Math.min(w, h) * 0.24);
+  const x = Math.round((w - tile) / 2);
+  const y = Math.round(h / 2 - tile * 0.72);
+  return Buffer.from(`<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}" viewBox="0 0 ${w} ${h}">
+<rect width="${w}" height="${h}" fill="${dark ? "#0c0c0f" : "#fafafa"}"/>
+<g transform="translate(${x} ${y}) scale(${tile / 100})">${markInner}</g>
+<text x="${w / 2}" y="${y + tile + Math.round(tile * 0.42)}" font-family="Inter, Arial, sans-serif" font-size="${Math.round(tile * 0.27)}" font-weight="700" fill="${dark ? "#f4f4f6" : "#17171c"}" text-anchor="middle">Dixlen</text>
+</svg>`);
+};
+export const APPLE_SPLASH_SIZES = [
+  [1290, 2796], [1179, 2556], [1170, 2532], [1242, 2688],
+  [828, 1792], [750, 1334], [1536, 2048], [1668, 2388], [2048, 2732],
+];
 // OG card: violet field, centered mark, wordmark text.
 const ogSvg = Buffer.from(`<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="630" viewBox="0 0 1200 630">
 <rect width="1200" height="630" fill="#615DFA"/>
@@ -35,6 +56,7 @@ const jobs = [
   ["public/icons/apple-touch-icon.png", svg, 180],
   ["public/icons/icon-192.png", svg, 192],
   ["public/icons/icon-512.png", svg, 512],
+  ["public/icons/icon-maskable-192.png", maskableSvg, 192],
   ["public/icons/icon-maskable-512.png", maskableSvg, 512],
   ["app/apple-icon.png", svg, 180],
 ];
@@ -57,6 +79,15 @@ icoPngs.forEach((buf, i) => {
   offset += buf.length;
 });
 writeFileSync(join(root, "app/favicon.ico"), Buffer.concat([header, ...icoPngs]));
+mkdirSync(join(root, "public/splash"), { recursive: true });
+for (const [w, h] of APPLE_SPLASH_SIZES) {
+  for (const dark of [false, true]) {
+    writeFileSync(
+      join(root, `public/splash/apple-${w}x${h}${dark ? "-dark" : ""}.png`),
+      await sharp(splashSvg(w, h, dark)).png().toBuffer(),
+    );
+  }
+}
 writeFileSync(join(root, "public/og-image.png"),
   await sharp(ogSvg).resize(1200, 630).png().toBuffer());
 console.log("Icons generated from public/logo.svg");

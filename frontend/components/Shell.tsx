@@ -7,6 +7,7 @@ import { SideRail } from "./SideRail";
 import { TopBar } from "./TopBar";
 import { useAuth } from "../lib/auth";
 import { DixlenLogo } from "./DixlenLogo";
+import { BootSplash } from "./BootSplash";
 import { normalizePathname } from "../lib/pathname";
 import { getRealToken } from "../lib/real-api";
 import { loginHref } from "../lib/login-href";
@@ -118,7 +119,12 @@ export function Shell({ children }: { children: React.ReactNode }) {
   }, [isPublic, loading, user, pathname, router]);
 
   if (isPublic) {
-    return <div className="min-h-full">{children}</div>;
+    return (
+      <div className="min-h-full">
+        <BootSplash ready={!loading} />
+        {children}
+      </div>
+    );
   }
 
   // Auth still unknown, or a guest on the way to /login: render nothing
@@ -182,7 +188,8 @@ export function Shell({ children }: { children: React.ReactNode }) {
   if (loading || !user) {
     return (
       <div id="main-content" tabIndex={-1} className="flex min-h-screen flex-col items-center justify-center gap-4 bg-vk-bg px-4 outline-none dark:bg-vk-dark-bg">
-        <DixlenLogo className="h-20 w-20" />
+        <BootSplash ready={!loading} />
+        <DixlenLogo className="h-24 w-24" />
         <span className="text-2xl font-bold tracking-tight text-vk-text dark:text-vk-dark-text">
           Dixlen
         </span>
@@ -200,12 +207,18 @@ export function Shell({ children }: { children: React.ReactNode }) {
   if (bare) {
     // Signed-in onboarding: no chrome, but the login gate above has
     // already run, so guests never see it.
-    return <div className="min-h-full">{children}</div>;
+    return (
+      <div className="min-h-full">
+        <BootSplash ready={!loading} />
+        {children}
+      </div>
+    );
   }
 
   if (immersive) {
     return (
       <div className="min-h-full bg-white dark:bg-black">
+        <BootSplash ready={!loading} />
         <SideRail />
         <main id="main-content" tabIndex={-1} className="outline-none lg:pl-20 xl:pl-60">{children}</main>
       </div>
@@ -223,6 +236,7 @@ export function Shell({ children }: { children: React.ReactNode }) {
 
   return (
     <div className="min-h-full">
+      <BootSplash ready={!loading} />
       <TopBar />
       <MobileHeader />
       {/* Bottom nav on every surface EXCEPT inside a conversation
