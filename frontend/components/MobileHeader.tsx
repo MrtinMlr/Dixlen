@@ -16,6 +16,7 @@ import {
   IconFriends,
   IconIgSearch,
   IconLogout,
+  IconMembers,
   IconMenu,
   IconPlus,
   IconSettings,
@@ -147,8 +148,8 @@ export function MobileHeader() {
         </div>
         {/* Account menu: everything secondary must be reachable on
             mobile — Settings, Notifications, Groups, Contacts and
-            Create live here as well as in the bottom-bar More sheet
-            (SideRail). No My profile (you are on it), no theme
+            Create live here (bottom nav has no More item, Martin
+            2026-12-13). No My profile (you are on it), no theme
             toggle (it lives in Settings). */}
         <Link
           href="/settings"
@@ -186,6 +187,14 @@ export function MobileHeader() {
         >
           <IconFriends className="h-5 w-5 text-vk-text-alt dark:text-vk-dark-muted" />
           Contacts
+        </Link>
+        <Link
+          href="/members"
+          onClick={() => setMenuOpen(false)}
+          className="dx-menu-item"
+        >
+          <IconMembers className="h-5 w-5 text-vk-text-alt dark:text-vk-dark-muted" />
+          Members
         </Link>
         <button
           type="button"

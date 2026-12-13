@@ -82,7 +82,6 @@ export function SideRail() {
   const { messages, notifications } = useUnread();
   const [createOpen, setCreateOpen] = useState(false);
   const [moreOpen, setMoreOpen] = useState(false);
-  const [mobileMoreOpen, setMobileMoreOpen] = useState(false);
   const moreButtonRef = useRef<HTMLButtonElement>(null);
   // Escape closes the More menu and returns focus to its button
   // (audit-7); it previously only closed on outside click / link tap.
@@ -96,14 +95,6 @@ export function SideRail() {
     document.addEventListener("keydown", onKey);
     return () => document.removeEventListener("keydown", onKey);
   }, [moreOpen]);
-  useEffect(() => {
-    if (!mobileMoreOpen) return;
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape") setMobileMoreOpen(false);
-    };
-    document.addEventListener("keydown", onKey);
-    return () => document.removeEventListener("keydown", onKey);
-  }, [mobileMoreOpen]);
   // /@name links land on /u/?username=name (static export), so the
   // profile highlight must read the query — otherwise every /u page
   // lit Profile, whoever it belonged to. Read from location, not
@@ -135,7 +126,7 @@ export function SideRail() {
   // on your own profile in any of its route
   // shapes (/profile, /@you, /u/you, /u/?username=you — usernames
   // compare case-insensitively, the redirect lowercases).
-  // Notifications lives in More, so More is what lights there.
+  // Notifications lives in desktop More / mobile header + profile menu.
   const searchActive = isActive("/search") || isActive("/discover");
   const reelsActive = isActive("/reels");
   // Reels chrome follows the theme (light bar in light mode, black
@@ -394,29 +385,6 @@ export function SideRail() {
         >
           <IconIgChat filled={isActive("/messages")} className="h-6 w-6" />
         </IgNavItem>
-        <button
-          type="button"
-          onClick={() => setMobileMoreOpen(true)}
-          aria-haspopup="dialog"
-          aria-expanded={mobileMoreOpen}
-          aria-label={notifications > 0 ? `More sections, ${notifications} unread notifications` : "More sections"}
-          className={`relative flex h-11 min-w-0 flex-1 items-center justify-center rounded-full transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-vk-violet ${
-            moreActive
-              ? reelsDark
-                ? "dx-nav-pill bg-white/20 text-white"
-                : "dx-nav-pill bg-vk-highlight text-vk-text dark:bg-white/15 dark:text-white"
-              : reelsDark
-                ? "text-white"
-                : "text-vk-text-alt2 dark:text-vk-dark-muted"
-          }`}
-        >
-          <span className="relative flex h-6 w-6 items-center justify-center">
-            <IconDots className="h-6 w-6" />
-            {notifications > 0 && (
-              <span className="absolute -right-1 -top-1 h-2.5 w-2.5 rounded-full bg-vk-red ring-2 ring-white dark:ring-vk-dark-card" />
-            )}
-          </span>
-        </button>
         {user ? (
           <Link
             href={profileHref(user.username)}
@@ -448,69 +416,6 @@ export function SideRail() {
           </IgNavItem>
         )}
       </nav>
-
-      {/* Mobile More sheet: Groups/Contacts/Notifications/Settings/
-          Create were desktop-only (rail More) or buried in the
-          profile menu; on mobile they live here, one tap from the
-          bottom bar on every surface. */}
-      {mobileMoreOpen && (
-        <div className="fixed inset-0 z-[90] lg:hidden" role="dialog" aria-modal="true" aria-label="More sections">
-          <button
-            type="button"
-            aria-hidden="true"
-            tabIndex={-1}
-            onClick={() => setMobileMoreOpen(false)}
-            className="absolute inset-0 cursor-default bg-black/40"
-          />
-          <div className="dx-sheet-up absolute inset-x-0 bottom-0 max-h-[85dvh] overflow-y-auto rounded-t-[24px] bg-white px-4 pb-[calc(1rem+env(safe-area-inset-bottom))] pt-2 dark:bg-vk-dark-card">
-            <div aria-hidden="true" className="mx-auto mb-2 h-1 w-10 rounded-full bg-vk-border dark:bg-vk-dark-border" />
-            <h2 className="px-1 pb-1 text-lg font-bold text-vk-text dark:text-vk-dark-text">More</h2>
-            <button
-              type="button"
-              onClick={() => {
-                setMobileMoreOpen(false);
-                setCreateOpen(true);
-              }}
-              className="dx-press mt-1 flex min-h-14 w-full items-center gap-3 rounded-[16px] bg-vk-violet px-4 text-left font-bold text-white"
-            >
-              <IconPlus className="h-5 w-5" /> Create
-            </button>
-            {MORE_GROUPS.map((group) => (
-              <div key={group.label} className="mt-3">
-                <p className="px-1 pb-1 text-xs font-semibold text-vk-text-alt2 dark:text-vk-dark-muted2">
-                  {group.label}
-                </p>
-                {group.links.map((item) => {
-                  const active = isActive(item.href);
-                  return (
-                    <Link
-                      key={item.href}
-                      href={item.href}
-                      onClick={() => setMobileMoreOpen(false)}
-                      aria-current={active ? "page" : undefined}
-                      className={`dx-press flex min-h-14 w-full items-center gap-3 rounded-[16px] px-3 text-left text-[15px] font-medium hover:bg-vk-highlight dark:hover:bg-vk-dark-alt ${
-                        active
-                          ? "bg-vk-violet-soft font-semibold text-vk-violet dark:bg-vk-violet/15 dark:text-vk-cyan-light"
-                          : "text-vk-text dark:text-vk-dark-text"
-                      }`}
-                    >
-                      <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-vk-highlight text-vk-text-alt dark:bg-vk-dark-alt dark:text-vk-dark-muted">
-                        {item.icon}
-                      </span>
-                      <span className="min-w-0 flex-1">{item.label}</span>
-                      {item.href === "/notifications" && notifications > 0 && (
-                        <span className="flex h-5 min-w-5 items-center justify-center rounded-full bg-vk-red px-1.5 text-[11px] font-bold leading-none text-white">
-                          {notifications > 99 ? "99+" : notifications}
-                        </span>
-                      )}
-                    </Link>
-                  );
-                })}
-              </div>
-            ))}
-          </div>
-        </div>
-      )}
 
       {/* Create sheet: Instagram Create menu + real publishing.
           Every + (rail, mobile headers, Reels) opens this one sheet
