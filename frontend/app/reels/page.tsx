@@ -1504,6 +1504,7 @@ function ReelsInner() {
             reel={item}
             index={index}
             isActive={index === active}
+            isNext={index === active + 1}
             playing={index === active && !pausedIds.has(item.id)}
             muted={index === active ? effectiveMuted : true}
             soundBlocked={index === active && autoplayMuted && soundOn}
@@ -1863,12 +1864,16 @@ function ReelVideo(props: {
   poster?: string;
   caption?: string;
   isActive: boolean;
+  isNext: boolean;
   playing: boolean;
   muted: boolean;
   loop: boolean;
+  videoRef: (el: HTMLVideoElement | null) => void;
   onAutoplayBlocked: () => void;
   onTime: (t: number) => void;
   onDuration: (d: number) => void;
+  onBuffered: (ratio: number) => void;
+  onWaitingChange: (waiting: boolean) => void;
   onEnded: () => void;
 }) {
   const ref = useRef<HTMLVideoElement>(null);
@@ -1952,7 +1957,7 @@ function ReelVideo(props: {
   // first frame before playback (Safari shows black otherwise).
   const retrySrc = mediaRetryUrl(props.src, attempt);
   const srcWithFirstFrame =
-    retrySrc.startsWith("http") && !retrySrc.includes("#")
+    !props.poster && retrySrc.startsWith("http") && !retrySrc.includes("#")
       ? `${retrySrc}#t=0.1`
       : retrySrc;
   if (failed) {
@@ -1972,20 +1977,38 @@ function ReelVideo(props: {
   return (
     <video
       key={attempt}
-      ref={ref}
+      ref={(el) => {
+        ref.current = el;
+        props.videoRef(el);
+      }}
       src={srcWithFirstFrame}
       poster={props.poster}
       muted={props.muted}
       loop={props.loop}
       playsInline
       autoPlay={props.playing && props.isActive}
-      preload={props.isActive ? "auto" : "metadata"}
+      preload={props.isActive || props.isNext ? "auto" : "metadata"}
+      controlsList="nodownload"
+      disablePictureInPicture
+      draggable={false}
+      onContextMenu={(e) => e.preventDefault()}
       onLoadedMetadata={(e) => {
         const d = e.currentTarget.duration;
         if (Number.isFinite(d) && d > 0) props.onDuration(d);
       }}
       onLoadedData={attemptPlay}
       onCanPlay={attemptPlay}
+      onProgress={(e) => {
+        const v = e.currentTarget;
+        if (v.duration > 0 && v.buffered.length > 0) {
+          props.onBuffered(
+            Math.min(1, v.buffered.end(v.buffered.length - 1) / v.duration),
+          );
+        }
+      }}
+      onWaiting={() => props.onWaitingChange(true)}
+      onPlaying={() => props.onWaitingChange(false)}
+      onCanPlayThrough={() => props.onWaitingChange(false)}
       onTimeUpdate={(e) => {
         if (props.isActive) props.onTime(e.currentTarget.currentTime);
       }}
@@ -1995,7 +2018,7 @@ function ReelVideo(props: {
         // load, not a dead file; everything else is a real error.
         if (e.currentTarget.error?.code !== 1) setFailed(true);
       }}
-      className="h-full w-full bg-neutral-900 object-cover"
+      className="h-full w-full select-none bg-neutral-900 object-cover [-webkit-touch-callout:none]"
     />
   );
 }
@@ -2012,6 +2035,7 @@ function ReelStage(props: {
   onVideoEnded: () => void;
   index: number;
   isActive: boolean;
+  isNext: boolean;
   playing: boolean;
   progress: number;
   burst: number;
@@ -2086,6 +2110,54 @@ function ReelStage(props: {
   const myReactionMeta = REEL_REACTIONS.find(
     (r) => r.key === props.myReaction,
   );
+  // Playback upgrade (Martin, 2026-12-13): progressive streaming
+  // state, draggable scrub bar, hold-right-side 2x speed.
+  const videoElRef = useRef<HTMLVideoElement | null>(null);
+  const [bufferedRatio, setBufferedRatio] = useState(0);
+  const [waiting, setWaiting] = useState(false);
+  const [duration, setDuration] = useState(0);
+  const [scrubRatio, setScrubRatio] = useState<number | null>(null);
+  const [speed2x, setSpeed2x] = useState(false);
+  const holdTimerRef = useRef<number | null>(null);
+  const holdStartRef = useRef<{ x: number; y: number } | null>(null);
+  const suppressTapRef = useRef(false);
+  const endHold = useCallback(() => {
+    if (holdTimerRef.current) {
+      window.clearTimeout(holdTimerRef.current);
+      holdTimerRef.current = null;
+    }
+    holdStartRef.current = null;
+    if (videoElRef.current) videoElRef.current.playbackRate = 1;
+    setSpeed2x(false);
+  }, []);
+  useEffect(() => {
+    if (!props.isActive) {
+      endHold();
+      setScrubRatio(null);
+      setWaiting(false);
+    }
+  }, [props.isActive, endHold]);
+  const seekToRatio = useCallback(
+    (ratio: number) => {
+      const v = videoElRef.current;
+      const d = duration || v?.duration || 0;
+      if (!v || !Number.isFinite(d) || d <= 0) return;
+      const t = Math.min(d - 0.05, Math.max(0, ratio * d));
+      try {
+        v.currentTime = t;
+      } catch {
+        /* metadata pending */
+      }
+      props.onVideoTime(t);
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [duration],
+  );
+  const fmtTime = (sec: number) => {
+    const t = Math.max(0, Math.floor(sec));
+    return `${Math.floor(t / 60)}:${String(t % 60).padStart(2, "0")}`;
+  };
+  const shownRatio = scrubRatio ?? props.progress;
   return (
     <section
       ref={props.sectionRef}
@@ -2104,8 +2176,46 @@ function ReelStage(props: {
                 : "Play reel"
               : `Post by ${reel.author.username}. Double-tap to like`
           }
-          onClick={props.onMediaTap}
-          className="absolute inset-0 h-full w-full cursor-pointer"
+          onClick={() => {
+            if (suppressTapRef.current) {
+              suppressTapRef.current = false;
+              return;
+            }
+            props.onMediaTap();
+          }}
+          onContextMenu={(e) => e.preventDefault()}
+          onPointerDown={(e) => {
+            if (!isVideo || !props.isActive || !e.isPrimary || e.button > 0)
+              return;
+            const rect = e.currentTarget.getBoundingClientRect();
+            // Hold on the right side = 2x while held (Instagram).
+            if (e.clientX - rect.left < rect.width * 0.55) return;
+            holdStartRef.current = { x: e.clientX, y: e.clientY };
+            if (holdTimerRef.current) window.clearTimeout(holdTimerRef.current);
+            holdTimerRef.current = window.setTimeout(() => {
+              holdTimerRef.current = null;
+              suppressTapRef.current = true;
+              if (videoElRef.current) videoElRef.current.playbackRate = 2;
+              setSpeed2x(true);
+            }, 350);
+          }}
+          onPointerMove={(e) => {
+            const start = holdStartRef.current;
+            if (
+              start &&
+              !speed2x &&
+              (Math.abs(e.clientX - start.x) > 14 ||
+                Math.abs(e.clientY - start.y) > 14)
+            ) {
+              endHold();
+            }
+          }}
+          onPointerUp={endHold}
+          onPointerCancel={endHold}
+          onPointerLeave={(e) => {
+            if (e.pointerType === "mouse") endHold();
+          }}
+          className="absolute inset-0 h-full w-full cursor-pointer touch-pan-y select-none [-webkit-touch-callout:none]"
         >
           {reel.mediaType?.startsWith("video/") && reel.mediaUrl ? (
             <ReelVideo
@@ -2119,12 +2229,21 @@ function ReelStage(props: {
                     : undefined
               }
               isActive={props.isActive}
+              isNext={props.isNext}
+              videoRef={(el) => {
+                videoElRef.current = el;
+              }}
+              onBuffered={setBufferedRatio}
+              onWaitingChange={setWaiting}
               playing={props.playing && props.isActive}
               muted={props.muted}
               loop={props.loop}
               onAutoplayBlocked={props.onAutoplayBlocked}
               onTime={props.onVideoTime}
-              onDuration={props.onVideoDuration}
+              onDuration={(d) => {
+                setDuration(d);
+                props.onVideoDuration(d);
+              }}
               onEnded={props.onVideoEnded}
             />
           ) : reel.image ? (
@@ -2155,6 +2274,18 @@ function ReelStage(props: {
               {reel.headline}
             </span>
           )}
+          {isVideo && props.isActive && waiting && props.playing && (
+            <span
+              className="absolute left-1/2 top-1/2 h-12 w-12 -translate-x-1/2 -translate-y-1/2 animate-spin rounded-full border-[3px] border-white/30 border-t-white"
+              role="status"
+              aria-label="Buffering"
+            />
+          )}
+          {isVideo && props.isActive && speed2x && (
+            <span className="absolute left-1/2 top-[18%] -translate-x-1/2 rounded-full bg-black/55 px-3 py-1 text-sm font-bold text-white">
+              2×
+            </span>
+          )}
           {isVideo && !props.playing && props.isActive && (
             <span className="absolute left-1/2 top-1/2 flex h-20 w-20 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full bg-black/45 text-white">
               <IconPlayCircle className="h-12 w-12" />
@@ -2171,28 +2302,21 @@ function ReelStage(props: {
           )}
         </button>
 
-        {/* Visible sound toggle on the active video reel. When the
-            browser blocked unmuted autoplay it expands to a
-            "Tap for sound" pill; any tap anywhere also unmutes. */}
-        {props.isActive &&
-          reel.mediaType?.startsWith("video/") &&
-          reel.mediaUrl && (
-            <button
-              type="button"
-              data-reels-sound-toggle
-              onClick={props.onToggleSound}
-              aria-label={props.muted ? "Unmute reel" : "Mute reel"}
-              aria-pressed={!props.muted}
-              className={`absolute right-3 top-[calc(4.25rem+env(safe-area-inset-top))] z-20 flex h-11 items-center justify-center gap-2 rounded-full bg-black/40 text-white backdrop-blur-sm transition-transform active:scale-95 ${
-                props.soundBlocked ? "px-4" : "w-11"
-              }`}
-            >
-              <IconVolume muted={props.muted} className="h-6 w-6" />
-              {props.soundBlocked && (
-                <span className="text-sm font-semibold">Tap for sound</span>
-              )}
-            </button>
-          )}
+        {/* Sound toggle lives above the center play icon and only
+            shows while paused (Martin screenshot, 2026-12-13);
+            no standalone sound button during playback. */}
+        {props.isActive && isVideo && !props.playing && (
+          <button
+            type="button"
+            data-reels-sound-toggle
+            onClick={props.onToggleSound}
+            aria-label={props.muted ? "Unmute reel" : "Mute reel"}
+            aria-pressed={!props.muted}
+            className="absolute left-1/2 top-1/2 z-20 flex h-11 w-11 -translate-x-1/2 -translate-y-[calc(50%+4.25rem)] items-center justify-center rounded-full bg-black/45 text-white backdrop-blur-sm transition-transform active:scale-95"
+          >
+            <IconVolume muted={props.muted} className="h-6 w-6" />
+          </button>
+        )}
 
         {/* Right action rail: heart / comment / repost / share /
             save / more, compact count under each (Instagram). */}
@@ -2439,21 +2563,65 @@ function ReelStage(props: {
           )}
         </div>
 
-        {/* Progress: video only, never over a static card. */}
-        {isVideo && (
-        <div
-          className="absolute inset-x-0 bottom-0 z-10 h-[3px] bg-white/25"
-          role="progressbar"
-          aria-label="Reel progress"
-          aria-valuemin={0}
-          aria-valuemax={100}
-          aria-valuenow={Math.round(props.progress * 100)}
-        >
+        {/* Draggable progress: buffered track, played fill, thumb
+            and time preview while scrubbing (video only). */}
+        {isVideo && props.isActive && (
           <div
-            className="h-full bg-white transition-[width] duration-100 ease-linear"
-            style={{ width: `${props.progress * 100}%` }}
-          />
-        </div>
+            className="absolute inset-x-0 bottom-0 z-20 flex h-7 cursor-pointer touch-none items-end"
+            role="slider"
+            tabIndex={0}
+            aria-label="Seek"
+            aria-valuemin={0}
+            aria-valuemax={Math.round(duration)}
+            aria-valuenow={Math.round(shownRatio * duration)}
+            aria-valuetext={`${fmtTime(shownRatio * duration)} of ${fmtTime(duration)}`}
+            onPointerDown={(e) => {
+              e.stopPropagation();
+              e.currentTarget.setPointerCapture(e.pointerId);
+              const rect = e.currentTarget.getBoundingClientRect();
+              const ratio = Math.min(1, Math.max(0, (e.clientX - rect.left) / rect.width));
+              setScrubRatio(ratio);
+              seekToRatio(ratio);
+            }}
+            onPointerMove={(e) => {
+              if (scrubRatio === null) return;
+              const rect = e.currentTarget.getBoundingClientRect();
+              const ratio = Math.min(1, Math.max(0, (e.clientX - rect.left) / rect.width));
+              setScrubRatio(ratio);
+              seekToRatio(ratio);
+            }}
+            onPointerUp={() => setScrubRatio(null)}
+            onPointerCancel={() => setScrubRatio(null)}
+            onKeyDown={(e) => {
+              if (e.key !== "ArrowRight" && e.key !== "ArrowLeft") return;
+              e.preventDefault();
+              const delta = (e.key === "ArrowRight" ? 5 : -5) / (duration || 1);
+              seekToRatio(Math.min(1, Math.max(0, props.progress + delta)));
+            }}
+          >
+            {scrubRatio !== null && duration > 0 && (
+              <span
+                className="pointer-events-none absolute bottom-8 -translate-x-1/2 rounded-full bg-black/70 px-2.5 py-1 text-xs font-bold text-white"
+                style={{ left: `${Math.min(92, Math.max(8, scrubRatio * 100))}%` }}
+              >
+                {fmtTime(scrubRatio * duration)} / {fmtTime(duration)}
+              </span>
+            )}
+            <div className={`relative w-full bg-white/25 ${scrubRatio !== null ? "h-[5px]" : "h-[3px]"}`}>
+              <div
+                className="absolute inset-y-0 left-0 bg-white/40"
+                style={{ width: `${bufferedRatio * 100}%` }}
+              />
+              <div
+                className="absolute inset-y-0 left-0 bg-white"
+                style={{ width: `${shownRatio * 100}%` }}
+              />
+              <span
+                className={`absolute top-1/2 -translate-x-1/2 -translate-y-1/2 rounded-full bg-white shadow ${scrubRatio !== null ? "h-3.5 w-3.5" : "h-2.5 w-2.5"}`}
+                style={{ left: `${shownRatio * 100}%` }}
+              />
+            </div>
+          </div>
         )}
       </div>
     </section>
