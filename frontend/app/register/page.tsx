@@ -23,6 +23,13 @@ async function registerAction(
   const username = String(formData.get("username") ?? "").trim();
   const password = String(formData.get("password") ?? "");
   const passwordRepeat = String(formData.get("password-repeat") ?? "");
+  const ageConfirmed = formData.get("age_confirmed") === "true";
+  if (!ageConfirmed) {
+    return {
+      error:
+        "Confirm you are 13 or older and agree to the Terms and Privacy policy to create an account.",
+    };
+  }
   if (!email || !username || !password) {
     return { error: "Fill in every field." };
   }
@@ -36,7 +43,7 @@ async function registerAction(
     const reg = await fetch(`${API_BASE}/auth/register`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ username, email, password }),
+      body: JSON.stringify({ username, email, password, age_confirmed: true }),
       cache: "no-store",
       signal: AbortSignal.timeout(10000),
     });

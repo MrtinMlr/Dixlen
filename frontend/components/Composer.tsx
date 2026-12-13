@@ -5,6 +5,7 @@ import { api, ApiError, type PostView } from "../lib/api";
 import { useAuth } from "../lib/auth";
 import type { GroupView } from "../lib/api";
 import { Avatar } from "./Avatar";
+import { useOverlayFocus } from "../lib/use-overlay-focus";
 import {
   IconCalendar,
   IconCamera,
@@ -346,15 +347,19 @@ export function Composer({
     };
   }, [token]);
 
-  // Escape closes either menu; a click outside does too.
+  // Audience / More menus: focus the checked item on open,
+  // arrows move, Escape/Tab close and return focus to the
+  // trigger; a click outside closes too.
+  const audienceMenuRef = useOverlayFocus(
+    audienceOpen,
+    () => setAudienceOpen(false),
+    { mode: "menu" },
+  );
+  const moreMenuRef = useOverlayFocus(moreOpen, () => setMoreOpen(false), {
+    mode: "menu",
+  });
   useEffect(() => {
     if (!audienceOpen && !moreOpen) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        setAudienceOpen(false);
-        setMoreOpen(false);
-      }
-    };
     const onClick = (e: MouseEvent) => {
       if (audienceRef.current && !audienceRef.current.contains(e.target as Node)) {
         setAudienceOpen(false);
@@ -363,10 +368,8 @@ export function Composer({
         setMoreOpen(false);
       }
     };
-    document.addEventListener("keydown", onKey);
     document.addEventListener("mousedown", onClick);
     return () => {
-      document.removeEventListener("keydown", onKey);
       document.removeEventListener("mousedown", onClick);
     };
   }, [audienceOpen, moreOpen]);
@@ -650,6 +653,7 @@ export function Composer({
             )}
             {audienceOpen && (
               <div
+                ref={audienceMenuRef}
                 role="menu"
                 aria-label="Who can see this post"
                 className="dx-menu absolute left-0 top-full z-50 mt-1 w-64 max-w-[calc(100vw-3rem)]"
@@ -666,6 +670,7 @@ export function Composer({
                       type="button"
                       role="menuitemradio"
                       aria-checked={active}
+                      data-autofocus={active || undefined}
                       onClick={() => {
                         setAudience(a.key);
                         if (a.key !== "group") setAudienceOpen(false);
@@ -682,7 +687,7 @@ export function Composer({
                         </span>
                       </span>
                       {active && (
-                        <IconCheck className="mt-1 h-4 w-4 shrink-0 text-vk-violet" />
+                        <IconCheck className="mt-1 h-4 w-4 shrink-0 text-vk-violet-ink dark:text-vk-violet-light" />
                       )}
                     </button>
                   );
@@ -788,7 +793,7 @@ export function Composer({
               <button
                 type="button"
                 onClick={() => setPhotoUrls((prev) => [...prev, ""])}
-                className="flex min-h-11 items-center gap-1.5 text-sm font-semibold text-vk-violet hover:underline"
+                className="flex min-h-11 items-center gap-1.5 text-sm font-semibold text-vk-violet-ink dark:text-vk-violet-light hover:underline"
               >
                 <IconPlus className="h-4 w-4" /> Add another photo
               </button>
@@ -865,7 +870,7 @@ export function Composer({
               <button
                 type="button"
                 onClick={() => setPollOptions((prev) => [...prev, ""])}
-                className="flex min-h-11 items-center gap-1.5 text-sm font-semibold text-vk-violet hover:underline"
+                className="flex min-h-11 items-center gap-1.5 text-sm font-semibold text-vk-violet-ink dark:text-vk-violet-light hover:underline"
               >
                 <IconPlus className="h-4 w-4" /> Add option
               </button>
@@ -968,7 +973,7 @@ export function Composer({
         )}
 
         {error && (
-          <p role="alert" className="pt-2 text-sm font-semibold text-vk-error">
+          <p role="alert" className="pt-2 text-sm font-semibold text-vk-error dark:text-vk-error-light">
             {error}
           </p>
         )}
@@ -996,7 +1001,7 @@ export function Composer({
           onClick={() => pickFormat(format === "photo" ? "text" : "photo")}
           className={`flex min-h-11 items-center gap-1.5 rounded-full px-3 text-sm font-semibold transition-colors hover:bg-vk-highlight dark:hover:bg-vk-dark-alt ${
             format === "photo"
-              ? "text-vk-violet"
+              ? "text-vk-violet-ink dark:text-vk-violet-light"
               : "text-vk-text-alt dark:text-vk-dark-muted"
           }`}
         >
@@ -1016,6 +1021,7 @@ export function Composer({
           </button>
           {moreOpen && (
             <div
+              ref={moreMenuRef}
               role="menu"
               aria-label="More post formats"
               className="dx-menu absolute bottom-full left-1/2 z-50 mb-1 w-64 max-w-[calc(100vw-3rem)] -translate-x-1/2"
@@ -1038,7 +1044,7 @@ export function Composer({
                     </span>
                   </span>
                   {format === f.key && (
-                    <IconCheck className="mt-1 h-4 w-4 shrink-0 text-vk-violet" />
+                    <IconCheck className="mt-1 h-4 w-4 shrink-0 text-vk-violet-ink dark:text-vk-violet-light" />
                   )}
                 </button>
               ))}
@@ -1061,7 +1067,7 @@ export function Composer({
             <span
               className={`text-xs font-semibold ${
                 MAX_BODY - body.length < 50
-                  ? "text-vk-error"
+                  ? "text-vk-error dark:text-vk-error-light"
                   : "text-vk-text-alt2 dark:text-vk-dark-muted2"
               }`}
               aria-live="polite"
@@ -1117,7 +1123,7 @@ export function Composer({
                 <button
                   type="button"
                   onClick={() => removeDraft(d.id)}
-                  className="flex min-h-11 shrink-0 items-center rounded-full px-3 text-sm font-semibold text-vk-error hover:bg-red-50 dark:hover:bg-red-950/40"
+                  className="flex min-h-11 shrink-0 items-center rounded-full px-3 text-sm font-semibold text-vk-error dark:text-vk-error-light hover:bg-red-50 dark:hover:bg-red-950/40"
                 >
                   Delete
                 </button>

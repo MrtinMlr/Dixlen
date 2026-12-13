@@ -79,7 +79,7 @@ const RECOVERY_RE = /^[A-Z2-9]{4}-[A-Z2-9]{4}-[A-Z2-9]{4}$/;
 async function register(name) {
   const username = `t_${name}_${suffix}`;
   const r = await api("POST", "/auth/register", {
-    json: { username, password: "test-password-1", display_name: `Test ${name}` },
+    json: { username, password: "test-password-1", display_name: `Test ${name}`, age_confirmed: true },
   });
   check(`register ${name}`, r.status === 201, JSON.stringify(r.data));
   check(`register ${name} returns recovery_code`,
@@ -89,13 +89,24 @@ async function register(name) {
 }
 
 async function main() {
+// Signup consent gate: no age_confirmed flag -> 400 consent_required
+// and no account (checked first; one register-bucket slot, so the
+// a/b/c/peer registers below still fit the 5/min limit).
+{
+  const noConsent = await api("POST", "/auth/register", {
+    json: { username: `t_noconsent_${suffix}`, password: "test-password-1" },
+  });
+  check("register without age_confirmed 400 consent_required",
+    noConsent.status === 400 && noConsent.data.error.code === "consent_required",
+    JSON.stringify(noConsent.data));
+}
 const a = await register("a");
 const b = await register("b");
 const c = await register("c");
 // Real-looking peer: t_* throwaways are excluded from picker/search,
 // so positive search checks run against this account.
 const peerReg = await api("POST", "/auth/register", {
-  json: { username: `peer${suffix}`, password: "test-password-1", display_name: "Peer Person" },
+  json: { username: `peer${suffix}`, password: "test-password-1", display_name: "Peer Person", age_confirmed: true },
 });
 check("register peer", peerReg.status === 201, JSON.stringify(peerReg.data));
 check("register peer returns recovery_code", RECOVERY_RE.test(peerReg.data.recovery_code ?? ""));
@@ -1657,7 +1668,7 @@ check("ws legacy ?token= rejected (ticket-only)",
   let created = 0;
   for (let i = 0; i < 12 && !saw429; i++) {
     const attempt = await api("POST", "/auth/register", {
-      json: { username: `t_rl${i}_${suffix}`, password: "test-password-1" }, noRetry: true,
+      json: { username: `t_rl${i}_${suffix}`, password: "test-password-1", age_confirmed: true }, noRetry: true,
     });
     if (attempt.status === 429) saw429 = attempt;
     else if (attempt.status === 201) {

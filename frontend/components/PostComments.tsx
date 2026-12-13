@@ -276,7 +276,7 @@ export function PostComments({
                   className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-full transition-colors disabled:opacity-50 ${
                     dark
                       ? "text-white/60 hover:bg-white/10 hover:text-red-400"
-                      : "text-vk-text-alt2 hover:bg-vk-highlight hover:text-vk-error dark:text-vk-dark-muted2 dark:hover:bg-vk-dark-alt"
+                      : "text-vk-text-alt2 hover:bg-vk-highlight hover:text-vk-error dark:text-vk-dark-muted2 dark:hover:text-vk-error-light dark:hover:bg-vk-dark-alt"
                   }`}
                 >
                   <IconDelete className="h-5 w-5" />
@@ -290,7 +290,7 @@ export function PostComments({
       {error && (
         <p
           role="alert"
-          className={`px-1 pb-2 text-sm font-semibold ${dark ? "text-red-400" : "text-vk-error"}`}
+          className={`px-1 pb-2 text-sm font-semibold ${dark ? "text-red-400" : "text-vk-error dark:text-vk-error-light"}`}
         >
           {error}{" "}
           {comments !== null && comments.length === 0 && (
@@ -365,7 +365,7 @@ export function PostComments({
           </form>
         ) : (
           <p className={`pb-1 text-sm ${muted}`}>
-            <Link href={loginHref()} className="font-semibold text-vk-violet hover:underline">
+            <Link href={loginHref()} className="font-semibold text-vk-violet-ink dark:text-vk-violet-light hover:underline">
               Log in
             </Link>{" "}
             to join the conversation.

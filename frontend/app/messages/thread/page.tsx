@@ -37,7 +37,7 @@ function RealThreadPageInner() {
     return (
       <p className="py-10 text-center text-sm">
         No conversation selected.{" "}
-        <Link href="/messages" className="font-semibold text-vk-violet hover:underline">
+        <Link href="/messages" className="font-semibold text-vk-violet-ink dark:text-vk-violet-light hover:underline">
           Back to messages
         </Link>
       </p>

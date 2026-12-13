@@ -14,6 +14,7 @@ import {
   useActionState,
   useEffect,
   useState,
+  useSyncExternalStore,
   type FormEvent,
 } from "react";
 import { api, ApiError } from "../lib/api";
@@ -262,21 +263,69 @@ function Wordmark({ compact = false }: { compact?: boolean }) {
   );
 }
 
-function LegalLine() {
+export const SIGNUP_CONSENT_ERROR =
+  "Confirm you are 13 or older and agree to the Terms and Privacy policy to create an account.";
+
+/**
+ * Required explicit signup consent: the box starts unchecked, the
+ * submit button stays disabled until it is checked, and the submit
+ * handlers re-check it (Enter-key / no-JS paths included). The flag
+ * is sent to the register endpoint as age_confirmed:true, which the
+ * backend requires (400 consent_required without it). Links sit
+ * outside the <label> so opening Terms/Privacy never toggles the box.
+ */
+function ConsentCheckbox({
+  id,
+  checked,
+  error,
+  onChange,
+  onBlur,
+}: {
+  id: string;
+  checked: boolean;
+  error: string;
+  onChange: (checked: boolean) => void;
+  onBlur: () => void;
+}) {
+  const errorId = `${id}-error`;
   return (
-    <p className="mx-auto max-w-[36ch] text-balance text-center text-[13px] leading-5 text-vk-text-alt dark:text-vk-dark-muted">
-      By creating an account, you agree to our{" "}
-      <Link href="/terms" className="whitespace-nowrap font-semibold text-vk-violet-ink hover:underline dark:text-vk-violet-light">
-        Terms
-      </Link>{" "}
-      <span className="whitespace-nowrap">
-        and{" "}
-        <Link href="/privacy" className="font-semibold text-vk-violet-ink hover:underline dark:text-vk-violet-light">
-          Privacy policy
-        </Link>
-        .
-      </span>
-    </p>
+    <div>
+      <div className="flex min-h-11 items-start gap-3">
+        <input
+          id={id}
+          name="age_confirmed"
+          type="checkbox"
+          value="true"
+          required
+          aria-required="true"
+          aria-label="I am 13 or older and agree to Terms and Privacy"
+          aria-invalid={error ? true : undefined}
+          aria-describedby={error ? errorId : undefined}
+          checked={checked}
+          onChange={(e) => onChange(e.target.checked)}
+          onBlur={onBlur}
+          className="mt-0.5 h-5 w-5 shrink-0 accent-[#504ce0]"
+        />
+        <p className="text-sm leading-6 text-vk-text dark:text-vk-dark-text">
+          <label htmlFor={id} className="cursor-pointer">
+            I am 13 or older and agree to
+          </label>{" "}
+          <Link href="/terms" className="font-semibold text-vk-violet-ink hover:underline dark:text-vk-violet-light">
+            Terms
+          </Link>{" "}
+          and{" "}
+          <Link href="/privacy" className="font-semibold text-vk-violet-ink hover:underline dark:text-vk-violet-light">
+            Privacy
+          </Link>
+          .
+        </p>
+      </div>
+      {error && (
+        <p id={errorId} role="alert" className="mt-1 text-[13px] font-medium leading-5 text-vk-error dark:text-vk-error-light">
+          {error}
+        </p>
+      )}
+    </div>
   );
 }
 
@@ -538,6 +587,8 @@ export function RealAccountForm({
   const [busy, setBusy] = useState(false);
   const [values, setValues] = useState({ username: "", password: "" });
   const [touched, setTouched] = useState<Record<string, boolean>>({});
+  const [consent, setConsent] = useState(false);
+  const [consentError, setConsentError] = useState("");
   const destination = safeNextPath(next);
   const fieldError = (key: "username" | "password"): string => {
     if (!touched[key]) return "";
@@ -569,11 +620,16 @@ export function RealAccountForm({
       setError(passwordFieldError(password));
       return;
     }
+    if (mode === "register" && !consent) {
+      setConsentError(SIGNUP_CONSENT_ERROR);
+      setError(SIGNUP_CONSENT_ERROR);
+      return;
+    }
     setBusy(true);
     try {
       if (mode === "register") {
         onRegistering?.();
-        const recoveryCode = await registerReal(username, password);
+        const recoveryCode = await registerReal(username, password, consent);
         if (recoveryCode) {
           setCode(recoveryCode);
           setCodeAfter("app");
@@ -667,8 +723,25 @@ export function RealAccountForm({
         </p>
       )}
       {error && <ErrorBox message={error} />}
-      {mode === "register" && <LegalLine />}
-      <button type="submit" disabled={busy} className={SUBMIT_CLS}>
+      {mode === "register" && (
+        <ConsentCheckbox
+          id="real-age-confirmed"
+          checked={consent}
+          error={consentError}
+          onChange={(checked) => {
+            setConsent(checked);
+            if (checked) setConsentError("");
+          }}
+          onBlur={() => {
+            if (!consent) setConsentError(SIGNUP_CONSENT_ERROR);
+          }}
+        />
+      )}
+      <button
+        type="submit"
+        disabled={busy || (mode === "register" && !consent)}
+        className={SUBMIT_CLS}
+      >
         {busy
           ? mode === "register"
             ? "Creating your account…"
@@ -1074,6 +1147,17 @@ export function RegisterForm({ action }: { action: AuthAction }) {
   const [registering, setRegistering] = useState(false);
   const [values, setValues] = useState<Record<string, string>>({});
   const [touched, setTouched] = useState<Record<string, boolean>>({});
+  const [consent, setConsent] = useState(false);
+  const [consentError, setConsentError] = useState("");
+  // The submit button only becomes consent-disabled after hydration:
+  // server-rendered disabled would strand the no-JS server-action
+  // path (nothing could ever enable it). Without JS the required
+  // checkbox + the server action's own consent check block signup.
+  const hydrated = useSyncExternalStore(
+    () => () => {},
+    () => true,
+    () => false,
+  );
   const track = (key: string): TrackProps => ({
     onChange: (e) => setValues((v) => ({ ...v, [key]: e.target.value })),
     onBlur: () => setTouched((t) => ({ ...t, [key]: true })),
@@ -1118,10 +1202,15 @@ export function RegisterForm({ action }: { action: AuthAction }) {
       setError("Passwords do not match. Type the same password twice.");
       return;
     }
+    if (!consent) {
+      setConsentError(SIGNUP_CONSENT_ERROR);
+      setError(SIGNUP_CONSENT_ERROR);
+      return;
+    }
     setBusy(true);
     setRegistering(true);
     try {
-      const recoveryCode = await register(username, email, password);
+      const recoveryCode = await register(username, email, password, consent);
       if (recoveryCode) {
         setCode(recoveryCode);
         return;
@@ -1167,8 +1256,19 @@ export function RegisterForm({ action }: { action: AuthAction }) {
         {(error || serverState?.error) && (
           <ErrorBox message={error || serverState?.error || ""} />
         )}
-        <LegalLine />
-        <button type="submit" disabled={busy} className={SUBMIT_CLS}>
+        <ConsentCheckbox
+          id="age-confirmed"
+          checked={consent}
+          error={consentError}
+          onChange={(checked) => {
+            setConsent(checked);
+            if (checked) setConsentError("");
+          }}
+          onBlur={() => {
+            if (!consent) setConsentError(SIGNUP_CONSENT_ERROR);
+          }}
+        />
+        <button type="submit" disabled={busy || (hydrated && !consent)} className={SUBMIT_CLS}>
           {busy ? "Creating your account…" : "Create account"}
         </button>
         <p className="text-center text-sm text-vk-text-alt dark:text-vk-dark-muted">

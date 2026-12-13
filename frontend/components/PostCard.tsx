@@ -36,6 +36,7 @@ import {
 import { profileHref, shareReelUrl } from "../lib/profile-link";
 import { RealApiError } from "../lib/real-api";
 import { Avatar } from "./Avatar";
+import { useOverlayFocus } from "../lib/use-overlay-focus";
 import { EditCaptionDialog, menuOpensUp } from "./OwnPostMenu";
 import { PostComments } from "./PostComments";
 import { MediaErrorState, SafeImage, SafeVideo } from "./SafeMedia";
@@ -101,8 +102,10 @@ const BLEED = "mt-3 -mx-4 w-[calc(100%+2rem)] sm:-mx-5 sm:w-[calc(100%+2.5rem)]"
 function MediaTile({
   media,
   href,
+  authorName,
 }: {
   media: NonNullable<PostView["media"]>;
+  authorName: string;
   /**
    * Where tapping media goes: the Reels viewer for video, the post
    * detail page for everything else. Text/photo posts never open
@@ -183,7 +186,7 @@ function MediaTile({
             <img
               key={attempt}
               src={media.url}
-              alt={media.title}
+              alt={`${media.title}, shared by ${authorName}`}
               className="h-40 w-40 max-w-full object-contain"
               onError={() => setFailed(true)}
             />
@@ -210,7 +213,7 @@ function MediaTile({
         <img
           key={attempt}
           src={media.url}
-          alt={media.title}
+          alt={`${media.title}, photo by ${authorName}`}
           className="block h-auto max-h-[560px] w-full object-cover"
           onError={() => setFailed(true)}
         />
@@ -256,7 +259,7 @@ function PollBox({ poll }: { poll: NonNullable<PostView["poll"]> }) {
               aria-pressed={selected === i}
               className={`flex min-h-11 w-full items-center break-words rounded-xl border px-4 py-2 text-left text-[15px] font-semibold transition-colors ${
                 selected === i
-                  ? "border-vk-violet bg-vk-violet-soft text-vk-violet dark:bg-vk-dark-alt"
+                  ? "border-vk-violet bg-vk-violet-soft text-vk-violet-ink dark:text-vk-violet-light dark:bg-vk-dark-alt"
                   : "border-vk-border text-vk-text hover:border-vk-violet dark:border-vk-dark-border dark:text-vk-dark-text"
               }`}
             >
@@ -282,7 +285,7 @@ function PollBox({ poll }: { poll: NonNullable<PostView["poll"]> }) {
                   <p className="min-w-0 break-words text-sm font-semibold text-vk-text dark:text-vk-dark-text">
                     {o.label}
                     {voted === i && (
-                      <span className="ml-2 font-medium text-vk-violet">
+                      <span className="ml-2 font-medium text-vk-violet-ink dark:text-vk-violet-light">
                         Your vote
                       </span>
                     )}
@@ -316,7 +319,7 @@ function ActionSentence({ post }: { post: PostView }) {
   const target = post.activity_target ? (
     <Link
       href={post.activity_target_href ?? "#"}
-      className="font-semibold text-vk-violet hover:underline"
+      className="font-semibold text-vk-violet-ink dark:text-vk-violet-light hover:underline"
     >
       {post.activity_target}
     </Link>
@@ -408,6 +411,9 @@ export function PostCard({
   const [whyOpen, setWhyOpen] = useState(false);
   const [copied, setCopied] = useState(false);
   const [pickerOpen, setPickerOpen] = useState(false);
+  // Picker opened from the keyboard (ArrowDown on Like) takes
+  // focus; hover/long-press opens must not steal it.
+  const [pickerKeyboard, setPickerKeyboard] = useState(false);
   const [reposted, setReposted] = useState(Boolean(realPost?.reposted_by_me));
   const [repostCount, setRepostCount] = useState(realPost?.repost_count ?? 0);
   const [repostBusy, setRepostBusy] = useState(false);
@@ -649,18 +655,9 @@ export function PostCard({
         setPickerOpen(false);
       }
     };
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        setMenuOpen(false);
-        pickerPinnedRef.current = false;
-        setPickerOpen(false);
-      }
-    };
     document.addEventListener("pointerdown", onDocClick);
-    document.addEventListener("keydown", onKey);
     return () => {
       document.removeEventListener("pointerdown", onDocClick);
-      document.removeEventListener("keydown", onKey);
     };
   }, [menuOpen, pickerOpen]);
 
@@ -741,8 +738,22 @@ export function PostCard({
   const closePicker = () => {
     cancelPickerTimers();
     pickerPinnedRef.current = false;
+    setPickerKeyboard(false);
     setPickerOpen(false);
   };
+  // Menu + reaction picker keyboard (shared hook): focus in on
+  // open, arrows move, Escape/Tab close, focus returns to the
+  // trigger. Menu view changes (delete/confirm/save) refocus the
+  // new view, landing on its safe button via data-autofocus.
+  const postMenuPanelRef = useOverlayFocus(
+    menuOpen,
+    () => setMenuOpen(false),
+    { mode: "menu", focusKey: menuView },
+  );
+  const pickerPanelRef = useOverlayFocus(pickerOpen, closePicker, {
+    mode: "menu",
+    autoFocus: pickerKeyboard,
+  });
   const pickerMouseEnter = () => {
     if (pickerPinnedRef.current) return;
     if (!window.matchMedia("(hover: hover)").matches) return;
@@ -1095,6 +1106,7 @@ export function PostCard({
           </button>
           {menuOpen && (
             <div
+              ref={postMenuPanelRef}
               role="menu"
               aria-label={`${kindNounCap} options`}
               className={`dx-menu absolute right-0 z-50 max-h-[70dvh] w-64 max-w-[calc(100vw-2rem)] overflow-y-auto ${
@@ -1121,7 +1133,7 @@ export function PostCard({
                         type="button"
                         role="menuitem"
                         onClick={() => setMenuView("delete")}
-                        className="dx-menu-item text-vk-error"
+                        className="dx-menu-item text-vk-error dark:text-vk-error-light"
                       >
                         <IconDelete className="h-4 w-4 shrink-0" />
                         Delete {kindNoun}
@@ -1198,7 +1210,7 @@ export function PostCard({
                         ? `Remove @${post.author.username} from Favorites`
                         : `Add @${post.author.username} to Favorites`}
                       {authorIsFavorite && (
-                        <IconCheck className="h-4 w-4 shrink-0 text-vk-violet" />
+                        <IconCheck className="h-4 w-4 shrink-0 text-vk-violet-ink dark:text-vk-violet-light" />
                       )}
                     </button>
                   )}
@@ -1240,7 +1252,7 @@ export function PostCard({
                           setSafetyAction("block");
                           setMenuView("confirm");
                         }}
-                        className="dx-menu-item text-vk-error"
+                        className="dx-menu-item text-vk-error dark:text-vk-error-light"
                       >
                         Block @{post.author.username}
                       </button>
@@ -1251,7 +1263,7 @@ export function PostCard({
                           setSafetyAction("report");
                           setMenuView("confirm");
                         }}
-                        className="dx-menu-item text-vk-error"
+                        className="dx-menu-item text-vk-error dark:text-vk-error-light"
                       >
                         Report {kindNoun}
                       </button>
@@ -1272,6 +1284,7 @@ export function PostCard({
                   <div className="mt-3 flex gap-2">
                     <button
                       type="button"
+                      data-autofocus
                       onClick={() => setMenuView("main")}
                       className="dx-btn dx-btn-secondary min-h-11 flex-1"
                     >
@@ -1294,7 +1307,7 @@ export function PostCard({
                   <button
                     type="button"
                     onClick={() => setMenuView("main")}
-                    className="dx-menu-item font-semibold text-vk-violet"
+                    className="dx-menu-item font-semibold text-vk-violet-ink dark:text-vk-violet-light"
                   >
                     Back
                   </button>
@@ -1324,7 +1337,7 @@ export function PostCard({
                           {c.name}
                         </span>
                         {inHere && (
-                          <IconCheck className="h-4 w-4 shrink-0 text-vk-violet" />
+                          <IconCheck className="h-4 w-4 shrink-0 text-vk-violet-ink dark:text-vk-violet-light" />
                         )}
                       </button>
                     );
@@ -1381,6 +1394,7 @@ export function PostCard({
                   <div className="mt-3 flex gap-2">
                     <button
                       type="button"
+                      data-autofocus
                       onClick={() => setMenuView("main")}
                       className="dx-btn dx-btn-secondary flex-1"
                     >
@@ -1458,7 +1472,7 @@ export function PostCard({
           </Link>
         ))}
 
-      {post.media && <MediaTile media={post.media} href={mediaHref} />}
+      {post.media && <MediaTile media={post.media} href={mediaHref} authorName={author.name} />}
 
       {post.poll && <PollBox poll={post.poll} />}
 
@@ -1470,6 +1484,7 @@ export function PostCard({
         >
           <SafeVideo
             src={realPost.media_url}
+            label={`Video by ${author.name}${realPost.caption ? `: ${realPost.caption}` : ""}`}
             caption={realPost.caption}
             className="block max-h-[560px] w-full bg-vk-highlight object-contain dark:bg-vk-dark-alt"
             errorClassName="aspect-video w-full"
@@ -1486,7 +1501,7 @@ export function PostCard({
         <Link href={detailHref} aria-label="Open post" className={`block ${BLEED}`}>
           <SafeImage
             src={post.image_url}
-            alt="Post image"
+            alt={`Photo by ${author.name}${realPost?.caption ? `: ${realPost.caption}` : ""}`}
             caption={realPost?.caption}
             className="block h-auto max-h-[560px] w-full object-cover"
             errorClassName="aspect-[4/3] w-full"
@@ -1517,6 +1532,7 @@ export function PostCard({
               if (e.key === "ArrowDown" || e.key === "ArrowUp") {
                 e.preventDefault();
                 pickerPinnedRef.current = true;
+                setPickerKeyboard(true);
                 setPickerOpen(true);
               }
             }}
@@ -1530,7 +1546,7 @@ export function PostCard({
             }
             className={`${actionBtn} touch-manipulation select-none [-webkit-touch-callout:none] ${
               myReaction
-                ? "text-vk-violet"
+                ? "text-vk-violet-ink dark:text-vk-violet-light"
                 : "text-vk-text-alt dark:text-vk-dark-muted"
             }`}
           >
@@ -1554,6 +1570,7 @@ export function PostCard({
           {pickerOpen && (
             <div className="absolute bottom-full left-0 z-50 pb-2">
             <div
+              ref={pickerPanelRef}
               role="menu"
               aria-label="Choose a reaction"
               onMouseEnter={pickerMouseEnter}
@@ -1617,7 +1634,7 @@ export function PostCard({
           aria-label={`${reposted ? "Remove repost" : `Repost this ${kindNoun}`}, ${repostCount} repost${repostCount === 1 ? "" : "s"}`}
           className={`${actionBtn} ${
             reposted
-              ? "text-emerald-600 dark:text-emerald-400"
+              ? "text-emerald-700 dark:text-emerald-400"
               : "text-vk-text-alt dark:text-vk-dark-muted"
           }`}
         >
@@ -1649,7 +1666,7 @@ export function PostCard({
             isSaved ? `Remove from saved ${kindNoun}s` : `Save this ${kindNoun}`
           }
           className={`${actionBtn} ${
-            isSaved ? "text-vk-violet" : "text-vk-text-alt dark:text-vk-dark-muted"
+            isSaved ? "text-vk-violet-ink" : "text-vk-text-alt dark:text-vk-dark-muted"
           }`}
         >
           <IconIgBookmark filled={isSaved} className="h-5 w-5 shrink-0" />

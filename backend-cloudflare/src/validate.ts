@@ -2,6 +2,13 @@ export function validUsername(username: unknown): username is string {
   return typeof username === "string" && /^[a-z0-9_]{3,24}$/.test(username);
 }
 
+// Explicit signup consent: the register checkbox ("I am 13 or
+// older and agree to Terms and Privacy") sends age_confirmed:true.
+// Strictly the boolean true — missing, false, "true", 1 all reject.
+export function validSignupConsent(value: unknown): value is true {
+  return value === true;
+}
+
 export function validPassword(password: unknown): password is string {
   return typeof password === "string" && password.length >= 8 && password.length <= 128;
 }

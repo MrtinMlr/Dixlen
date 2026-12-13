@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { hashPassword, verifyPassword, signJwt, verifyJwt } from "../src/auth.ts";
-import { validUsername, validPassword, validMessageBody, validClientId } from "../src/validate.ts";
+import { validUsername, validPassword, validMessageBody, validClientId, validSignupConsent } from "../src/validate.ts";
 
 test("password hash roundtrip", async () => {
   const { hash, salt, iterations } = await hashPassword("correct horse battery", undefined, 1000);
@@ -30,6 +30,15 @@ test("validation", () => {
   assert.equal(validMessageBody("   "), false);
   assert.equal(validClientId("abc12345"), true);
   assert.equal(validClientId("x"), false);
+});
+
+test("signup consent: only boolean true passes (register 400s otherwise)", () => {
+  assert.equal(validSignupConsent(true), true);
+  assert.equal(validSignupConsent(false), false);
+  assert.equal(validSignupConsent(undefined), false);
+  assert.equal(validSignupConsent(null), false);
+  assert.equal(validSignupConsent("true"), false);
+  assert.equal(validSignupConsent(1), false);
 });
 
 import { validBio, validTitle, validEmoji } from "../src/validate.ts";

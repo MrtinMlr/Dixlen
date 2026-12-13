@@ -19,6 +19,7 @@ import {
 } from "../lib/posts-api";
 import { RealApiError } from "../lib/real-api";
 import { Avatar } from "./Avatar";
+import { useOverlayFocus } from "../lib/use-overlay-focus";
 import { IconCamera, IconX } from "./icons";
 
 export function EditProfile({
@@ -54,14 +55,9 @@ export function EditProfile({
     setError("");
     setConfirmingRemovePhoto(false);
     setPhotoNotice("");
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape") onClose();
-    };
-    document.addEventListener("keydown", onKey);
     const previousOverflow = document.body.style.overflow;
     document.body.style.overflow = "hidden";
     return () => {
-      document.removeEventListener("keydown", onKey);
       document.body.style.overflow = previousOverflow;
     };
     // Seed once per open; realUser identity changes must not wipe edits.
@@ -73,6 +69,8 @@ export function EditProfile({
       if (previewUrl) URL.revokeObjectURL(previewUrl);
     };
   }, [previewUrl]);
+
+  const panelRef = useOverlayFocus(open, onClose);
 
   if (!open) return null;
 
@@ -172,7 +170,7 @@ export function EditProfile({
         onClick={onClose}
         className="dx-fade-in absolute inset-0 cursor-default bg-black/60"
       />
-      <div className="dx-sheet-up absolute inset-x-0 bottom-0 max-h-[92dvh] overflow-y-auto rounded-t-3xl bg-white px-4 pb-[calc(1rem+env(safe-area-inset-bottom))] pt-2 shadow-vk-over-dark dark:bg-vk-dark-card sm:inset-x-auto sm:bottom-auto sm:left-1/2 sm:top-1/2 sm:w-full sm:max-w-[520px] sm:-translate-x-1/2 sm:-translate-y-1/2 sm:rounded-3xl sm:pb-5 sm:pt-3">
+      <div ref={panelRef} tabIndex={-1} className="dx-sheet-up absolute inset-x-0 bottom-0 max-h-[92dvh] outline-none overflow-y-auto rounded-t-3xl bg-white px-4 pb-[calc(1rem+env(safe-area-inset-bottom))] pt-2 shadow-vk-over-dark dark:bg-vk-dark-card sm:inset-x-auto sm:bottom-auto sm:left-1/2 sm:top-1/2 sm:w-full sm:max-w-[520px] sm:-translate-x-1/2 sm:-translate-y-1/2 sm:rounded-3xl sm:pb-5 sm:pt-3">
         <div
           aria-hidden="true"
           className="mx-auto mb-1 h-1.5 w-10 rounded-full bg-vk-border dark:bg-vk-dark-border sm:hidden"
@@ -228,7 +226,7 @@ export function EditProfile({
               <button
                 type="button"
                 onClick={() => fileRef.current?.click()}
-                className="mt-2 min-h-11 px-3 text-sm font-semibold text-vk-violet hover:underline"
+                className="mt-2 min-h-11 px-3 text-sm font-semibold text-vk-violet-ink dark:text-vk-violet-light hover:underline"
               >
                 {avatarUrl || previewUrl ? "Change profile photo" : "Add profile photo"}
               </button>
@@ -249,7 +247,7 @@ export function EditProfile({
                       type="button"
                       disabled={removingPhoto}
                       onClick={() => void removePhoto()}
-                      className="min-h-11 px-3 text-sm font-semibold text-vk-error hover:underline disabled:opacity-50"
+                      className="min-h-11 px-3 text-sm font-semibold text-vk-error dark:text-vk-error-light hover:underline disabled:opacity-50"
                     >
                       {removingPhoto ? "Removing…" : "Remove photo"}
                     </button>
@@ -258,7 +256,7 @@ export function EditProfile({
                   <button
                     type="button"
                     onClick={() => setConfirmingRemovePhoto(true)}
-                    className="min-h-11 px-3 text-sm font-semibold text-vk-error hover:underline"
+                    className="min-h-11 px-3 text-sm font-semibold text-vk-error dark:text-vk-error-light hover:underline"
                   >
                     Remove profile photo
                   </button>
@@ -330,7 +328,7 @@ export function EditProfile({
             {error && (
               <p
                 role="alert"
-                className="mt-3 rounded-[10px] border border-vk-error/30 bg-red-50 px-4 py-3 text-sm font-medium text-vk-error dark:bg-red-950/40"
+                className="mt-3 rounded-[10px] border border-vk-error/30 bg-red-50 px-4 py-3 text-sm font-medium text-vk-error dark:text-vk-error-light dark:bg-red-950/40"
               >
                 {error}
               </p>

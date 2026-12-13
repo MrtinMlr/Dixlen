@@ -819,12 +819,13 @@ function SearchInner() {
                         setConfirmUnfollow(null);
                         void followSuggested(person.username, false);
                       }}
-                      className="dx-chip min-h-11 w-full justify-center whitespace-nowrap text-vk-error"
+                      className="dx-chip min-h-11 w-full justify-center whitespace-nowrap text-vk-error dark:text-vk-error-light"
                     >
                       Unfollow?
                     </button>
                     <button
                       type="button"
+                      autoFocus
                       onClick={() => setConfirmUnfollow(null)}
                       className="dx-chip min-h-11 w-full justify-center"
                     >
@@ -925,7 +926,7 @@ function SearchInner() {
               {savedError && (
                 <p
                   role="alert"
-                  className="mx-auto mb-3 max-w-5xl px-1 text-sm font-semibold text-vk-error"
+                  className="mx-auto mb-3 max-w-5xl px-1 text-sm font-semibold text-vk-error dark:text-vk-error-light"
                 >
                   {savedError}
                 </p>
@@ -967,7 +968,7 @@ function SearchInner() {
                 <button
                   type="button"
                   onClick={() => void loadExplore()}
-                  className="font-semibold text-vk-violet hover:underline"
+                  className="font-semibold text-vk-violet-ink dark:text-vk-violet-light hover:underline"
                 >
                   Try again
                 </button>
@@ -1031,7 +1032,7 @@ function SearchInner() {
                   <button
                     type="button"
                     onClick={() => setShowAllRecents(true)}
-                    className="flex min-h-11 items-center px-2 text-sm font-semibold text-vk-violet hover:underline"
+                    className="flex min-h-11 items-center px-2 text-sm font-semibold text-vk-violet-ink dark:text-vk-violet-light hover:underline"
                   >
                     See all
                   </button>
@@ -1039,7 +1040,7 @@ function SearchInner() {
                   <button
                     type="button"
                     onClick={clearRecents}
-                    className="flex min-h-11 items-center px-2 text-sm font-semibold text-vk-violet hover:underline"
+                    className="flex min-h-11 items-center px-2 text-sm font-semibold text-vk-violet-ink dark:text-vk-violet-light hover:underline"
                   >
                     Clear all
                   </button>
@@ -1075,7 +1076,7 @@ function SearchInner() {
                 <button
                   type="button"
                   onClick={clearRecents}
-                  className="mt-2 flex min-h-11 items-center px-2 text-sm font-semibold text-vk-violet hover:underline"
+                  className="mt-2 flex min-h-11 items-center px-2 text-sm font-semibold text-vk-violet-ink dark:text-vk-violet-light hover:underline"
                 >
                   Clear all
                 </button>
@@ -1111,7 +1112,7 @@ function SearchInner() {
               <button
                 type="button"
                 onClick={() => void runSearch(trimmed)}
-                className="font-semibold text-vk-violet hover:underline"
+                className="font-semibold text-vk-violet-ink dark:text-vk-violet-light hover:underline"
               >
                 Try again
               </button>
@@ -1193,6 +1194,7 @@ function SearchInner() {
                           <span className="relative h-11 w-11 shrink-0 overflow-hidden rounded-lg bg-vk-highlight dark:bg-vk-dark-alt">
                             <SafeVideo
                               src={post.media_url}
+                              label=""
                               tiny
                               className="h-full w-full object-cover"
                             />
@@ -1203,13 +1205,14 @@ function SearchInner() {
                         ) : post.media_url ? (
                           <SafeImage
                             src={post.media_url}
+                            alt=""
                             tiny
                             className="h-11 w-11 shrink-0 rounded-lg object-cover"
                           />
                         ) : (
                           <span
                             aria-hidden="true"
-                            className="flex h-11 w-11 shrink-0 items-center justify-center rounded-lg bg-vk-violet-soft text-[15px] font-bold uppercase text-vk-violet dark:bg-vk-dark-alt"
+                            className="flex h-11 w-11 shrink-0 items-center justify-center rounded-lg bg-vk-violet-soft text-[15px] font-bold uppercase text-vk-violet-ink dark:text-vk-violet-light dark:bg-vk-dark-alt"
                           >
                             {(post.caption.trim()[0] ?? post.kind[0] ?? "D")}
                           </span>

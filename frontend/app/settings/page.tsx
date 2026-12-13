@@ -14,6 +14,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useMemo, useState, type FormEvent } from "react";
 import { Avatar } from "../../components/Avatar";
+import { useOverlayFocus } from "../../lib/use-overlay-focus";
 import { EditProfile } from "../../components/EditProfile";
 import {
   InsightsPanel,
@@ -259,6 +260,15 @@ export default function SettingsPage() {
   } | null>(null);
   const [confirmBusy, setConfirmBusy] = useState(false);
   const [confirmError, setConfirmError] = useState("");
+  // Confirm dialog keyboard: focus Cancel on open, Tab trapped,
+  // Escape closes, focus returns to the row that opened it.
+  const confirmPanelRef = useOverlayFocus(
+    confirmAction !== null,
+    () => {
+      setConfirmError("");
+      setConfirmAction(null);
+    },
+  );
   const [currentPassword, setCurrentPassword] = useState("");
   const [newPassword, setNewPassword] = useState("");
   const [passwordBusy, setPasswordBusy] = useState(false);
@@ -1127,7 +1137,7 @@ export default function SettingsPage() {
               </div>
             </details>
             {profileError && (
-              <p role="alert" className="rounded-[10px] border border-vk-error/30 bg-red-50 px-4 py-3 text-sm font-medium text-vk-error dark:bg-red-950/40">
+              <p role="alert" className="rounded-[10px] border border-vk-error/30 bg-red-50 px-4 py-3 text-sm font-medium text-vk-error dark:text-vk-error-light dark:bg-red-950/40">
                 {profileError}
               </p>
             )}
@@ -1340,7 +1350,7 @@ export default function SettingsPage() {
                       run: doDeleteKeyBackup,
                     })
                   }
-                  className="min-h-11 rounded-full bg-red-50 px-4 font-semibold text-vk-red dark:bg-red-950/40"
+                  className="min-h-11 rounded-full bg-red-50 px-4 font-semibold text-vk-red dark:text-vk-error-light dark:bg-red-950/40"
                 >
                   Delete backup
                 </button>
@@ -1508,6 +1518,7 @@ export default function SettingsPage() {
                   </button>
                   <button
                     type="button"
+                    autoFocus
                     disabled={deleteBusy}
                     onClick={() => {
                       setDeleteConfirming(false);
@@ -1648,7 +1659,7 @@ export default function SettingsPage() {
               </button>
             )}
             {prefsError && (
-              <p role="alert" className="mt-2 text-[13px] font-medium text-vk-error">
+              <p role="alert" className="mt-2 text-[13px] font-medium text-vk-error dark:text-vk-error-light">
                 {prefsError}
               </p>
             )}
@@ -1713,7 +1724,7 @@ export default function SettingsPage() {
                 : "Saved on the server and enforced there. Following is still instant for now: there is no follow-request approval yet, so anyone who follows you can see your content."}
             </p>
             {settingsError && (
-              <p role="alert" className="mt-2 text-[13px] font-medium text-vk-error">
+              <p role="alert" className="mt-2 text-[13px] font-medium text-vk-error dark:text-vk-error-light">
                 {settingsError}
               </p>
             )}
@@ -1828,7 +1839,7 @@ export default function SettingsPage() {
               picker ships.
             </p>
             {settingsError && (
-              <p role="alert" className="text-[13px] font-medium text-vk-error">
+              <p role="alert" className="text-[13px] font-medium text-vk-error dark:text-vk-error-light">
                 {settingsError}
               </p>
             )}
@@ -1881,7 +1892,7 @@ export default function SettingsPage() {
               </p>
             )}
             {settingsError && (
-              <p role="alert" className="mt-2 text-[13px] font-medium text-vk-error">
+              <p role="alert" className="mt-2 text-[13px] font-medium text-vk-error dark:text-vk-error-light">
                 {settingsError}
               </p>
             )}
@@ -1922,7 +1933,7 @@ export default function SettingsPage() {
                 Unmuting applies in Messages right away.
               </p>
               {settingsError && (
-                <p role="alert" className="mt-2 text-[13px] font-medium text-vk-error">
+                <p role="alert" className="mt-2 text-[13px] font-medium text-vk-error dark:text-vk-error-light">
                   {settingsError}
                 </p>
               )}
@@ -2079,7 +2090,7 @@ export default function SettingsPage() {
                   <span
                     className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-full ${
                       row.danger
-                        ? "bg-red-50 text-vk-red dark:bg-red-950/40"
+                        ? "bg-red-50 text-vk-red dark:text-vk-error-light dark:bg-red-950/40"
                         : "bg-vk-highlight text-vk-text dark:bg-vk-dark-alt dark:text-vk-dark-text"
                     }`}
                   >
@@ -2089,7 +2100,7 @@ export default function SettingsPage() {
                     <span
                       className={`block truncate text-[15px] font-medium ${
                         row.danger
-                          ? "font-semibold text-vk-red"
+                          ? "font-semibold text-vk-red dark:text-vk-error-light"
                           : "text-vk-text dark:text-vk-dark-text"
                       }`}
                     >
@@ -2158,7 +2169,7 @@ export default function SettingsPage() {
           aria-modal="true"
           aria-label={confirmAction.title}
         >
-          <div className="w-full max-w-sm rounded-3xl bg-white p-5 shadow-2xl dark:bg-vk-dark-card">
+          <div ref={confirmPanelRef} tabIndex={-1} className="w-full max-w-sm rounded-3xl bg-white p-5 shadow-2xl outline-none dark:bg-vk-dark-card">
             <h2 className="text-[17px] font-bold text-vk-text dark:text-vk-dark-text">
               {confirmAction.title}
             </h2>
@@ -2173,6 +2184,7 @@ export default function SettingsPage() {
             <div className="mt-5 flex gap-2">
               <button
                 type="button"
+                data-autofocus
                 disabled={confirmBusy}
                 onClick={() => {
                   setConfirmError("");

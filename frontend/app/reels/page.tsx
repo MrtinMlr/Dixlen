@@ -79,6 +79,7 @@ import {
 } from "../../components/SafeMedia";
 import { EditCaptionDialog } from "../../components/OwnPostMenu";
 import { PostComments } from "../../components/PostComments";
+import { useOverlayFocus } from "../../lib/use-overlay-focus";
 
 // A reel in the stage: real reels only, from GET /posts?kind=reel
 // (a deep-linked real photo post opens here too). `reposts` is the
@@ -2039,6 +2040,7 @@ function ReelStage(props: {
   const { reel } = props;
   const isVideo = isVideoItem(reel);
   const [pickerOpen, setPickerOpen] = useState(false);
+  const [pickerKeyboard, setPickerKeyboard] = useState(false);
   const [captionOpen, setCaptionOpen] = useState(false);
   // Unfollow needs its inline confirm (audit-6): tapping Following
   // asks first, never unfollows on the spot. Scrolling away or
@@ -2056,8 +2058,16 @@ function ReelStage(props: {
   const pickerWrapRef = useRef<HTMLDivElement>(null);
   const closePicker = useCallback(() => {
     pickerPinnedRef.current = false;
+    setPickerKeyboard(false);
     setPickerOpen(false);
   }, []);
+  // Reaction picker keyboard: focus in only when opened with
+  // ArrowDown/Up on Like; arrows move, Escape/Tab close and
+  // return focus to Like. Hover/long-press never steal focus.
+  const pickerPanelRef = useOverlayFocus(pickerOpen, closePicker, {
+    mode: "menu",
+    autoFocus: pickerKeyboard,
+  });
   useEffect(() => {
     if (!pickerOpen) return;
     const onPointerDown = (event: PointerEvent) => {
@@ -2068,14 +2078,9 @@ function ReelStage(props: {
         closePicker();
       }
     };
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape") closePicker();
-    };
     document.addEventListener("pointerdown", onPointerDown);
-    document.addEventListener("keydown", onKey);
     return () => {
       document.removeEventListener("pointerdown", onPointerDown);
-      document.removeEventListener("keydown", onKey);
     };
   }, [pickerOpen, closePicker]);
   const myReactionMeta = REEL_REACTIONS.find(
@@ -2125,6 +2130,7 @@ function ReelStage(props: {
           ) : reel.image ? (
             <SafeImage
               src={assetUrl(reel.image)}
+              alt={`Post by @${reel.author.username}${reel.caption ? `: ${reel.caption}` : ""}`}
               caption={reel.caption}
               loading="eager"
               className="h-full w-full object-cover"
@@ -2213,6 +2219,7 @@ function ReelStage(props: {
           >
             {pickerOpen && (
               <div
+                ref={pickerPanelRef}
                 role="menu"
                 aria-label="Choose a reaction"
                 className="absolute bottom-full right-0 z-20 mb-2 flex gap-0.5 rounded-full bg-black/70 p-1 backdrop-blur-sm"
@@ -2260,6 +2267,11 @@ function ReelStage(props: {
               expanded={pickerOpen}
               onLongPress={() => {
                 pickerPinnedRef.current = true;
+                setPickerOpen(true);
+              }}
+              onKeyboardOpen={() => {
+                pickerPinnedRef.current = true;
+                setPickerKeyboard(true);
                 setPickerOpen(true);
               }}
             >
@@ -2325,6 +2337,7 @@ function ReelStage(props: {
                   <img
                     src={assetUrl(reel.author.avatar_url)}
                     alt=""
+                    aria-hidden="true"
                     className="h-10 w-10 rounded-full border border-white/40 object-cover"
                   />
                 ) : (
@@ -2361,6 +2374,7 @@ function ReelStage(props: {
                   </button>
                   <button
                     type="button"
+                    autoFocus
                     onClick={() => setConfirmingUnfollow(false)}
                     className="min-h-9 shrink-0 rounded-full border border-white/80 bg-black/20 px-3 text-sm font-semibold text-white transition-colors hover:bg-black/40"
                   >
@@ -2451,6 +2465,7 @@ function RailAction(props: {
   count?: string;
   onClick: () => void;
   onLongPress?: () => void;
+  onKeyboardOpen?: () => void;
   expanded?: boolean;
   children: React.ReactNode;
 }) {
@@ -2511,6 +2526,15 @@ function RailAction(props: {
       onContextMenu={(e) => {
         if (props.onLongPress) e.preventDefault();
       }}
+      onKeyDown={(event) => {
+        if (
+          props.onKeyboardOpen &&
+          (event.key === "ArrowDown" || event.key === "ArrowUp")
+        ) {
+          event.preventDefault();
+          props.onKeyboardOpen();
+        }
+      }}
       className="flex min-h-11 min-w-11 touch-manipulation select-none flex-col items-center justify-center gap-1 text-white drop-shadow-[0_1px_6px_rgba(0,0,0,0.65)] transition-transform [-webkit-touch-callout:none] active:scale-90"
     >
       {props.children}
@@ -2529,10 +2553,11 @@ function SheetShell(props: {
   onClose: () => void;
   children: React.ReactNode;
 }) {
-  const panelRef = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    panelRef.current?.focus();
-  }, []);
+  // Focus the panel on open, Tab trapped inside the sheet,
+  // Escape closes, focus returns to the rail action that opened it.
+  const panelRef = useOverlayFocus(true, props.onClose, {
+    focusKey: props.kind,
+  });
   const tall = props.kind === "comments" || props.kind === "share";
   return (
     <div
@@ -2552,6 +2577,7 @@ function SheetShell(props: {
           {props.reel.mediaType?.startsWith("video/") ? (
             <SafeVideo
               src={assetUrl(props.reel.image)}
+              label={`Reel by @${props.reel.author.username}${props.reel.caption ? `: ${props.reel.caption}` : ""}`}
               caption={props.reel.caption}
               compact
               className="aspect-[4/3] w-full object-cover"
@@ -2559,6 +2585,7 @@ function SheetShell(props: {
           ) : (
             <SafeImage
               src={assetUrl(props.reel.image)}
+              alt={`Post by @${props.reel.author.username}${props.reel.caption ? `: ${props.reel.caption}` : ""}`}
               caption={props.reel.caption}
               compact
               className="aspect-[4/3] w-full object-cover"
@@ -2785,6 +2812,7 @@ function ShareSheet(props: {
                           <img
                             src={avatar}
                             alt=""
+                            aria-hidden="true"
                             className="h-[76px] w-[76px] rounded-full object-cover"
                           />
                         ) : (
@@ -2946,6 +2974,7 @@ function MoreSheet(props: {
             <div className="mt-3 flex gap-3">
               <button
                 type="button"
+                autoFocus
                 onClick={() => setConfirmingDelete(false)}
                 className="min-h-11 flex-1 rounded-full bg-white/10 px-4 font-semibold"
               >

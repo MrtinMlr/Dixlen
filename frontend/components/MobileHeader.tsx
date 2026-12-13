@@ -6,6 +6,7 @@ import { useEffect, useRef, useState } from "react";
 import { useAuth } from "../lib/auth";
 import { normalizePathname } from "../lib/pathname";
 import { useUnread } from "../lib/useUnread";
+import { useOverlayFocus } from "../lib/use-overlay-focus";
 import {
   IconArchive,
   IconChevronDown,
@@ -90,16 +91,17 @@ export function MobileHeader() {
     );
   }, [pathname]);
 
-  useEffect(() => {
-    if (!menuOpen) return;
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== "Escape") return;
+  // Account menu keyboard: focus first item on open, arrows
+  // move, Escape/Tab close and return focus to the trigger;
+  // the log-out confirm view focuses its safe "Stay" button.
+  const accountMenuRef = useOverlayFocus(
+    menuOpen,
+    () => {
       setMenuOpen(false);
-      menuButtonRef.current?.focus();
-    };
-    document.addEventListener("keydown", onKeyDown);
-    return () => document.removeEventListener("keydown", onKeyDown);
-  }, [menuOpen]);
+      setConfirmingLogout(false);
+    },
+    { mode: "menu", focusKey: confirmingLogout },
+  );
 
   const isThread =
     pathname === "/messages/thread" ||
@@ -137,7 +139,7 @@ export function MobileHeader() {
         onClick={() => setMenuOpen(false)}
         className="fixed inset-0 z-40 cursor-default bg-transparent"
       />
-      <div className="dx-menu absolute right-2 top-full z-50 mt-1 max-h-[80dvh] w-60 overflow-y-auto">
+      <div ref={accountMenuRef} role="menu" aria-label="Account and settings" className="dx-menu absolute right-2 top-full z-50 mt-1 max-h-[80dvh] w-60 overflow-y-auto">
         <div className="border-b border-vk-divider px-4 py-3 dark:border-vk-dark-border">
           <p className="truncate text-sm font-bold text-vk-text dark:text-vk-dark-text">
             {user.display_name ?? user.username}
@@ -236,6 +238,7 @@ export function MobileHeader() {
               <div className="mt-3 flex gap-2">
                 <button
                   type="button"
+                  data-autofocus
                   onClick={() => setConfirmingLogout(false)}
                   className="dx-btn dx-btn-secondary min-h-11 flex-1"
                 >
@@ -259,7 +262,7 @@ export function MobileHeader() {
             <button
               type="button"
               onClick={() => setConfirmingLogout(true)}
-              className="dx-menu-item w-full text-left font-semibold text-vk-red"
+              className="dx-menu-item w-full text-left font-semibold text-vk-red dark:text-vk-error-light"
             >
               <IconLogout className="h-5 w-5" />
               Log out

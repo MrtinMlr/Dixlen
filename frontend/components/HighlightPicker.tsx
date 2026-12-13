@@ -20,6 +20,7 @@ import {
 import { RealApiError } from "../lib/real-api";
 import { IconCheck, IconPlus, IconX } from "./icons";
 import { SafeImage, SafeVideo } from "./SafeMedia";
+import { useOverlayFocus } from "../lib/use-overlay-focus";
 
 export function HighlightCover({
   highlight,
@@ -31,10 +32,10 @@ export function HighlightCover({
   const cover = highlight.cover;
   const url = highlight.cover_url ?? cover?.media_url ?? null;
   if (url && cover?.media_type?.startsWith("video/")) {
-    return <SafeVideo src={assetUrl(url)} tiny className={className} />;
+    return <SafeVideo src={assetUrl(url)} label="" tiny className={className} />;
   }
   if (url) {
-    return <SafeImage src={assetUrl(url)} tiny className={className} />;
+    return <SafeImage src={assetUrl(url)} alt="" tiny className={className} />;
   }
   return (
     <span
@@ -84,13 +85,7 @@ export function SaveToHighlightSheet({
     };
   }, [realUser]);
 
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [onClose]);
+  const panelRef = useOverlayFocus(true, onClose, { focusKey: done });
 
   const fail = (err: unknown) =>
     setError(
@@ -148,7 +143,7 @@ export function SaveToHighlightSheet({
         onClick={onClose}
         className="dx-fade-in absolute inset-0 cursor-default bg-black/60"
       />
-      <div className="dx-sheet-up absolute inset-x-0 bottom-0 max-h-[88dvh] overflow-y-auto rounded-t-3xl bg-white px-4 pb-[calc(1rem+env(safe-area-inset-bottom))] pt-2 shadow-vk-over-dark dark:bg-vk-dark-card sm:inset-x-auto sm:bottom-auto sm:left-1/2 sm:top-1/2 sm:w-full sm:max-w-[440px] sm:-translate-x-1/2 sm:-translate-y-1/2 sm:rounded-3xl sm:pb-5 sm:pt-3">
+      <div ref={panelRef} tabIndex={-1} className="dx-sheet-up absolute inset-x-0 bottom-0 max-h-[88dvh] outline-none overflow-y-auto rounded-t-3xl bg-white px-4 pb-[calc(1rem+env(safe-area-inset-bottom))] pt-2 shadow-vk-over-dark dark:bg-vk-dark-card sm:inset-x-auto sm:bottom-auto sm:left-1/2 sm:top-1/2 sm:w-full sm:max-w-[440px] sm:-translate-x-1/2 sm:-translate-y-1/2 sm:rounded-3xl sm:pb-5 sm:pt-3">
         <div
           aria-hidden="true"
           className="mx-auto mb-1 h-1.5 w-10 rounded-full bg-vk-border dark:bg-vk-dark-border sm:hidden"
@@ -218,7 +213,7 @@ export function SaveToHighlightSheet({
                           </span>
                         </span>
                         {contains && (
-                          <IconCheck className="h-5 w-5 shrink-0 text-vk-violet" />
+                          <IconCheck className="h-5 w-5 shrink-0 text-vk-violet-ink dark:text-vk-violet-light" />
                         )}
                       </button>
                     </li>
@@ -264,7 +259,7 @@ export function SaveToHighlightSheet({
               </div>
             </div>
             {error && (
-              <p role="alert" className="px-1 pt-3 text-sm font-semibold text-vk-error">
+              <p role="alert" className="px-1 pt-3 text-sm font-semibold text-vk-error dark:text-vk-error-light">
                 {error}
               </p>
             )}

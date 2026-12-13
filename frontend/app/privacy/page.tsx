@@ -1,5 +1,4 @@
 import Link from "next/link";
-import { IS_DEMO } from "../../lib/demo";
 import { PublicFooter } from "../../components/PublicPage";
 
 export const metadata = {
@@ -28,56 +27,125 @@ export default function PrivacyPage() {
         Privacy
       </h1>
       <p className="mt-1 text-sm text-vk-text-alt dark:text-vk-dark-muted">
-        Last updated December 2026. Plain language, no legalese.
+        Last updated 13 December 2026. Plain language, no legalese.
       </p>
 
       <div className="dx-card mt-6 space-y-6 p-5 text-[15px] leading-7 text-vk-text sm:p-7 dark:text-vk-dark-text">
-        {IS_DEMO && (
-          <section>
-            <h2 className="text-base font-bold">Demo preview</h2>
-            <p className="mt-2 text-vk-text-alt dark:text-vk-dark-muted">
-              This public preview mixes sample people and sample content
-              (marked Demo) with real accounts. Demo personas are not real
-              Dixlen accounts.
-            </p>
-          </section>
-        )}
+        <section>
+          <h2 className="text-base font-bold">Real accounts, age 13 and up</h2>
+          <p className="mt-2 text-vk-text-alt dark:text-vk-dark-muted">
+            Dixlen uses real accounts only. You must be at least 13 years old
+            to create one. If the law where you live sets a higher minimum
+            age, that higher age applies instead.
+          </p>
+        </section>
         <section>
           <h2 className="text-base font-bold">What we store</h2>
           <p className="mt-2 text-vk-text-alt dark:text-vk-dark-muted">
-            Your email address, username, and password (stored hashed, never
-            in plain text). Your profile details, posts, comments, reactions,
-            friend connections, group memberships, and messages: the things
-            you put on Dixlen in order to use it.
+            Signing up asks for a username and a password, nothing else. We
+            do not collect an email address or a phone number. Your password
+            is stored hashed, never in plain text, and so is your recovery
+            code. We also store the things you put on Dixlen in order to use
+            it: your profile details and photo, posts, comments, reactions,
+            follows, group and channel memberships, and messages.
+          </p>
+        </section>
+        <section>
+          <h2 className="text-base font-bold">Messages and encryption</h2>
+          <p className="mt-2 text-vk-text-alt dark:text-vk-dark-muted">
+            Text in one-to-one chats is end-to-end encrypted once both people
+            have an encryption key: it is encrypted on your device, and the
+            server stores only ciphertext it cannot read. Until the other
+            person has a key, messages in that chat are stored on the server
+            in readable form, and the chat tells you so.
+          </p>
+          <p className="mt-2 text-vk-text-alt dark:text-vk-dark-muted">
+            The encryption covers message text and captions only. Photos,
+            videos and other media, voice messages, stickers, GIFs and
+            shared posts are stored in a form the server can read. Groups,
+            channels and chats with AI bots are not end-to-end encrypted at
+            all: their messages are stored on the server for their members
+            or subscribers.
+          </p>
+          <p className="mt-2 text-vk-text-alt dark:text-vk-dark-muted">
+            Your encryption key lives on one device; there is no automatic
+            sync between devices. In Settings you can save an encrypted key
+            backup, protected by a passphrase you choose, and restore it on
+            a new device. Only the encrypted backup is stored on the server;
+            your passphrase never leaves your device, and if you lose it the
+            backup cannot be recovered by anyone, including us. Without a
+            backup, a new device gets a new key and older encrypted messages
+            cannot be read on it. Keys created before key backup existed
+            cannot be backed up at all; Settings says so if that applies to
+            you.
+          </p>
+        </section>
+        <section>
+          <h2 className="text-base font-bold">Where your data lives</h2>
+          <p className="mt-2 text-vk-text-alt dark:text-vk-dark-muted">
+            Dixlen runs on Cloudflare: the server code runs on Cloudflare
+            Workers and the data is stored in a Cloudflare D1 database.
+            Uploaded media is stored in that same database for now, until
+            dedicated media storage (Cloudflare R2) is switched on. That
+            means Cloudflare processes your data as our hosting provider.
           </p>
         </section>
         <section>
           <h2 className="text-base font-bold">What we do with it</h2>
           <p className="mt-2 text-vk-text-alt dark:text-vk-dark-muted">
-            We show your public profile, posts, and group activity to other
-            members, because that is what a community is. Private messages
-            are shown only to the people in the conversation. We do not sell
-            your data, and we do not show it to advertisers.
+            We show your profile, posts and group activity to other members
+            according to your privacy settings, because that is what a
+            community is. Private messages are shown only to the people in
+            the conversation. We do not sell your data. There are no ads, no
+            trackers and no analytics on Dixlen, and we do not share your
+            data with advertisers.
           </p>
         </section>
         <section>
-          <h2 className="text-base font-bold">Cookies</h2>
+          <h2 className="text-base font-bold">Cookies and local storage</h2>
           <p className="mt-2 text-vk-text-alt dark:text-vk-dark-muted">
             We use one cookie, <code>dixlen_token</code>, to keep you signed
-            in, and your browser keeps your theme and notification
-            preferences on your own device. There are no tracking or
+            in. Your browser also keeps your sign-in token and preferences
+            such as your theme on your own device. There are no tracking or
             advertising cookies.
           </p>
         </section>
         <section>
-          <h2 className="text-base font-bold">Deleting your data</h2>
+          <h2 className="text-base font-bold">Your recovery code</h2>
           <p className="mt-2 text-vk-text-alt dark:text-vk-dark-muted">
-            You can edit or delete your profile information from{" "}
+            Because we collect no email address, there is no email password
+            reset. Instead you get a recovery code when you sign up. It is
+            shown once; only its hash is stored, so we cannot show it to you
+            again. While you are signed in you can generate a new one in{" "}
             <Link href="/settings" className="font-semibold text-vk-violet-ink hover:underline dark:text-vk-violet-light">
               Settings
             </Link>
-            . If you want your whole account removed, contact us through the
-            site and we will delete it.
+            , which replaces the old one. If you forget your password and
+            lose your recovery code, there is no way back into the account.
+          </p>
+        </section>
+        <section>
+          <h2 className="text-base font-bold">Exporting and deleting your data</h2>
+          <p className="mt-2 text-vk-text-alt dark:text-vk-dark-muted">
+            Both are self-serve in{" "}
+            <Link href="/settings" className="font-semibold text-vk-violet-ink hover:underline dark:text-vk-violet-light">
+              Settings
+            </Link>
+            , no need to contact us. Download your data gives you one JSON
+            file with your profile, posts, comments, followers,
+            conversations and your own messages; end-to-end encrypted
+            messages stay encrypted in the export, because the server cannot
+            decrypt them.
+          </p>
+          <p className="mt-2 text-vk-text-alt dark:text-vk-dark-muted">
+            Delete account, confirmed with your password, permanently
+            deletes your account, your posts and your messages, and signs
+            you out everywhere. It cannot be undone, so download your data
+            first if you want a copy. A few things survive by design: groups
+            and channels you owned keep existing for their members without
+            an owner, people you invited keep their accounts, and media of
+            yours that someone else still uses in their own post or message
+            stays so their content does not break.
           </p>
         </section>
         <section>

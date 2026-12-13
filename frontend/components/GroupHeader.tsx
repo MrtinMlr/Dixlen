@@ -17,7 +17,7 @@ export function GroupHeader({
 }) {
   return (
     <header className="dx-card flex flex-wrap items-center gap-4 px-5 py-5">
-      <span className="flex h-14 w-14 shrink-0 items-center justify-center rounded-full bg-vk-violet-soft text-vk-violet dark:bg-vk-violet/15 dark:text-vk-cyan-light">
+      <span className="flex h-14 w-14 shrink-0 items-center justify-center rounded-full bg-vk-violet-soft text-vk-violet-ink dark:bg-vk-violet/15 dark:text-vk-cyan-light">
         <ChannelKindIcon kind={kind} className="h-7 w-7" />
       </span>
       <div className="min-w-0 flex-1 basis-48">

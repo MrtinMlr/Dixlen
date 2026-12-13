@@ -1,5 +1,4 @@
 import Link from "next/link";
-import { IS_DEMO } from "../../lib/demo";
 import { PublicFooter } from "../../components/PublicPage";
 
 export const metadata = {
@@ -28,21 +27,19 @@ export default function TermsPage() {
         Terms
       </h1>
       <p className="mt-1 text-sm text-vk-text-alt dark:text-vk-dark-muted">
-        Last updated December 2026. Short and plain.
+        Last updated 13 December 2026. Short and plain.
       </p>
 
       <div className="dx-card mt-6 space-y-6 p-5 text-[15px] leading-7 text-vk-text sm:p-7 dark:text-vk-dark-text">
-        {IS_DEMO && (
-          <section>
-            <h2 className="text-base font-bold">Demo preview</h2>
-            <p className="mt-2 text-vk-text-alt dark:text-vk-dark-muted">
-              This public preview uses sample people and sample content. It
-              shows how Dixlen is meant to work, but moderation, reporting,
-              payments and real account removal are not connected in the
-              preview.
-            </p>
-          </section>
-        )}
+        <section>
+          <h2 className="text-base font-bold">Who can use Dixlen</h2>
+          <p className="mt-2 text-vk-text-alt dark:text-vk-dark-muted">
+            You must be at least 13 years old to create a Dixlen account. If
+            you are under 13, you may not create one. If the law where you
+            live sets a higher minimum age for using a service like this,
+            that higher age applies instead.
+          </p>
+        </section>
         <section>
           <h2 className="text-base font-bold">Be decent</h2>
           <p className="mt-2 text-vk-text-alt dark:text-vk-dark-muted">
@@ -60,10 +57,20 @@ export default function TermsPage() {
           </p>
         </section>
         <section>
-          <h2 className="text-base font-bold">One account per person</h2>
+          <h2 className="text-base font-bold">Your account and recovery code</h2>
           <p className="mt-2 text-vk-text-alt dark:text-vk-dark-muted">
-            Keep your password to yourself. You are responsible for what
-            happens on your account.
+            One account per person. Keep your password to yourself; you are
+            responsible for what happens on your account.
+          </p>
+          <p className="mt-2 text-vk-text-alt dark:text-vk-dark-muted">
+            Dixlen collects no email address, so there is no email password
+            reset. Your recovery code, shown once when you sign up, is the
+            only way back in if you forget your password. Saving it
+            somewhere safe is your responsibility: we store only its hash and
+            cannot show it to you again or recover your account for you. If
+            you lose both your password and your recovery code, the account
+            is gone for good. While you are signed in, you can generate a
+            new recovery code in Settings.
           </p>
         </section>
         <section>
@@ -79,11 +86,13 @@ export default function TermsPage() {
           <p className="mt-2 text-vk-text-alt dark:text-vk-dark-muted">
             Dixlen is run as a small community project. We work to keep it
             running, but we cannot promise it will never go down or lose
-            data. Keep copies of anything that matters to you. See also the{" "}
+            data. Keep copies of anything that matters to you. You can
+            download your data or delete your account yourself in Settings;
+            see the{" "}
             <Link href="/privacy" className="font-semibold text-vk-violet-ink hover:underline dark:text-vk-violet-light">
               Privacy page
-            </Link>
-            .
+            </Link>{" "}
+            for how your data is handled.
           </p>
         </section>
       </div>

@@ -384,7 +384,7 @@ export function HeartBurst() {
       aria-hidden="true"
       className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center"
     >
-      <IconIgHeart filled className="dx-heart-burst h-16 w-16 text-vk-red drop-shadow-lg" />
+      <IconIgHeart filled className="dx-heart-burst h-16 w-16 text-vk-red dark:text-vk-error-light drop-shadow-lg" />
     </span>
   );
 }
@@ -804,7 +804,7 @@ export function ChatProfileSheet(props: ChatProfileSheetProps) {
     <button
       type="button"
       onClick={() => setView("main")}
-      className="dx-press mb-1 flex min-h-11 items-center gap-1 rounded-full pr-3 text-sm font-semibold text-vk-violet dark:text-vk-cyan-light"
+      className="dx-press mb-1 flex min-h-11 items-center gap-1 rounded-full pr-3 text-sm font-semibold text-vk-violet-ink dark:text-vk-cyan-light"
     >
       <IconChevronRight className="h-4 w-4 rotate-180" /> Back
     </button>
@@ -813,7 +813,7 @@ export function ChatProfileSheet(props: ChatProfileSheetProps) {
   const feedback = (
     <>
       {error && (
-        <p role="alert" className="mt-3 rounded-[12px] border border-vk-error/30 bg-red-50 px-3.5 py-2.5 text-sm font-medium text-vk-error dark:bg-red-950/40">
+        <p role="alert" className="mt-3 rounded-[12px] border border-vk-error/30 bg-red-50 px-3.5 py-2.5 text-sm font-medium text-vk-error dark:text-vk-error-light dark:bg-red-950/40">
           {error}
         </p>
       )}
@@ -826,7 +826,7 @@ export function ChatProfileSheet(props: ChatProfileSheetProps) {
   );
 
   return (
-    <Sheet label={`${title} details`} onClose={onClose}>
+    <Sheet label={`${title} details`} onClose={onClose} focusKey={view}>
       {view === "main" && (
         <div>
           <div className="flex justify-end">
@@ -896,7 +896,7 @@ export function ChatProfileSheet(props: ChatProfileSheetProps) {
                     type="button"
                     onClick={() => avatarInputRef.current?.click()}
                     disabled={avatarProgress !== null}
-                    className="mt-1 flex min-h-11 items-center px-2 text-sm font-semibold text-vk-violet hover:underline disabled:opacity-60"
+                    className="mt-1 flex min-h-11 items-center px-2 text-sm font-semibold text-vk-violet-ink dark:text-vk-violet-light hover:underline disabled:opacity-60"
                   >
                     {photo ? "Change photo" : "Add photo"}
                   </button>
@@ -1214,7 +1214,7 @@ export function ChatProfileSheet(props: ChatProfileSheetProps) {
                           <IconLink className="h-5 w-5" />
                         </span>
                         <span className="min-w-0 flex-1">
-                          <span className="block truncate text-[15px] font-medium text-vk-violet dark:text-vk-cyan-light">
+                          <span className="block truncate text-[15px] font-medium text-vk-violet-ink dark:text-vk-cyan-light">
                             {l.url}
                           </span>
                           <span className="block truncate text-[13px] text-vk-text-alt dark:text-vk-dark-muted">
@@ -1289,7 +1289,7 @@ export function ChatProfileSheet(props: ChatProfileSheetProps) {
                           {isSelf ? " (you)" : ""}
                         </span>
                         {member.is_bot && (
-                          <span className="shrink-0 rounded-full bg-vk-violet-soft px-1.5 py-0.5 text-[10px] font-bold text-vk-violet dark:bg-vk-dark-alt dark:text-vk-cyan-light">
+                          <span className="shrink-0 rounded-full bg-vk-violet-soft px-1.5 py-0.5 text-[10px] font-bold text-vk-violet-ink dark:bg-vk-dark-alt dark:text-vk-cyan-light">
                             BOT
                           </span>
                         )}
@@ -1305,7 +1305,7 @@ export function ChatProfileSheet(props: ChatProfileSheetProps) {
                         disabled={busy}
                         onClick={() => setConfirmRemove(member)}
                         aria-label={`Remove @${member.username} from this ${groupKindLabel}`}
-                        className="dx-press flex h-11 w-11 shrink-0 items-center justify-center rounded-full text-vk-red hover:bg-vk-highlight disabled:opacity-50 dark:hover:bg-vk-dark-alt"
+                        className="dx-press flex h-11 w-11 shrink-0 items-center justify-center rounded-full text-vk-red dark:text-vk-error-light hover:bg-vk-highlight disabled:opacity-50 dark:hover:bg-vk-dark-alt"
                       >
                         <IconRemoveUser className="h-5 w-5" />
                       </button>
@@ -1326,7 +1326,7 @@ export function ChatProfileSheet(props: ChatProfileSheetProps) {
                 them back later.
               </p>
               <div className="mt-3 flex gap-2">
-                <button type="button" onClick={() => setConfirmRemove(null)} className="dx-btn dx-btn-secondary flex-1">
+                <button type="button" autoFocus onClick={() => setConfirmRemove(null)} className="dx-btn dx-btn-secondary flex-1">
                   Cancel
                 </button>
                 <button
@@ -1401,7 +1401,7 @@ export function ChatProfileSheet(props: ChatProfileSheetProps) {
                           <span className="flex items-center gap-1.5 truncate text-[15px] font-medium text-vk-text dark:text-vk-dark-text">
                             <span className="truncate">{candidate.display_name || candidate.username}</span>
                             {candidate.is_bot && (
-                              <span className="shrink-0 rounded-full bg-vk-violet-soft px-1.5 py-0.5 text-[10px] font-bold text-vk-violet dark:bg-vk-dark-alt dark:text-vk-cyan-light">
+                              <span className="shrink-0 rounded-full bg-vk-violet-soft px-1.5 py-0.5 text-[10px] font-bold text-vk-violet-ink dark:bg-vk-dark-alt dark:text-vk-cyan-light">
                                 BOT
                               </span>
                             )}
@@ -1440,7 +1440,7 @@ export function ChatProfileSheet(props: ChatProfileSheetProps) {
                       : ""}
                   </p>
                   <div className="mt-3 flex gap-2">
-                    <button type="button" onClick={() => setConfirmLeave(false)} className="dx-btn dx-btn-secondary flex-1">
+                    <button type="button" autoFocus onClick={() => setConfirmLeave(false)} className="dx-btn dx-btn-secondary flex-1">
                       Cancel
                     </button>
                     <button
@@ -1463,7 +1463,7 @@ export function ChatProfileSheet(props: ChatProfileSheetProps) {
                 <button
                   type="button"
                   onClick={() => setConfirmLeave(true)}
-                  className={`${rowBtn} text-vk-red`}
+                  className={`${rowBtn} text-vk-red dark:text-vk-error-light`}
                 >
                   <span className={rowIcon}>
                     <IconLeaveGroup className="h-5 w-5" />
@@ -1477,7 +1477,7 @@ export function ChatProfileSheet(props: ChatProfileSheetProps) {
             {effectiveRole === "owner" &&
               (confirmDeleteGroup ? (
                 <div className="rounded-[18px] bg-vk-highlight px-4 py-3.5 dark:bg-vk-dark-alt" role="alertdialog" aria-label={`Delete this ${groupKindLabel}`}>
-                  <p className="text-sm font-semibold text-vk-red">
+                  <p className="text-sm font-semibold text-vk-red dark:text-vk-error-light">
                     Delete this {groupKindLabel} for everyone?
                   </p>
                   <p className="mt-0.5 text-sm text-vk-text-alt dark:text-vk-dark-muted">
@@ -1490,6 +1490,7 @@ export function ChatProfileSheet(props: ChatProfileSheetProps) {
                     value={deleteGroupText}
                     onChange={(e) => setDeleteGroupText(e.target.value)}
                     placeholder="DELETE"
+                    autoFocus
                     aria-label="Type DELETE to confirm"
                     autoComplete="off"
                     className="dx-input mt-3"
@@ -1525,7 +1526,7 @@ export function ChatProfileSheet(props: ChatProfileSheetProps) {
                 <button
                   type="button"
                   onClick={() => setConfirmDeleteGroup(true)}
-                  className={`${rowBtn} text-vk-red`}
+                  className={`${rowBtn} text-vk-red dark:text-vk-error-light`}
                 >
                   <span className={rowIcon}>
                     <IconDelete className="h-5 w-5" />
@@ -1727,6 +1728,7 @@ export function ChatProfileSheet(props: ChatProfileSheetProps) {
                 <div className="mt-3 flex gap-2">
                   <button
                     type="button"
+                    autoFocus
                     onClick={() => setConfirmBlock(false)}
                     className="dx-btn dx-btn-secondary flex-1"
                   >
@@ -1757,7 +1759,7 @@ export function ChatProfileSheet(props: ChatProfileSheetProps) {
               <button
                 type="button"
                 onClick={() => setConfirmBlock(true)}
-                className={`${rowBtn} text-vk-red`}
+                className={`${rowBtn} text-vk-red dark:text-vk-error-light`}
               >
                 <span className={rowIcon}>
                   <IconLock className="h-5 w-5" />
@@ -1767,7 +1769,7 @@ export function ChatProfileSheet(props: ChatProfileSheetProps) {
                 </span>
               </button>
             )}
-            <button type="button" onClick={() => setView("report")} className={`${rowBtn} text-vk-red`}>
+            <button type="button" onClick={() => setView("report")} className={`${rowBtn} text-vk-red dark:text-vk-error-light`}>
               <span className={rowIcon}>
                 <IconReport className="h-5 w-5" />
               </span>
@@ -1784,7 +1786,7 @@ export function ChatProfileSheet(props: ChatProfileSheetProps) {
           <button
             type="button"
             onClick={() => setView("privacy")}
-            className="dx-press mb-1 flex min-h-11 items-center gap-1 rounded-full pr-3 text-sm font-semibold text-vk-violet dark:text-vk-cyan-light"
+            className="dx-press mb-1 flex min-h-11 items-center gap-1 rounded-full pr-3 text-sm font-semibold text-vk-violet-ink dark:text-vk-cyan-light"
           >
             <IconChevronRight className="h-4 w-4 rotate-180" /> Back
           </button>
@@ -1965,7 +1967,7 @@ export function GroupCreateSheet({
         {peerName} is already added. Name the group to create it.
       </p>
       <div className="mt-3 flex flex-wrap gap-1.5">
-        <span className="flex items-center gap-2 rounded-full bg-vk-violet-soft py-1 pl-1 pr-3 text-[13px] font-semibold text-vk-violet dark:bg-vk-dark-alt dark:text-vk-cyan-light">
+        <span className="flex items-center gap-2 rounded-full bg-vk-violet-soft py-1 pl-1 pr-3 text-[13px] font-semibold text-vk-violet-ink dark:bg-vk-dark-alt dark:text-vk-cyan-light">
           <span aria-hidden="true" className="flex h-6 w-6 items-center justify-center rounded-full bg-vk-violet text-[11px] font-bold text-white">{(peer.displayName || peer.username).charAt(0).toUpperCase()}</span>
           {peerName}
           <IconCheck className="h-3.5 w-3.5" aria-label="Added" />
@@ -1988,7 +1990,7 @@ export function GroupCreateSheet({
         className="dx-input"
       />
       {error && (
-        <p role="alert" className="mt-3 rounded-[12px] border border-vk-error/30 bg-red-50 px-3.5 py-2.5 text-sm font-medium text-vk-error dark:bg-red-950/40">
+        <p role="alert" className="mt-3 rounded-[12px] border border-vk-error/30 bg-red-50 px-3.5 py-2.5 text-sm font-medium text-vk-error dark:text-vk-error-light dark:bg-red-950/40">
           {error}
         </p>
       )}

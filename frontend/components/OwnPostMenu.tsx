@@ -16,6 +16,7 @@ import {
 import { RealApiError } from "../lib/real-api";
 import { purgeSavedPost } from "../lib/local-social";
 import { IconDelete, IconDots, IconEdit } from "./icons";
+import { useOverlayFocus } from "../lib/use-overlay-focus";
 
 /** True when a menu of `menuHeight` would spill past the viewport. */
 export function menuOpensUp(button: HTMLElement | null, menuHeight = 220): boolean {
@@ -38,14 +39,9 @@ export function EditCaptionDialog({
   const [error, setError] = useState("");
   const areaRef = useRef<HTMLTextAreaElement>(null);
 
-  useEffect(() => {
-    areaRef.current?.focus();
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape") onClose();
-    };
-    document.addEventListener("keydown", onKey);
-    return () => document.removeEventListener("keydown", onKey);
-  }, [onClose]);
+  // Focus the caption field on open; Tab trapped, Escape closes,
+  // focus returns to the ... button that opened the menu.
+  const panelRef = useOverlayFocus(true, onClose, { initial: "input" });
 
   const save = async () => {
     if (saving) return;
@@ -76,7 +72,7 @@ export function EditCaptionDialog({
         onClick={onClose}
         className="dx-fade-in absolute inset-0 cursor-default bg-black/55"
       />
-      <div className="dx-sheet-up relative z-10 w-full max-w-[520px] rounded-t-[24px] bg-white p-5 pb-[calc(1.25rem+env(safe-area-inset-bottom))] shadow-2xl dark:bg-vk-dark-card sm:rounded-[24px] sm:pb-5">
+      <div ref={panelRef} tabIndex={-1} className="dx-sheet-up relative z-10 w-full max-w-[520px] outline-none rounded-t-[24px] bg-white p-5 pb-[calc(1.25rem+env(safe-area-inset-bottom))] shadow-2xl dark:bg-vk-dark-card sm:rounded-[24px] sm:pb-5">
         <h2 className="text-[17px] font-bold text-vk-text dark:text-vk-dark-text">
           Edit caption
         </h2>
@@ -96,7 +92,7 @@ export function EditCaptionDialog({
           {caption.length}/{MAX_CAPTION_CHARS}
         </p>
         {error && (
-          <p role="alert" className="mt-2 text-sm font-semibold text-vk-error">
+          <p role="alert" className="mt-2 text-sm font-semibold text-vk-error dark:text-vk-error-light">
             {error}
           </p>
         )}
@@ -155,6 +151,13 @@ export function OwnPostMenu({
   const wrapRef = useRef<HTMLDivElement>(null);
   const buttonRef = useRef<HTMLButtonElement>(null);
 
+  // Menu keyboard: focus first item on open, arrows move,
+  // Escape/Tab close and return focus to the ... button. The
+  // delete-confirm view focuses its safe "Keep it" button.
+  const menuRef = useOverlayFocus(open, () => {
+    setOpen(false);
+    setConfirmingDelete(false);
+  }, { mode: "menu", focusKey: confirmingDelete });
   useEffect(() => {
     if (!open) return;
     const onDocClick = (event: PointerEvent) => {
@@ -163,18 +166,8 @@ export function OwnPostMenu({
         setConfirmingDelete(false);
       }
     };
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
-        setOpen(false);
-        setConfirmingDelete(false);
-      }
-    };
     document.addEventListener("pointerdown", onDocClick);
-    document.addEventListener("keydown", onKey);
-    return () => {
-      document.removeEventListener("pointerdown", onDocClick);
-      document.removeEventListener("keydown", onKey);
-    };
+    return () => document.removeEventListener("pointerdown", onDocClick);
   }, [open]);
 
   const remove = async () => {
@@ -233,6 +226,7 @@ export function OwnPostMenu({
       </button>
       {open && (
         <div
+          ref={menuRef}
           role="menu"
           aria-label={`Your ${kindNoun} options`}
           className={`dx-menu absolute right-0 z-30 w-56 max-w-[calc(100vw-2rem)] ${
@@ -250,13 +244,14 @@ export function OwnPostMenu({
                 likes and reposts.
               </p>
               {error && (
-                <p role="alert" className="mt-2 text-sm font-semibold text-vk-error">
+                <p role="alert" className="mt-2 text-sm font-semibold text-vk-error dark:text-vk-error-light">
                   {error}
                 </p>
               )}
               <div className="mt-3 flex gap-2">
                 <button
                   type="button"
+                  data-autofocus
                   onClick={() => setConfirmingDelete(false)}
                   className="dx-btn dx-btn-secondary min-h-11 flex-1"
                 >
@@ -290,7 +285,7 @@ export function OwnPostMenu({
                 type="button"
                 role="menuitem"
                 onClick={() => setConfirmingDelete(true)}
-                className="dx-menu-item text-vk-error"
+                className="dx-menu-item text-vk-error dark:text-vk-error-light"
               >
                 <IconDelete className="h-4 w-4 shrink-0" />
                 Delete {kindNoun}

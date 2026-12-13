@@ -338,7 +338,7 @@ function Onboarding() {
                         setConfirmingUnfollow(null);
                         void toggleFollow(person.username);
                       }}
-                      className="dx-btn dx-btn-secondary min-h-11 shrink-0 px-3 text-sm text-vk-error"
+                      className="dx-btn dx-btn-secondary min-h-11 shrink-0 px-3 text-sm text-vk-error dark:text-vk-error-light"
                     >
                       Unfollow?
                     </button>

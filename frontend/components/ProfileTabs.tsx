@@ -400,6 +400,7 @@ export function RealPostTile({
         <SafeVideo
           videoRef={videoRef}
           src={post.media_url}
+          label={`${post.kind} by @${post.author.username}${post.caption ? `: ${post.caption}` : ""}`}
           caption={post.caption}
           compact
           preload="auto"
@@ -409,6 +410,7 @@ export function RealPostTile({
       ) : post.media_url ? (
         <SafeImage
           src={post.media_url}
+          alt={`${post.kind} by @${post.author.username}${post.caption ? `: ${post.caption}` : ""}`}
           caption={post.caption}
           compact
           className="absolute inset-0 h-full w-full object-cover"

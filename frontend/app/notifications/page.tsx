@@ -120,9 +120,9 @@ function PostThumb({ n }: { n: RealNotification }) {
   return (
     <span className="relative block h-11 w-11 shrink-0 overflow-hidden rounded-[8px] bg-vk-highlight dark:bg-vk-dark-alt">
       {isVideo ? (
-        <SafeVideo src={mediaUrl} tiny className="h-full w-full object-cover" />
+        <SafeVideo src={mediaUrl} label="" tiny className="h-full w-full object-cover" />
       ) : (
-        <SafeImage src={mediaUrl} tiny className="h-full w-full object-cover" />
+        <SafeImage src={mediaUrl} alt="" tiny className="h-full w-full object-cover" />
       )}
     </span>
   );

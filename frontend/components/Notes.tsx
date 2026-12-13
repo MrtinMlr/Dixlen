@@ -25,6 +25,7 @@ import {
   type RealNote,
 } from "../lib/real-api";
 import { Avatar } from "./Avatar";
+import { useOverlayFocus } from "../lib/use-overlay-focus";
 import { IconSend, IconX } from "./icons";
 
 function errorText(err: unknown, fallback: string): string {
@@ -99,13 +100,7 @@ function NoteSheet({
   onClose: () => void;
   children: ReactNode;
 }) {
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [onClose]);
+  const panelRef = useOverlayFocus(true, onClose, { initial: "input" });
   return (
     <div
       className="fixed inset-0 z-[80] flex items-end justify-center bg-black/50 sm:items-center sm:p-4"
@@ -115,7 +110,9 @@ function NoteSheet({
       onClick={onClose}
     >
       <div
-        className="dx-pop w-full max-w-md rounded-t-[24px] bg-white p-5 pb-[calc(1.25rem+env(safe-area-inset-bottom))] shadow-vk-over dark:bg-vk-dark-card sm:rounded-[24px] sm:pb-5"
+        ref={panelRef}
+        tabIndex={-1}
+        className="dx-pop w-full max-w-md outline-none rounded-t-[24px] bg-white p-5 pb-[calc(1.25rem+env(safe-area-inset-bottom))] shadow-vk-over dark:bg-vk-dark-card sm:rounded-[24px] sm:pb-5"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="mb-4 flex items-center gap-2">
@@ -232,7 +229,7 @@ function NoteEditor({
         <span
           className={`shrink-0 text-xs font-semibold tabular-nums ${
             chars >= NOTE_MAX_CHARS
-              ? "text-vk-error"
+              ? "text-vk-error dark:text-vk-error-light"
               : "text-vk-text-alt2 dark:text-vk-dark-muted2"
           }`}
           aria-live="polite"
@@ -242,7 +239,7 @@ function NoteEditor({
       </div>
 
       {error && (
-        <p role="alert" className="mt-3 text-sm font-semibold text-vk-error">
+        <p role="alert" className="mt-3 text-sm font-semibold text-vk-error dark:text-vk-error-light">
           {error}
         </p>
       )}
@@ -253,7 +250,7 @@ function NoteEditor({
             type="button"
             onClick={() => void remove()}
             disabled={busy}
-            className="dx-btn min-h-11 flex-1 bg-red-50 font-semibold text-vk-error hover:bg-red-100 disabled:opacity-50 dark:bg-red-950/40"
+            className="dx-btn min-h-11 flex-1 bg-red-50 font-semibold text-vk-error dark:text-vk-error-light hover:bg-red-100 disabled:opacity-50 dark:bg-red-950/40"
           >
             Delete note
           </button>
@@ -351,7 +348,7 @@ function NoteReply({
         this note attached.
       </p>
       {error && (
-        <p role="alert" className="mt-3 text-sm font-semibold text-vk-error">
+        <p role="alert" className="mt-3 text-sm font-semibold text-vk-error dark:text-vk-error-light">
           {error}
         </p>
       )}

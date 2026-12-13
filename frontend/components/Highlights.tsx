@@ -30,6 +30,7 @@ import { HighlightCover, SaveToHighlightSheet } from "./HighlightPicker";
 import { StoryViewer, openCreateStory, realToViewerStory } from "./Stories";
 import { IconPlus, IconX } from "./icons";
 import { SafeImage, SafeVideo } from "./SafeMedia";
+import { useOverlayFocus } from "../lib/use-overlay-focus";
 
 export function Highlights({
   username,
@@ -301,7 +302,7 @@ export function Highlights({
         </p>
       )}
       {error && !manage && !pickingStory && (
-        <p role="alert" className="mt-3 text-sm font-semibold text-vk-error">
+        <p role="alert" className="mt-3 text-sm font-semibold text-vk-error dark:text-vk-error-light">
           {error}
         </p>
       )}
@@ -410,6 +411,7 @@ export function Highlights({
                     story.media_type?.startsWith("video/") ? (
                       <SafeVideo
                         src={assetUrl(story.media_url)}
+                        label={`Your story${story.caption ? `: ${story.caption}` : ""}`}
                         caption={story.caption}
                         compact
                         className="h-full w-full object-cover"
@@ -417,6 +419,7 @@ export function Highlights({
                     ) : story.media_url ? (
                       <SafeImage
                         src={assetUrl(story.media_url)}
+                        alt={`Your story${story.caption ? `: ${story.caption}` : ""}`}
                         caption={story.caption}
                         compact
                         className="h-full w-full object-cover"
@@ -432,7 +435,7 @@ export function Highlights({
             </>
           )}
           {error && (
-            <p role="alert" className="px-1 pt-3 text-sm font-semibold text-vk-error">
+            <p role="alert" className="px-1 pt-3 text-sm font-semibold text-vk-error dark:text-vk-error-light">
               {error}
             </p>
           )}
@@ -469,7 +472,7 @@ export function Highlights({
               onClick={() =>
                 setManage({ kind: "delete", highlight: manage.highlight })
               }
-              className="flex min-h-12 w-full items-center rounded-2xl px-4 text-left text-[15px] font-semibold text-vk-error transition-colors hover:bg-vk-highlight dark:hover:bg-vk-dark-alt"
+              className="flex min-h-12 w-full items-center rounded-2xl px-4 text-left text-[15px] font-semibold text-vk-error dark:text-vk-error-light transition-colors hover:bg-vk-highlight dark:hover:bg-vk-dark-alt"
             >
               Delete highlight
             </button>
@@ -489,6 +492,7 @@ export function Highlights({
                 if (e.key === "Enter") void confirmRename();
               }}
               maxLength={MAX_HIGHLIGHT_TITLE}
+              data-autofocus
               aria-label="Highlight title"
               className="min-h-11 min-w-0 flex-1 rounded-full bg-vk-highlight px-4 text-base text-vk-text outline-none focus:ring-2 focus:ring-vk-violet dark:bg-vk-dark-alt dark:text-vk-dark-text"
             />
@@ -502,7 +506,7 @@ export function Highlights({
             </button>
           </div>
           {error && (
-            <p role="alert" className="px-1 pt-2 text-sm font-semibold text-vk-error">
+            <p role="alert" className="px-1 pt-2 text-sm font-semibold text-vk-error dark:text-vk-error-light">
               {error}
             </p>
           )}
@@ -528,6 +532,7 @@ export function Highlights({
             </button>
             <button
               type="button"
+              data-autofocus
               onClick={() => setManage(null)}
               className="dx-btn dx-btn-secondary min-h-11 w-full"
             >
@@ -535,7 +540,7 @@ export function Highlights({
             </button>
           </div>
           {error && (
-            <p role="alert" className="px-1 pt-2 text-sm font-semibold text-vk-error">
+            <p role="alert" className="px-1 pt-2 text-sm font-semibold text-vk-error dark:text-vk-error-light">
               {error}
             </p>
           )}
@@ -554,13 +559,7 @@ function Sheet({
   onClose: () => void;
   children: React.ReactNode;
 }) {
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [onClose]);
+  const panelRef = useOverlayFocus(true, onClose);
 
   // Portal + z above the story viewer (z-95): delete/rename
   // confirms opened from inside the viewer must never hide under it.
@@ -578,7 +577,7 @@ function Sheet({
         onClick={onClose}
         className="dx-fade-in absolute inset-0 cursor-default bg-black/60"
       />
-      <div className="dx-sheet-up absolute inset-x-0 bottom-0 max-h-[88dvh] overflow-y-auto rounded-t-3xl bg-white px-4 pb-[calc(1rem+env(safe-area-inset-bottom))] pt-2 shadow-vk-over-dark dark:bg-vk-dark-card sm:inset-x-auto sm:bottom-auto sm:left-1/2 sm:top-1/2 sm:w-full sm:max-w-[440px] sm:-translate-x-1/2 sm:-translate-y-1/2 sm:rounded-3xl sm:pb-5 sm:pt-3">
+      <div ref={panelRef} tabIndex={-1} className="dx-sheet-up absolute inset-x-0 bottom-0 max-h-[88dvh] outline-none overflow-y-auto rounded-t-3xl bg-white px-4 pb-[calc(1rem+env(safe-area-inset-bottom))] pt-2 shadow-vk-over-dark dark:bg-vk-dark-card sm:inset-x-auto sm:bottom-auto sm:left-1/2 sm:top-1/2 sm:w-full sm:max-w-[440px] sm:-translate-x-1/2 sm:-translate-y-1/2 sm:rounded-3xl sm:pb-5 sm:pt-3">
         <div
           aria-hidden="true"
           className="mx-auto mb-1 h-1.5 w-10 rounded-full bg-vk-border dark:bg-vk-dark-border sm:hidden"

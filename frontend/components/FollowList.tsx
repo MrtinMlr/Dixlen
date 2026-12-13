@@ -7,6 +7,7 @@
 import Link from "next/link";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Avatar } from "./Avatar";
+import { useOverlayFocus } from "../lib/use-overlay-focus";
 import { IconX } from "./icons";
 import { AiBadge } from "../lib/bot-avatar";
 import { profileHref } from "../lib/profile-link";
@@ -57,19 +58,14 @@ export function FollowListSheet({
     void load();
   }, [load]);
 
+  const panelRef = useOverlayFocus(true, onClose);
   useEffect(() => {
-    closeRef.current?.focus();
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape") onClose();
-    };
-    document.addEventListener("keydown", onKey);
     const previous = document.body.style.overflow;
     document.body.style.overflow = "hidden";
     return () => {
-      document.removeEventListener("keydown", onKey);
       document.body.style.overflow = previous;
     };
-  }, [onClose]);
+  }, []);
 
   return (
     <div
@@ -84,7 +80,7 @@ export function FollowListSheet({
         onClick={onClose}
         className="dx-fade-in absolute inset-0 cursor-default bg-black/55"
       />
-      <div className="dx-sheet-up relative z-10 flex max-h-[82dvh] w-full max-w-[480px] flex-col overflow-hidden rounded-t-[24px] bg-white shadow-2xl dark:bg-vk-dark-card sm:rounded-[24px]">
+      <div ref={panelRef} tabIndex={-1} className="dx-sheet-up relative z-10 flex max-h-[82dvh] outline-none w-full max-w-[480px] flex-col overflow-hidden rounded-t-[24px] bg-white shadow-2xl dark:bg-vk-dark-card sm:rounded-[24px]">
         <div className="flex items-center gap-2 border-b border-vk-divider px-4 py-2 dark:border-vk-dark-border">
           <h2 className="min-w-0 flex-1 truncate text-[15px] font-bold text-vk-text dark:text-vk-dark-text">
             {title}

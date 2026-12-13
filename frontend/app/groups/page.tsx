@@ -213,7 +213,7 @@ export default function GroupsPage() {
                 href={threadHref(group.conversation_id)}
                 className="flex min-h-11 items-center gap-3 px-4 py-3.5 transition-colors hover:bg-vk-highlight/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-vk-violet dark:hover:bg-vk-dark-alt/60 sm:px-5"
               >
-                <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-vk-violet-soft text-vk-violet dark:bg-vk-violet/15 dark:text-vk-cyan-light">
+                <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-vk-violet-soft text-vk-violet-ink dark:bg-vk-violet/15 dark:text-vk-cyan-light">
                   <IconUsers className="h-5 w-5" />
                 </span>
                 <span className="min-w-0 flex-1">

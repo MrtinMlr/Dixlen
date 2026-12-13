@@ -26,7 +26,7 @@ import { callGemini, type BotHistoryTurn } from "./bot";
 import {
   validBio, validCiphertext, validClientId, validDisplayName, validDurationMs,
   validEmoji, validGifRef, validGifUrl, validIv, validMessageBody, validPassword,
-  validPublicKeyJwk, validTitle, validUsername,
+  validPublicKeyJwk, validSignupConsent, validTitle, validUsername,
 } from "./validate";
 
 export interface Env {
@@ -1975,6 +1975,13 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
       }
       if (!validPassword(body.password)) {
         return error(request, env, 400, "bad_password", "Password must be 8-128 characters.");
+      }
+      // Explicit consent gate: no account is created unless the
+      // signup checkbox sent age_confirmed:true (13+ and agree to
+      // Terms and Privacy). Checked before any DB write / hashing.
+      if (!validSignupConsent(body.age_confirmed)) {
+        return error(request, env, 400, "consent_required",
+          "Confirm you are 13 or older and agree to the Terms and Privacy policy to create an account.");
       }
       const displayName = validDisplayName(body.display_name) ? (body.display_name as string).trim() : username;
       // Invite attribution (migration 0018): the register page

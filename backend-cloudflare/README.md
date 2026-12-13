@@ -30,7 +30,7 @@ Auth: `Authorization: Bearer <token>` everywhere except register/login/reset-pas
 
 | Method | Path | Notes |
 |---|---|---|
-| POST | `/auth/register` | `{username, password, display_name?, ref?}` → 201 `{token, user, recovery_code, invited_by}` — `ref` is the inviter's username from the invite link (0018, aliases `invited_by`/`invite_ref`); attribution only, unknown/bot/self ref ignored, never fails signup — `recovery_code` (`XXXX-XXXX-XXXX`) is shown **once**; the client must make the user save it |
+| POST | `/auth/register` | `{username, password, age_confirmed: true, display_name?, ref?}` — `age_confirmed` is required (explicit 13+ / Terms / Privacy checkbox); missing/false/non-boolean → `400 consent_required`, no account created → 201 `{token, user, recovery_code, invited_by}` — `ref` is the inviter's username from the invite link (0018, aliases `invited_by`/`invite_ref`); attribution only, unknown/bot/self ref ignored, never fails signup — `recovery_code` (`XXXX-XXXX-XXXX`) is shown **once**; the client must make the user save it |
 | POST | `/auth/login` | `{username, password}` → `{token, user}`; bots always 401 |
 | POST | `/auth/recovery-code` | auth → `{ok, recovery_code}`: rotates the recovery code (old one dies immediately, new one shown once). Also how pre-`0010` accounts get their first code. 5/min per user |
 | POST | `/auth/reset-password` | `{username, recovery_code, new_password}` → `{ok, recovery_code}` (fresh code, shown once; the used code is consumed). Code input is case/hyphen/space-insensitive. Wrong code, unknown user, bot and no-code-set account all return the same generic 401 `bad_recovery`; 5/min per IP+username. Revokes all existing JWTs (token_version bump, 0021) |

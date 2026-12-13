@@ -7,6 +7,7 @@ import { Composer } from "./Composer";
 import { PostCard } from "./PostCard";
 import { StoriesRow } from "./Stories";
 import { Avatar } from "./Avatar";
+import { useOverlayFocus } from "../lib/use-overlay-focus";
 import { IconCheck, IconChevronDown, IconInfo } from "./icons";
 import type { PostView } from "../lib/api";
 import { useAuth } from "../lib/auth";
@@ -197,7 +198,7 @@ function SuggestedRow({
               setConfirmingUnfollow(false);
               onFollow();
             }}
-            className="dx-chip min-h-11 shrink-0 whitespace-nowrap text-vk-error"
+            className="dx-chip min-h-11 shrink-0 whitespace-nowrap text-vk-error dark:text-vk-error-light"
           >
             Unfollow?
           </button>
@@ -539,20 +540,22 @@ export function FeedClient({ q }: FeedClientProps) {
     };
   }, [meUsername]);
 
+  // Filter menu: focus the checked option on open, arrows move,
+  // Escape/Tab close and return focus to the Filter button.
+  const filterMenuRef = useOverlayFocus(
+    filterOpen,
+    () => setFilterOpen(false),
+    { mode: "menu" },
+  );
   useEffect(() => {
     if (!filterOpen) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setFilterOpen(false);
-    };
     const onClick = (e: MouseEvent) => {
       if (filterRef.current && !filterRef.current.contains(e.target as Node)) {
         setFilterOpen(false);
       }
     };
-    document.addEventListener("keydown", onKey);
     document.addEventListener("mousedown", onClick);
     return () => {
-      document.removeEventListener("keydown", onKey);
       document.removeEventListener("mousedown", onClick);
     };
   }, [filterOpen]);
@@ -1044,14 +1047,14 @@ export function FeedClient({ q }: FeedClientProps) {
         </h2>
         <Link
           href="/search"
-          className="flex min-h-11 items-center text-sm font-semibold text-vk-violet hover:underline"
+          className="flex min-h-11 items-center text-sm font-semibold text-vk-violet-ink dark:text-vk-violet-light hover:underline"
         >
           See all
         </Link>
       </div>
       <div className="border-t border-vk-divider pt-2 dark:border-vk-dark-border">
         {followError && (
-          <p role="alert" className="px-2 pb-2 text-sm font-semibold text-vk-error">
+          <p role="alert" className="px-2 pb-2 text-sm font-semibold text-vk-error dark:text-vk-error-light">
             {followError}
           </p>
         )}
@@ -1145,7 +1148,7 @@ export function FeedClient({ q }: FeedClientProps) {
                   className={`flex min-h-11 items-center gap-1 rounded-full px-2 text-sm font-semibold transition-colors hover:bg-vk-highlight dark:hover:bg-vk-dark-alt sm:px-3 ${
                     show === "everything"
                       ? "text-vk-text-alt dark:text-vk-dark-muted"
-                      : "text-vk-violet"
+                      : "text-vk-violet-ink dark:text-vk-violet-light"
                   }`}
                 >
                   {show === "everything" ? "Filter" : showLabel}
@@ -1155,6 +1158,7 @@ export function FeedClient({ q }: FeedClientProps) {
                 </button>
                 {filterOpen && (
                   <div
+                    ref={filterMenuRef}
                     role="menu"
                     aria-label="Filter posts"
                     className="dx-menu absolute right-0 top-full z-50 mt-1 max-h-[70vh] w-56 overflow-y-auto"
@@ -1165,6 +1169,7 @@ export function FeedClient({ q }: FeedClientProps) {
                         type="button"
                         role="menuitemradio"
                         aria-checked={show === o.key}
+                        data-autofocus={show === o.key || undefined}
                         onClick={() => {
                           setShow(o.key);
                           setFilterOpen(false);
@@ -1173,7 +1178,7 @@ export function FeedClient({ q }: FeedClientProps) {
                       >
                         {o.label}
                         {show === o.key && (
-                          <IconCheck className="h-4 w-4 shrink-0 text-vk-violet" />
+                          <IconCheck className="h-4 w-4 shrink-0 text-vk-violet-ink dark:text-vk-violet-light" />
                         )}
                       </button>
                     ))}
@@ -1234,7 +1239,7 @@ export function FeedClient({ q }: FeedClientProps) {
               Your favorites ({favorites.length} of {FAVORITES_MAX})
             </h3>
             {favoriteCapNote && (
-              <p role="alert" className="mt-1 text-sm font-semibold text-vk-error">
+              <p role="alert" className="mt-1 text-sm font-semibold text-vk-error dark:text-vk-error-light">
                 {favoriteCapNote}
               </p>
             )}
@@ -1291,7 +1296,7 @@ export function FeedClient({ q }: FeedClientProps) {
             <button
               type="button"
               onClick={() => router.push("/")}
-              className="flex min-h-11 shrink-0 items-center text-sm font-semibold text-vk-violet hover:underline"
+              className="flex min-h-11 shrink-0 items-center text-sm font-semibold text-vk-violet-ink dark:text-vk-violet-light hover:underline"
             >
               Clear
             </button>
@@ -1410,7 +1415,7 @@ export function FeedClient({ q }: FeedClientProps) {
           !tabLoading && (
           <div className="px-4 py-6 text-center">
             {loadMoreError && (
-              <p role="alert" className="mb-3 text-sm font-semibold text-vk-error">
+              <p role="alert" className="mb-3 text-sm font-semibold text-vk-error dark:text-vk-error-light">
                 {loadMoreError}
               </p>
             )}

@@ -61,6 +61,7 @@ import {
   formatVoiceDuration,
 } from "../../lib/chat-voice";
 import { useAuth } from "../../lib/auth";
+import { useOverlayFocus } from "../../lib/use-overlay-focus";
 import {
   RealApiError,
   connectConversation,
@@ -445,7 +446,7 @@ function RealRow({
               </span>
             )}
             {c.other_is_bot && !isSaved && (
-              <span className="shrink-0 rounded-full bg-vk-violet-soft px-1.5 py-0.5 text-[10px] font-bold text-vk-violet dark:bg-vk-dark-alt dark:text-vk-cyan-light">
+              <span className="shrink-0 rounded-full bg-vk-violet-soft px-1.5 py-0.5 text-[10px] font-bold text-vk-violet-ink dark:bg-vk-dark-alt dark:text-vk-cyan-light">
                 BOT
               </span>
             )}
@@ -460,7 +461,7 @@ function RealRow({
                 <span className="sr-only">Muted</span>
               </>
             )}
-            <span className={`ml-auto shrink-0 text-xs ${c.unread > 0 && !c.muted ? "font-semibold text-vk-violet" : "text-vk-text-alt2 dark:text-vk-dark-muted2"}`}>
+            <span className={`ml-auto shrink-0 text-xs ${c.unread > 0 && !c.muted ? "font-semibold text-vk-violet-ink" : "text-vk-text-alt2 dark:text-vk-dark-muted2"}`}>
               {listTime(c.last_at)}
             </span>
           </span>
@@ -708,7 +709,7 @@ export function RealMessagesList() {
       </div>
 
       {error && conversations.length > 0 && (
-        <div role="alert" className="mt-4 rounded-[10px] border border-vk-error/30 bg-red-50 px-4 py-3 text-sm font-medium text-vk-error dark:bg-red-950/40">
+        <div role="alert" className="mt-4 rounded-[10px] border border-vk-error/30 bg-red-50 px-4 py-3 text-sm font-medium text-vk-error dark:text-vk-error-light dark:bg-red-950/40">
           <p>{error}</p>
           <button
             type="button"
@@ -827,7 +828,7 @@ export function RealMessagesList() {
           thread column until a conversation is picked (threads
           open on their own route). */}
       <aside className="sticky top-20 hidden h-[calc(100dvh-10rem)] flex-col items-center justify-center rounded-[24px] border border-vk-divider bg-vk-highlight/60 px-8 text-center dark:border-vk-dark-border dark:bg-vk-dark-alt/60 lg:flex">
-        <span className="flex h-20 w-20 items-center justify-center rounded-full bg-vk-violet-soft text-vk-violet dark:bg-vk-dark-card dark:text-vk-cyan-light">
+        <span className="flex h-20 w-20 items-center justify-center rounded-full bg-vk-violet-soft text-vk-violet-ink dark:bg-vk-dark-card dark:text-vk-cyan-light">
           <IconChat className="h-10 w-10" />
         </span>
         <h2 className="mt-5 text-xl font-bold text-vk-text dark:text-vk-dark-text">
@@ -852,12 +853,12 @@ export function RealMessagesList() {
 // --- Thread --------------------------------------------------------------
 
 const SENDER_COLORS = [
-  "text-vk-violet dark:text-vk-cyan-light",
-  "text-emerald-600 dark:text-emerald-400",
-  "text-amber-600 dark:text-amber-400",
-  "text-rose-600 dark:text-rose-400",
-  "text-sky-600 dark:text-sky-400",
-  "text-fuchsia-600 dark:text-fuchsia-400",
+  "text-vk-violet-ink dark:text-vk-cyan-light",
+  "text-emerald-700 dark:text-emerald-400",
+  "text-amber-700 dark:text-amber-400",
+  "text-rose-700 dark:text-rose-400",
+  "text-sky-700 dark:text-sky-400",
+  "text-fuchsia-700 dark:text-fuchsia-400",
 ];
 
 function senderColor(username: string): string {
@@ -917,6 +918,28 @@ export function RealThread({
   const [deleteTarget, setDeleteTarget] = useState<RealMessage | null>(null);
   const [confirmBusy, setConfirmBusy] = useState(false);
   const [lightbox, setLightbox] = useState<string | null>(null);
+  // Header menu + photo lightbox keyboard: focus in on open,
+  // Escape closes, Tab trapped in the lightbox, focus returns
+  // to the button/photo that opened them.
+  const headerMenuRef = useOverlayFocus(menuOpen, () => setMenuOpen(false), {
+    mode: "menu",
+  });
+  const lightboxRef = useOverlayFocus(
+    lightbox !== null,
+    () => setLightbox(null),
+    { initial: "first" },
+  );
+  // Emoji/sticker panel is inline (focus stays in the composer),
+  // but Escape still closes it. Bubble phase: an overlay on top
+  // (context menu, sheet) consumes Escape first via the hook.
+  useEffect(() => {
+    if (panel === "none") return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setPanel("none");
+    };
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
+  }, [panel]);
   const [hiddenIds, setHiddenIds] = useState<string[]>([]);
   const [other, setOther] = useState<{ username: string; name: string } | null>(
     username ? { username, name: displayName || username } : null,
@@ -2213,7 +2236,7 @@ export function RealThread({
     const timeRow = (
       <span
         className={`inline-flex shrink-0 items-center gap-1 whitespace-nowrap pr-0.5 text-xs font-medium ${
-          mine ? "text-white/80" : "text-vk-text-alt2 dark:text-vk-dark-muted2"
+          mine ? "text-white" : "text-vk-text-alt2 dark:text-vk-dark-muted2"
         }`}
       >
         {m.edited_at ? <span>edited</span> : null}
@@ -2247,10 +2270,10 @@ export function RealThread({
           <p
             className={`text-xs font-semibold ${
               standalone
-                ? "mb-1 text-vk-violet dark:text-vk-cyan-light"
+                ? "mb-1 text-vk-violet-ink dark:text-vk-cyan-light"
                 : mine
-                  ? "text-white/85"
-                  : "text-vk-violet dark:text-vk-cyan-light"
+                  ? "text-white"
+                  : "text-vk-violet-ink dark:text-vk-cyan-light"
             }`}
           >
             Forwarded message
@@ -2271,12 +2294,12 @@ export function RealThread({
               standalone
                 ? `w-52 max-w-full shadow-sm ${
                     mine
-                      ? "border-white/70 bg-vk-violet text-white/90"
+                      ? "border-white/70 bg-vk-violet text-white"
                       : "border-vk-violet bg-white text-vk-text-alt dark:bg-vk-dark-alt dark:text-vk-dark-muted"
                   }`
                 : `w-full ${
                     mine
-                      ? "border-white/70 bg-white/15 text-white/90"
+                      ? "border-white/70 bg-white/15 text-white"
                       : "border-vk-violet bg-vk-violet-soft text-vk-text-alt dark:bg-vk-dark-card dark:text-vk-dark-muted"
                   }`
             }`}
@@ -2330,7 +2353,7 @@ export function RealThread({
               <IconLockSmall className="h-4 w-4 shrink-0" aria-hidden="true" />
               Can’t decrypt on this device
             </p>
-            <p className="mt-1 text-[13px] leading-5 opacity-80">
+            <p className="mt-1 text-[13px] leading-5">
               This message was encrypted for another device or an
               older key — for example sent before end-to-end
               encryption was set up here, or after this device’s
@@ -2340,7 +2363,7 @@ export function RealThread({
             </p>
           </div>
         ) : m.enc && !displayBody(m) ? (
-          <p className="text-[15px] italic leading-6 opacity-80">
+          <p className="text-[15px] italic leading-6">
             🔒 Encrypted message
           </p>
         ) : (
@@ -2358,8 +2381,8 @@ export function RealThread({
     let content: ReactNode;
     if (m.deleted_at) {
       content = (
-        <div className={`rounded-[20px] px-4 py-2.5 shadow-sm ${mine ? "bg-vk-violet/70 text-white" : "bg-white text-vk-text dark:bg-vk-dark-alt dark:text-vk-dark-text"}`}>
-          <p className="text-[15px] italic leading-6 opacity-80">Message deleted</p>
+        <div className={`rounded-[20px] px-4 py-2.5 shadow-sm ${mine ? "bg-vk-violet text-white" : "bg-white text-vk-text dark:bg-vk-dark-alt dark:text-vk-dark-text"}`}>
+          <p className="text-[15px] italic leading-6">Message deleted</p>
         </div>
       );
     } else if (sticker) {
@@ -2372,7 +2395,7 @@ export function RealThread({
           ) : (
             <img
               src={assetUrl(sticker.path)}
-              alt="Artwork sticker"
+              alt={`Artwork sticker from ${mine ? "you" : senderName}`}
               className="h-40 w-40 rounded-[24px] object-cover shadow-sm"
             />
           )}
@@ -2507,7 +2530,7 @@ export function RealThread({
         <div className="relative overflow-hidden rounded-[20px] shadow-sm">
           <img
             src={gifSrc}
-            alt={gifLabel(m.media_url)}
+            alt={`${gifLabel(m.media_url)}, from ${mine ? "you" : senderName}`}
             loading="lazy"
             className="max-h-72 w-64 max-w-full object-cover"
           />
@@ -2528,7 +2551,7 @@ export function RealThread({
             aria-label="Open photo full screen"
             className="relative block w-full"
           >
-            <img src={mediaUrl} alt={(displayBody(m) === UNDECRYPTABLE ? null : displayBody(m)) || m.media_name || "Photo"} className="max-h-80 w-full min-w-52 object-cover" loading="lazy" />
+            <img src={mediaUrl} alt={`Photo from ${mine ? "you" : senderName}${(displayBody(m) === UNDECRYPTABLE ? null : displayBody(m)) || m.media_name ? `: ${(displayBody(m) === UNDECRYPTABLE ? null : displayBody(m)) || m.media_name}` : ""}`} className="max-h-80 w-full min-w-52 object-cover" loading="lazy" />
             {!displayBody(m) && (
               <span className="absolute bottom-2 right-2 rounded-full bg-black/45 px-2 py-0.5 text-white [&_span]:text-white">
                 {timeRow}
@@ -2538,7 +2561,7 @@ export function RealThread({
           {displayBody(m) && (
             <div className="px-3.5 py-2">
               {displayBody(m) === UNDECRYPTABLE ? (
-                <p className="max-w-72 text-[13px] leading-5 opacity-80">
+                <p className="max-w-72 text-[13px] leading-5">
                   <span className="font-semibold">🔒 Can’t decrypt the caption on this device.</span>{" "}
                   It was encrypted for another device or an older
                   key; new messages in this chat still work.
@@ -2556,14 +2579,14 @@ export function RealThread({
     } else if (m.kind === "file") {
       content = (
         <div className={`flex items-center gap-3 rounded-[20px] px-3.5 py-3 shadow-sm ${mine ? "rounded-br-md bg-vk-violet text-white" : "rounded-bl-md bg-white text-vk-text dark:bg-vk-dark-alt dark:text-vk-dark-text"}`}>
-          <span className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-full ${mine ? "bg-white/20 text-white" : "bg-vk-violet-soft text-vk-violet dark:bg-vk-dark-card dark:text-vk-cyan-light"}`}>
+          <span className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-full ${mine ? "bg-white/20 text-white" : "bg-vk-violet-soft text-vk-violet-ink dark:bg-vk-dark-card dark:text-vk-cyan-light"}`}>
             <IconFileDoc className="h-5 w-5" />
           </span>
           <span className="min-w-0 flex-1">
             <span className="block max-w-52 truncate text-[15px] font-semibold">
               {m.media_name || "File"}
             </span>
-            <span className={`block text-xs ${mine ? "text-white/80" : "text-vk-text-alt dark:text-vk-dark-muted"}`}>
+            <span className={`block text-xs ${mine ? "text-white" : "text-vk-text-alt dark:text-vk-dark-muted"}`}>
               {fileSize(m.media_size)}
               {m.media_size ? " · " : ""}
               {timeRow}
@@ -2600,7 +2623,7 @@ export function RealThread({
         {unreadDividerId === m.id && (
           <div className="flex items-center gap-3 py-2" role="separator" aria-label="Unread messages">
             <span className="h-px flex-1 bg-vk-violet/50" aria-hidden="true" />
-            <span className="text-xs font-bold text-vk-violet dark:text-vk-cyan-light">Unread messages</span>
+            <span className="text-xs font-bold text-vk-violet-ink dark:text-vk-cyan-light">Unread messages</span>
             <span className="h-px flex-1 bg-vk-violet/50" aria-hidden="true" />
           </div>
         )}
@@ -2713,7 +2736,7 @@ export function RealThread({
         onClick();
         setMenuOpen(false);
       }}
-      className={`dx-menu-item justify-between ${opts?.danger ? "text-vk-red" : ""}`}
+      className={`dx-menu-item justify-between ${opts?.danger ? "text-vk-red dark:text-vk-error-light" : ""}`}
     >
       <span>{label}</span>
       {opts?.hint && (
@@ -2778,17 +2801,17 @@ export function RealThread({
             <span className="flex max-w-[9rem] items-center gap-1.5 truncate text-[15px] font-semibold text-vk-text dark:text-vk-dark-text sm:max-w-[14rem]">
               <span className="min-w-0 truncate">{title}</span>
               {isBot && (
-                <span className="shrink-0 rounded-full bg-vk-violet-soft px-1.5 py-0.5 text-[10px] font-bold text-vk-violet dark:bg-vk-dark-card dark:text-vk-cyan-light">
+                <span className="shrink-0 rounded-full bg-vk-violet-soft px-1.5 py-0.5 text-[10px] font-bold text-vk-violet-ink dark:bg-vk-dark-card dark:text-vk-cyan-light">
                   BOT
                 </span>
               )}
               {muted && <IconMute className="h-4 w-4 shrink-0 text-vk-text-alt2" aria-label="Muted" />}
               {encState === "on" && (
-                <IconLockSmall className="h-4 w-4 shrink-0 text-vk-violet dark:text-vk-cyan-light" aria-label="End-to-end encrypted" />
+                <IconLockSmall className="h-4 w-4 shrink-0 text-vk-violet-ink dark:text-vk-cyan-light" aria-label="End-to-end encrypted" />
               )}
               {!isSaved && (encState === "off" || encState === "bot") && (
                 <IconLockOff
-                  className="h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400"
+                  className="h-4 w-4 shrink-0 text-amber-700 dark:text-amber-400"
                   aria-label={
                     encState === "bot"
                       ? "Not end-to-end encrypted"
@@ -2843,7 +2866,7 @@ export function RealThread({
                 className="fixed inset-0 z-40 cursor-default"
                 onClick={() => setMenuOpen(false)}
               />
-              <div role="menu" className="dx-menu absolute right-0 top-12 z-50 w-64">
+              <div ref={headerMenuRef} role="menu" aria-label="Conversation options" className="dx-menu absolute right-0 top-12 z-50 w-64">
                 {!isSaved && menuItem("Chat details", () => setProfileOpen(true))}
                 {!isSaved && menuItem(muted ? "Unmute" : "Mute", () => void toggleMute())}
                 {menuItem("Search", () => setSearchOpen(true))}
@@ -2934,7 +2957,7 @@ export function RealThread({
       )}
 
       {error && (
-        <p role="alert" className="rounded-[10px] shadow-lg border border-vk-error/30 bg-red-50 px-4 py-2.5 text-sm font-medium text-vk-error dark:bg-red-950/40">
+        <p role="alert" className="rounded-[10px] shadow-lg border border-vk-error/30 bg-red-50 px-4 py-2.5 text-sm font-medium text-vk-error dark:text-vk-error-light dark:bg-red-950/40">
           {error}
         </p>
       )}
@@ -3083,7 +3106,7 @@ export function RealThread({
             <div className="dx-pop absolute inset-x-3 bottom-full z-20 mb-2 flex items-center gap-3 rounded-2xl bg-vk-highlight px-4 py-2.5 shadow-lg dark:bg-vk-dark-alt">
               <span className="h-9 w-1 shrink-0 rounded-full bg-vk-violet" aria-hidden="true" />
               <span className="min-w-0 flex-1">
-                <span className="block text-[13px] font-bold text-vk-violet dark:text-vk-cyan-light">
+                <span className="block text-[13px] font-bold text-vk-violet-ink dark:text-vk-cyan-light">
                   {editing
                     ? "Edit message"
                     : `Reply to ${replyTo!.sender?.display_name || replyTo!.sender?.username || replyTo!.sender_username || title}`}
@@ -3304,7 +3327,7 @@ export function RealThread({
       )}
 
       {lightbox && (
-        <div className="fixed inset-0 z-[96] flex items-center justify-center bg-black/90 p-4" role="dialog" aria-modal="true" aria-label="Photo">
+        <div ref={lightboxRef} className="fixed inset-0 z-[96] flex items-center justify-center bg-black/90 p-4" role="dialog" aria-modal="true" aria-label="Photo">
           <button
             type="button"
             aria-hidden="true"

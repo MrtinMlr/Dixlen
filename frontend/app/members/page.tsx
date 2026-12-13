@@ -81,7 +81,7 @@ function PersonRow({ person, isOwn }: { person: SocialUser; isOwn: boolean }) {
           </p>
         )}
         {error && (
-          <p role="alert" className="mt-1 text-[13px] font-medium text-vk-error">
+          <p role="alert" className="mt-1 text-[13px] font-medium text-vk-error dark:text-vk-error-light">
             {error}
           </p>
         )}
@@ -253,7 +253,7 @@ export default function MembersPage() {
       {error && (
         <p
           role="alert"
-          className="mt-4 rounded-[10px] border border-vk-error/30 bg-red-50 px-4 py-3 text-sm font-medium text-vk-error dark:bg-red-950/40"
+          className="mt-4 rounded-[10px] border border-vk-error/30 bg-red-50 px-4 py-3 text-sm font-medium text-vk-error dark:text-vk-error-light dark:bg-red-950/40"
         >
           {error}
         </p>

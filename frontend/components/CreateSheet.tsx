@@ -30,6 +30,7 @@ import {
 } from "../lib/posts-api";
 import { uploadReelPoster } from "../lib/reel-poster";
 import { RealApiError } from "../lib/real-api";
+import { useOverlayFocus } from "../lib/use-overlay-focus";
 import { StoryViewer, realToViewerStory } from "./Stories";
 import {
   IconBroadcast,
@@ -88,6 +89,12 @@ export function CreateSheet({
     return () => window.removeEventListener("dixlen:create", onCreate);
   }, []);
 
+  // Focus in on open, Tab trapped, Escape closes (unless a
+  // publish is in flight), focus returns to the + that opened it.
+  const panelRef = useOverlayFocus(open, () => {
+    if (!publishBusyRef.current) onClose();
+  }, { focusKey: view.name });
+
   useEffect(() => {
     if (!open) return;
     const pending = pendingKindRef.current;
@@ -102,14 +109,9 @@ export function CreateSheet({
         ? `${KIND_LABEL[pending]} publishing needs a real account. Log in to publish for real.`
         : "",
     );
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape" && !publishBusyRef.current) onClose();
-    };
-    document.addEventListener("keydown", onKey);
     const previousOverflow = document.body.style.overflow;
     document.body.style.overflow = "hidden";
     return () => {
-      document.removeEventListener("keydown", onKey);
       document.body.style.overflow = previousOverflow;
     };
   }, [open, onClose]);
@@ -200,7 +202,7 @@ export function CreateSheet({
         }}
         className="dx-fade-in absolute inset-0 cursor-default bg-black/60"
       />
-      <div className="dx-sheet-up absolute inset-x-0 bottom-0 max-h-[92dvh] overflow-y-auto rounded-t-3xl bg-white px-4 pb-[calc(1rem+env(safe-area-inset-bottom))] pt-2 shadow-vk-over-dark dark:bg-vk-dark-card sm:inset-x-auto sm:bottom-auto sm:left-1/2 sm:top-1/2 sm:w-full sm:max-w-[560px] sm:-translate-x-1/2 sm:-translate-y-1/2 sm:rounded-3xl sm:pb-5 sm:pt-3">
+      <div ref={panelRef} tabIndex={-1} className="dx-sheet-up absolute inset-x-0 bottom-0 max-h-[92dvh] outline-none overflow-y-auto rounded-t-3xl bg-white px-4 pb-[calc(1rem+env(safe-area-inset-bottom))] pt-2 shadow-vk-over-dark dark:bg-vk-dark-card sm:inset-x-auto sm:bottom-auto sm:left-1/2 sm:top-1/2 sm:w-full sm:max-w-[560px] sm:-translate-x-1/2 sm:-translate-y-1/2 sm:rounded-3xl sm:pb-5 sm:pt-3">
         <div
           aria-hidden="true"
           className="mx-auto mb-1 h-1.5 w-10 rounded-full bg-vk-border dark:bg-vk-dark-border sm:hidden"
@@ -321,7 +323,7 @@ function PublishedView({
   };
   return (
     <div className="px-2 pb-2 pt-2 text-center">
-      <span className="mx-auto flex h-14 w-14 items-center justify-center rounded-full bg-vk-violet-soft text-vk-violet dark:bg-vk-violet/15 dark:text-vk-cyan-light">
+      <span className="mx-auto flex h-14 w-14 items-center justify-center rounded-full bg-vk-violet-soft text-vk-violet-ink dark:bg-vk-violet/15 dark:text-vk-cyan-light">
         <IconCheckCircle className="h-8 w-8" />
       </span>
       <p className="mt-3 text-base font-bold text-vk-text dark:text-vk-dark-text">
@@ -721,7 +723,7 @@ function RealComposer({
             onClick={() => libraryRef.current?.click()}
             className="flex min-h-28 flex-col items-center justify-center gap-2 rounded-[14px] border border-dashed border-vk-border px-3 py-4 text-center transition-colors hover:bg-vk-highlight focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-vk-violet dark:border-vk-dark-border dark:hover:bg-vk-dark-alt"
           >
-            <IconImage className="h-7 w-7 text-vk-violet" />
+            <IconImage className="h-7 w-7 text-vk-violet-ink dark:text-vk-violet-light" />
             <span className="text-sm font-semibold text-vk-text dark:text-vk-dark-text">
               Choose from device
             </span>
@@ -734,7 +736,7 @@ function RealComposer({
             onClick={() => cameraRef.current?.click()}
             className="flex min-h-28 flex-col items-center justify-center gap-2 rounded-[14px] border border-dashed border-vk-border px-3 py-4 text-center transition-colors hover:bg-vk-highlight focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-vk-violet dark:border-vk-dark-border dark:hover:bg-vk-dark-alt"
           >
-            <IconCamera className="h-7 w-7 text-vk-violet" />
+            <IconCamera className="h-7 w-7 text-vk-violet-ink dark:text-vk-violet-light" />
             <span className="text-sm font-semibold text-vk-text dark:text-vk-dark-text">
               Camera
             </span>
@@ -861,7 +863,7 @@ function RealComposer({
         </p>
       )}
       {error && (
-        <div role="alert" className="mt-3 rounded-[10px] border border-vk-error/30 bg-red-50 px-4 py-3 text-sm font-medium text-vk-error dark:bg-red-950/40">
+        <div role="alert" className="mt-3 rounded-[10px] border border-vk-error/30 bg-red-50 px-4 py-3 text-sm font-medium text-vk-error dark:text-vk-error-light dark:bg-red-950/40">
           <p>{error}</p>
           {file && !photoAsReel && (
             <button

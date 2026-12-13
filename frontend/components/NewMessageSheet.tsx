@@ -24,6 +24,7 @@ import {
   RealApiError,
   uploadConversationAvatar,
 } from "../lib/real-api";
+import { useOverlayFocus } from "../lib/use-overlay-focus";
 import {
   IconCamera,
   IconCheck,
@@ -150,6 +151,7 @@ function PersonAvatar({
       <img
         src={assetUrl(user.avatar_url)}
         alt=""
+        aria-hidden="true"
         className={`${size} shrink-0 rounded-full object-cover`}
       />
     );
@@ -158,7 +160,7 @@ function PersonAvatar({
   return (
     <span
       aria-hidden="true"
-      className={`${size} flex shrink-0 items-center justify-center rounded-full bg-vk-violet-soft font-semibold text-vk-violet dark:bg-vk-dark-alt`}
+      className={`${size} flex shrink-0 items-center justify-center rounded-full bg-vk-violet-soft font-semibold text-vk-violet-ink dark:text-vk-violet-light dark:bg-vk-dark-alt`}
     >
       {initial}
     </span>
@@ -170,7 +172,7 @@ function AiAvatar({ ai }: { ai: AiSuggestion }) {
     return (
       <span className="flex h-12 w-12 shrink-0 items-center justify-center rounded-full bg-white ring-1 ring-vk-border dark:ring-vk-dark-border">
         {/* eslint-disable-next-line @next/next/no-img-element -- repo brand asset via assetUrl */}
-        <img src={assetUrl(ai.logo)} alt="" className="h-7 w-7 object-contain" />
+        <img src={assetUrl(ai.logo)} alt="" aria-hidden="true" className="h-7 w-7 object-contain" />
       </span>
     );
   }
@@ -434,7 +436,7 @@ function CreateFlow({
             <button
               type="button"
               onClick={clearPhoto}
-              className="flex min-h-11 items-center px-2 text-[13px] font-semibold text-vk-violet hover:underline"
+              className="flex min-h-11 items-center px-2 text-[13px] font-semibold text-vk-violet-ink dark:text-vk-violet-light hover:underline"
             >
               Remove photo
             </button>
@@ -476,7 +478,7 @@ function CreateFlow({
                 type="button"
                 onClick={() => toggle(u)}
                 aria-label={`Remove @${u.username}`}
-                className="dx-chip flex items-center gap-1.5 rounded-full bg-vk-violet-soft py-1 pl-1 pr-2.5 text-[13px] font-medium text-vk-violet dark:bg-vk-dark-alt"
+                className="dx-chip flex items-center gap-1.5 rounded-full bg-vk-violet-soft py-1 pl-1 pr-2.5 text-[13px] font-medium text-vk-violet-ink dark:text-vk-violet-light dark:bg-vk-dark-alt"
               >
                 <PersonAvatar user={u} size="h-5 w-5 text-[10px]" />
                 {u.display_name || `@${u.username}`}
@@ -510,7 +512,7 @@ function CreateFlow({
             </p>
           )}
           {!searching && searchError && (
-            <p role="alert" className="px-4 py-3 text-sm text-vk-error">
+            <p role="alert" className="px-4 py-3 text-sm text-vk-error dark:text-vk-error-light">
               Search failed: {searchError}
             </p>
           )}
@@ -541,7 +543,7 @@ function CreateFlow({
                   <span className="flex items-center gap-1.5 truncate text-[15px] font-medium text-vk-text dark:text-vk-dark-text">
                     <span className="min-w-0 truncate">{u.display_name || u.username}</span>
                     {u.is_bot && (
-                      <span className="shrink-0 rounded-full bg-vk-violet-soft px-1.5 py-0.5 text-[10px] font-bold text-vk-violet dark:bg-vk-dark-alt dark:text-vk-cyan-light">
+                      <span className="shrink-0 rounded-full bg-vk-violet-soft px-1.5 py-0.5 text-[10px] font-bold text-vk-violet-ink dark:bg-vk-dark-alt dark:text-vk-cyan-light">
                         BOT
                       </span>
                     )}
@@ -572,7 +574,7 @@ function CreateFlow({
           making a failed create look like a silent no-op. */}
       <div className="border-t border-vk-divider px-4 pb-[calc(0.75rem+env(safe-area-inset-bottom))] pt-3 dark:border-vk-dark-border">
         {error && (
-          <p role="alert" aria-live="assertive" className="px-1 pb-2.5 text-sm font-medium text-vk-error">
+          <p role="alert" aria-live="assertive" className="px-1 pb-2.5 text-sm font-medium text-vk-error dark:text-vk-error-light">
             {error}
           </p>
         )}
@@ -689,20 +691,17 @@ export function NewMessageSheet({
     };
   }, [open ]);
 
-  // Escape closes; body scroll locks while the sheet is up.
+  // Focus in on open, Tab trapped, Escape closes, focus returns
+  // to the compose button; body scroll locks while the sheet is up.
+  const panelRef = useOverlayFocus(open, onClose, { focusKey: view });
   useEffect(() => {
     if (!open) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
-    };
-    document.addEventListener("keydown", onKey);
     const prevOverflow = document.body.style.overflow;
     document.body.style.overflow = "hidden";
     return () => {
-      document.removeEventListener("keydown", onKey);
       document.body.style.overflow = prevOverflow;
     };
-  }, [open, onClose]);
+  }, [open]);
 
   useEffect(() => {
     if (searchOpen) searchInputRef.current?.focus();
@@ -803,7 +802,7 @@ export function NewMessageSheet({
         onClick={onClose}
         className="dx-fade-in absolute inset-0 bg-black/45"
       />
-      <div className="dx-sheet-up relative flex h-full w-full flex-col bg-vk-bg dark:bg-vk-dark-bg sm:h-auto sm:max-h-[86dvh] sm:max-w-[520px] sm:rounded-3xl sm:shadow-vk-over sm:dark:shadow-vk-over-dark">
+      <div ref={panelRef} tabIndex={-1} className="dx-sheet-up relative flex h-full w-full flex-col outline-none bg-vk-bg dark:bg-vk-dark-bg sm:h-auto sm:max-h-[86dvh] sm:max-w-[520px] sm:rounded-3xl sm:shadow-vk-over sm:dark:shadow-vk-over-dark">
         {view !== "main" ? (
           <CreateFlow
             kind={view}
@@ -870,7 +869,7 @@ export function NewMessageSheet({
               )}
 
               {error && (
-                <p role="alert" className="px-1 pt-3 text-sm text-vk-error">
+                <p role="alert" className="px-1 pt-3 text-sm text-vk-error dark:text-vk-error-light">
                   {error}
                 </p>
               )}

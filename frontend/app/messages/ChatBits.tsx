@@ -39,6 +39,7 @@ import {
 import { EMOJI_LIST, REACTION_EMOJIS } from "../../components/StickerPanel";
 import { SafeImage, SafeVideo } from "../../components/SafeMedia";
 import { formatVoiceDuration } from "../../lib/chat-voice";
+import { useOverlayFocus } from "../../lib/use-overlay-focus";
 import { listRealPosts } from "../../lib/posts-api";
 import {
   REAL_API_URL,
@@ -201,8 +202,8 @@ export function PinnedBar({
         className="flex h-full min-w-0 flex-1 items-center gap-2 text-left"
       >
         <span className="h-5 w-[3px] shrink-0 rounded-full bg-vk-violet" aria-hidden="true" />
-        <IconThumbtack className="h-3.5 w-3.5 shrink-0 text-vk-violet dark:text-vk-cyan-light" />
-        <span className="shrink-0 text-[13px] font-bold leading-none text-vk-violet dark:text-vk-cyan-light">
+        <IconThumbtack className="h-3.5 w-3.5 shrink-0 text-vk-violet-ink dark:text-vk-cyan-light" />
+        <span className="shrink-0 text-[13px] font-bold leading-none text-vk-violet-ink dark:text-vk-cyan-light">
           Pinned message
         </span>
         <span className="min-w-0 flex-1 truncate text-[13px] leading-none text-vk-text-alt dark:text-vk-dark-muted">
@@ -377,7 +378,7 @@ export function TelegramComposer({
           {...keepFocus}
           aria-label="Emoji and stickers"
           aria-expanded={stickersOpen}
-          className={`${iconBtn} ${stickersOpen ? "text-vk-violet dark:text-vk-cyan-light" : ""}`}
+          className={`${iconBtn} ${stickersOpen ? "text-vk-violet-ink dark:text-vk-cyan-light" : ""}`}
         >
           <IconSmile className="h-6 w-6" />
         </button>
@@ -442,18 +443,15 @@ export function Sheet({
   label,
   onClose,
   children,
+  focusKey,
 }: {
   label: string;
   onClose: () => void;
   children: ReactNode;
+  /** View identity inside the sheet; changing it refocuses. */
+  focusKey?: unknown;
 }) {
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [onClose]);
+  const panelRef = useOverlayFocus(true, onClose, { focusKey });
   return (
     <div className="fixed inset-0 z-[90]" role="dialog" aria-modal="true" aria-label={label}>
       <button
@@ -463,7 +461,7 @@ export function Sheet({
         onClick={onClose}
         className="dx-fade-in absolute inset-0 cursor-default bg-black/55"
       />
-      <div className="dx-sheet-up absolute inset-x-0 bottom-0 max-h-[86dvh] overflow-y-auto rounded-t-[28px] bg-white px-5 pb-[calc(1.25rem+env(safe-area-inset-bottom))] pt-3 dark:bg-vk-dark-card sm:inset-x-auto sm:bottom-auto sm:left-1/2 sm:top-1/2 sm:w-full sm:max-w-[480px] sm:-translate-x-1/2 sm:-translate-y-1/2 sm:rounded-[28px]">
+      <div ref={panelRef} tabIndex={-1} className="dx-sheet-up absolute inset-x-0 bottom-0 max-h-[86dvh] outline-none overflow-y-auto rounded-t-[28px] bg-white px-5 pb-[calc(1.25rem+env(safe-area-inset-bottom))] pt-3 dark:bg-vk-dark-card sm:inset-x-auto sm:bottom-auto sm:left-1/2 sm:top-1/2 sm:w-full sm:max-w-[480px] sm:-translate-x-1/2 sm:-translate-y-1/2 sm:rounded-[28px]">
         <div className="mx-auto mb-3 h-1.5 w-12 rounded-full bg-vk-border dark:bg-vk-dark-border sm:hidden" aria-hidden="true" />
         {children}
       </div>
@@ -493,7 +491,7 @@ export function ConfirmDialog({
       <h2 className="text-lg font-bold text-vk-text dark:text-vk-dark-text">{title}</h2>
       <p className="mt-1.5 text-sm leading-6 text-vk-text-alt dark:text-vk-dark-muted">{body}</p>
       <div className="mt-5 flex gap-2">
-        <button type="button" onClick={onClose} className="dx-btn dx-btn-secondary flex-1">
+        <button type="button" data-autofocus onClick={onClose} className="dx-btn dx-btn-secondary flex-1">
           Cancel
         </button>
         <button
@@ -537,13 +535,9 @@ export function MessageContextMenu({
   onClose: () => void;
 }) {
   const [expanded, setExpanded] = useState(false);
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [onClose]);
+  // Focus the first reaction on open, arrows move through
+  // reactions/actions, Escape/Tab close and return focus.
+  const menuRef = useOverlayFocus(true, onClose, { mode: "menu" });
 
   const width = 272;
   const left = Math.max(8, Math.min(x - width / 2, window.innerWidth - width - 8));
@@ -563,6 +557,7 @@ export function MessageContextMenu({
         className="dx-fade-in absolute inset-0 cursor-default bg-black/35"
       />
       <div
+        ref={menuRef}
         className="dx-pop absolute"
         style={{ left, top, width, transformOrigin: "top center" }}
       >
@@ -621,7 +616,7 @@ export function MessageContextMenu({
               }}
               className={`flex min-h-11 w-full items-center gap-3 rounded-[14px] px-3 text-left text-[15px] font-medium hover:bg-vk-highlight dark:hover:bg-vk-dark-alt ${
                 action.danger
-                  ? "text-vk-red"
+                  ? "text-vk-red dark:text-vk-error-light"
                   : "text-vk-text dark:text-vk-dark-text"
               }`}
             >
@@ -797,7 +792,7 @@ export function AttachSheet({
                 onClick={() => galleryInput.current?.click()}
                 className="dx-press flex min-h-28 flex-col items-center justify-center gap-2 rounded-[20px] bg-vk-highlight px-4 py-5 text-sm font-semibold text-vk-text dark:bg-vk-dark-alt dark:text-vk-dark-text"
               >
-                <IconImage className="h-7 w-7 text-vk-violet dark:text-vk-cyan-light" />
+                <IconImage className="h-7 w-7 text-vk-violet-ink dark:text-vk-cyan-light" />
                 Choose photos
               </button>
               <button
@@ -805,7 +800,7 @@ export function AttachSheet({
                 onClick={() => cameraInput.current?.click()}
                 className="dx-press flex min-h-28 flex-col items-center justify-center gap-2 rounded-[20px] bg-vk-highlight px-4 py-5 text-sm font-semibold text-vk-text dark:bg-vk-dark-alt dark:text-vk-dark-text"
               >
-                <IconCamera className="h-7 w-7 text-vk-violet dark:text-vk-cyan-light" />
+                <IconCamera className="h-7 w-7 text-vk-violet-ink dark:text-vk-cyan-light" />
                 Take photo
               </button>
             </div>
@@ -894,7 +889,7 @@ export function AttachSheet({
               onClick={() => fileInput.current?.click()}
               className="dx-press flex min-h-28 w-full flex-col items-center justify-center gap-2 rounded-[20px] bg-vk-highlight px-4 py-5 text-sm font-semibold text-vk-text dark:bg-vk-dark-alt dark:text-vk-dark-text"
             >
-              <IconAttach className="h-7 w-7 text-vk-violet dark:text-vk-cyan-light" />
+              <IconAttach className="h-7 w-7 text-vk-violet-ink dark:text-vk-cyan-light" />
               Choose files
             </button>
           ) : (
@@ -902,7 +897,7 @@ export function AttachSheet({
               <ul className="divide-y divide-vk-divider dark:divide-vk-dark-border">
                 {files.map((file, i) => (
                   <li key={`${file.name}-${i}`} className="flex items-center gap-3 py-2.5">
-                    <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-vk-violet-soft text-vk-violet dark:bg-vk-dark-alt dark:text-vk-cyan-light">
+                    <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-vk-violet-soft text-vk-violet-ink dark:bg-vk-dark-alt dark:text-vk-cyan-light">
                       <IconFileDoc className="h-5 w-5" />
                     </span>
                     <span className="min-w-0 flex-1">
@@ -1108,7 +1103,7 @@ export function LinkifiedText({
 }) {
   const linkClass = mine
     ? "font-medium text-white underline decoration-white/70 underline-offset-2 [overflow-wrap:anywhere]"
-    : "font-medium text-vk-violet underline decoration-vk-violet/50 underline-offset-2 [overflow-wrap:anywhere] dark:text-vk-cyan-light dark:decoration-vk-cyan-light/50";
+    : "font-medium text-vk-violet-ink underline decoration-vk-violet/50 underline-offset-2 [overflow-wrap:anywhere] dark:text-vk-cyan-light dark:decoration-vk-cyan-light/50";
   const parts: ReactNode[] = [];
   let last = 0;
   for (const match of text.matchAll(LINK_TOKEN_RE)) {
@@ -1275,7 +1270,7 @@ export function VoiceBubble({
         </span>
         <span
           className={`mt-1.5 flex items-center justify-between text-xs font-medium ${
-            mine ? "text-white/85" : "text-vk-text-alt dark:text-vk-dark-muted"
+            mine ? "text-white" : "text-vk-text-alt dark:text-vk-dark-muted"
           }`}
         >
           <span>{formatVoiceDuration(shown)}</span>
@@ -1335,7 +1330,7 @@ export function VoiceRecordingBar({
         type="button"
         onClick={onCancel}
         disabled={sending}
-        className="dx-press flex h-10 items-center rounded-full px-3 text-[15px] font-semibold text-vk-red disabled:opacity-50"
+        className="dx-press flex h-10 items-center rounded-full px-3 text-[15px] font-semibold text-vk-red dark:text-vk-error-light disabled:opacity-50"
       >
         Cancel
       </button>
@@ -1392,6 +1387,7 @@ export function PostShareCard({
         {mediaUrl && isVideo ? (
           <SafeVideo
             src={mediaUrl}
+            label={`Shared post${authorUsername ? ` by @${authorUsername}` : ""}${caption ? `: ${caption}` : ""}`}
             caption={caption ?? undefined}
             compact
             className="absolute inset-0 h-full w-full object-cover"
@@ -1399,6 +1395,7 @@ export function PostShareCard({
         ) : mediaUrl ? (
           <SafeImage
             src={mediaUrl}
+            alt={`Shared post${authorUsername ? ` by @${authorUsername}` : ""}${caption ? `: ${caption}` : ""}`}
             caption={caption ?? undefined}
             compact
             className="absolute inset-0 h-full w-full object-cover"
@@ -1484,6 +1481,7 @@ export function StoryReplyCard({
           {mediaUrl && isVideo ? (
             <SafeVideo
               src={mediaUrl}
+              label={`${label}${authorUsername ? `, story by @${authorUsername}` : ""}${caption ? `: ${caption}` : ""}`}
               caption={caption ?? undefined}
               compact
               className={`absolute inset-0 h-full w-full object-cover ${expired ? "opacity-60" : ""}`}
@@ -1491,6 +1489,7 @@ export function StoryReplyCard({
           ) : mediaUrl ? (
             <SafeImage
               src={mediaUrl}
+              alt={`${label}${authorUsername ? `, story by @${authorUsername}` : ""}${caption ? `: ${caption}` : ""}`}
               caption={caption ?? undefined}
               compact
               className={`absolute inset-0 h-full w-full object-cover ${expired ? "opacity-60" : ""}`}

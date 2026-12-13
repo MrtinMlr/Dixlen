@@ -349,6 +349,7 @@ export default function RealProfileView({
                   </button>
                   <button
                     type="button"
+                    autoFocus
                     onClick={() => setConfirmingUnfollow(false)}
                     className="dx-btn dx-btn-secondary min-h-11 min-w-[7.5rem] flex-1 whitespace-nowrap"
                   >
@@ -406,7 +407,7 @@ export default function RealProfileView({
       </div>
 
       {error && (
-        <p role="alert" className="mx-1 mt-3 text-sm font-semibold text-vk-error">
+        <p role="alert" className="mx-1 mt-3 text-sm font-semibold text-vk-error dark:text-vk-error-light">
           {error}
         </p>
       )}

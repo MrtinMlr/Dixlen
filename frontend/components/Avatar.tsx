@@ -125,7 +125,7 @@ export function Avatar({
             {hasPhoto ? (
               <Image
                 src={`${assetUrl(effectiveAvatarUrl as string)}${ownOverride && ownOverride.version >= 1 ? `${assetUrl(effectiveAvatarUrl as string).includes("?") ? "&" : "?"}v=${ownOverride.version}` : ""}`}
-                alt={displayName ?? username}
+                alt={`${displayName ?? username}'s profile photo`}
                 fill
                 sizes="164px"
                 className="object-cover"
@@ -134,7 +134,7 @@ export function Avatar({
             ) : (
               <span
                 role="img"
-                aria-label={displayName ?? username}
+                aria-label={`${displayName ?? username}'s profile photo`}
                 style={
                   pixelSize
                     ? { fontSize: Math.max(10, Math.round(px * 0.38)) }
