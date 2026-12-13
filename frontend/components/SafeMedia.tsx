@@ -49,7 +49,7 @@ export function MediaErrorState({
       role="alert"
       className={`flex flex-col items-center justify-center gap-2 bg-gradient-to-br from-vk-violet-soft via-vk-highlight to-vk-highlight px-3 text-center dark:from-vk-dark-alt dark:via-vk-dark-alt dark:to-vk-dark-card ${className}`}
     >
-      <span className="flex h-11 w-11 items-center justify-center rounded-full bg-white/70 text-vk-violet dark:bg-white/10 dark:text-vk-dark-text">
+      <span className="flex h-11 w-11 items-center justify-center rounded-full bg-white/70 text-vk-violet-ink dark:bg-white/10 dark:text-vk-dark-text">
         {kind === "video" ? (
           <IconFilm className="h-6 w-6" />
         ) : (
@@ -92,7 +92,7 @@ export function MediaErrorState({
 
 export function SafeImage({
   src,
-  alt = "",
+  alt,
   caption,
   compact = false,
   tiny = false,
@@ -101,7 +101,12 @@ export function SafeImage({
   loading = "lazy",
 }: {
   src: string;
-  alt?: string;
+  /**
+   * Required (a11y pass): meaningful alt (caption/author) for
+   * content photos, or "" only when truly decorative (a thumb
+   * inside an already-labelled link, an avatar beside the name).
+   */
+  alt: string;
   caption?: string;
   compact?: boolean;
   tiny?: boolean;
@@ -173,6 +178,7 @@ export function SafeImage({
 
 export function SafeVideo({
   src,
+  label,
   poster,
   caption,
   compact = false,
@@ -185,6 +191,8 @@ export function SafeVideo({
   videoRef,
 }: {
   src: string;
+  /** Accessible name, same rule as SafeImage alt; "" = decorative. */
+  label: string;
   poster?: string;
   caption?: string;
   compact?: boolean;
@@ -241,6 +249,8 @@ export function SafeVideo({
         if (el && el.readyState >= 2) setLoaded(true);
       }}
       src={withFirstFrame}
+      aria-label={label || undefined}
+      aria-hidden={label ? undefined : true}
       poster={poster}
       muted={muted}
       loop={loop}

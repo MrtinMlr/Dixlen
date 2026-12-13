@@ -50,6 +50,7 @@ interface AuthState {
     username: string,
     email: string,
     password: string,
+    ageConfirmed: boolean,
   ) => Promise<string | null>;
   logout: () => void;
   refreshMe: () => Promise<void>;
@@ -57,7 +58,11 @@ interface AuthState {
   realUser: RealUser | null;
   loginReal: (username: string, password: string) => Promise<void>;
   /** Resolves to the one-time recovery code, when the server sent one. */
-  registerReal: (username: string, password: string) => Promise<string | null>;
+  registerReal: (
+    username: string,
+    password: string,
+    ageConfirmed: boolean,
+  ) => Promise<string | null>;
 }
 
 const AuthContext = createContext<AuthState | null>(null);
@@ -271,13 +276,15 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   );
 
   const register = useCallback(
-    async (username: string, email: string, password: string) => {
+    async (username: string, email: string, password: string, ageConfirmed: boolean) => {
       if (IS_DEMO) {
-        const { user: real, recovery_code } = await realRegister(username, password);
+        const { user: real, recovery_code } = await realRegister(username, password, ageConfirmed);
         setRealUser(real);
         return recovery_code ?? null;
       }
-      const { recovery_code } = await api.register({ username, email, password });
+      const { recovery_code } = await api.register({
+        username, email, password, age_confirmed: ageConfirmed,
+      });
       // Register returns no token — sign in right away for a smooth start.
       await login(username, password);
       return recovery_code ?? null;
@@ -290,8 +297,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     setRealUser(real);
   }, []);
 
-  const registerReal = useCallback(async (username: string, password: string) => {
-    const { user: real, recovery_code } = await realRegister(username, password);
+  const registerReal = useCallback(async (username: string, password: string, ageConfirmed: boolean) => {
+    const { user: real, recovery_code } = await realRegister(username, password, ageConfirmed);
     setRealUser(real);
     return recovery_code ?? null;
   }, []);

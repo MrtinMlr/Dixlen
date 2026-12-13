@@ -485,6 +485,7 @@ export interface RealRegisterResult {
 export async function realRegister(
   username: string,
   password: string,
+  ageConfirmed: boolean,
   displayName?: string,
   invitedBy?: string,
 ): Promise<RealRegisterResult> {
@@ -505,6 +506,9 @@ export async function realRegister(
     body: {
       username: username.trim().toLowerCase(),
       password,
+      // Explicit 13+ / Terms / Privacy consent from the signup
+      // checkbox; the backend 400s (consent_required) without it.
+      age_confirmed: ageConfirmed,
       ...(displayName?.trim() ? { display_name: displayName.trim() } : {}),
       ...(ref ? { ref } : {}),
     },

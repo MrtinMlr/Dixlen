@@ -45,7 +45,7 @@ function errorText(err: unknown, fallback: string): string {
 const mutedCls =
   "text-sm leading-6 text-vk-text-alt dark:text-vk-dark-muted";
 const errorCls =
-  "rounded-[10px] border border-vk-error/30 bg-red-50 px-4 py-3 text-sm font-medium text-vk-error dark:bg-red-950/40";
+  "rounded-[10px] border border-vk-error/30 bg-red-50 px-4 py-3 text-sm font-medium text-vk-error dark:text-vk-error-light dark:bg-red-950/40";
 
 export function ScheduledPanel() {
   const [posts, setPosts] = useState<RealPost[] | null>(null);
@@ -121,7 +121,7 @@ export function ScheduledPanel() {
               {post.media_url && !post.media_type?.startsWith("video/") ? (
                 <img
                   src={post.media_url}
-                  alt=""
+                  alt={post.caption ? `Scheduled ${post.kind}: ${post.caption}` : `Scheduled ${post.kind} photo`}
                   className="h-14 w-14 shrink-0 rounded-[10px] object-cover"
                 />
               ) : (
@@ -284,7 +284,7 @@ export function InsightsPanel() {
               {post.media_url && !post.media_type?.startsWith("video/") ? (
                 <img
                   src={post.media_url}
-                  alt=""
+                  alt={post.caption ? `${post.kind}: ${post.caption}` : `${post.kind} photo`}
                   className="h-12 w-12 shrink-0 rounded-[10px] object-cover"
                 />
               ) : (

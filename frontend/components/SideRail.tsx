@@ -9,6 +9,7 @@ import { profileHref } from "../lib/profile-link";
 import { normalizePathname } from "../lib/pathname";
 import { useUnread } from "../lib/useUnread";
 import { Avatar } from "./Avatar";
+import { useOverlayFocus } from "../lib/use-overlay-focus";
 import { CreateSheet } from "./CreateSheet";
 import {
   IconBell,
@@ -83,18 +84,11 @@ export function SideRail() {
   const [createOpen, setCreateOpen] = useState(false);
   const [moreOpen, setMoreOpen] = useState(false);
   const moreButtonRef = useRef<HTMLButtonElement>(null);
-  // Escape closes the More menu and returns focus to its button
-  // (audit-7); it previously only closed on outside click / link tap.
-  useEffect(() => {
-    if (!moreOpen) return;
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key !== "Escape") return;
-      setMoreOpen(false);
-      moreButtonRef.current?.focus();
-    };
-    document.addEventListener("keydown", onKey);
-    return () => document.removeEventListener("keydown", onKey);
-  }, [moreOpen]);
+  // More menu keyboard: focus first link on open, arrows move,
+  // Escape/Tab close and return focus to the More button.
+  const moreMenuRef = useOverlayFocus(moreOpen, () => setMoreOpen(false), {
+    mode: "menu",
+  });
   // /@name links land on /u/?username=name (static export), so the
   // profile highlight must read the query — otherwise every /u page
   // lit Profile, whoever it belonged to. Read from location, not
@@ -269,7 +263,7 @@ export function SideRail() {
               aria-expanded={moreOpen}
               className={`flex h-12 w-12 items-center justify-center self-center rounded-xl transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-vk-violet xl:h-12 xl:w-full xl:justify-start xl:px-4 ${
                 moreActive || moreOpen
-                  ? "bg-vk-violet-soft text-vk-violet dark:bg-vk-violet/15 dark:text-vk-cyan-light"
+                  ? "bg-vk-violet-soft text-vk-violet-ink dark:bg-vk-violet/15 dark:text-vk-cyan-light"
                   : "text-vk-text-alt hover:bg-vk-highlight hover:text-vk-text dark:text-vk-dark-muted dark:hover:bg-vk-dark-alt dark:hover:text-vk-dark-text"
               }`}
             >
@@ -292,7 +286,7 @@ export function SideRail() {
                   onClick={() => setMoreOpen(false)}
                   className="fixed inset-0 z-40 cursor-default bg-transparent"
                 />
-                <div className="dx-menu absolute bottom-0 left-full z-50 ml-3 max-h-[80vh] w-60 overflow-y-auto">
+                <div ref={moreMenuRef} role="menu" aria-label="More sections" className="dx-menu absolute bottom-0 left-full z-50 ml-3 max-h-[80vh] w-60 overflow-y-auto">
                   {MORE_GROUPS.map((group, gi) => (
                     <div
                       key={group.label}
@@ -311,11 +305,12 @@ export function SideRail() {
                           <Link
                             key={item.href}
                             href={item.href}
+                            role="menuitem"
                             onClick={() => setMoreOpen(false)}
                             aria-current={active ? "page" : undefined}
                             className={`dx-menu-item ${
                               active
-                                ? "bg-vk-violet-soft font-semibold text-vk-violet dark:bg-vk-violet/15 dark:text-vk-cyan-light"
+                                ? "bg-vk-violet-soft font-semibold text-vk-violet-ink dark:bg-vk-violet/15 dark:text-vk-cyan-light"
                                 : ""
                             }`}
                           >
@@ -447,7 +442,7 @@ function RailItem({
       aria-current={active ? "page" : undefined}
       className={`flex h-12 w-12 items-center justify-center self-center rounded-xl transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-vk-violet xl:h-12 xl:w-full xl:justify-start xl:px-4 ${
         active
-          ? "bg-vk-violet-soft text-vk-violet dark:bg-vk-violet/15 dark:text-vk-cyan-light"
+          ? "bg-vk-violet-soft text-vk-violet-ink dark:bg-vk-violet/15 dark:text-vk-cyan-light"
           : "text-vk-text-alt hover:bg-vk-highlight hover:text-vk-text dark:text-vk-dark-muted dark:hover:bg-vk-dark-alt dark:hover:text-vk-dark-text"
       }`}
     >

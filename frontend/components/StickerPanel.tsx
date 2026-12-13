@@ -248,7 +248,7 @@ export function StickerPanel({
       ) : tab === "saved" && onPickGif ? (
         <div className="mt-1">
           {savedError && (
-            <p role="alert" className="px-1 py-2 text-sm text-vk-error">
+            <p role="alert" className="px-1 py-2 text-sm text-vk-error dark:text-vk-error-light">
               {savedError}
             </p>
           )}

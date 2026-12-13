@@ -8,6 +8,7 @@ import { toggleTheme, useTheme } from "../lib/theme";
 import { useUnread } from "../lib/useUnread";
 import { profileHref } from "../lib/profile-link";
 import { Avatar } from "./Avatar";
+import { useOverlayFocus } from "../lib/use-overlay-focus";
 import { DixlenLogo } from "./DixlenLogo";
 import {
   IconBell,
@@ -56,16 +57,16 @@ export function TopBar() {
     setMenuOpen(false);
   }, [pathname]);
 
-  useEffect(() => {
-    if (!menuOpen) return;
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== "Escape") return;
-      setMenuOpen(false);
-      accountButtonRef.current?.focus();
-    };
-    document.addEventListener("keydown", onKeyDown);
-    return () => document.removeEventListener("keydown", onKeyDown);
-  }, [menuOpen]);
+  // Account menu + sign-out confirm keyboard: focus in on open,
+  // Escape closes, Tab trapped in the confirm, focus returns to
+  // the avatar button.
+  const accountMenuRef = useOverlayFocus(menuOpen, () => setMenuOpen(false), {
+    mode: "menu",
+  });
+  const logoutPanelRef = useOverlayFocus(
+    confirmingLogout,
+    () => setConfirmingLogout(false),
+  );
 
   const onToggleTheme = () => {
     toggleTheme();
@@ -156,6 +157,7 @@ export function TopBar() {
               type="button"
               onClick={() => setMenuOpen((v) => !v)}
               aria-label="Account and settings menu"
+              aria-haspopup="menu"
               aria-expanded={menuOpen}
               className="flex h-11 w-11 items-center justify-center rounded-full transition-colors hover:ring-2 hover:ring-vk-violet focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-vk-violet"
             >
@@ -176,7 +178,7 @@ export function TopBar() {
                   onClick={() => setMenuOpen(false)}
                   className="fixed inset-0 z-40 cursor-default bg-transparent"
                 />
-                <div className="absolute right-0 top-full z-50 mt-2 dx-menu w-60">
+                <div ref={accountMenuRef} role="menu" aria-label="Account and settings" className="absolute right-0 top-full z-50 mt-2 dx-menu w-60">
                   <div className="border-b border-vk-divider px-4 py-3 dark:border-vk-dark-border">
                     <p className="truncate text-sm font-bold text-vk-text dark:text-vk-dark-text">
                       {user.display_name ?? user.username}
@@ -220,7 +222,7 @@ export function TopBar() {
                         setMenuOpen(false);
                         setConfirmingLogout(true);
                       }}
-                      className="flex min-h-11 w-full items-center gap-2.5 px-4 py-2.5 text-left text-sm font-semibold text-vk-red hover:bg-vk-highlight dark:hover:bg-vk-dark-alt"
+                      className="flex min-h-11 w-full items-center gap-2.5 px-4 py-2.5 text-left text-sm font-semibold text-vk-red dark:text-vk-error-light hover:bg-vk-highlight dark:hover:bg-vk-dark-alt"
                     >
                       <IconLogout className="h-5 w-5" />
                       Sign out
@@ -246,7 +248,7 @@ export function TopBar() {
           aria-modal="true"
           aria-label="Confirm sign out"
         >
-          <div className="w-full max-w-sm rounded-3xl bg-white p-5 shadow-2xl dark:bg-vk-dark-card">
+          <div ref={logoutPanelRef} tabIndex={-1} className="w-full max-w-sm rounded-3xl bg-white p-5 shadow-2xl outline-none dark:bg-vk-dark-card">
             <h2 className="text-[17px] font-bold text-vk-text dark:text-vk-dark-text">
               Sign out of Dixlen?
             </h2>
@@ -257,6 +259,7 @@ export function TopBar() {
             <div className="mt-5 flex gap-2">
               <button
                 type="button"
+                data-autofocus
                 onClick={() => setConfirmingLogout(false)}
                 className="dx-btn min-h-11 flex-1 bg-vk-highlight font-semibold text-vk-text dark:bg-vk-dark-alt dark:text-vk-dark-text"
               >

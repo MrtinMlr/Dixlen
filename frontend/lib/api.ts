@@ -282,7 +282,9 @@ async function request<T>(
 }
 
 export const api = {
-  register: (body: { username: string; email: string; password: string }) =>
+  register: (body: {
+    username: string; email: string; password: string; age_confirmed: boolean;
+  }) =>
     request<{ user: AuthUser; recovery_code?: string }>("/auth/register", {
       method: "POST",
       body,

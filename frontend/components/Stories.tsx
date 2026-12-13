@@ -32,6 +32,7 @@ import {
   resilientLoad,
 } from "../lib/real-api";
 import { SaveToHighlightSheet } from "./HighlightPicker";
+import { useOverlayFocus } from "../lib/use-overlay-focus";
 
 // Stories, Instagram model: posts with kind="story", visible for
 // 24 hours, and only here — never in the feed, Explore/search grids
@@ -176,6 +177,19 @@ export function StoryViewer({
     paused || holding || menuOpen || pickerOpen || replyFocused ||
     replySending || confirmingDelete || deleting;
   const videoRef = useRef<HTMLVideoElement>(null);
+  // Viewer keyboard: focus in on open, Tab trapped, focus
+  // returns to the ring that opened it. Escape stays with the
+  // viewer's own handler below (it must not fire while typing a
+  // reply); the options menu is a separate overlay on top.
+  const viewerRef = useOverlayFocus(true, onClose, { escape: false });
+  const menuRef = useOverlayFocus(
+    menuOpen,
+    () => {
+      setMenuOpen(false);
+      setConfirmingDelete(false);
+    },
+    { mode: "menu", focusKey: confirmingDelete },
+  );
   const holdStartRef = useRef(0);
 
   const story = stories[index];
@@ -394,10 +408,12 @@ export function StoryViewer({
   // sheet) -- no transformed ancestor can shrink or offset it.
   return createPortal(
     <div
+      ref={viewerRef}
+      tabIndex={-1}
       role="dialog"
       aria-modal="true"
       aria-label={`${authorName}'s story`}
-      className="fixed inset-0 z-[95] flex h-dvh flex-col bg-black"
+      className="fixed inset-0 z-[95] flex h-dvh flex-col bg-black outline-none"
     >
       {/* Progress segments: this author's stories */}
       <div className="flex gap-1 px-3 pt-3" aria-hidden="true">
@@ -638,7 +654,7 @@ export function StoryViewer({
             onClick={() => setMenuOpen(false)}
             className="absolute inset-0 cursor-default bg-black/50"
           />
-          <div className="dx-sheet-up absolute inset-x-3 bottom-[calc(0.75rem+env(safe-area-inset-bottom))] max-h-[80dvh] overflow-y-auto rounded-3xl bg-white p-2 dark:bg-vk-dark-card sm:inset-x-auto sm:right-4 sm:w-80">
+          <div ref={menuRef} className="dx-sheet-up absolute inset-x-3 bottom-[calc(0.75rem+env(safe-area-inset-bottom))] max-h-[80dvh] overflow-y-auto rounded-3xl bg-white p-2 dark:bg-vk-dark-card sm:inset-x-auto sm:right-4 sm:w-80">
             <button
               type="button"
               role="menuitem"
@@ -660,13 +676,14 @@ export function StoryViewer({
                   from any highlight it is saved in.
                 </p>
                 {deleteError && (
-                  <p role="alert" className="mt-2 text-sm font-semibold text-vk-error">
+                  <p role="alert" className="mt-2 text-sm font-semibold text-vk-error dark:text-vk-error-light">
                     {deleteError}
                   </p>
                 )}
                 <div className="mt-3 flex gap-2">
                   <button
                     type="button"
+                    data-autofocus
                     onClick={() => setConfirmingDelete(false)}
                     disabled={deleting}
                     className="dx-btn dx-btn-secondary min-h-11 flex-1"
@@ -688,7 +705,7 @@ export function StoryViewer({
                 type="button"
                 role="menuitem"
                 onClick={() => setConfirmingDelete(true)}
-                className="flex min-h-12 w-full items-center rounded-2xl px-4 text-left text-[15px] font-semibold text-vk-error transition-colors hover:bg-vk-highlight dark:hover:bg-vk-dark-alt"
+                className="flex min-h-12 w-full items-center rounded-2xl px-4 text-left text-[15px] font-semibold text-vk-error dark:text-vk-error-light transition-colors hover:bg-vk-highlight dark:hover:bg-vk-dark-alt"
               >
                 Delete story
               </button>
@@ -704,7 +721,7 @@ export function StoryViewer({
                 }}
                 className={`flex min-h-12 w-full items-center rounded-2xl px-4 text-left text-[15px] font-semibold transition-colors hover:bg-vk-highlight dark:hover:bg-vk-dark-alt ${
                   item.danger
-                    ? "text-vk-error"
+                    ? "text-vk-error dark:text-vk-error-light"
                     : "text-vk-text dark:text-vk-dark-text"
                 }`}
               >
