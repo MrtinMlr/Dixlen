@@ -1188,6 +1188,24 @@ export async function deleteMyNote(): Promise<void> {
   } catch { /* non-browser */ }
 }
 
+async function encryptedReplyFields(
+  peerUsername: string,
+  conversationId: string,
+  text: string,
+): Promise<{ body: string; enc?: 1; iv?: string }> {
+  try {
+    const raw = window.localStorage.getItem(REAL_USER_KEY);
+    const me = raw ? (JSON.parse(raw) as { username?: string }) : null;
+    if (!me?.username) return { body: text };
+    const { encryptedDmFields } = await import("./chat-crypto");
+    return await encryptedDmFields(me.username, peerUsername, conversationId, text);
+  } catch (err) {
+    // Own-key mismatch must surface, not downgrade to plaintext.
+    if (err instanceof Error && err.message.includes("registered encryption device")) throw err;
+    return { body: text };
+  }
+}
+
 /** Reply to someone's note: opens (or reuses) the DM and sends a
  *  kind:"note_reply" message carrying the note as context. */
 export async function replyToNote(
@@ -1195,9 +1213,10 @@ export async function replyToNote(
   text: string,
 ): Promise<{ conversation_id: string; message: RealMessage }> {
   const dm = await realCreateDm(username);
+  const fields = await encryptedReplyFields(username, dm.conversation_id, text.trim());
   const sent = await realSend(dm.conversation_id, {
     kind: "note_reply",
-    body: text.trim(),
+    ...fields,
     client_id: newClientId(),
   });
   return { conversation_id: dm.conversation_id, message: sent.message };
@@ -1211,10 +1230,11 @@ export async function replyToStory(
   text: string,
 ): Promise<{ conversation_id: string; message: RealMessage }> {
   const dm = await realCreateDm(username);
+  const fields = await encryptedReplyFields(username, dm.conversation_id, text.trim());
   const sent = await realSend(dm.conversation_id, {
     kind: "story_reply",
     post_id: storyId,
-    body: text.trim(),
+    ...fields,
     client_id: newClientId(),
   });
   return { conversation_id: dm.conversation_id, message: sent.message };

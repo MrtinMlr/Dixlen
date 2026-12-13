@@ -51,6 +51,7 @@ import {
   dmKeyFor,
   encryptText,
   ensurePublicKeyUploaded,
+  replacePublicKey,
   type DmKey,
 } from "../../lib/chat-crypto";
 import { botForUsername } from "../../lib/bots";
@@ -1052,6 +1053,21 @@ export function RealThread({
           : encChecked
             ? "off"
             : "checking";
+  const dmKeyFingerprint = dmKey
+    ? `${dmKey.myJwk.x}:${dmKey.peerJwk.x}:${dmKey.ownKeyMismatch}`
+    : "";
+  const lastDmKeyFingerprintRef = useRef("");
+  useEffect(() => {
+    if (!dmKeyFingerprint || dmKeyFingerprint === lastDmKeyFingerprintRef.current) return;
+    lastDmKeyFingerprintRef.current = dmKeyFingerprint;
+    setDecrypted((prev) => {
+      if (!Object.values(prev).includes(UNDECRYPTABLE)) return prev;
+      return Object.fromEntries(
+        Object.entries(prev).filter(([, v]) => v !== UNDECRYPTABLE),
+      );
+    });
+  }, [dmKeyFingerprint]);
+
   /** Plaintext to show for a message (decrypted when enc). */
   const displayBody = useCallback(
     (m: RealMessage): string | null =>
@@ -1124,14 +1140,10 @@ export function RealThread({
     if (pinned?.enc && !(pinned.id in decrypted)) pending.push(pinned);
     if (pending.length === 0) return;
     if (!dmKey) {
-      // Resolved with no key: these cannot be read on this device.
-      if (encChecked) {
-        setDecrypted((prev) => {
-          const next = { ...prev };
-          for (const item of pending) next[item.id] = UNDECRYPTABLE;
-          return next;
-        });
-      }
+      // No key resolved yet: leave pending (locked placeholder).
+      // Marking UNDECRYPTABLE here used to poison the cache: when
+      // the key resolved seconds later, these ids were excluded
+      // from retry and stayed "Can't decrypt" for the session.
       return;
     }
     let cancelled = false;
@@ -1163,17 +1175,32 @@ export function RealThread({
     if (isGroup || isChannel || !realUser?.username || !peerForKey) {
       return null;
     }
-    if (dmKeyRef.current) return dmKeyRef.current.key;
-    if (Date.now() - encCheckedAtRef.current < 15_000) return null;
+    if (dmKeyRef.current?.ownKeyMismatch && !isSaved) {
+      throw new Error(
+        "This device is not your registered encryption device, so this message would be unreadable for them. Use the banner above the chat to fix it first.",
+      );
+    }
+    if (
+      dmKeyRef.current &&
+      Date.now() - encCheckedAtRef.current < 60_000
+    ) {
+      return dmKeyRef.current.key;
+    }
+    if (!dmKeyRef.current && Date.now() - encCheckedAtRef.current < 15_000) return null;
     const key = await dmKeyFor(realUser.username, peerForKey, id);
     encCheckedAtRef.current = Date.now();
     setEncChecked(true);
     if (key) {
       dmKeyRef.current = key;
       setDmKey(key);
+      if (key.ownKeyMismatch && !isSaved) {
+        throw new Error(
+          "This device is not your registered encryption device, so this message would be unreadable for them. Use the banner above the chat to fix it first.",
+        );
+      }
       return key.key;
     }
-    return null;
+    return dmKeyRef.current?.key ?? null;
   }, [id, isGroup, isChannel, isSaved, realUser?.username, other?.username]);
 
   /** Body fields for a text/caption: encrypted when a DM key exists. */
@@ -2353,13 +2380,9 @@ export function RealThread({
               <IconLockSmall className="h-4 w-4 shrink-0" aria-hidden="true" />
               Can’t decrypt on this device
             </p>
-            <p className="mt-1 text-[13px] leading-5">
-              This message was encrypted for another device or an
-              older key — for example sent before end-to-end
-              encryption was set up here, or after this device’s
-              site data was cleared. New messages in this chat
-              still work.
-              {mine ? "" : " Ask the sender to resend it if you need it."}
+            <p className="mt-0.5 text-[13px] leading-5 opacity-80">
+              Encrypted for another device or an older key.
+              {mine ? "" : " Ask the sender to resend it."}
             </p>
           </div>
         ) : m.enc && !displayBody(m) ? (
@@ -2800,7 +2823,56 @@ export function RealThread({
           <span className="min-w-0 flex-1">
             <span className="flex max-w-[9rem] items-center gap-1.5 truncate text-[15px] font-semibold text-vk-text dark:text-vk-dark-text sm:max-w-[14rem]">
               <span className="min-w-0 truncate">{title}</span>
-              {isBot && (
+              {dmKey?.ownKeyMismatch && !isSaved && !isGroup && !isChannel && (
+        <div role="alert" className="rounded-2xl shadow-lg bg-vk-violet-soft px-4 py-3 text-sm dark:bg-vk-dark-alt">
+          <p className="font-semibold text-vk-text dark:text-vk-dark-text">
+            This device can’t read these encrypted messages
+          </p>
+          <p className="mt-1 leading-5 text-vk-text-alt dark:text-vk-dark-muted">
+            Your encryption key is registered on another device or
+            browser, so messages are locked to that one. Restore
+            your key backup in Settings, or make this device the
+            registered one — new messages will work here, older
+            locked ones stay locked.
+          </p>
+          <button
+            type="button"
+            className="dx-press mt-2 min-h-11 rounded-full bg-vk-violet px-4 text-sm font-semibold text-white"
+            onClick={() => {
+              if (!realUser?.username) return;
+              void replacePublicKey(realUser.username)
+                .then(() => {
+                  dmKeyRef.current = null;
+                  encCheckedAtRef.current = 0;
+                  setDmKey(null);
+                  setEncChecked(false);
+                  setDecrypted((prev) =>
+                    Object.fromEntries(
+                      Object.entries(prev).filter(([, v]) => v !== UNDECRYPTABLE),
+                    ),
+                  );
+                  showNotice("This device is now your registered encryption device.");
+                  // Re-resolve with the peer key.
+                  const peerForKey = other?.username;
+                  if (peerForKey) {
+                    void dmKeyFor(realUser.username, peerForKey, id).then((key) => {
+                      if (key) {
+                        dmKeyRef.current = key;
+                        setDmKey(key);
+                      }
+                      setEncChecked(true);
+                    });
+                  }
+                })
+                .catch(() => showNotice("Could not register this device. Try again."));
+            }}
+          >
+            Use this device for encrypted messages
+          </button>
+        </div>
+      )}
+
+      {isBot && (
                 <span className="shrink-0 rounded-full bg-vk-violet-soft px-1.5 py-0.5 text-[10px] font-bold text-vk-violet-ink dark:bg-vk-dark-card dark:text-vk-cyan-light">
                   BOT
                 </span>
@@ -2945,6 +3017,55 @@ export function RealThread({
             className="dx-press flex h-11 w-11 shrink-0 items-center justify-center rounded-full text-vk-text-alt hover:bg-vk-hover dark:text-vk-dark-muted dark:hover:bg-vk-dark-border"
           >
             <IconX className="h-4 w-4" />
+          </button>
+        </div>
+      )}
+
+      {dmKey?.ownKeyMismatch && !isSaved && !isGroup && !isChannel && (
+        <div role="alert" className="rounded-2xl shadow-lg bg-vk-violet-soft px-4 py-3 text-sm dark:bg-vk-dark-alt">
+          <p className="font-semibold text-vk-text dark:text-vk-dark-text">
+            This device can’t read these encrypted messages
+          </p>
+          <p className="mt-1 leading-5 text-vk-text-alt dark:text-vk-dark-muted">
+            Your encryption key is registered on another device or
+            browser, so messages are locked to that one. Restore
+            your key backup in Settings, or make this device the
+            registered one — new messages will work here, older
+            locked ones stay locked.
+          </p>
+          <button
+            type="button"
+            className="dx-press mt-2 min-h-11 rounded-full bg-vk-violet px-4 text-sm font-semibold text-white"
+            onClick={() => {
+              if (!realUser?.username) return;
+              void replacePublicKey(realUser.username)
+                .then(() => {
+                  dmKeyRef.current = null;
+                  encCheckedAtRef.current = 0;
+                  setDmKey(null);
+                  setEncChecked(false);
+                  setDecrypted((prev) =>
+                    Object.fromEntries(
+                      Object.entries(prev).filter(([, v]) => v !== UNDECRYPTABLE),
+                    ),
+                  );
+                  showNotice("This device is now your registered encryption device.");
+                  // Re-resolve with the peer key.
+                  const peerForKey = other?.username;
+                  if (peerForKey) {
+                    void dmKeyFor(realUser.username, peerForKey, id).then((key) => {
+                      if (key) {
+                        dmKeyRef.current = key;
+                        setDmKey(key);
+                      }
+                      setEncChecked(true);
+                    });
+                  }
+                })
+                .catch(() => showNotice("Could not register this device. Try again."));
+            }}
+          >
+            Use this device for encrypted messages
           </button>
         </div>
       )}

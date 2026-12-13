@@ -72,10 +72,18 @@ export function deviceKey(username: string): Promise<StoredKey> {
   let pending = keyCache.get(name);
   if (!pending) {
     pending = (async () => {
-      const existing = await idb<StoredKey | undefined>((s) =>
-        s.get(name),
-      ).catch(() => undefined);
+      // Serialize across tabs: two tabs generating at once used to
+      // create two different keys, last IDB write + last upload won,
+      // and messages encrypted to the losing key became unreadable.
+      const run = async (): Promise<StoredKey> => {
+      // A failed read must NOT fall through to generating a fresh
+      // key: that would overwrite the real device key in IDB and
+      // orphan every message encrypted to it.
+      const existing = await idb<StoredKey | undefined>((s) => s.get(name));
       if (existing?.privateKey && existing.publicJwk?.x) return existing;
+      if (existing) {
+        throw new Error("Stored message key is incomplete on this device.");
+      }
       // extractable=true (2026-12-13): new keys must be exportable
       // or the encrypted key backup below is impossible. Existing
       // non-extractable keys are untouched and keep working here;
@@ -93,9 +101,25 @@ export function deviceKey(username: string): Promise<StoredKey> {
         privateKey: pair.privateKey,
         publicJwk: { kty: "EC", crv: "P-256", x: jwk.x, y: jwk.y },
       };
-      await idb((s) => s.put(stored, name)).catch(() => undefined);
+      await idb((s) => s.put(stored, name));
+      const verify = await idb<StoredKey | undefined>((s) => s.get(name));
+      if (verify?.publicJwk?.x !== stored.publicJwk.x) {
+        // Another tab won the race; use the persisted key so this
+        // tab never encrypts to a key that is not stored here.
+        if (verify?.privateKey && verify.publicJwk?.x) return verify;
+        throw new Error("Message key could not be stored on this device.");
+      }
       return stored;
+      };
+      const locks = (navigator as Navigator & { locks?: LockManager }).locks;
+      return locks
+        ? locks.request(`dixlen-e2e-key-${name}`, run)
+        : run();
     })();
+    // A rejected attempt must not poison the session cache.
+    pending.catch(() => {
+      if (keyCache.get(name) === pending) keyCache.delete(name);
+    });
     keyCache.set(name, pending);
   }
   return pending;
@@ -103,26 +127,58 @@ export function deviceKey(username: string): Promise<StoredKey> {
 
 const uploadedFor = new Set<string>();
 
+export type OwnKeyState =
+  | { status: "ok"; publicJwk: PublicJwk }
+  | { status: "mismatch"; publicJwk: PublicJwk; serverJwk: PublicJwk }
+  | { status: "error"; publicJwk: PublicJwk | null };
+
+const sameJwk = (a?: { x?: string; y?: string } | null, b?: { x?: string; y?: string } | null) =>
+  Boolean(a?.x && b?.x && a.x === b.x && a.y === b.y);
+
 /**
- * Make sure this device's public key is on the server. Once per
- * session per account; failures are silent here (the thread UI
- * derives its encryption state from the peer key + send results,
- * and the next chat open retries).
+ * Publish this device's public key ONLY when the server has none
+ * (or already has this exact key). The old behaviour uploaded
+ * unconditionally on every chat open, so opening Dixlen on any
+ * other browser/device silently replaced the registered key:
+ * peers then encrypted to that other device and every message
+ * showed "Can't decrypt on this device" here. A differing server
+ * key is now reported as a mismatch and never overwritten
+ * silently; replacePublicKey() is the explicit user action.
  */
 export async function ensurePublicKeyUploaded(
   username: string,
-): Promise<PublicJwk | null> {
+): Promise<OwnKeyState> {
+  let publicJwk: PublicJwk;
   try {
-    const { publicJwk } = await deviceKey(username);
-    const name = username.trim().toLowerCase();
-    if (!uploadedFor.has(name)) {
-      await putPublicKey(publicJwk);
-      uploadedFor.add(name);
-    }
-    return publicJwk;
+    publicJwk = (await deviceKey(username)).publicJwk;
   } catch {
-    return null;
+    return { status: "error", publicJwk: null };
   }
+  const name = username.trim().toLowerCase();
+  if (uploadedFor.has(name)) return { status: "ok", publicJwk };
+  try {
+    const serverJwk = await getPeerPublicKey(username);
+    if (serverJwk?.x && !sameJwk(serverJwk, publicJwk)) {
+      return {
+        status: "mismatch",
+        publicJwk,
+        serverJwk: { kty: "EC", crv: "P-256", x: serverJwk.x, y: serverJwk.y },
+      };
+    }
+    if (!serverJwk?.x) await putPublicKey(publicJwk);
+    uploadedFor.add(name);
+    return { status: "ok", publicJwk };
+  } catch {
+    return { status: "error", publicJwk };
+  }
+}
+
+/** Explicitly make THIS device the registered E2E device. */
+export async function replacePublicKey(username: string): Promise<PublicJwk> {
+  const { publicJwk } = await deviceKey(username);
+  await putPublicKey(publicJwk);
+  uploadedFor.add(username.trim().toLowerCase());
+  return publicJwk;
 }
 
 export interface DmKey {
@@ -132,6 +188,15 @@ export interface DmKey {
   safetyNumber: string;
   /** True when the peer key differs from the last one seen here. */
   peerKeyChanged: boolean;
+  /**
+   * True when the server holds a DIFFERENT public key for this
+   * account (registered on another device/browser). Incoming
+   * messages are encrypted to that key and cannot be read here,
+   * and sending with this device's key would be unreadable for
+   * the peer -- the UI must ask the user to restore the key
+   * backup or explicitly make this the registered device.
+   */
+  ownKeyMismatch: boolean;
 }
 
 /**
@@ -144,13 +209,21 @@ export async function dmKeyFor(
   peerUsername: string,
   conversationId: string,
 ): Promise<DmKey | null> {
-  const myJwk = await ensurePublicKeyUploaded(myUsername);
-  if (!myJwk) return null;
+  const own = await ensurePublicKeyUploaded(myUsername);
+  if (!own.publicJwk) return null;
+  const myJwk = own.publicJwk;
   let peerJwk: PublicJwk | null = null;
-  try {
-    peerJwk = await getPeerPublicKey(peerUsername);
-  } catch {
-    return null;
+  if (peerUsername.trim().toLowerCase() === myUsername.trim().toLowerCase()) {
+    // Saved Messages: always derive with THIS device's key, never
+    // the server-registered one, so saved text stays readable here
+    // even when another device is the registered E2E device.
+    peerJwk = myJwk;
+  } else {
+    try {
+      peerJwk = await getPeerPublicKey(peerUsername);
+    } catch {
+      return null;
+    }
   }
   if (!peerJwk?.x || !peerJwk?.y) return null;
   try {
@@ -198,6 +271,7 @@ export async function dmKeyFor(
       peerJwk,
       safetyNumber: await safetyNumber(myJwk, peerJwk),
       peerKeyChanged,
+      ownKeyMismatch: own.status === "mismatch",
     };
   } catch {
     return null;
@@ -445,6 +519,29 @@ export async function importKeyBackup(
   await idb((store) => store.put(stored, name));
   keyCache.set(name, Promise.resolve(stored));
   uploadedFor.delete(name);
-  await ensurePublicKeyUploaded(username);
+  await replacePublicKey(username);
   return publicJwk;
+}
+
+/**
+ * Body fields for a DM text sent outside the thread UI (story /
+ * note replies, which used to go out as plaintext while thread
+ * messages were encrypted). Throws on own-key mismatch rather
+ * than sending something the peer cannot read or silently
+ * downgrading to plaintext.
+ */
+export async function encryptedDmFields(
+  myUsername: string,
+  peerUsername: string,
+  conversationId: string,
+  text: string,
+): Promise<{ body: string; enc?: 1; iv?: string }> {
+  const dm = await dmKeyFor(myUsername, peerUsername, conversationId);
+  if (!dm) return { body: text };
+  if (dm.ownKeyMismatch) {
+    throw new Error(
+      "This device is not your registered encryption device. Open the chat to fix it before sending.",
+    );
+  }
+  return encryptText(dm.key, text);
 }
