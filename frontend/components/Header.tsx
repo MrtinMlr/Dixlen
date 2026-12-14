@@ -7,7 +7,6 @@ import { useAuth } from "../lib/auth";
 import { assetUrl } from "../lib/asset";
 import { normalizePathname } from "../lib/pathname";
 import { useUnread } from "../lib/useUnread";
-import { useCartCount } from "../lib/demo-cart";
 import { IS_DEMO } from "../lib/demo";
 import { currentTheme, toggleTheme } from "../lib/theme";
 import {
@@ -63,7 +62,7 @@ export function Header({ onToggleRail }: { onToggleRail: () => void }) {
   const pathname = normalizePathname(usePathname());
   const router = useRouter();
   const { messages, notifications } = useUnread();
-  const cartCount = useCartCount();
+  const cartCount = 0;
   const [theme, setThemeState] = useState<"dark" | "light">("light");
   const [menuOpen, setMenuOpen] = useState(false);
   const [moreOpen, setMoreOpen] = useState(false);
