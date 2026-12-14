@@ -54,6 +54,7 @@ import {
   IconImage,
   IconInfo,
   IconMute,
+  IconMusic,
   IconShare,
   IconThumbsUp,
   IconVerified,
@@ -104,9 +105,11 @@ function MediaTile({
   media,
   href,
   authorName,
+  bleedClass = BLEED,
 }: {
   media: NonNullable<PostView["media"]>;
   authorName: string;
+  bleedClass?: string;
   /**
    * Where tapping media goes: the Reels viewer for video, the post
    * detail page for everything else. Text/photo posts never open
@@ -151,7 +154,7 @@ function MediaTile({
     const id = youtubeId(media.url);
     if (id) {
       return (
-        <div className={BLEED}>
+        <div className={bleedClass}>
           <iframe
             src={`https://www.youtube.com/embed/${id}`}
             title={media.title}
@@ -163,7 +166,7 @@ function MediaTile({
       );
     }
     return (
-      <div className={BLEED}>
+      <div className={bleedClass}>
         <Link
           href={href}
           aria-label={openLabel}
@@ -180,7 +183,7 @@ function MediaTile({
       <Link
         href={href}
         aria-label={openLabel}
-        className={`relative block ${BLEED}`}
+        className={`relative block ${bleedClass}`}
       >
         <div className="flex aspect-video w-full flex-col items-center justify-center bg-vk-text px-4 dark:bg-vk-dark-alt">
           {media.url && !failed ? (
@@ -210,7 +213,7 @@ function MediaTile({
   // photo
   if (media.url && !failed) {
     return (
-      <Link href={href} aria-label={openLabel} className={`block ${BLEED}`}>
+      <Link href={href} aria-label={openLabel} className={`block ${bleedClass}`}>
         <img
           key={attempt}
           src={media.url}
@@ -222,7 +225,7 @@ function MediaTile({
     );
   }
   return (
-    <Link href={href} aria-label={openLabel} className={`block ${BLEED}`}>
+    <Link href={href} aria-label={openLabel} className={`block ${bleedClass}`}>
       {darkTile}
     </Link>
   );
@@ -385,12 +388,18 @@ export function PostCard({
   post: initialPost,
   defaultCommentsOpen = false,
   realPost,
+  variant = "card",
 }: {
   post: PostView;
   defaultCommentsOpen?: boolean;
   /** When set, Like/Repost toggle on the real backend for this post. */
   realPost?: RealPost;
+  /** "feed" is the simple Instagram-style home post: no card chrome,
+      full-bleed media, username + audio/time line in the header. */
+  variant?: "card" | "feed";
 }) {
+  const feed = variant === "feed";
+  const bleed = feed ? "mt-2 w-full" : BLEED;
   const { user: me, realUser } = useAuth();
   const router = useRouter();
   const pathname = usePathname();
@@ -1026,7 +1035,14 @@ export function PostCard({
 
   if (postDeleted) {
     return (
-      <article className="dx-card min-w-0 px-4 py-6 text-center sm:px-5" role="status">
+      <article
+        className={
+          feed
+            ? "min-w-0 border-b border-vk-divider px-4 py-6 text-center dark:border-vk-dark-border"
+            : "dx-card min-w-0 px-4 py-6 text-center sm:px-5"
+        }
+        role="status"
+      >
         <p className="text-[15px] font-bold text-vk-text dark:text-vk-dark-text">
           {kindNounCap} deleted
         </p>
@@ -1038,52 +1054,112 @@ export function PostCard({
   }
 
   return (
-    <article className="dx-card relative min-w-0 px-4 py-4 sm:px-5">
-      {/* Header: avatar, name, handle and time, menu at the right. */}
-      <div className="flex items-start gap-3">
+    <article
+      className={
+        feed
+          ? "relative min-w-0 border-b border-vk-divider pb-3 pt-2 dark:border-vk-dark-border"
+          : "dx-card relative min-w-0 px-4 py-4 sm:px-5"
+      }
+    >
+      {/* Header: avatar, username, audio/time line, menu at right. */}
+      <div className={`flex items-center gap-3 ${feed ? "px-3" : ""}`}>
         <Link
           href={profileHref(post.author.username)}
           className="shrink-0 rounded-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-vk-violet"
           aria-label={`${author.name}'s profile`}
         >
-          <Avatar
-            username={post.author.username}
-            displayName={post.author.display_name}
-            avatarUrl={post.author.avatar_url}
-            isBot={Boolean(realPost?.author.is_bot)}
-            size="sm"
-            ring={false}
-          />
+          {feed ? (
+            <span className="block rounded-full bg-gradient-to-tr from-amber-400 via-rose-500 to-vk-violet p-[2.5px]">
+              <span className="block overflow-hidden rounded-full border-2 border-white dark:border-black">
+                <Avatar
+                  username={post.author.username}
+                  displayName={post.author.display_name}
+                  avatarUrl={post.author.avatar_url}
+                  isBot={Boolean(realPost?.author.is_bot)}
+                  pixelSize={40}
+                  ring={false}
+                />
+              </span>
+            </span>
+          ) : (
+            <Avatar
+              username={post.author.username}
+              displayName={post.author.display_name}
+              avatarUrl={post.author.avatar_url}
+              isBot={Boolean(realPost?.author.is_bot)}
+              size="sm"
+              ring={false}
+            />
+          )}
         </Link>
         <div className="min-w-0 flex-1">
-          <p className="flex flex-wrap items-center gap-x-1.5 text-[15px] leading-5">
-            <Link
-              href={profileHref(post.author.username)}
-              title={author.name}
-              className="max-w-full break-words font-bold text-vk-text hover:underline dark:text-vk-dark-text"
-            >
-              {author.name}
-            </Link>
-            {(realPost?.author.is_bot ||
-              botForUsername(post.author.username)) && <AiBadge />}
-            {post.author.verified && (
-              <IconVerified className="h-4 w-4 shrink-0" aria-label="Verified" />
-            )}
-            <ActionSentence post={post} />
-          </p>
-          <p className="mt-0.5 flex flex-wrap items-center gap-x-1.5 text-[13px] text-vk-text-alt2 dark:text-vk-dark-muted2">
-            <span title={`@${post.author.username}`} className="break-all">
-              @{post.author.username}
-            </span>
-            <span aria-hidden="true">·</span>
-            <span>{timeAgo(post.created_at)}</span>
-            {audienceLabel && (
-              <>
+          {feed ? (
+            <>
+              <p className="flex min-w-0 items-center gap-1.5 text-sm leading-5">
+                <Link
+                  href={profileHref(post.author.username)}
+                  title={post.author.username}
+                  className="min-w-0 truncate font-bold text-vk-text hover:underline dark:text-vk-dark-text"
+                >
+                  {post.author.username}
+                </Link>
+                {(realPost?.author.is_bot ||
+                  botForUsername(post.author.username)) && <AiBadge />}
+                {post.author.verified && (
+                  <IconVerified className="h-4 w-4 shrink-0" aria-label="Verified" />
+                )}
+                <span className="shrink-0 text-vk-text-alt2 dark:text-vk-dark-muted2">
+                  · {timeAgo(post.created_at)}
+                </span>
+              </p>
+              <p className="flex min-w-0 items-center gap-1 truncate text-[13px] leading-5 text-vk-text-alt dark:text-vk-dark-muted">
+                {isVideoMedia ? (
+                  <>
+                    <IconMusic className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                    <span className="truncate">
+                      {post.author.username} · Original audio
+                    </span>
+                  </>
+                ) : (
+                  <span className="truncate">
+                    {author.name}
+                    {audienceLabel ? ` · ${audienceLabel}` : ""}
+                  </span>
+                )}
+              </p>
+            </>
+          ) : (
+            <>
+              <p className="flex flex-wrap items-center gap-x-1.5 text-[15px] leading-5">
+                <Link
+                  href={profileHref(post.author.username)}
+                  title={author.name}
+                  className="max-w-full break-words font-bold text-vk-text hover:underline dark:text-vk-dark-text"
+                >
+                  {author.name}
+                </Link>
+                {(realPost?.author.is_bot ||
+                  botForUsername(post.author.username)) && <AiBadge />}
+                {post.author.verified && (
+                  <IconVerified className="h-4 w-4 shrink-0" aria-label="Verified" />
+                )}
+                <ActionSentence post={post} />
+              </p>
+              <p className="mt-0.5 flex flex-wrap items-center gap-x-1.5 text-[13px] text-vk-text-alt2 dark:text-vk-dark-muted2">
+                <span title={`@${post.author.username}`} className="break-all">
+                  @{post.author.username}
+                </span>
                 <span aria-hidden="true">·</span>
-                <span>{audienceLabel}</span>
-              </>
-            )}
-          </p>
+                <span>{timeAgo(post.created_at)}</span>
+                {audienceLabel && (
+                  <>
+                    <span aria-hidden="true">·</span>
+                    <span>{audienceLabel}</span>
+                  </>
+                )}
+              </p>
+            </>
+          )}
         </div>
 
         <div className="relative -mr-2 shrink-0" ref={menuRef}>
@@ -1436,16 +1512,29 @@ export function PostCard({
       </div>
 
       {whyOpen && (
-        <div className="mt-3 flex items-start gap-2 rounded-xl bg-vk-highlight px-3 py-2 dark:bg-vk-dark-alt">
+        <div className={`mt-3 flex items-start gap-2 rounded-xl bg-vk-highlight px-3 py-2 dark:bg-vk-dark-alt ${feed ? "mx-3" : ""}`}>
           <IconInfo className="mt-2.5 h-4 w-4 shrink-0 text-vk-text-alt dark:text-vk-dark-muted" />
-          <p className="min-w-0 flex-1 py-2 text-sm leading-6 text-vk-text dark:text-vk-dark-text">
-            {isFavoriteAuthor(post.author.username)
-              ? `${author.name} is in your Favorites, so their posts are collected in your Favorites tab.`
-              : "This is one of the latest real posts on Dixlen."}{" "}
-            Home, Following and Favorites follow your Newest or Top
-            choice at the top of the feed, with no suggestions mixed
-            in.
-          </p>
+          <div className="min-w-0 flex-1 py-2 text-sm leading-6 text-vk-text dark:text-vk-dark-text">
+            <p className="font-bold">Why am I seeing this?</p>
+            <ul className="mt-1 list-disc space-y-1 pl-5">
+              <li>
+                {me && post.author.username === me.username
+                  ? "This is your own post."
+                  : isFavoriteAuthor(post.author.username)
+                    ? `${author.name} is in your Favorites.`
+                    : "This is one of the latest real posts on Dixlen. Home shows recent posts from everyone, not only people you follow."}
+              </li>
+              <li>
+                Home is chronological: the latest posts come first,
+                in the same order for everyone.
+              </li>
+              <li>
+                No suggestions are mixed in, and no advertiser paid
+                for this placement. Muted words from Settings can
+                hide posts like this on this device.
+              </li>
+            </ul>
+          </div>
           <button
             type="button"
             onClick={() => setWhyOpen(false)}
@@ -1459,7 +1548,7 @@ export function PostCard({
 
       {showBody &&
         (pathname.startsWith("/posts/") ? (
-          <p className="mt-2 whitespace-pre-wrap break-words text-[15px] leading-6 text-vk-text dark:text-vk-dark-text">
+          <p className={`mt-2 whitespace-pre-wrap break-words text-[15px] leading-6 text-vk-text dark:text-vk-dark-text ${feed ? "px-3" : ""}`}>
             {displayBody}
           </p>
         ) : (
@@ -1468,13 +1557,13 @@ export function PostCard({
           <Link
             href={detailHref}
             aria-label="Open post"
-            className="mt-2 block whitespace-pre-wrap break-words text-[15px] leading-6 text-vk-text dark:text-vk-dark-text"
+            className={`mt-2 block whitespace-pre-wrap break-words text-[15px] leading-6 text-vk-text dark:text-vk-dark-text ${feed ? "px-3" : ""}`}
           >
             {displayBody}
           </Link>
         ))}
 
-      {post.media && <MediaTile media={post.media} href={mediaHref} authorName={author.name} />}
+      {post.media && <MediaTile media={post.media} href={mediaHref} authorName={author.name} bleedClass={bleed} />}
 
       {post.poll && <PollBox poll={post.poll} />}
 
@@ -1486,7 +1575,7 @@ export function PostCard({
         <Link
           href={reelsHref}
           aria-label="Open video in Reels"
-          className={`relative block ${BLEED}`}
+          className={`relative block ${bleed}`}
         >
           <SafeVideo
             src={realPost.media_url}
@@ -1504,7 +1593,7 @@ export function PostCard({
       )}
 
       {post.image_url && !realPost?.media_type?.startsWith("video/") && (
-        <Link href={detailHref} aria-label="Open post" className={`block ${BLEED}`}>
+        <Link href={detailHref} aria-label="Open post" className={`block ${bleed}`}>
           <SafeImage
             src={post.image_url}
             alt={`Photo by ${author.name}${realPost?.caption ? `: ${realPost.caption}` : ""}`}
@@ -1516,7 +1605,7 @@ export function PostCard({
       )}
 
       {/* Actions: Like, Comment, Repost, Share, Save. */}
-      <div className="relative mt-2 flex items-center gap-1 border-t border-vk-divider pt-1 dark:border-vk-dark-border">
+      <div className={`relative mt-1 flex items-center gap-1 pt-1 ${feed ? "px-1" : "border-t border-vk-divider dark:border-vk-dark-border"}`}>
         <div
           className="flex min-w-0 flex-1"
           ref={pickerRef}
@@ -1700,7 +1789,7 @@ export function PostCard({
       )}
 
       {commentsOpen && (
-        <div className="mt-2 border-t border-vk-divider pt-1 dark:border-vk-dark-border">
+        <div className={`mt-2 border-t border-vk-divider pt-1 dark:border-vk-dark-border ${feed ? "px-3" : ""}`}>
           <PostComments
             postId={effectivePostId}
             postAuthorUsername={post.author.username}

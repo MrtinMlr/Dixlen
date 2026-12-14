@@ -43,8 +43,14 @@ export default function ContactPage() {
             Settings
           </Link>
           : downloading your data, deleting your account, a fresh
-          recovery code, and blocking and muting. In-app reporting and
-          a help centre are not connected yet, so for anything Settings
+          recovery code, and blocking and muting. Posts, messages,
+          conversations and accounts can be reported from inside the
+          app; see the{" "}
+          <Link href="/moderation" className={linkCls}>
+            Moderation page
+          </Link>{" "}
+          for what a report can and cannot cover. There is no help
+          centre, so for anything Settings
           cannot do, including appealing a moderation decision, use the
           GitHub route above and keep private details out of the public
           issue. The{" "}

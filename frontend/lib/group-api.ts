@@ -5,7 +5,7 @@
 // pattern as lib/notifications-api.ts: real-account bearer token,
 // JSON, 20s timeout, server error message surfaced verbatim.
 
-import { REAL_API_URL, RealApiError, getRealToken, realAvatarUrl } from "./real-api";
+import { REAL_API_URL, RealApiError, fetchWithRealAuth, getRealToken, realAvatarUrl } from "./real-api";
 
 export interface ConversationParticipant {
   user_id: string | null;
@@ -30,7 +30,7 @@ async function request<T>(
   const timer = window.setTimeout(() => controller.abort(), 20_000);
   let res: Response;
   try {
-    res = await fetch(`${REAL_API_URL}${path}`, {
+    res = await fetchWithRealAuth(`${REAL_API_URL}${path}`, {
       method: options.method ?? "GET",
       headers,
       body: options.body !== undefined ? JSON.stringify(options.body) : undefined,

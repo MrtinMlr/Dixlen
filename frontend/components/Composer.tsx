@@ -30,7 +30,7 @@ import {
 // The audience defaults to Everyone and is stated in plain words
 // right above the Post button, so who can see a post is never a
 // surprise. Drafts survive closing the composer and posting errors:
-// the in-progress text is kept in sessionStorage and only cleared
+// the in-progress text is kept in localStorage on this device and only cleared
 // after a successful post or an explicit Discard.
 //
 // Real accounts publish through the Create sheet (the + button);
@@ -222,7 +222,9 @@ export function Composer({
   // what someone was writing). Runs once, client-side only.
   useEffect(() => {
     try {
-      const raw = window.sessionStorage.getItem(draftKey);
+      const raw =
+        window.localStorage.getItem(draftKey) ??
+        window.sessionStorage.getItem(draftKey);
       if (raw) {
         const d = JSON.parse(raw) as Partial<SavedDraft>;
         if (d.clientId && d.clientDraftKey) {
@@ -276,7 +278,7 @@ export function Composer({
     if (!draftLoaded) return;
     try {
       if (!isDirty) {
-        window.sessionStorage.removeItem(draftKey);
+        window.localStorage.removeItem(draftKey);
         return;
       }
       const d: SavedDraft = {
@@ -299,7 +301,7 @@ export function Composer({
         eventDate,
         eventPlace,
       };
-      window.sessionStorage.setItem(draftKey, JSON.stringify(d));
+      window.localStorage.setItem(draftKey, JSON.stringify(d));
     } catch {
       /* storage unavailable */
     }
@@ -439,7 +441,7 @@ export function Composer({
     reset();
     setNotice("");
     try {
-      window.sessionStorage.removeItem(draftKey);
+      window.localStorage.removeItem(draftKey);
     } catch {
       /* storage unavailable */
     }

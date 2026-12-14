@@ -440,6 +440,29 @@ function RealComposer({
   // Synchronous double-submit guard (state updates are async, so a
   // fast double tap could otherwise start two publishes).
   const publishingRef = useRef(false);
+  // Caption draft on this device, per kind: closing the sheet or
+  // reloading must not lose what was written. Media files cannot
+  // be stored, so only the caption is kept; cleared on publish.
+  const captionDraftKey = `dixlen-create-caption-draft:${initialKind}`;
+  const [captionDraftLoaded, setCaptionDraftLoaded] = useState(false);
+  useEffect(() => {
+    try {
+      setCaption(window.localStorage.getItem(captionDraftKey) ?? "");
+    } catch {
+      /* draft stays in memory */
+    }
+    setCaptionDraftLoaded(true);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [captionDraftKey]);
+  useEffect(() => {
+    if (!captionDraftLoaded) return;
+    try {
+      if (caption) window.localStorage.setItem(captionDraftKey, caption);
+      else window.localStorage.removeItem(captionDraftKey);
+    } catch {
+      /* storage unavailable */
+    }
+  }, [caption, captionDraftKey, captionDraftLoaded]);
 
   useEffect(() => {
     return () => {
@@ -618,9 +641,11 @@ function RealComposer({
       uploadedRef.current = null;
       try {
         window.sessionStorage.removeItem("dixlen:create-draft");
+        window.localStorage.removeItem(captionDraftKey);
       } catch {
         /* storage unavailable */
       }
+      setCaption("");
       onPublished(post);
     } catch (err) {
       setPreparing(false);
@@ -779,6 +804,7 @@ function RealComposer({
       />
       <p className="mt-1.5 text-[13px] text-vk-text-alt dark:text-vk-dark-muted">
         {caption.length} of {MAX_CAPTION_CHARS} characters
+        {caption ? " · Draft saved on this device" : ""}
         {needsMedia && !file ? ` · a ${KIND_LABEL[kind].toLowerCase()} needs media` : ""}
       </p>
       {kind === "story" && (

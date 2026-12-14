@@ -62,6 +62,7 @@ import {
   formatVoiceDuration,
 } from "../../lib/chat-voice";
 import { useAuth } from "../../lib/auth";
+import { getLocalPrefs, useLocalPrefs } from "../../lib/local-prefs";
 import { useOverlayFocus } from "../../lib/use-overlay-focus";
 import {
   RealApiError,
@@ -618,6 +619,9 @@ export function RealMessagesList() {
     setConversations((prev) =>
       prev.map((x) => (x.conversation_id === c.conversation_id ? { ...x, unread: 0 } : x)),
     );
+    // Read receipts off on this device: clear locally only, the
+    // server (and the other person) is not told.
+    if (!getLocalPrefs().readReceipts) return;
     try {
       await realMarkRead(c.conversation_id);
     } catch {
@@ -899,6 +903,7 @@ export function RealThread({
   const [sending, setSending] = useState(false);
   const [uploading, setUploading] = useState(false);
   const [typingName, setTypingName] = useState<string | null>(null);
+  const localPrefs = useLocalPrefs();
   const [onlineIds, setOnlineIds] = useState<string[]>([]);
   const [otherReadAt, setOtherReadAt] = useState(0);
   const [lastSeenAt, setLastSeenAt] = useState<number | null>(null);
@@ -1039,7 +1044,9 @@ export function RealThread({
       (m) => m.sender_id !== realUser?.id && m.sender?.avatar_url,
     )?.sender?.avatar_url ??
     null;
-  const otherOnline = onlineIds.some((uid) => uid !== realUser?.id);
+  const presenceHidden = localPrefs.presence === "nobody";
+  const otherOnline =
+    !presenceHidden && onlineIds.some((uid) => uid !== realUser?.id);
   // One E2E story everywhere (audit2): a bot has no device/key, so
   // its chat is permanently "bot" (not E2E), never "off" ("not yet",
   // which promised encryption once both sides have keys).
@@ -1227,6 +1234,7 @@ export function RealThread({
   }, []);
 
   const markRead = useCallback(() => {
+    if (!getLocalPrefs().readReceipts) return;
     void realMarkRead(id).catch(() => {
       /* read receipt retries on next open/message */
     });
@@ -1408,7 +1416,11 @@ export function RealThread({
       /* storage unavailable */
     }
     try {
-      setBody(window.sessionStorage.getItem(`dixlen-real-draft-${id}`) ?? "");
+      setBody(
+        window.localStorage.getItem(`dixlen-real-draft-${id}`) ??
+          window.sessionStorage.getItem(`dixlen-real-draft-${id}`) ??
+          "",
+      );
     } catch {
       setBody("");
     }
@@ -1583,8 +1595,8 @@ export function RealThread({
     setBody(value);
     if (!editing) {
       try {
-        if (value) window.sessionStorage.setItem(`dixlen-real-draft-${id}`, value);
-        else window.sessionStorage.removeItem(`dixlen-real-draft-${id}`);
+        if (value) window.localStorage.setItem(`dixlen-real-draft-${id}`, value);
+        else window.localStorage.removeItem(`dixlen-real-draft-${id}`);
       } catch {
         /* draft stays in memory */
       }
@@ -2096,12 +2108,14 @@ export function RealThread({
       : isChannel
       ? `${memberCount ?? 0} subscribers`
       : isGroup
-        ? `${memberCount ?? 0} members${onlineIds.length > 1 ? `, ${onlineIds.length} online` : ""}`
+        ? `${memberCount ?? 0} members${!presenceHidden && onlineIds.length > 1 ? `, ${onlineIds.length} online` : ""}`
         : isBot
           ? "bot"
-          : otherOnline
-            ? "online"
-            : lastSeenLabel(lastSeenAt);
+          : presenceHidden
+            ? "online status hidden"
+            : otherOnline
+              ? "online"
+              : lastSeenLabel(lastSeenAt);
 
   const openContextMenu = (msg: RealMessage, x: number, y: number) =>
     setContextMenu({ msg, x, y });
@@ -3271,6 +3285,17 @@ export function RealThread({
             </div>
           )}
 
+          {!isGroup && !isChannel && (
+            <p
+              role="note"
+              className="mb-1.5 flex items-center gap-1.5 px-2 text-xs font-medium text-vk-text-alt dark:text-vk-dark-muted"
+            >
+              <IconLockOff className="h-3.5 w-3.5 shrink-0" />
+              {encState === "on" || isSaved
+                ? "Text and captions are end-to-end encrypted. Photos, files and voice messages are not."
+                : "Photos, files and voice messages are not end-to-end encrypted."}
+            </p>
+          )}
           {voiceSeconds !== null ? (
             <VoiceRecordingBar
               seconds={voiceSeconds}
@@ -3395,6 +3420,11 @@ export function RealThread({
       <AttachSheet
         open={attachOpen}
         busy={uploading}
+        mediaWarning={
+          isGroup || isChannel
+            ? "Groups and channels are not end-to-end encrypted. Attachments are stored on the Dixlen server."
+            : "Attachments are not end-to-end encrypted. Photos, files and voice messages are uploaded to the Dixlen server in readable form; only captions are encrypted in this chat."
+        }
         onClose={() => setAttachOpen(false)}
         onSendImages={(files, caption) => void sendImages(files, caption)}
         onSendFiles={(files) => void sendFiles(files)}

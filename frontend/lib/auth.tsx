@@ -17,7 +17,10 @@ import {
   getAuthMode,
   getRealToken,
   getStoredRealUser,
+  TotpChallengeError,
   realLogin,
+  realLoginTotp,
+  realLogout,
   realMe,
   storeRealSession,
   realRegister,
@@ -44,7 +47,7 @@ interface AuthState {
   user: MeView | null;
   token: string | null;
   loading: boolean;
-  login: (login: string, password: string) => Promise<void>;
+  login: (login: string, password: string, totpCode?: string) => Promise<void>;
   /** Resolves to the one-time recovery code, when the server sent one. */
   register: (
     username: string,
@@ -56,7 +59,9 @@ interface AuthState {
   refreshMe: () => Promise<void>;
   /** Real account on the Cloudflare test backend, when signed in. */
   realUser: RealUser | null;
-  loginReal: (username: string, password: string) => Promise<void>;
+  loginReal: (username: string, password: string, totpCode?: string) => Promise<void>;
+  /** Answer a requires_totp login challenge. */
+  loginTotp: (challengeToken: string, code: string) => Promise<void>;
   /** Resolves to the one-time recovery code, when the server sent one. */
   registerReal: (
     username: string,
@@ -253,16 +258,26 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, [clearSession]);
 
   const login = useCallback(
-    async (loginName: string, password: string) => {
+    async (loginName: string, password: string, totpCode?: string) => {
       // Static-export build: sign-in is the real account backend.
       // There is no demo persona to fall back to.
       if (IS_DEMO) {
-        const { user: real } = await realLogin(loginName, password);
+        const { user: real } = await realLogin(loginName, password, totpCode);
         localStorage.setItem(LAST_AUTH_KEY, "email");
         setRealUser(real);
         return;
       }
-      const { token: t } = await api.login({ login: loginName, password });
+      const code = totpCode?.replace(/\s+/g, "");
+      const res = await api.login({
+        login: loginName,
+        password,
+        ...(code ? { totp_code: code } : {}),
+      });
+      if (res.requires_totp && res.challenge_token) {
+        throw new TotpChallengeError(res.challenge_token);
+      }
+      if (!res.token) throw new Error("Sign-in did not complete. Try again.");
+      const t = res.token;
       localStorage.setItem(TOKEN_KEY, t);
       // Plain cookie mirror so the server-side login gate on / sees
       // client-side logins too (the server action sets an httpOnly one).
@@ -292,8 +307,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     [login],
   );
 
-  const loginReal = useCallback(async (username: string, password: string) => {
-    const { user: real } = await realLogin(username, password);
+  const loginReal = useCallback(async (username: string, password: string, totpCode?: string) => {
+    const { user: real } = await realLogin(username, password, totpCode);
     setRealUser(real);
   }, []);
 
@@ -303,7 +318,32 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     return recovery_code ?? null;
   }, []);
 
+  const loginTotp = useCallback(
+    async (challengeToken: string, code: string) => {
+      if (IS_DEMO) {
+        const { user: real } = await realLoginTotp(challengeToken, code);
+        localStorage.setItem(LAST_AUTH_KEY, "email");
+        setRealUser(real);
+        return;
+      }
+      const res = await api.loginTotp({
+        challenge_token: challengeToken,
+        code: code.replace(/\s+/g, ""),
+      });
+      localStorage.setItem(TOKEN_KEY, res.token);
+      writeCookieToken(res.token);
+      localStorage.setItem(LAST_AUTH_KEY, "email");
+      setToken(res.token);
+      const me = await api.me(res.token);
+      setUser(me);
+    },
+    [],
+  );
+
   const logout = useCallback(() => {
+    // Revoke the refresh token server-side, then clear locally
+    // regardless of the network result.
+    void realLogout();
     clearSession();
   }, [clearSession]);
 
@@ -342,9 +382,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       refreshMe,
       realUser,
       loginReal,
+      loginTotp,
       registerReal,
     };
-  }, [user, token, loading, login, register, logout, refreshMe, realUser, loginReal, registerReal]);
+  }, [user, token, loading, login, register, logout, refreshMe, realUser, loginReal, loginTotp, registerReal]);
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
 }

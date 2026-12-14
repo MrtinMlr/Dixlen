@@ -70,13 +70,26 @@ async function registerAction(
     if (!loginRes.ok) {
       return { error: "Account created. Please sign in." };
     }
-    const data = (await loginRes.json()) as { token: string };
-    (await cookies()).set("dixlen_token", data.token, {
+    const data = (await loginRes.json()) as {
+      token: string;
+      refresh_token?: string;
+      expires_in?: number;
+    };
+    const cookieStore = await cookies();
+    cookieStore.set("dixlen_token", data.token, {
       httpOnly: true,
       path: "/",
-      maxAge: 60 * 60 * 24 * 30,
+      maxAge: data.expires_in ?? 900,
       sameSite: "lax",
     });
+    if (data.refresh_token) {
+      cookieStore.set("dixlen_refresh_token", data.refresh_token, {
+        httpOnly: true,
+        path: "/",
+        maxAge: 60 * 60 * 24 * 30,
+        sameSite: "lax",
+      });
+    }
     // Show the one-time recovery code instead of redirecting past it.
     if (regData.recovery_code) {
       return { error: "", recoveryCode: regData.recovery_code };

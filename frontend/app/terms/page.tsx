@@ -39,6 +39,20 @@ export default function TermsPage() {
             live sets a higher minimum age for using a service like this,
             that higher age applies instead.
           </p>
+          <p className="mt-2 text-vk-text-alt dark:text-vk-dark-muted">
+            There is no separate teen account type and no age-based
+            defaults: Dixlen does not ask your date of birth, so it
+            cannot tell a 13-year-old account from any other. Every new
+            account starts public, with the same settings. If you are
+            under 18, consider switching your account to private in
+            Settings and being careful about what you post and who you
+            talk to; a parent or guardian who is concerned about an
+            account can reach us through the{" "}
+            <Link href="/contact" className="font-semibold text-vk-violet-ink hover:underline dark:text-vk-violet-light">
+              Contact page
+            </Link>
+            .
+          </p>
         </section>
         <section>
           <h2 className="text-base font-bold">Be decent</h2>
@@ -110,7 +124,22 @@ export default function TermsPage() {
             may read, modify, and run it under that license&apos;s terms.
             The license covers the code only: it gives no rights to
             other members&apos; posts or messages, and a copy you run is
-            your own service, not Dixlen.
+            your own service, not Dixlen. If you modify Dixlen and let
+            people use your version over a network, section 13 of the
+            AGPL requires you to offer those users the corresponding
+            source code of your modified version.
+          </p>
+        </section>
+        <section>
+          <h2 className="text-base font-bold">Availability and applicable law</h2>
+          <p className="mt-2 text-vk-text-alt dark:text-vk-dark-muted">
+            Dixlen may not be available everywhere, and access can be
+            restricted or withdrawn where providing the service would
+            break applicable law, including sanctions and export-control
+            rules, or where our hosting providers restrict access. Do
+            not use Dixlen in a way that breaks the law that applies to
+            you. Nothing here promises the service will be reachable
+            from any particular place or network.
           </p>
         </section>
         <section>

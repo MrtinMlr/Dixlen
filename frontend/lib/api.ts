@@ -289,8 +289,25 @@ export const api = {
       method: "POST",
       body,
     }),
-  login: (body: { login: string; password: string }) =>
-    request<{ token: string; user: AuthUser }>("/auth/login", {
+  login: (body: { login: string; password: string; totp_code?: string }) =>
+    request<{
+      token?: string;
+      refresh_token?: string;
+      expires_in?: number;
+      user?: AuthUser;
+      requires_totp?: boolean;
+      challenge_token?: string;
+    }>("/auth/login", {
+      method: "POST",
+      body,
+    }),
+  loginTotp: (body: { challenge_token: string; code: string }) =>
+    request<{
+      token: string;
+      refresh_token?: string;
+      expires_in?: number;
+      user: AuthUser;
+    }>("/auth/login/totp", {
       method: "POST",
       body,
     }),

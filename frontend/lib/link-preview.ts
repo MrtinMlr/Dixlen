@@ -7,7 +7,7 @@
 // misses) are cached per session so a feed scroll never refetches
 // the same URL, and concurrent requests for one URL share a promise.
 
-import { REAL_API_URL, getRealToken } from "./real-api";
+import { REAL_API_URL, fetchWithRealAuth, getRealToken } from "./real-api";
 
 export interface LinkPreview {
   url: string;
@@ -88,7 +88,7 @@ export function fetchLinkPreview(
     const timer = window.setTimeout(() => controller.abort(), 8_000);
     try {
       const token = getRealToken();
-      const res = await fetch(
+      const res = await fetchWithRealAuth(
         `${REAL_API_URL}/link-preview?url=${encodeURIComponent(url)}`,
         {
           headers: token ? { Authorization: `Bearer ${token}` } : {},

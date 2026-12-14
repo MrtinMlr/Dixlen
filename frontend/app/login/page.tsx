@@ -32,23 +32,59 @@ async function signInAction(
   "use server";
   const login = String(formData.get("login") ?? "").trim();
   const password = String(formData.get("password") ?? "");
+  const totpCode = String(formData.get("totp_code") ?? "").replace(/\s+/g, "");
+  const challengeToken = String(formData.get("challenge_token") ?? "");
   const next = safeNext(String(formData.get("next") ?? ""));
-  if (!login || !password) {
+  if (!challengeToken && (!login || !password)) {
     return { error: "Enter your username or email and password." };
   }
   let res: Response;
   try {
-    res = await fetch(`${API_BASE}/auth/login`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ login, password }),
-      cache: "no-store",
-      signal: AbortSignal.timeout(10000),
-    });
+    res = challengeToken
+      ? await fetch(`${API_BASE}/auth/login/totp`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            challenge_token: challengeToken,
+            code: totpCode,
+          }),
+          cache: "no-store",
+          signal: AbortSignal.timeout(10000),
+        })
+      : await fetch(`${API_BASE}/auth/login`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ login, password }),
+          cache: "no-store",
+          signal: AbortSignal.timeout(10000),
+        });
   } catch {
     return { error: "Could not reach the server. Try again." };
   }
-  if (!res.ok) {
+  const data = (await res.json().catch(() => ({}))) as {
+    token?: string;
+    refresh_token?: string;
+    expires_in?: number;
+    requires_totp?: boolean;
+    challenge_token?: string;
+  };
+  if (data.requires_totp && data.challenge_token) {
+    return {
+      error:
+        "This account uses two-factor authentication. Enter the 6-digit code from your authenticator app.",
+      needTotp: true,
+      challengeToken: data.challenge_token,
+    };
+  }
+  if (!res.ok || !data.token) {
+    if (challengeToken) {
+      return {
+        error:
+          "That two-factor code did not work. Wait for the next code in your authenticator app and try again.",
+        needTotp: true,
+        challengeToken,
+      };
+    }
     // Generic on purpose: never reveal whether the account exists.
     return {
       error:
@@ -57,13 +93,21 @@ async function signInAction(
           : "That username and password do not match. Check for typos and Caps Lock, or use Forgot password with your recovery code.",
     };
   }
-  const data = (await res.json()) as { token: string };
-  (await cookies()).set("dixlen_token", data.token, {
+  const cookieStore = await cookies();
+  cookieStore.set("dixlen_token", data.token, {
     httpOnly: true,
     path: "/",
-    maxAge: 60 * 60 * 24 * 30,
+    maxAge: data.expires_in ?? 900,
     sameSite: "lax",
   });
+  if (data.refresh_token) {
+    cookieStore.set("dixlen_refresh_token", data.refresh_token, {
+      httpOnly: true,
+      path: "/",
+      maxAge: 60 * 60 * 24 * 30,
+      sameSite: "lax",
+    });
+  }
   redirect(next);
 }
 

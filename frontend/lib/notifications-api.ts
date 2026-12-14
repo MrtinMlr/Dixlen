@@ -8,7 +8,7 @@
 // every useUnread() badge instance refreshes immediately instead of
 // waiting for the next navigation.
 
-import { REAL_API_URL, getRealToken, realAvatarUrl } from "./real-api";
+import { REAL_API_URL, fetchWithRealAuth, getRealToken, realAvatarUrl } from "./real-api";
 import { SocialApiError } from "./social-api";
 
 export type RealNotificationType = "like" | "follow" | "repost" | "message" | "comment";
@@ -58,7 +58,7 @@ async function request<T>(
   const timer = window.setTimeout(() => controller.abort(), 20_000);
   let res: Response;
   try {
-    res = await fetch(`${REAL_API_URL}${path}`, {
+    res = await fetchWithRealAuth(`${REAL_API_URL}${path}`, {
       method: options.method ?? "GET",
       headers,
       body: options.body !== undefined ? JSON.stringify(options.body) : undefined,

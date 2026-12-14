@@ -10,6 +10,7 @@
 
 import {
   REAL_API_URL,
+  fetchWithRealAuth,
   getRealToken,
   realAvatarUrl,
   realListConversations,
@@ -83,7 +84,7 @@ async function request<T>(
   const controller = new AbortController();
   const timer = window.setTimeout(() => controller.abort(), 20_000);
   try {
-    res = await fetch(`${REAL_API_URL}${path}`, {
+    res = await fetchWithRealAuth(`${REAL_API_URL}${path}`, {
       method: options.method ?? "GET",
       headers,
       body: options.body !== undefined ? JSON.stringify(options.body) : undefined,

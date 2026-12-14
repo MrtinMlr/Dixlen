@@ -14,6 +14,8 @@ import {
   REAL_USER_KEY,
   RealApiError,
   getAuthMode,
+  fetchWithRealAuth,
+  refreshRealSession,
   getRealToken,
   getStoredRealUser,
   updateStaleCache,
@@ -480,7 +482,7 @@ async function request<T>(
   const controller = new AbortController();
   const timer = window.setTimeout(() => controller.abort(), 15_000);
   try {
-    res = await fetch(`${REAL_API_URL}${path}`, {
+    res = await fetchWithRealAuth(`${REAL_API_URL}${path}`, {
       method: options.method ?? "GET",
       headers: authHeaders({ "Content-Type": "application/json" }),
       body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
@@ -635,6 +637,11 @@ async function uploadPrepared<T>(
   try {
     return await uploadRaw<T>(path, prepared, onProgress);
   } catch (err) {
+    // Access token expired mid-upload: refresh once and retry.
+    if (err instanceof RealApiError && err.status === 401) {
+      const token = await refreshRealSession();
+      if (token) return uploadRaw<T>(path, prepared, onProgress);
+    }
     // One automatic retry for transient failures only (network,
     // timeout, storage 502/503/504, rate limit): a story upload
     // that dies on a storage hiccup should land on the retry, not
@@ -1085,6 +1092,8 @@ export async function updatePostCaption(
 export interface RealComment {
   id: string;
   post_id: string;
+  /** Parent comment for one-level replies, when the backend sends it. */
+  parent_id?: string | null;
   body: string;
   created_at: number;
   author_id: string;
@@ -1119,13 +1128,17 @@ export async function listPostComments(
 export async function createPostComment(
   postId: string,
   body: string,
+  parentId?: string | null,
 ): Promise<{ comment: RealComment; comment_count: number | null }> {
   const res = await request<{
     comment: RealComment;
     comment_count?: number;
   }>(`/posts/${encodeURIComponent(postId)}/comments`, {
     method: "POST",
-    body: { body },
+    // parent_id is sent for replies; a backend without nested
+    // comments ignores it and returns a top-level comment, which
+    // the caller detects from the missing parent_id and reports.
+    body: { body, ...(parentId ? { parent_id: parentId } : {}) },
   });
   if (typeof res.comment_count === "number") {
     patchPostCaches(postId, { comment_count: res.comment_count });

@@ -43,6 +43,7 @@ import { useOverlayFocus } from "../../lib/use-overlay-focus";
 import { listRealPosts } from "../../lib/posts-api";
 import {
   REAL_API_URL,
+  fetchWithRealAuth,
   getRealToken,
   realAvatarUrl,
   type RealPostSummary,
@@ -720,12 +721,15 @@ type AttachTab = "gallery" | "file" | "location" | "contact";
 export function AttachSheet({
   open,
   busy = false,
+  mediaWarning,
   onClose,
   onSendImages,
   onSendFiles,
 }: {
   open: boolean;
   busy?: boolean;
+  /** Shown at the top, e.g. media is not end-to-end encrypted. */
+  mediaWarning?: string;
   onClose: () => void;
   onSendImages: (files: File[], caption: string) => void;
   onSendFiles: (files: File[]) => void;
@@ -782,6 +786,16 @@ export function AttachSheet({
           <IconX className="h-5 w-5" />
         </button>
       </div>
+
+      {mediaWarning && (
+        <p
+          role="note"
+          className="mt-3 flex items-start gap-2 rounded-[16px] bg-amber-50 px-4 py-3 text-[13px] font-medium leading-5 text-amber-900 dark:bg-amber-950/50 dark:text-amber-100"
+        >
+          <IconLockOff className="mt-0.5 h-4 w-4 shrink-0" />
+          <span>{mediaWarning}</span>
+        </p>
+      )}
 
       {tab === "gallery" && (
         <div className="mt-3">
@@ -1665,7 +1679,7 @@ async function fetchLegacyPost(
   const token = getRealToken();
   let res: Response;
   try {
-    res = await fetch(`${REAL_API_URL}/posts/${encodeURIComponent(postId)}`, {
+    res = await fetchWithRealAuth(`${REAL_API_URL}/posts/${encodeURIComponent(postId)}`, {
       headers: {
         Accept: "application/json",
         ...(token ? { Authorization: `Bearer ${token}` } : {}),

@@ -13,7 +13,7 @@
 // is rejected (410 story_expired) -- there is no archive.
 
 import type { RealPost } from "./posts-api";
-import { REAL_API_URL, RealApiError, getRealToken } from "./real-api";
+import { REAL_API_URL, RealApiError, fetchWithRealAuth, getRealToken } from "./real-api";
 
 export interface Highlight {
   id: string;
@@ -45,7 +45,7 @@ async function request<T>(
 ): Promise<T> {
   let res: Response;
   try {
-    res = await fetch(`${REAL_API_URL}${path}`, {
+    res = await fetchWithRealAuth(`${REAL_API_URL}${path}`, {
       method: options.method ?? "GET",
       headers: {
         "Content-Type": "application/json",

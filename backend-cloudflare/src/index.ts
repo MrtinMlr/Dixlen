@@ -17,10 +17,18 @@
 
 import { DurableObject } from "cloudflare:workers";
 import {
-  generateRecoveryCode, hashPassword, hashRecoveryCode,
+  ACCESS_TOKEN_TTL_SECONDS, REFRESH_TOKEN_TTL_SECONDS,
+  TOTP_CHALLENGE_TTL_SECONDS,
+  generateRecoveryCode, generateRefreshToken, hashPassword,
+  hashRecoveryCode, hashRefreshToken, isRefreshTokenShape,
   normalizeRecoveryCode, randomToken, sha256Hex, signJwt,
-  timingSafeEqual, verifyJwt, verifyPassword, type JwtPayload,
+  signTotpChallenge, timingSafeEqual, verifyJwt, verifyPassword,
+  verifyTotpChallenge, type JwtPayload,
 } from "./auth";
+import {
+  decryptTotpSecret, encryptTotpSecret, generateTotpSecret,
+  totpAuthUrl, verifyTotpCode,
+} from "./totp";
 import { checkRateLimit, clientIp, type RateLimitResult } from "./ratelimit";
 import { callGemini, type BotHistoryTurn } from "./bot";
 import { fetchLinkPreview } from "./linkpreview";
@@ -396,7 +404,9 @@ function invalidateAuthCache(userId: string): void {
 type AuditAction =
   | "password_changed" | "password_change_failed" | "password_reset"
   | "logout_all" | "data_export" | "account_deletion_failed"
-  | "recovery_code_rotated";
+  | "recovery_code_rotated" | "two_factor_enabled"
+  | "two_factor_disabled" | "two_factor_failed"
+  | "refresh_token_reuse";
 async function auditLog(
   env: Env, request: Request, userId: string,
   action: AuditAction, detail = "",
@@ -415,6 +425,78 @@ async function auditLog(
     console.error("audit_log_failed", action,
       err instanceof Error ? err.message : String(err));
   }
+}
+
+// --- Sessions: short access JWT + rotating refresh token ----------
+// Migration 0024. Every sign-in path (register, login, TOTP
+// challenge, password change, logout-all, 2FA enable/disable)
+// returns issueSession's shape: {token, refresh_token, token_type,
+// expires_in, refresh_expires_in}. The access JWT lives 15 minutes;
+// the refresh token (30 days, hash-only at rest) rotates on every
+// use via POST /auth/refresh. Clients must single-flight refreshes
+// and always keep the newest refresh_token: replaying a rotated
+// one after the grace window revokes the whole family (theft
+// signal), which signs that device out everywhere in the family.
+interface SessionTokens {
+  token: string;
+  refresh_token: string;
+  token_type: "Bearer";
+  expires_in: number;
+  refresh_expires_in: number;
+}
+async function issueSession(
+  env: Env, userId: string, username: string, tokenVersion: number,
+  familyId: string = crypto.randomUUID(),
+): Promise<SessionTokens> {
+  const refreshToken = generateRefreshToken();
+  const now = Date.now();
+  await env.DB.prepare(
+    `INSERT INTO refresh_tokens
+       (id, user_id, family_id, token_hash, token_version,
+        created_at, expires_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?)`,
+  ).bind(
+    crypto.randomUUID(), userId, familyId,
+    await hashRefreshToken(refreshToken), tokenVersion,
+    now, now + REFRESH_TOKEN_TTL_SECONDS * 1000,
+  ).run();
+  return {
+    token: await signJwt(userId, username, env.JWT_SECRET, tokenVersion),
+    refresh_token: refreshToken,
+    token_type: "Bearer",
+    expires_in: ACCESS_TOKEN_TTL_SECONDS,
+    refresh_expires_in: REFRESH_TOKEN_TTL_SECONDS,
+  };
+}
+// Revoke every refresh token the user holds (password change /
+// reset / logout-all / 2FA enable+disable / account deletion also
+// deletes the rows). Paired with a token_version bump at those call
+// sites, so outstanding access JWTs die at the same moment.
+async function revokeAllRefreshTokens(env: Env, userId: string): Promise<void> {
+  await env.DB.prepare(
+    `UPDATE refresh_tokens SET revoked_at = ?
+     WHERE user_id = ? AND revoked_at IS NULL`,
+  ).bind(Date.now(), userId).run();
+}
+// Password check for the logged-in sensitive actions (2FA enroll /
+// disable). Same PBKDF2 cost whether or not a hash exists.
+async function verifyOwnPassword(
+  env: Env, userId: string, password: unknown,
+): Promise<boolean> {
+  const row = await env.DB.prepare(
+    `SELECT password_hash, password_salt, password_iterations
+     FROM users WHERE id = ?`,
+  ).bind(userId).first<{
+    password_hash: string | null; password_salt: string | null;
+    password_iterations: number | null;
+  }>();
+  if (!validPassword(password)) return false;
+  if (!row?.password_hash || !row.password_salt || !row.password_iterations) {
+    await hashPassword(password, "AAAAAAAAAAAAAAAAAAAAAA");
+    return false;
+  }
+  return verifyPassword(
+    password, row.password_hash, row.password_salt, row.password_iterations);
 }
 
 function mediaUrl(origin: string, key: string | null): string | null {
@@ -880,12 +962,33 @@ async function nicknamesFor(
 // Call AFTER the referencing rows are deleted; a key still used by
 // another post (media or poster), message, avatar or conversation
 // avatar is kept. Best-effort per key, like removeProfileAvatar.
+// Origin this isolate last served the API on; media cache keys are
+// full URLs, so purging the Cache API copy needs it. Set per
+// request in handleFetch. The known production origins are always
+// tried too. Honest limit: caches.default.delete only clears the
+// current colo, and browsers holding the immutable response cannot
+// be recalled at all -- this stops the API itself re-serving
+// purged bytes from its own cache in this colo.
+let lastApiOrigin = "";
+async function purgeMediaCache(key: string): Promise<void> {
+  const origins = new Set([
+    lastApiOrigin,
+    "https://dixlen-api.dixlen.workers.dev",
+    "https://api.dixlen.com",
+  ].filter(Boolean));
+  for (const origin of origins) {
+    await caches.default.delete(
+      new Request(`${origin}/media/${key}`, { method: "GET" }),
+    ).catch(() => false);
+  }
+}
+
 async function deleteUnreferencedMedia(
-  env: Env, keys: Array<string | null | undefined>,
+  env: Env, keys: Array<string | null | undefined>, cap = 200,
 ): Promise<void> {
   const unique = [...new Set(keys.filter(
     (k): k is string => typeof k === "string" && k.length > 0))];
-  for (const key of unique.slice(0, 200)) {
+  for (const key of unique.slice(0, cap)) {
     const referenced = await env.DB.prepare(
       `SELECT 1 AS ok WHERE
          EXISTS (SELECT 1 FROM users WHERE avatar_key = ?)
@@ -899,6 +1002,7 @@ async function deleteUnreferencedMedia(
       env.DB.prepare("DELETE FROM media_objects WHERE key = ?").bind(key),
     ]).catch(() => {});
     if (env.MEDIA) await env.MEDIA.delete(key).catch(() => {});
+    await purgeMediaCache(key);
   }
 }
 
@@ -1008,6 +1112,65 @@ async function purgeExpiredStories(env: Env, force = false): Promise<void> {
   ]);
   await deleteUnreferencedMedia(
     env, mediaRows.flatMap((r) => [r.media_key, r.poster_key]));
+}
+
+// Targeted version of the story purge for highlight deletion: the
+// global purgeExpiredStories caps its media capture at 200 rows
+// across ALL expired stories, so one highlight's bytes could linger
+// behind other people's backlog. Here the exact story ids that just
+// lost a highlight reference are purged if (and only if) they are
+// expired and no highlight references them any more. A still-live
+// story is untouched: removing it from a highlight does not delete
+// the story. Story-reply DM snapshots of a purged story lose their
+// media reference too, so the bytes are actually deleted instead of
+// staying fetchable through the snapshot (the reply text stays).
+async function purgeOrphanedExpiredStories(
+  env: Env, postIds: string[],
+): Promise<void> {
+  const ids = [...new Set(postIds.filter((id) => !!id))].slice(0, 100);
+  if (ids.length === 0) return;
+  const placeholders = ids.map(() => "?").join(",");
+  const { results: doomed } = await env.DB.prepare(
+    `SELECT id, media_key, poster_key FROM posts
+     WHERE id IN (${placeholders}) AND kind = 'story'
+       AND created_at <= ?
+       AND id NOT IN (SELECT post_id FROM highlight_items)`,
+  ).bind(...ids, storyCutoff()).all<{
+    id: string; media_key: string | null; poster_key: string | null;
+  }>().catch(() => ({
+    results: [] as Array<{
+      id: string; media_key: string | null; poster_key: string | null;
+    }>,
+  }));
+  if (doomed.length === 0) return;
+  const doomedIds = doomed.map((r) => r.id);
+  const dp = doomedIds.map(() => "?").join(",");
+  await env.DB.batch([
+    env.DB.prepare(
+      `DELETE FROM notifications WHERE post_id IN (${dp})`).bind(...doomedIds),
+    env.DB.prepare(
+      `DELETE FROM post_likes WHERE post_id IN (${dp})`).bind(...doomedIds),
+    env.DB.prepare(
+      `DELETE FROM reposts WHERE post_id IN (${dp})`).bind(...doomedIds),
+    env.DB.prepare(
+      `DELETE FROM post_comments WHERE post_id IN (${dp})`).bind(...doomedIds),
+    env.DB.prepare(
+      `DELETE FROM post_reactions WHERE post_id IN (${dp})`).bind(...doomedIds),
+    env.DB.prepare(
+      `DELETE FROM post_saves WHERE post_id IN (${dp})`).bind(...doomedIds),
+    env.DB.prepare(
+      `UPDATE messages SET post_id = NULL
+       WHERE post_id IN (${dp}) AND kind != 'story_reply'`).bind(...doomedIds),
+    // Snapshot media of story replies to the purged stories: scrub
+    // the reference so deleteUnreferencedMedia can delete the bytes.
+    env.DB.prepare(
+      `UPDATE messages SET media_key = NULL, media_mime = NULL
+       WHERE post_id IN (${dp}) AND kind = 'story_reply'`).bind(...doomedIds),
+    env.DB.prepare(
+      `DELETE FROM posts WHERE id IN (${dp})`).bind(...doomedIds),
+  ]);
+  await deleteUnreferencedMedia(
+    env, doomed.flatMap((r) => [r.media_key, r.poster_key]));
 }
 
 // --- Notifications (migration 0011) --------------------------------
@@ -2009,6 +2172,7 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
     const url = new URL(request.url);
     const path = url.pathname;
     const origin = url.origin;
+    lastApiOrigin = origin;
     const method = request.method;
 
     if (method === "OPTIONS") {
@@ -2106,9 +2270,10 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
       // Saved Messages exists from the first moment of the
       // account (also ensured on login/list; idempotent).
       await ensureSavedConversation(env, user.id, user.created_at);
-      const token = await signJwt(user.id, user.username, env.JWT_SECRET);
+      const session = await issueSession(env, user.id, user.username, 0);
       return json(request, env, {
-        token, user: publicUser(user, origin), recovery_code: recoveryCode,
+        ...session, user: publicUser(user, origin),
+        recovery_code: recoveryCode,
         invited_by: invitedBy?.username ?? null,
       }, 201);
     }
@@ -2123,11 +2288,12 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
       if (!limit.allowed) return rateLimited(request, env, limit);
       const row = await env.DB.prepare(
         `SELECT id, username, display_name, bio, avatar_key, is_bot, is_private, public_key, created_at,
-                password_hash, password_salt, password_iterations, token_version
+                password_hash, password_salt, password_iterations, token_version,
+                totp_secret_enc
          FROM users WHERE username = ?`,
       ).bind(username).first<UserRow & {
         password_hash: string | null; password_salt: string | null; password_iterations: number | null;
-        token_version: number;
+        token_version: number; totp_secret_enc: string | null;
       }>();
       // Same error AND same PBKDF2 cost for unknown user, bot
       // account and wrong password: without the dummy hash, the
@@ -2150,8 +2316,228 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
         return error(request, env, 401, "bad_credentials", "Wrong username or password.");
       }
       await ensureSavedConversation(env, row.id, row.created_at);
-      const token = await signJwt(row.id, row.username, env.JWT_SECRET, row.token_version);
-      return json(request, env, { token, user: publicUser(row, origin) });
+      // 2FA account: the password alone mints no session. The
+      // client answers the challenge at POST /auth/login/totp with
+      // a TOTP code (or the single-use recovery code) within 5
+      // minutes. No user object yet: nothing is authenticated.
+      if (row.totp_secret_enc) {
+        return json(request, env, {
+          requires_totp: true,
+          challenge_token: await signTotpChallenge(
+            row.id, row.username, env.JWT_SECRET, row.token_version),
+          expires_in: TOTP_CHALLENGE_TTL_SECONDS,
+        });
+      }
+      const session = await issueSession(
+        env, row.id, row.username, row.token_version);
+      return json(request, env, {
+        requires_totp: false, ...session, user: publicUser(row, origin),
+      });
+    }
+
+    // Second login step for 2FA accounts. {challenge_token, code}
+    // with a 6-digit TOTP code, or {challenge_token, recovery_code}
+    // to spend the recovery code as a one-time second factor (it
+    // rotates in the response, shown once, like a reset). A TOTP
+    // code is single-use: the accepted counter is persisted and
+    // codes at or below it are replays. Rate-limited per IP and
+    // per account; every failure is the same generic 401.
+    if (path === "/auth/login/totp" && method === "POST") {
+      const ipLimit = await checkRateLimit(
+        env.DB, `login_totp_ip:${clientIp(request)}`, 20);
+      if (!ipLimit.allowed) return rateLimited(request, env, ipLimit);
+      const body = await readJson(request);
+      if (!body) return error(request, env, 400, "bad_json", "Invalid JSON body.");
+      const challenge = await verifyTotpChallenge(
+        body.challenge_token, env.JWT_SECRET);
+      if (!challenge) {
+        return error(request, env, 401, "bad_challenge",
+          "This sign-in step expired. Enter your password again.");
+      }
+      const limit = await checkRateLimit(
+        env.DB, `login_totp:${challenge.sub}`, 10);
+      if (!limit.allowed) return rateLimited(request, env, limit);
+      const row = await env.DB.prepare(
+        `SELECT id, username, display_name, bio, avatar_key, is_bot,
+                is_private, public_key, created_at, token_version,
+                totp_secret_enc, totp_last_counter, recovery_code_hash
+         FROM users WHERE id = ? AND is_bot = 0`,
+      ).bind(challenge.sub).first<UserRow & {
+        token_version: number; totp_secret_enc: string | null;
+        totp_last_counter: number; recovery_code_hash: string | null;
+      }>();
+      const fail = async () => {
+        if (row) {
+          await auditLog(env, request, row.id, "two_factor_failed",
+            "Wrong or replayed code at sign-in");
+        }
+        return error(request, env, 401, "bad_totp_code",
+          "Wrong code. Check your authenticator app and try again.");
+      };
+      // tv mismatch: password changed / logout-all since step one.
+      if (!row || !row.totp_secret_enc ||
+          row.token_version !== challenge.tv) {
+        return fail();
+      }
+      let rotatedRecoveryCode: string | null = null;
+      if (body.recovery_code !== undefined) {
+        const normalized = normalizeRecoveryCode(body.recovery_code);
+        const candidateHash = await hashRecoveryCode(
+          row.username, normalized ?? "000000000000");
+        const storedHash = row.recovery_code_hash ??
+          "0000000000000000000000000000000000000000000000000000000000000000";
+        if (!normalized || !row.recovery_code_hash ||
+            !timingSafeEqual(candidateHash, storedHash)) {
+          return fail();
+        }
+        // Consume + rotate in one compare-and-swap, like reset.
+        rotatedRecoveryCode = generateRecoveryCode();
+        const updated = await env.DB.prepare(
+          `UPDATE users SET recovery_code_hash = ?
+           WHERE id = ? AND recovery_code_hash = ? RETURNING id`,
+        ).bind(
+          await hashRecoveryCode(
+            row.username, normalizeRecoveryCode(rotatedRecoveryCode)!),
+          row.id, row.recovery_code_hash,
+        ).first<{ id: string }>();
+        if (!updated) return fail();
+      } else {
+        const secret = await decryptTotpSecret(
+          row.totp_secret_enc, env.JWT_SECRET);
+        const counter = secret
+          ? await verifyTotpCode(secret, body.code) : null;
+        if (counter === null || counter <= row.totp_last_counter) {
+          return fail();
+        }
+        // Claim the counter atomically: a concurrent replay of the
+        // same code loses here even if both passed the check above.
+        const claimed = await env.DB.prepare(
+          `UPDATE users SET totp_last_counter = ?
+           WHERE id = ? AND totp_last_counter < ? RETURNING id`,
+        ).bind(counter, row.id, counter).first<{ id: string }>();
+        if (!claimed) return fail();
+      }
+      await ensureSavedConversation(env, row.id, row.created_at);
+      const session = await issueSession(
+        env, row.id, row.username, row.token_version);
+      return json(request, env, {
+        requires_totp: false, ...session, user: publicUser(row, origin),
+        ...(rotatedRecoveryCode
+          ? { recovery_code: rotatedRecoveryCode } : {}),
+      });
+    }
+
+    // Rotate a refresh token: {refresh_token} -> a fresh session
+    // pair in the same family; the presented token is dead from
+    // this moment. Replaying an already-rotated token within 30s
+    // is a plain 401 (a second tab racing the same refresh);
+    // replaying it later revokes the whole family and is audited,
+    // because by then only a copied token explains it. Unknown,
+    // expired and revoked tokens are the same generic 401.
+    if (path === "/auth/refresh" && method === "POST") {
+      const limit = await checkRateLimit(
+        env.DB, `refresh:${clientIp(request)}`, 60);
+      if (!limit.allowed) return rateLimited(request, env, limit);
+      const body = await readJson(request);
+      if (!body || !isRefreshTokenShape(body.refresh_token)) {
+        return error(request, env, 401, "bad_refresh_token",
+          "Session expired. Log in again.");
+      }
+      const now = Date.now();
+      const row = await env.DB.prepare(
+        `SELECT rt.id, rt.user_id, rt.family_id, rt.token_version,
+                rt.expires_at, rt.rotated_at, rt.revoked_at,
+                u.username, u.token_version AS user_token_version,
+                u.is_bot
+         FROM refresh_tokens rt JOIN users u ON u.id = rt.user_id
+         WHERE rt.token_hash = ?`,
+      ).bind(await hashRefreshToken(body.refresh_token)).first<{
+        id: string; user_id: string; family_id: string;
+        token_version: number; expires_at: number;
+        rotated_at: number | null; revoked_at: number | null;
+        username: string; user_token_version: number; is_bot: number;
+      }>();
+      const generic = () => error(request, env, 401, "bad_refresh_token",
+        "Session expired. Log in again.");
+      if (!row || row.is_bot === 1 || row.revoked_at !== null ||
+          row.expires_at <= now) {
+        return generic();
+      }
+      if (row.rotated_at !== null) {
+        if (now - row.rotated_at > 30_000) {
+          await env.DB.prepare(
+            `UPDATE refresh_tokens SET revoked_at = ?
+             WHERE family_id = ? AND revoked_at IS NULL`,
+          ).bind(now, row.family_id).run();
+          await auditLog(env, request, row.user_id,
+            "refresh_token_reuse",
+            "Rotated refresh token replayed; session family revoked");
+        }
+        return generic();
+      }
+      if (row.token_version !== row.user_token_version) {
+        await env.DB.prepare(
+          `UPDATE refresh_tokens SET revoked_at = ?
+           WHERE family_id = ? AND revoked_at IS NULL`,
+        ).bind(now, row.family_id).run();
+        return generic();
+      }
+      // Claim the rotation atomically, then mint the successor in
+      // the same family. A concurrent refresh of the same token
+      // loses the claim and gets the generic 401 above on retry
+      // (inside the grace window, so no family revocation).
+      const successorId = crypto.randomUUID();
+      const claimed = await env.DB.prepare(
+        `UPDATE refresh_tokens
+         SET rotated_at = ?, replaced_by_id = ?
+         WHERE id = ? AND rotated_at IS NULL AND revoked_at IS NULL
+         RETURNING id`,
+      ).bind(now, successorId, row.id).first<{ id: string }>();
+      if (!claimed) return generic();
+      const refreshToken = generateRefreshToken();
+      await env.DB.prepare(
+        `INSERT INTO refresh_tokens
+           (id, user_id, family_id, token_hash, token_version,
+            created_at, expires_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      ).bind(
+        successorId, row.user_id, row.family_id,
+        await hashRefreshToken(refreshToken), row.user_token_version,
+        now, now + REFRESH_TOKEN_TTL_SECONDS * 1000,
+      ).run();
+      // Opportunistic hygiene: this user's dead rows do not pile up.
+      await env.DB.prepare(
+        `DELETE FROM refresh_tokens
+         WHERE user_id = ? AND (expires_at <= ? OR
+           (revoked_at IS NOT NULL AND revoked_at < ?))`,
+      ).bind(row.user_id, now, now - 7 * 24 * 60 * 60 * 1000)
+        .run().catch(() => {});
+      return json(request, env, {
+        token: await signJwt(row.user_id, row.username,
+          env.JWT_SECRET, row.user_token_version),
+        refresh_token: refreshToken,
+        token_type: "Bearer",
+        expires_in: ACCESS_TOKEN_TTL_SECONDS,
+        refresh_expires_in: REFRESH_TOKEN_TTL_SECONDS,
+      });
+    }
+
+    // Log out this device: revoke the presented refresh token's
+    // family. Idempotent and oracle-free (unknown token = same ok);
+    // the short-lived access JWT simply expires. For every device,
+    // use POST /auth/logout-all (authenticated).
+    if (path === "/auth/logout" && method === "POST") {
+      const body = await readJson(request);
+      if (body && isRefreshTokenShape(body.refresh_token)) {
+        await env.DB.prepare(
+          `UPDATE refresh_tokens SET revoked_at = ?
+           WHERE family_id = (
+             SELECT family_id FROM refresh_tokens WHERE token_hash = ?)
+             AND revoked_at IS NULL`,
+        ).bind(Date.now(), await hashRefreshToken(body.refresh_token))
+          .run().catch(() => {});
+      }
+      return json(request, env, { ok: true });
     }
 
     // Password reset with the recovery code (no email exists).
@@ -2216,6 +2602,7 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
         return error(request, env, 401, "bad_recovery", "Wrong username or recovery code.");
       }
       invalidateAuthCache(row.id);
+      await revokeAllRefreshTokens(env, row.id);
       await auditLog(env, request, row.id, "password_reset",
         "Password reset with recovery code; all sessions revoked");
       return json(request, env, { ok: true, recovery_code: recoveryCode });
@@ -2468,11 +2855,12 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
       ).bind(hashed.hash, hashed.salt, hashed.iterations, me)
         .first<{ token_version: number }>();
       invalidateAuthCache(me);
+      await revokeAllRefreshTokens(env, me);
       await auditLog(env, request, me, "password_changed",
         "All other sessions revoked");
-      const token = await signJwt(me, auth.username, env.JWT_SECRET,
+      const session = await issueSession(env, me, auth.username,
         updated?.token_version ?? 0);
-      return json(request, env, { ok: true, token });
+      return json(request, env, { ok: true, ...session });
     }
 
     // Log out everywhere: bump token_version (all existing tokens
@@ -2487,11 +2875,183 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
          WHERE id = ? RETURNING token_version`,
       ).bind(me).first<{ token_version: number }>();
       invalidateAuthCache(me);
+      await revokeAllRefreshTokens(env, me);
       await auditLog(env, request, me, "logout_all",
         "All sessions revoked");
-      const token = await signJwt(me, auth.username, env.JWT_SECRET,
+      const session = await issueSession(env, me, auth.username,
         updated?.token_version ?? 0);
-      return json(request, env, { ok: true, token });
+      return json(request, env, { ok: true, ...session });
+    }
+
+    // --- Two-factor authentication (TOTP, migration 0024) -----------
+    // GET /auth/totp -> {enabled, enabled_at}
+    // POST /auth/totp/enroll {password} -> {secret, otpauth_url,
+    //   expires_in}: starts (or restarts) enrollment; the secret is
+    //   shown once here and stored encrypted as pending for 10
+    //   minutes. It authenticates nothing until verify promotes it.
+    // POST /auth/totp/verify {code} -> enables 2FA, revokes every
+    //   other session (they signed in with password only) and
+    //   returns a fresh session pair for this device.
+    // POST /auth/totp/disable {password, code} -> same revocation
+    //   + fresh pair. Password alone never disables 2FA.
+    // Lost authenticator: the recovery code works as a one-time
+    // second factor at login (rotates on use), then disable here.
+    if (path === "/auth/totp" && method === "GET") {
+      const row = await env.DB.prepare(
+        `SELECT totp_secret_enc, totp_enabled_at FROM users WHERE id = ?`,
+      ).bind(me).first<{
+        totp_secret_enc: string | null; totp_enabled_at: number | null;
+      }>();
+      return json(request, env, {
+        enabled: !!row?.totp_secret_enc,
+        enabled_at: row?.totp_enabled_at ?? null,
+      });
+    }
+    if (path === "/auth/totp/enroll" && method === "POST") {
+      const limit = await checkRateLimit(env.DB, `totp_enroll:${me}`, 5);
+      if (!limit.allowed) return rateLimited(request, env, limit);
+      const body = await readJson(request);
+      if (!body) return error(request, env, 400, "bad_json", "Invalid JSON body.");
+      const row = await env.DB.prepare(
+        "SELECT totp_secret_enc FROM users WHERE id = ?",
+      ).bind(me).first<{ totp_secret_enc: string | null }>();
+      if (row?.totp_secret_enc) {
+        return error(request, env, 409, "totp_already_enabled",
+          "Two-factor authentication is already on. Turn it off first to re-enroll.");
+      }
+      if (!(await verifyOwnPassword(env, me, body.password))) {
+        await auditLog(env, request, me, "two_factor_failed",
+          "Wrong password at 2FA enrollment");
+        return error(request, env, 401, "bad_credentials",
+          "Current password is wrong.");
+      }
+      const secret = generateTotpSecret();
+      await env.DB.prepare(
+        `UPDATE users SET totp_pending_secret_enc = ?,
+             totp_pending_expires_at = ?
+         WHERE id = ?`,
+      ).bind(
+        await encryptTotpSecret(secret, env.JWT_SECRET),
+        Date.now() + 10 * 60 * 1000, me,
+      ).run();
+      return json(request, env, {
+        secret,
+        otpauth_url: totpAuthUrl(auth.username, secret),
+        expires_in: 600,
+      });
+    }
+    if (path === "/auth/totp/verify" && method === "POST") {
+      const limit = await checkRateLimit(env.DB, `totp_verify:${me}`, 5);
+      if (!limit.allowed) return rateLimited(request, env, limit);
+      const body = await readJson(request);
+      if (!body) return error(request, env, 400, "bad_json", "Invalid JSON body.");
+      const row = await env.DB.prepare(
+        `SELECT totp_secret_enc, totp_pending_secret_enc,
+                totp_pending_expires_at
+         FROM users WHERE id = ?`,
+      ).bind(me).first<{
+        totp_secret_enc: string | null;
+        totp_pending_secret_enc: string | null;
+        totp_pending_expires_at: number | null;
+      }>();
+      if (row?.totp_secret_enc) {
+        return error(request, env, 409, "totp_already_enabled",
+          "Two-factor authentication is already on.");
+      }
+      if (!row?.totp_pending_secret_enc ||
+          !row.totp_pending_expires_at ||
+          row.totp_pending_expires_at <= Date.now()) {
+        return error(request, env, 400, "totp_not_enrolling",
+          "Start enrollment again to get a fresh secret.");
+      }
+      const secret = await decryptTotpSecret(
+        row.totp_pending_secret_enc, env.JWT_SECRET);
+      const counter = secret
+        ? await verifyTotpCode(secret, body.code) : null;
+      if (counter === null) {
+        await auditLog(env, request, me, "two_factor_failed",
+          "Wrong code at 2FA enrollment");
+        return error(request, env, 401, "bad_totp_code",
+          "Wrong code. Check your authenticator app and try again.");
+      }
+      // Promote pending -> active, burn the enrollment code as the
+      // last accepted counter (it cannot double as a login code),
+      // and bump token_version so password-only sessions elsewhere
+      // die the moment 2FA turns on.
+      const updated = await env.DB.prepare(
+        `UPDATE users SET totp_secret_enc = totp_pending_secret_enc,
+             totp_enabled_at = ?, totp_last_counter = ?,
+             totp_pending_secret_enc = NULL,
+             totp_pending_expires_at = NULL,
+             token_version = token_version + 1
+         WHERE id = ? AND totp_secret_enc IS NULL
+           AND totp_pending_secret_enc = ?
+         RETURNING token_version`,
+      ).bind(Date.now(), counter, me, row.totp_pending_secret_enc)
+        .first<{ token_version: number }>();
+      if (!updated) {
+        return error(request, env, 409, "totp_already_enabled",
+          "Two-factor authentication is already on.");
+      }
+      invalidateAuthCache(me);
+      await revokeAllRefreshTokens(env, me);
+      await auditLog(env, request, me, "two_factor_enabled",
+        "All other sessions revoked");
+      const session = await issueSession(env, me, auth.username,
+        updated.token_version);
+      return json(request, env, { ok: true, enabled: true, ...session });
+    }
+    if (path === "/auth/totp/disable" && method === "POST") {
+      const limit = await checkRateLimit(env.DB, `totp_disable:${me}`, 5);
+      if (!limit.allowed) return rateLimited(request, env, limit);
+      const body = await readJson(request);
+      if (!body) return error(request, env, 400, "bad_json", "Invalid JSON body.");
+      const row = await env.DB.prepare(
+        `SELECT totp_secret_enc, totp_last_counter FROM users WHERE id = ?`,
+      ).bind(me).first<{
+        totp_secret_enc: string | null; totp_last_counter: number;
+      }>();
+      if (!row?.totp_secret_enc) {
+        return error(request, env, 409, "totp_not_enabled",
+          "Two-factor authentication is not on.");
+      }
+      if (!(await verifyOwnPassword(env, me, body.password))) {
+        await auditLog(env, request, me, "two_factor_failed",
+          "Wrong password at 2FA disable");
+        return error(request, env, 401, "bad_credentials",
+          "Current password is wrong.");
+      }
+      const secret = await decryptTotpSecret(
+        row.totp_secret_enc, env.JWT_SECRET);
+      const counter = secret
+        ? await verifyTotpCode(secret, body.code) : null;
+      if (counter === null || counter <= row.totp_last_counter) {
+        await auditLog(env, request, me, "two_factor_failed",
+          "Wrong or replayed code at 2FA disable");
+        return error(request, env, 401, "bad_totp_code",
+          "Wrong code. Check your authenticator app and try again.");
+      }
+      const updated = await env.DB.prepare(
+        `UPDATE users SET totp_secret_enc = NULL,
+             totp_enabled_at = NULL, totp_last_counter = -1,
+             totp_pending_secret_enc = NULL,
+             totp_pending_expires_at = NULL,
+             token_version = token_version + 1
+         WHERE id = ? AND totp_secret_enc = ? AND totp_last_counter < ?
+         RETURNING token_version`,
+      ).bind(me, row.totp_secret_enc, counter)
+        .first<{ token_version: number }>();
+      if (!updated) {
+        return error(request, env, 401, "bad_totp_code",
+          "Wrong code. Check your authenticator app and try again.");
+      }
+      invalidateAuthCache(me);
+      await revokeAllRefreshTokens(env, me);
+      await auditLog(env, request, me, "two_factor_disabled",
+        "All other sessions revoked");
+      const session = await issueSession(env, me, auth.username,
+        updated.token_version);
+      return json(request, env, { ok: true, enabled: false, ...session });
     }
 
     // E2E private-key backup: opaque client-encrypted blob
@@ -2980,6 +3540,10 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
         list.push({ post_id: item.post_id, created_at: item.created_at });
         highlightItems.set(item.highlight_id as string, list);
       }
+      const totpRow = await env.DB.prepare(
+        "SELECT totp_enabled_at FROM users WHERE id = ?",
+      ).bind(me).first<{ totp_enabled_at: number | null }>()
+        .catch(() => null);
       await auditLog(env, request, me, "data_export");
       return json(request, env, {
         export_version: 1,
@@ -2988,7 +3552,7 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
           "Encrypted messages (encrypted:true) are end-to-end encrypted: body is ciphertext and iv its IV, exactly as stored. The server cannot decrypt them, so no plaintext exists to export.",
           "Media entries are metadata + URLs, not file bytes. Download the files from their URLs before deleting the account.",
           "Other people's messages are not included; conversations list participant usernames and my own messages only.",
-          "Password hashes and recovery-code hashes are never exported.",
+          "Password hashes, recovery-code hashes, TOTP secrets and refresh-token hashes are never exported.",
         ],
         caps: CAPS,
         profile: {
@@ -2996,6 +3560,8 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
           invited_by: invitedByRow?.username ?? null,
           invite_count: inviteCountRow?.n ?? 0,
           invite_link: inviteLinkFor(row.username),
+          two_factor_enabled: !!totpRow?.totp_enabled_at,
+          two_factor_enabled_at: totpRow?.totp_enabled_at ?? null,
         },
         posts: posts.items.map((p) => ({
           ...p, media_url: mediaUrl(origin, (p.media_key as string | null) ?? null),
@@ -3065,11 +3631,14 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
     //   participant rows are deleted. Groups/channels I owned keep
     //   existing for their members with owner_id nulled; a
     //   conversation left with no participants is deleted.
-    // - Uploaded media I own is deleted (D1 chunks, and R2 objects
-    //   when R2 is on), except media still referenced by someone
+    // - Uploaded media I own is purged (D1 chunks, and R2 objects
+    //   when R2 is on) with every derived reference to it: someone
     //   else's post/message/avatar or a surviving conversation
-    //   avatar — ownership of that transfers to the referencing
-    //   user so their content does not break.
+    //   avatar that pointed at my media loses the reference (the
+    //   row stays, the image is gone). Media owned by others that
+    //   only my deleted content referenced is deleted too once
+    //   nothing references it. Refresh tokens and TOTP secrets go
+    //   with the account (rows deleted / user row deleted).
     // - Accounts I invited keep existing; their invited_by is
     //   nulled. My username is freed for re-registration.
     // Sessions: JWTs are stateless, but every authenticated route
@@ -3119,6 +3688,21 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
       const myMedia = await env.DB.prepare(
         "SELECT key, storage FROM media_objects WHERE owner_id = ?",
       ).bind(me).all<{ key: string; storage: string }>();
+      // Keys my content references but someone else owns (a forward,
+      // a poster): after the batch, any of these that nothing
+      // references any more are deleted as derived copies.
+      const referencedMedia = await env.DB.prepare(
+        `SELECT media_key AS key FROM posts
+           WHERE author_id = ? AND media_key IS NOT NULL
+         UNION SELECT poster_key FROM posts
+           WHERE author_id = ? AND poster_key IS NOT NULL
+         UNION SELECT media_key FROM messages
+           WHERE sender_id = ? AND media_key IS NOT NULL
+         UNION SELECT avatar_key FROM users
+           WHERE id = ? AND avatar_key IS NOT NULL
+         LIMIT 1000`,
+      ).bind(me, me, me, me).all<{ key: string }>()
+        .catch(() => ({ results: [] as Array<{ key: string }> }));
       const myPosts = "SELECT id FROM posts WHERE author_id = ?";
       const myMessages = "SELECT id FROM messages WHERE sender_id = ?";
       await env.DB.batch([
@@ -3141,6 +3725,7 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
         env.DB.prepare("DELETE FROM reports WHERE reporter_id = ? OR reported_id = ?").bind(me, me),
         env.DB.prepare("DELETE FROM follows WHERE follower_id = ? OR followee_id = ?").bind(me, me),
         env.DB.prepare("DELETE FROM ws_tickets WHERE user_id = ?").bind(me),
+        env.DB.prepare("DELETE FROM refresh_tokens WHERE user_id = ?").bind(me),
         // Highlights (mine, plus my posts saved in anyone's).
         env.DB.prepare(
           `DELETE FROM highlight_items WHERE post_id IN (${myPosts})
@@ -3157,9 +3742,12 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
         env.DB.prepare(`DELETE FROM post_reactions WHERE user_id = ? OR post_id IN (${myPosts})`).bind(me, me),
         env.DB.prepare(`DELETE FROM post_saves WHERE user_id = ? OR post_id IN (${myPosts})`).bind(me, me),
         env.DB.prepare(`DELETE FROM post_comments WHERE author_id = ? OR post_id IN (${myPosts})`).bind(me, me),
+        // Shares AND story replies lose the post reference: the
+        // snapshot context naming me is scrubbed below, and the
+        // snapshot media reference is scrubbed with my media.
         env.DB.prepare(
           `UPDATE messages SET post_id = NULL
-           WHERE post_id IN (${myPosts}) AND kind != 'story_reply'`,
+           WHERE post_id IN (${myPosts})`,
         ).bind(me),
         env.DB.prepare("DELETE FROM posts WHERE author_id = ?").bind(me),
         // Messages: reactions/refs first, then the rows. Context
@@ -3194,52 +3782,37 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
         env.DB.prepare("DELETE FROM conversation_prefs WHERE user_id = ?").bind(me),
         env.DB.prepare("UPDATE conversations SET owner_id = NULL WHERE owner_id = ?").bind(me),
         env.DB.prepare("DELETE FROM participants WHERE user_id = ?").bind(me),
-        // Media: transfer ownership of anything someone else still
-        // references, delete the rest (chunks first).
+        // Media purge: scrub every surviving reference to media I
+        // own (other people's posts/posters/messages incl.
+        // story-reply snapshots, avatars, conversation avatars),
+        // then delete the bytes below. Nothing of mine stays
+        // fetchable at its /media/<key> URL.
         env.DB.prepare(
-          `UPDATE media_objects SET owner_id = (
-             SELECT m.sender_id FROM messages m
-             WHERE m.media_key = media_objects.key AND m.sender_id != ?
-             LIMIT 1)
-           WHERE owner_id = ? AND EXISTS (
-             SELECT 1 FROM messages m
-             WHERE m.media_key = media_objects.key AND m.sender_id != ?)`,
-        ).bind(me, me, me),
+          `UPDATE posts SET media_key = NULL, media_type = NULL
+           WHERE author_id != ? AND media_key IN (
+             SELECT key FROM media_objects WHERE owner_id = ?)`,
+        ).bind(me, me),
         env.DB.prepare(
-          `UPDATE media_objects SET owner_id = (
-             SELECT p.author_id FROM posts p
-             WHERE p.media_key = media_objects.key AND p.author_id != ?
-             LIMIT 1)
-           WHERE owner_id = ? AND EXISTS (
-             SELECT 1 FROM posts p
-             WHERE p.media_key = media_objects.key AND p.author_id != ?)`,
-        ).bind(me, me, me),
+          `UPDATE posts SET poster_key = NULL
+           WHERE author_id != ? AND poster_key IN (
+             SELECT key FROM media_objects WHERE owner_id = ?)`,
+        ).bind(me, me),
         env.DB.prepare(
-          `UPDATE media_objects SET owner_id = (
-             SELECT u.id FROM users u
-             WHERE u.avatar_key = media_objects.key AND u.id != ?
-             LIMIT 1)
-           WHERE owner_id = ? AND EXISTS (
-             SELECT 1 FROM users u
-             WHERE u.avatar_key = media_objects.key AND u.id != ?)`,
-        ).bind(me, me, me),
+          `UPDATE messages SET media_key = NULL, media_mime = NULL,
+             media_name = NULL, media_size = NULL
+           WHERE media_key IN (
+             SELECT key FROM media_objects WHERE owner_id = ?)`,
+        ).bind(me),
         env.DB.prepare(
-          `UPDATE media_objects SET owner_id = (
-             SELECT COALESCE(c.owner_id, (
-               SELECT p.user_id FROM participants p
-               WHERE p.conversation_id = c.id AND p.user_id != ?
-               LIMIT 1))
-             FROM conversations c
-             WHERE c.avatar_key = media_objects.key
-             LIMIT 1)
-           WHERE owner_id = ? AND EXISTS (
-             SELECT 1 FROM conversations c
-             WHERE c.avatar_key = media_objects.key
-               AND COALESCE(c.owner_id, (
-                 SELECT p.user_id FROM participants p
-                 WHERE p.conversation_id = c.id AND p.user_id != ?
-                 LIMIT 1)) IS NOT NULL)`,
-        ).bind(me, me, me),
+          `UPDATE users SET avatar_key = NULL
+           WHERE id != ? AND avatar_key IN (
+             SELECT key FROM media_objects WHERE owner_id = ?)`,
+        ).bind(me, me),
+        env.DB.prepare(
+          `UPDATE conversations SET avatar_key = NULL
+           WHERE avatar_key IN (
+             SELECT key FROM media_objects WHERE owner_id = ?)`,
+        ).bind(me),
         env.DB.prepare(
           `DELETE FROM media_chunks WHERE key IN (
              SELECT key FROM media_objects WHERE owner_id = ?)`,
@@ -3298,19 +3871,22 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
           });
         }
       }
-      // R2 bytes for media the batch deleted from D1 (transferred
-      // media keeps its row, so it is skipped). R2 is off today;
-      // this keeps deletion complete when it is enabled.
+      // R2 bytes for every media object I owned (the batch deleted
+      // all of their D1 rows and scrubbed every reference). R2 is
+      // off today; this keeps deletion complete when it is enabled.
       if (env.MEDIA) {
         for (const media of myMedia.results) {
           if (media.storage !== "r2") continue;
-          const stillThere = await env.DB.prepare(
-            "SELECT 1 AS ok FROM media_objects WHERE key = ?",
-          ).bind(media.key).first().catch(() => null);
-          if (!stillThere) {
-            await env.MEDIA.delete(media.key).catch(() => {});
-          }
+          await env.MEDIA.delete(media.key).catch(() => {});
         }
+      }
+      // Derived copies owned by others that only my deleted
+      // content referenced: delete once unreferenced (a key the
+      // owner still uses elsewhere is kept by the reference check).
+      await deleteUnreferencedMedia(
+        env, referencedMedia.results.map((r) => r.key), 1000);
+      for (const media of myMedia.results) {
+        await purgeMediaCache(media.key);
       }
       // Kill this isolate's cached auth/prefs/saved entries so the
       // deleted account's token dies immediately here (other
@@ -4012,7 +4588,10 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
       // never accepted or stored, so reporting cannot become a
       // side channel that uploads decrypted DM content. Plaintext
       // surfaces (group/channel message, post caption) snapshot an
-      // excerpt, which the server already holds. The reporter must
+      // excerpt, which the server already holds. No screenshot or
+      // other client-supplied evidence is accepted or stored: the
+      // only body fields read are reason/kind and the ids, and the
+      // context column is built here, server-side. The reporter must
       // actually be able to see the thing reported (participant /
       // can-view-author), so reports cannot probe private content.
       const reportLimit = await checkRateLimit(env.DB, `report:${me}`, 20);
@@ -4071,12 +4650,16 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
             "post_id is required for a post report.");
         }
         const post = await env.DB.prepare(
-          "SELECT id, author_id, kind, caption, created_at FROM posts WHERE id = ?",
+          "SELECT id, author_id, kind, caption, created_at, publish_at FROM posts WHERE id = ?",
         ).bind(postId).first<{
           id: string; author_id: string; kind: string;
-          caption: string; created_at: number;
+          caption: string; created_at: number; publish_at: number | null;
         }>();
+        // A not-yet-due scheduled post is not reportable by anyone
+        // else: it is not public yet, and its caption must not be
+        // snapshotted into a report before it publishes.
         if (!post || post.author_id !== target.id ||
+            isScheduledPost(post.publish_at) ||
             !(await canViewAuthor(env, post.author_id, me))) {
           return error(request, env, 404, "not_found", "No such post.");
         }
@@ -4516,8 +5099,11 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
       const limit = await checkRateLimit(env.DB, `reposts:${me}`, 60);
       if (!limit.allowed) return rateLimited(request, env, limit);
       const postId = decodeURIComponent(repostMatch[1]);
-      const post = await env.DB.prepare("SELECT id, author_id, kind, created_at, publish_at FROM posts WHERE id = ?")
-        .bind(postId).first<{ id: string; author_id: string; kind: string; created_at: number; publish_at: number | null }>();
+      const post = await env.DB.prepare(
+        `SELECT p.id, p.author_id, p.kind, p.created_at, p.publish_at,
+                u.is_private AS author_is_private
+         FROM posts p JOIN users u ON u.id = p.author_id WHERE p.id = ?`)
+        .bind(postId).first<{ id: string; author_id: string; kind: string; created_at: number; publish_at: number | null; author_is_private: number }>();
       if (!post || isExpiredStory(post.kind, post.created_at) ||
           isScheduledPost(post.publish_at) ||
           !(await canViewAuthor(env, post.author_id, me))) {
@@ -4526,6 +5112,18 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
       const existing = await env.DB.prepare(
         "SELECT 1 AS ok FROM reposts WHERE user_id = ? AND post_id = ?",
       ).bind(me, postId).first();
+      // Private author's post: a follower may read it, but may not
+      // repost it onto their own (possibly public) profile -- same
+      // rule as share-to-chat (403 private_post). The author
+      // reposting their own post is fine, and un-reposting an
+      // existing repost always works (author went private later),
+      // so only the create arm is blocked. Read surfaces also gate
+      // by author privacy (fetchPosts), this stops the row existing.
+      if (!existing && post.author_is_private === 1 &&
+          post.author_id !== me) {
+        return error(request, env, 403, "private_post",
+          "Posts from a private account cannot be reposted.");
+      }
       let reposted: boolean;
       if (existing) {
         await env.DB.prepare("DELETE FROM reposts WHERE user_id = ? AND post_id = ?")
@@ -4833,7 +5431,7 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
     // stories and not-yet-due scheduled posts read as missing, same
     // as like/repost. A block in either direction stops commenting.
     interface CommentJoined {
-      id: string; post_id: string; author_id: string; body: string;
+      id: string; post_id: string; parent_id?: string | null; author_id: string; body: string;
       created_at: number; author_username: string;
       author_display_name: string; author_avatar_key: string | null;
       author_is_bot: number;
@@ -4841,6 +5439,7 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
     const serializeComment = (row: CommentJoined) => ({
       id: row.id,
       post_id: row.post_id,
+      parent_id: row.parent_id ?? null,
       body: row.body,
       text: row.body,
       created_at: row.created_at,
@@ -4857,7 +5456,7 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
         is_bot: row.author_is_bot === 1,
       },
     });
-    const commentSelect = `SELECT c.id, c.post_id, c.author_id, c.body, c.created_at,
+    const commentSelect = `SELECT c.id, c.post_id, c.parent_id, c.author_id, c.body, c.created_at,
                 u.username AS author_username,
                 u.display_name AS author_display_name,
                 u.avatar_key AS author_avatar_key, u.is_bot AS author_is_bot
@@ -4926,6 +5525,14 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
         ).bind(me, post.author_id, post.author_id, me).first();
         if (blocked) return error(request, env, 403, "blocked", "You cannot comment on this post.");
       }
+      let parentId: string | null = null;
+      if (typeof body?.parent_id === "string" && body.parent_id) {
+        const parent = await env.DB.prepare(
+          "SELECT id, parent_id FROM post_comments WHERE id = ? AND post_id = ?",
+        ).bind(body.parent_id, postId).first<{ id: string; parent_id: string | null }>();
+        if (!parent) return error(request, env, 400, "bad_parent", "Parent comment not found.");
+        parentId = parent.parent_id ?? parent.id;
+      }
       const commentId = crypto.randomUUID();
       const now = Date.now();
       // Count before the insert as the fallback: after the INSERT
@@ -4933,8 +5540,8 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
       // comment into a 500 (same class as the post-create bug).
       const countBefore = await commentCountFor(postId).catch(() => null);
       await env.DB.prepare(
-        "INSERT INTO post_comments (id, post_id, author_id, body, created_at) VALUES (?, ?, ?, ?, ?)",
-      ).bind(commentId, postId, me, text, now).run();
+        "INSERT INTO post_comments (id, post_id, parent_id, author_id, body, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+      ).bind(commentId, postId, parentId, me, text, now).run();
       await notify(env, {
         userId: post.author_id, actorId: me, type: "comment",
         postId, commentId,
@@ -4945,7 +5552,7 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
       const comment = row
         ? serializeComment(row)
         : serializeComment({
-            id: commentId, post_id: postId, author_id: me, body: text,
+            id: commentId, post_id: postId, parent_id: parentId, author_id: me, body: text,
             created_at: now,
             author_username: authorRow?.username ?? auth.username,
             author_display_name: authorRow?.display_name ?? auth.username,
@@ -5236,8 +5843,9 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
         ).bind(next?.post_id ?? null, highlightId).run();
       }
       // If that was the last reference to an already-expired story,
-      // it is purgeable again; do not leave it lingering.
-      await purgeExpiredStories(env, true);
+      // purge that story and its media now (targeted, not the
+      // capped global sweep); do not leave it lingering.
+      await purgeOrphanedExpiredStories(env, [postId]);
       return json(request, env, {
         ok: true,
         removed: (removed.meta.changes ?? 0) > 0,
@@ -5253,13 +5861,18 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
       const checked = await ownHighlight(highlightId);
       if (checked.failure) return checked.failure;
       if (method === "DELETE") {
+        const { results: itemRows } = await env.DB.prepare(
+          "SELECT post_id FROM highlight_items WHERE highlight_id = ? LIMIT 100",
+        ).bind(highlightId).all<{ post_id: string }>();
         await env.DB.batch([
           env.DB.prepare("DELETE FROM highlight_items WHERE highlight_id = ?").bind(highlightId),
           env.DB.prepare("DELETE FROM highlights WHERE id = ?").bind(highlightId),
         ]);
         // Stories only this highlight was keeping past expiry are
-        // hard-deleted now, same as if never saved.
-        await purgeExpiredStories(env, true);
+        // hard-deleted now, media bytes included (targeted purge of
+        // exactly these ids; still-live stories are untouched).
+        await purgeOrphanedExpiredStories(
+          env, itemRows.map((r) => r.post_id));
         return json(request, env, { ok: true, id: highlightId });
       }
       const body = await readJson(request);

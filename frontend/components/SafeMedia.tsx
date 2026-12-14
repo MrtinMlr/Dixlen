@@ -9,6 +9,42 @@
 // surrounding tile link and never sits as a silent black box.
 import { useEffect, useRef, useState, type RefObject } from "react";
 import { IconFilm, IconImage } from "./icons";
+import { useLocalPrefs } from "../lib/local-prefs";
+
+/** Sensitive-media gate: when the device setting blurs media, the
+ *  tile renders blurred behind a reveal button. Only full-size
+ *  post media is gated (not tiny thumbs or compact grid tiles, and
+ *  never avatars, which do not render through here). */
+function SensitiveGate({
+  gated,
+  children,
+}: {
+  gated: boolean;
+  children: React.ReactNode;
+}) {
+  const [revealed, setRevealed] = useState(false);
+  if (!gated || revealed) return <>{children}</>;
+  return (
+    <span className="relative block h-full w-full overflow-hidden">
+      <span aria-hidden="true" className="block blur-2xl saturate-50">
+        {children}
+      </span>
+      <button
+        type="button"
+        onClick={(event) => {
+          event.preventDefault();
+          event.stopPropagation();
+          setRevealed(true);
+        }}
+        className="absolute inset-0 flex min-h-11 flex-col items-center justify-center gap-1 bg-black/35 px-4 text-center text-white"
+        aria-label="Media hidden by your settings. Tap to reveal."
+      >
+        <span className="text-sm font-bold">Media hidden</span>
+        <span className="text-[13px]">Tap to reveal</span>
+      </button>
+    </span>
+  );
+}
 
 /** Append a cache-busting retry marker before any #fragment. */
 export function mediaRetryUrl(src: string, attempt: number): string {
@@ -115,6 +151,7 @@ export function SafeImage({
   errorClassName?: string;
   loading?: "lazy" | "eager";
 }) {
+  const prefs = useLocalPrefs();
   const [failed, setFailed] = useState(false);
   const [loaded, setLoaded] = useState(false);
   const [attempt, setAttempt] = useState(0);
@@ -148,6 +185,8 @@ export function SafeImage({
     );
   }
   return (
+    <SensitiveGate gated={prefs.sensitiveMedia === "blur" && !tiny && !compact}>
+    {
     // Plain img: media URLs are backend /media keys, not
     // next/image-optimizable assets. Until it loads it paints a
     // violet-tinted placeholder (never flat grey / broken icon);
@@ -173,6 +212,8 @@ export function SafeImage({
       }}
       className={`${className} bg-gradient-to-br from-vk-violet-soft to-vk-highlight transition-opacity dark:from-vk-dark-alt dark:to-vk-dark-card ${loaded ? "opacity-100" : "opacity-60"}`}
     />
+    }
+    </SensitiveGate>
   );
 }
 
@@ -204,10 +245,40 @@ export function SafeVideo({
   preload?: "none" | "metadata" | "auto";
   videoRef?: RefObject<HTMLVideoElement | null>;
 }) {
+  const prefs = useLocalPrefs();
   const [failed, setFailed] = useState(false);
   const [loaded, setLoaded] = useState(false);
   const [attempt, setAttempt] = useState(0);
   const ownRef = useRef<HTMLVideoElement>(null);
+  // Autoplay (device setting): muted preview while on screen,
+  // paused when scrolled away. Tiny thumbs never autoplay, and a
+  // caller-managed videoRef (profile viewer) keeps its own control.
+  useEffect(() => {
+    const video = ownRef.current;
+    if (!video || videoRef || tiny) return;
+    if (!prefs.autoplayVideos) {
+      video.pause();
+      return;
+    }
+    if (typeof IntersectionObserver === "undefined") return;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        for (const entry of entries) {
+          if (entry.isIntersecting) {
+            video.muted = true;
+            void video.play().catch(() => {
+              /* autoplay refused: poster frame stays */
+            });
+          } else {
+            video.pause();
+          }
+        }
+      },
+      { threshold: 0.5 },
+    );
+    observer.observe(video);
+    return () => observer.disconnect();
+  }, [prefs.autoplayVideos, tiny, videoRef, attempt]);
   const srcRef = useRef(src);
   useEffect(() => {
     if (srcRef.current === src) return;
@@ -241,6 +312,7 @@ export function SafeVideo({
       ? `${base}#t=0.1`
       : base;
   return (
+    <SensitiveGate gated={prefs.sensitiveMedia === "blur" && !tiny && !compact}>
     <video
       key={attempt}
       ref={(el) => {
@@ -281,5 +353,6 @@ export function SafeVideo({
       }}
       className={`${className} bg-gradient-to-br from-vk-violet-soft to-vk-highlight transition-opacity dark:from-vk-dark-alt dark:to-vk-dark-card ${loaded ? "opacity-100" : "opacity-60"}`}
     />
+    </SensitiveGate>
   );
 }

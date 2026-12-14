@@ -15,6 +15,10 @@ import { useRouter } from "next/navigation";
 import { useEffect, useMemo, useState, type FormEvent } from "react";
 import { Avatar } from "../../components/Avatar";
 import { AuditLog } from "../../components/AuditLog";
+import {
+  ContentPrivacyPanel,
+  TwoFactorPanel,
+} from "../../components/SettingsExtras";
 import { useOverlayFocus } from "../../lib/use-overlay-focus";
 import { EditProfile } from "../../components/EditProfile";
 import {
@@ -56,6 +60,7 @@ import { loginHref } from "../../lib/login-href";
 import {
   REAL_API_URL,
   RealApiError,
+  fetchWithRealAuth,
   getRealToken,
   realNewRecoveryCode,
   realSearchUsers,
@@ -248,6 +253,8 @@ export default function SettingsPage() {
   const [invites, setInvites] = useState<MyInvites | null>(null);
   const [inviteCopied, setInviteCopied] = useState(false);
   const [exportBusy, setExportBusy] = useState(false);
+  const [exportDecrypt, setExportDecrypt] = useState(true);
+  const [exportSummary, setExportSummary] = useState("");
   const [exportError, setExportError] = useState("");
   const [exportDone, setExportDone] = useState(false);
   // One confirm dialog for every destructive/session action here
@@ -308,7 +315,11 @@ export default function SettingsPage() {
     setRealProfile(getStoredRealProfile());
     // Deep links: /settings#archive, #scheduled, #insights
     const hashPanel = window.location.hash.slice(1);
-    if (["archive", "scheduled", "insights"].includes(hashPanel)) {
+    if (
+      ["archive", "scheduled", "insights", "content-privacy", "two-factor"].includes(
+        hashPanel,
+      )
+    ) {
       setOpenPanels((prev) => (prev.includes(hashPanel) ? prev : [...prev, hashPanel]));
       window.setTimeout(() => {
         document
@@ -554,7 +565,7 @@ export default function SettingsPage() {
     if (realToken) headers["Authorization"] = `Bearer ${realToken}`;
     let res: Response;
     try {
-      res = await fetch(`${REAL_API_URL}${path}`, {
+      res = await fetchWithRealAuth(`${REAL_API_URL}${path}`, {
         method: options.method ?? "GET",
         headers,
         body:
@@ -592,8 +603,12 @@ export default function SettingsPage() {
     setPasswordMsg("");
     setPasswordBusy(true);
     try {
-      const res = await authRequest<{ ok: boolean; token: string }>(
-        "/auth/change-password",
+      const res = await authRequest<{
+        ok: boolean;
+        token: string;
+        refresh_token?: string;
+        expires_in?: number;
+      }>("/auth/change-password",
         {
           method: "POST",
           body: {
@@ -604,7 +619,12 @@ export default function SettingsPage() {
       );
       // The server revoked every other session; this device keeps
       // going on the fresh token it returned.
-      if (res.token) storeRealSession(res.token, realUser);
+      if (res.token)
+        storeRealSession(
+          res.token,
+          realUser,
+          res.refresh_token ? res : undefined,
+        );
       setCurrentPassword("");
       setNewPassword("");
       setPasswordMsg(
@@ -730,9 +750,20 @@ export default function SettingsPage() {
     if (!realUser || exportBusy) return;
     setExportError("");
     setExportDone(false);
+    setExportSummary("");
     setExportBusy(true);
     try {
-      await downloadMyExport(realUser.username);
+      const summary = await downloadMyExport(realUser.username, {
+        decrypt: exportDecrypt,
+      });
+      if (summary) {
+        setExportSummary(
+          `${summary.decrypted} encrypted message${summary.decrypted === 1 ? "" : "s"} decrypted on this device` +
+            (summary.undecryptable > 0
+              ? `; ${summary.undecryptable} could not be decrypted here and stay as ciphertext.`
+              : "."),
+        );
+      }
       setExportDone(true);
     } catch (err) {
       setExportError(
@@ -816,6 +847,14 @@ export default function SettingsPage() {
             panel: "key-backup",
           },
           {
+            id: "two-factor",
+            label: "Two-factor authentication",
+            sub: "6-digit code from an authenticator app",
+            icon: <IconLock className={iconCls} />,
+            keywords: "two factor 2fa totp authenticator code security login",
+            panel: "two-factor",
+          },
+          {
             id: "invite",
             label: "Invite friends",
             sub: "Your personal invite link",
@@ -834,6 +873,27 @@ export default function SettingsPage() {
             icon: <IconList className={iconCls} />,
             keywords: "download export data json backup copy account",
             panel: "export-data",
+          },
+        ],
+      },
+      {
+        title: "Privacy and content",
+        rows: [
+          {
+            id: "privacy-dashboard",
+            label: "Privacy dashboard",
+            sub: "Which chats are encrypted, and what metadata exists",
+            icon: <IconLock className={iconCls} />,
+            keywords: "privacy dashboard encryption e2e metadata media chats",
+            href: "/privacy-dashboard",
+          },
+          {
+            id: "content-privacy",
+            label: "Content and privacy controls",
+            sub: "Read receipts, online status, autoplay, muted words",
+            icon: <IconEyeOff className={iconCls} />,
+            keywords: "read receipts presence online autoplay sensitive blur muted words keywords filter",
+            panel: "content-privacy",
           },
         ],
       },
@@ -1363,6 +1423,16 @@ export default function SettingsPage() {
             Log in with a real account to back up your message key.
           </p>
         );
+      case "two-factor":
+        return realUser ? (
+          <TwoFactorPanel username={realUser.username} />
+        ) : (
+          <p className="text-sm leading-6 text-vk-text-alt dark:text-vk-dark-muted">
+            Log in with a real account to set up two-factor authentication.
+          </p>
+        );
+      case "content-privacy":
+        return <ContentPrivacyPanel />;
       case "invite":
         return realUser ? (
           <div className="space-y-3">
@@ -1424,12 +1494,31 @@ export default function SettingsPage() {
           <div className="space-y-3">
             <p className="text-sm leading-6 text-vk-text-alt dark:text-vk-dark-muted">
               One JSON file with your profile, posts, comments,
-              followers, conversations and your own messages.
-              End-to-end encrypted messages stay encrypted in the
-              export — the server cannot decrypt them, so there is no
-              plaintext to include. Media is listed with links, not
-              file bytes.
+              followers, conversations and your own messages. The
+              server export holds end-to-end encrypted messages as
+              ciphertext, because the server cannot decrypt them.
+              This device can decrypt your own encrypted messages
+              locally before saving, so the file can include readable
+              text the server never saw. Media is listed with links,
+              not file bytes.
             </p>
+            <label className="flex min-h-11 cursor-pointer items-center gap-3 text-sm font-medium text-vk-text dark:text-vk-dark-text">
+              <input
+                type="checkbox"
+                checked={exportDecrypt}
+                onChange={(e) => setExportDecrypt(e.target.checked)}
+                className="h-5 w-5 shrink-0 accent-[#504ce0]"
+              />
+              Decrypt my encrypted messages on this device before saving
+            </label>
+            {exportDecrypt && (
+              <p className="text-[13px] leading-5 text-vk-text-alt dark:text-vk-dark-muted">
+                The downloaded file will contain readable message text.
+                Keep it somewhere private. Messages encrypted to a key
+                this device does not have stay as ciphertext and are
+                counted after the download.
+              </p>
+            )}
             {exportError && (
               <p role="alert" className="rounded-[10px] border border-vk-error/30 bg-red-50 px-4 py-3 text-sm font-medium text-vk-error dark:bg-red-950/40 dark:text-vk-error-light">
                 {exportError}
@@ -1438,6 +1527,7 @@ export default function SettingsPage() {
             {exportDone && (
               <p role="status" className="text-sm font-medium text-vk-text-alt dark:text-vk-dark-muted">
                 Your export downloaded as dixlen-export-{user.username}.json.
+                {exportSummary ? ` ${exportSummary}` : ""}
               </p>
             )}
             <button

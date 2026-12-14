@@ -5,6 +5,7 @@
 import {
   REAL_API_URL,
   RealApiError,
+  fetchWithRealAuth,
   getRealToken,
   realAvatarUrl,
   realMuteConversation,
@@ -39,7 +40,7 @@ async function request<T>(
   if (token) headers["Authorization"] = `Bearer ${token}`;
   let res: Response;
   try {
-    res = await fetch(`${REAL_API_URL}${path}`, {
+    res = await fetchWithRealAuth(`${REAL_API_URL}${path}`, {
       method: options.method ?? "GET",
       headers,
       body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
@@ -217,10 +218,110 @@ export async function getMyInvites(): Promise<MyInvites> {
   };
 }
 
+export interface ExportDecryptSummary {
+  decrypted: number;
+  undecryptable: number;
+}
+
+/**
+ * Decrypt the export's own E2E messages on this device, in place.
+ * The server export carries ciphertext + IV, the conversation list
+ * with participant usernames, and only my own messages, which is
+ * exactly what the DM key derivation needs (peer username +
+ * conversation id). Each encrypted message gains `decrypted_body`
+ * (or null) and `decrypt_status`; the ciphertext stays untouched.
+ * Messages whose peer key changed since, or whose key lives on
+ * another device, stay undecryptable and are counted honestly.
+ */
+async function decryptExportMessages(
+  data: Record<string, unknown>,
+  username: string,
+): Promise<ExportDecryptSummary> {
+  const summary: ExportDecryptSummary = { decrypted: 0, undecryptable: 0 };
+  const messages = Array.isArray(data.messages) ? data.messages : [];
+  const conversations = Array.isArray(data.conversations)
+    ? data.conversations
+    : [];
+  const peerByConversation = new Map<string, string>();
+  const kindByConversation = new Map<string, string>();
+  for (const raw of conversations) {
+    const conv = raw as {
+      id?: string;
+      kind?: string;
+      participants?: { username?: string }[];
+    };
+    if (!conv.id) continue;
+    kindByConversation.set(conv.id, conv.kind ?? "");
+    if (conv.kind === "saved") {
+      peerByConversation.set(conv.id, username);
+      continue;
+    }
+    const peer = (conv.participants ?? []).find(
+      (p) => p.username && p.username.toLowerCase() !== username.toLowerCase(),
+    )?.username;
+    if (peer) peerByConversation.set(conv.id, peer);
+  }
+  const { dmKeyFor, decryptText } = await import("./chat-crypto");
+  const keyByConversation = new Map<
+    string,
+    Awaited<ReturnType<typeof dmKeyFor>>
+  >();
+  for (const raw of messages) {
+    const msg = raw as Record<string, unknown>;
+    const ciphertext =
+      typeof msg.ciphertext === "string"
+        ? msg.ciphertext
+        : msg.enc === 1 && typeof msg.body === "string"
+          ? msg.body
+          : null;
+    if (!ciphertext) continue;
+    const conversationId = String(msg.conversation_id ?? "");
+    const kind = kindByConversation.get(conversationId) ?? "";
+    const peer = peerByConversation.get(conversationId);
+    if (!peer || (kind && kind !== "dm" && kind !== "saved")) {
+      msg.decrypted_body = null;
+      msg.decrypt_status = "no_peer_key";
+      summary.undecryptable += 1;
+      continue;
+    }
+    if (!keyByConversation.has(conversationId)) {
+      keyByConversation.set(
+        conversationId,
+        await dmKeyFor(username, peer, conversationId).catch(() => null),
+      );
+    }
+    const dm = keyByConversation.get(conversationId);
+    const plain = dm
+      ? await decryptText(
+          dm.key,
+          ciphertext,
+          typeof msg.iv === "string" ? msg.iv : null,
+        )
+      : null;
+    msg.decrypted_body = plain;
+    msg.decrypt_status = plain !== null ? "decrypted_on_device" : "undecryptable_on_device";
+    if (plain !== null) summary.decrypted += 1;
+    else summary.undecryptable += 1;
+  }
+  data.decryption = {
+    note: "decrypted_body was produced on the exporting device from ciphertext + iv. The server never saw the plaintext or the key. Messages marked undecryptable_on_device need the device/key that encrypted them (or a restored key backup).",
+    ...summary,
+  };
+  return summary;
+}
+
 /** Download GET /me/export as a JSON file. Encrypted DM text is
- * ciphertext in the export; the server cannot decrypt it. */
-export async function downloadMyExport(username: string): Promise<void> {
+ * ciphertext in the export; the server cannot decrypt it. With
+ * `decrypt`, this device decrypts its own E2E messages locally
+ * before saving (see decryptExportMessages). */
+export async function downloadMyExport(
+  username: string,
+  options: { decrypt?: boolean } = {},
+): Promise<ExportDecryptSummary | null> {
   const data = await request<Record<string, unknown>>("/me/export");
+  const summary = options.decrypt
+    ? await decryptExportMessages(data, username)
+    : null;
   const blob = new Blob([JSON.stringify(data, null, 2)], {
     type: "application/json",
   });
@@ -235,6 +336,7 @@ export async function downloadMyExport(username: string): Promise<void> {
   } finally {
     window.setTimeout(() => URL.revokeObjectURL(url), 1000);
   }
+  return summary;
 }
 
 /** Permanent account deletion. The server requires the current
@@ -323,4 +425,122 @@ export async function listMyAuditLog(
             ? row.userAgent
             : null,
     }));
+}
+
+// --- Two-factor authentication (TOTP) ---------------------------------
+// Backend contract:
+//   GET  /auth/totp          -> { enabled, ... }
+//   POST /auth/totp/enroll   { password } -> { secret, otpauth_url }
+//   POST /auth/totp/verify   { code }
+//   POST /auth/totp/disable  { password, code }
+// Login challenge: POST /auth/login may return
+// { requires_totp: true, challenge_token }, answered at
+// POST /auth/login/totp { challenge_token, code } (lib/real-api.ts).
+
+export interface TwoFactorEnrollment {
+  secret: string | null;
+  otpauthUrl: string | null;
+  qrUrl: string | null;
+  backupCodes: string[];
+}
+
+function stringField(
+  obj: Record<string, unknown>,
+  keys: string[],
+): string | null {
+  for (const key of keys) {
+    const value = obj[key];
+    if (typeof value === "string" && value.trim()) return value.trim();
+  }
+  return null;
+}
+
+function backupCodesOf(obj: Record<string, unknown>): string[] {
+  const raw = obj.backup_codes ?? obj.backupCodes ?? obj.recovery_codes;
+  return Array.isArray(raw)
+    ? raw.filter((c): c is string => typeof c === "string" && Boolean(c.trim()))
+    : [];
+}
+
+/** Current 2FA state; null when the server does not say. */
+export async function getTwoFactorStatus(): Promise<boolean | null> {
+  const res = await request<Record<string, unknown>>("/auth/totp");
+  const inner =
+    res.totp && typeof res.totp === "object"
+      ? (res.totp as Record<string, unknown>)
+      : res;
+  for (const key of ["enabled", "totp_enabled", "two_factor_enabled", "active"]) {
+    if (typeof inner[key] === "boolean") return inner[key] as boolean;
+    if (inner[key] === 1 || inner[key] === 0) return inner[key] === 1;
+  }
+  return null;
+}
+
+export async function enrollTwoFactor(
+  password: string,
+): Promise<TwoFactorEnrollment> {
+  const res = await request<Record<string, unknown>>("/auth/totp/enroll", {
+    method: "POST",
+    body: { password },
+  });
+  const inner =
+    res.totp && typeof res.totp === "object"
+      ? (res.totp as Record<string, unknown>)
+      : res;
+  return {
+    secret: stringField(inner, ["secret", "totp_secret", "key"]),
+    otpauthUrl: stringField(inner, ["otpauth_url", "otpauthUrl", "uri", "url"]),
+    qrUrl: stringField(inner, ["qr_url", "qrUrl", "qr_code_url", "qr"]),
+    backupCodes: backupCodesOf(inner),
+  };
+}
+
+export async function verifyTwoFactor(
+  code: string,
+): Promise<{ backupCodes: string[] }> {
+  const res = await request<Record<string, unknown>>("/auth/totp/verify", {
+    method: "POST",
+    body: { code: code.replace(/\s+/g, "") },
+  });
+  return { backupCodes: backupCodesOf(res) };
+}
+
+export async function disableTwoFactor(
+  code: string,
+  password: string,
+): Promise<void> {
+  await request("/auth/totp/disable", {
+    method: "POST",
+    body: { password, code: code.replace(/\s+/g, "") },
+  });
+}
+
+/** True when an error looks like the backend has no 2FA endpoint yet. */
+export function isTwoFactorUnavailable(err: unknown): boolean {
+  return err instanceof RealApiError && err.status === 404;
+}
+
+// --- Privacy prefs server sync (defensive) ------------------------------
+// Read receipts / presence live on this device (lib/local-prefs.ts).
+// This best-effort PATCH lets a backend that adds
+// /me/privacy-prefs start enforcing them account-wide; until then
+// it resolves false and the UI keeps calling them device settings.
+
+export async function syncPrivacyPrefs(prefs: {
+  readReceipts: boolean;
+  presence: "everyone" | "nobody";
+}): Promise<boolean> {
+  try {
+    await request("/me/privacy-prefs", {
+      method: "PATCH",
+      body: {
+        read_receipts: prefs.readReceipts,
+        presence: prefs.presence,
+        show_online: prefs.presence === "everyone",
+      },
+    });
+    return true;
+  } catch {
+    return false;
+  }
 }

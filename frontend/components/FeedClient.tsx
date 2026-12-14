@@ -3,12 +3,11 @@
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Composer } from "./Composer";
 import { PostCard } from "./PostCard";
 import { StoriesRow } from "./Stories";
 import { Avatar } from "./Avatar";
 import { useOverlayFocus } from "../lib/use-overlay-focus";
-import { IconCheck, IconChevronDown, IconInfo } from "./icons";
+import { IconCheck, IconChevronDown } from "./icons";
 import type { PostView } from "../lib/api";
 import { useAuth } from "../lib/auth";
 import { AiBadge } from "../lib/bot-avatar";
@@ -16,7 +15,6 @@ import {
   FAVORITES_MAX,
   clearLocalFavorites,
   purgeSavedPost,
-  toggleFavoriteAuthor,
   useFavorites,
 } from "../lib/local-social";
 import {
@@ -36,6 +34,7 @@ import {
   type RealPostsPage,
 } from "../lib/posts-api";
 import { profileHref } from "../lib/profile-link";
+import { mutedKeywordHit, useLocalPrefs } from "../lib/local-prefs";
 import { RealApiError, peekStaleCache, resilientLoad } from "../lib/real-api";
 import {
   followSeedOverride,
@@ -126,18 +125,15 @@ export function realToPostView(post: RealPost): PostView {
 
 function PostSkeleton() {
   return (
-    <div className="dx-card animate-pulse px-4 py-4 sm:px-5" aria-hidden="true">
-      <div className="flex items-center gap-3">
+    <div className="animate-pulse border-b border-vk-divider pb-4 dark:border-vk-dark-border" aria-hidden="true">
+      <div className="flex items-center gap-3 px-3 py-2">
         <span className="h-11 w-11 shrink-0 rounded-full bg-vk-highlight dark:bg-vk-dark-alt" />
         <span className="min-w-0 flex-1 space-y-2">
-          <span className="block h-3.5 w-36 max-w-full rounded bg-vk-highlight dark:bg-vk-dark-alt" />
+          <span className="block h-3.5 w-32 max-w-full rounded bg-vk-highlight dark:bg-vk-dark-alt" />
           <span className="block h-3 w-24 max-w-full rounded bg-vk-highlight dark:bg-vk-dark-alt" />
         </span>
       </div>
-      <div className="mt-4 space-y-2">
-        <span className="block h-3.5 w-full rounded bg-vk-highlight dark:bg-vk-dark-alt" />
-        <span className="block h-3.5 w-4/5 rounded bg-vk-highlight dark:bg-vk-dark-alt" />
-      </div>
+      <span className="block aspect-[4/5] w-full bg-vk-highlight dark:bg-vk-dark-alt sm:aspect-square" />
     </div>
   );
 }
@@ -295,6 +291,7 @@ function sortPostsTop(posts: RealPost[]): RealPost[] {
 
 export function FeedClient({ q }: FeedClientProps) {
   const { user, realUser } = useAuth();
+  const localPrefs = useLocalPrefs();
   const router = useRouter();
   const [posts, setPosts] = useState<RealPost[]>([]);
   // Newer posts found by the quiet poll, held back until tapped so
@@ -307,15 +304,13 @@ export function FeedClient({ q }: FeedClientProps) {
   const [feedStale, setFeedStale] = useState(false);
   const [show, setShow] = useState<ShowFilter>("everything");
   const [filterOpen, setFilterOpen] = useState(false);
-  const [feedTab, setFeedTab] = useState<"home" | "following" | "favorites">(
-    "home",
-  );
+  // Home is one simple chronological feed; no tab/sort switchers.
+  const [feedTab] = useState<"home" | "following" | "favorites">("home");
   // Newest (default, chronological) vs Top (engagement). Passed to
   // the API as ?sort=top and applied client-side over loaded posts.
-  const [feedSort, setFeedSort] = useState<"newest" | "top">("newest");
+  const [feedSort] = useState<"newest" | "top">("newest");
   const feedSortRef = useRef(feedSort);
   feedSortRef.current = feedSort;
-  const [howOpen, setHowOpen] = useState(false);
   const localFavorites = useFavorites();
   // Account favorites (null = not loaded / no real session: the
   // device-local list is the honest fallback until the server
@@ -325,8 +320,6 @@ export function FeedClient({ q }: FeedClientProps) {
   );
   const favorites = backendFavorites ?? localFavorites;
   const favoritesAreBackend = backendFavorites !== null;
-  const [favoriteCapNote, setFavoriteCapNote] = useState("");
-  const [favoriteBusy, setFavoriteBusy] = useState<string | null>(null);
   const [suggested, setSuggested] = useState<SuggestedPerson[]>([]);
   const [followed, setFollowed] = useState<Set<string>>(new Set());
   // Usernames whose follow state is KNOWN (seeded from the server,
@@ -754,65 +747,6 @@ export function FeedClient({ q }: FeedClientProps) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [realUser]);
 
-  const toggleFavorite = async (username: string) => {
-    if (favoriteBusy) return;
-    setFavoriteCapNote("");
-    if (!favoritesAreBackend) {
-      const ok = toggleFavoriteAuthor(username);
-      setFavoriteCapNote(
-        ok ? "" : `Favorites is full (${FAVORITES_MAX}). Remove one first.`,
-      );
-      return;
-    }
-    const wasFavorite = favorites.includes(username);
-    if (!wasFavorite && favorites.length >= FAVORITES_MAX) {
-      setFavoriteCapNote(
-        `Favorites is full (${FAVORITES_MAX}). Remove one first.`,
-      );
-      return;
-    }
-    setFavoriteBusy(username);
-    setBackendFavorites((prev) =>
-      prev === null
-        ? prev
-        : wasFavorite
-          ? prev.filter((name) => name !== username)
-          : [...prev, username],
-    );
-    try {
-      const confirmed = await setFavoriteAuthor(username, !wasFavorite);
-      setBackendFavorites((prev) =>
-        prev === null
-          ? prev
-          : confirmed
-            ? prev.includes(username)
-              ? prev
-              : [...prev, username]
-            : prev.filter((name) => name !== username),
-      );
-      // The Favorites tab reads scope=favorites: refetch so an
-      // added/removed author's posts agree with the list at once.
-      if (feedTab === "favorites") void loadFavoritesTab();
-    } catch (err) {
-      setBackendFavorites((prev) =>
-        prev === null
-          ? prev
-          : wasFavorite
-            ? prev.includes(username)
-              ? prev
-              : [...prev, username]
-            : prev.filter((name) => name !== username),
-      );
-      setFavoriteCapNote(
-        err instanceof Error
-          ? err.message
-          : "That favorite could not be saved. Try again.",
-      );
-    } finally {
-      setFavoriteBusy(null);
-    }
-  };
-
   // Favorites tab: scope=favorites for real sessions (own posts
   // filtered out, like Following); the device-local fallback
   // filters Home posts by the local list, as before.
@@ -949,8 +883,21 @@ export function FeedClient({ q }: FeedClientProps) {
           : posts.filter((p) => favorites.includes(p.author.username)),
   );
 
-  const visiblePosts = dedupePosts(tabPosts).filter((p) => {
+  const dedupedTabPosts = dedupePosts(tabPosts);
+  // Muted words (Settings, device-local): hidden from every tab.
+  // Own posts are never hidden by your own mute list.
+  const mutedHiddenCount = dedupedTabPosts.filter(
+    (p) =>
+      p.author.username !== meUsername &&
+      mutedKeywordHit(p.caption, localPrefs.mutedKeywords),
+  ).length;
+  const visiblePosts = dedupedTabPosts.filter((p) => {
     if (p.kind === "story") return false;
+    if (
+      p.author.username !== meUsername &&
+      mutedKeywordHit(p.caption, localPrefs.mutedKeywords)
+    )
+      return false;
     if (
       q &&
       !(
@@ -1025,13 +972,9 @@ export function FeedClient({ q }: FeedClientProps) {
                   ? "When your favorites publish, their posts are collected here, newest first."
                   : `Pick up to ${FAVORITES_MAX} people. Their posts are collected here, newest first. ${favoritesAreBackend ? "Favorites are saved on your account." : "Favorites are saved on this device only."}`,
               action: (
-                <button
-                  type="button"
-                  onClick={() => setHowOpen(true)}
-                  className="dx-btn dx-btn-primary mt-4"
-                >
-                  Choose favorites
-                </button>
+                <Link href="/search" className="dx-btn dx-btn-primary mt-4">
+                  Find people
+                </Link>
               ),
             }
           : {
@@ -1039,33 +982,6 @@ export function FeedClient({ q }: FeedClientProps) {
               body: "Nobody has published here yet. Be the first, or follow someone below.",
               action: createCta,
             };
-
-  // People who can be favorited: suggested + anyone who has posted.
-  const favoriteCandidates = (() => {
-    const seen = new Set<string>();
-    const out: { username: string; label: string }[] = [];
-    for (const person of suggested) {
-      if (person.username === meUsername || seen.has(person.username))
-        continue;
-      seen.add(person.username);
-      out.push({
-        username: person.username,
-        label: `@${person.username}${person.isBot ? " (AI)" : ""}`,
-      });
-    }
-    for (const post of posts) {
-      const username = post.author.username;
-      if (username === meUsername || seen.has(username)) continue;
-      seen.add(username);
-      out.push({ username, label: `@${username}` });
-    }
-    for (const username of favorites) {
-      if (seen.has(username)) continue;
-      seen.add(username);
-      out.push({ username, label: `@${username}` });
-    }
-    return out;
-  })();
 
   const tabLoading =
     feedTab === "following"
@@ -1119,257 +1035,71 @@ export function FeedClient({ q }: FeedClientProps) {
   );
 
   return (
-    <div className="mx-auto grid w-full max-w-[1100px] justify-center gap-10 xl:grid-cols-[minmax(0,700px)_300px] 2xl:max-w-[1180px] 2xl:grid-cols-[minmax(0,740px)_340px]">
-      <main className="w-full min-w-0 max-w-[700px] space-y-4 justify-self-center xl:justify-self-stretch 2xl:max-w-[740px]">
+    <div className="mx-auto w-full max-w-[630px]">
+      <main className="-mx-4 min-w-0 space-y-1 sm:mx-0">
         <h1 className="sr-only">Home feed</h1>
 
-        {feedTab === "home" && !q && <StoriesRow />}
+        {!q && <StoriesRow />}
         {feedStale && (
-          <p role="status" className="rounded-xl bg-amber-500/10 px-3 py-2 text-[13px] text-amber-700 dark:text-amber-300">
+          <p role="status" className="mx-3 rounded-xl bg-amber-500/10 px-3 py-2 text-[13px] text-amber-700 dark:text-amber-300">
             Connection hiccup — showing saved posts while we retry.
           </p>
         )}
 
         {!q && (
-          <div id="create-post" className="scroll-mt-20">
-            <Composer onPosted={() => void load()} />
-          </div>
-        )}
-
-        <div>
-          <div className="flex items-end justify-between gap-2">
-            <div
-              role="tablist"
-              aria-label="Feed"
-              className="dx-tabs min-w-0 flex-1 border-b-0"
-            >
-              {(
-                [
-                  { key: "home", label: "Home" },
-                  { key: "following", label: "Following" },
-                  { key: "favorites", label: "Favorites" },
-                ] as const
-              ).map((t) => (
-                <button
-                  key={t.key}
-                  type="button"
-                  role="tab"
-                  aria-selected={feedTab === t.key}
-                  onClick={() => {
-                    setFeedTab(t.key);
-                    // The media filter is per-tab: carrying "Photos"
-                    // into Following/Favorites made those tabs look
-                    // empty when they were only filtered (audit2).
-                    setShow("everything");
-                    setFilterOpen(false);
-                  }}
-                  aria-label={
-                    t.key === "favorites" && favorites.length > 0
-                      ? `Favorites, ${favorites.length} ${favorites.length === 1 ? "person" : "people"}`
-                      : t.label
-                  }
-                  className="dx-tab"
-                >
-                  {t.label}
-                  {t.key === "favorites" && favorites.length > 0 && (
-                    <span className="ml-1 hidden text-xs font-semibold text-vk-text-alt2 dark:text-vk-dark-muted2 sm:inline">
-                      {favorites.length}
-                    </span>
-                  )}
-                </button>
-              ))}
-            </div>
-            <div className="flex shrink-0 items-center">
-              <div className="relative" ref={filterRef}>
-                <button
-                  type="button"
-                  onClick={() => setFilterOpen((v) => !v)}
-                  aria-expanded={filterOpen}
-                  aria-haspopup="menu"
-                  className={`flex min-h-11 items-center gap-1 rounded-full px-2 text-sm font-semibold transition-colors hover:bg-vk-highlight dark:hover:bg-vk-dark-alt sm:px-3 ${
-                    show === "everything"
-                      ? "text-vk-text-alt dark:text-vk-dark-muted"
-                      : "text-vk-violet-ink dark:text-vk-violet-light"
-                  }`}
-                >
-                  {show === "everything" ? "Filter" : showLabel}
-                  <IconChevronDown
-                    className={`h-4 w-4 transition-transform ${filterOpen ? "rotate-180" : ""}`}
-                  />
-                </button>
-                {filterOpen && (
-                  <div
-                    ref={filterMenuRef}
-                    role="menu"
-                    aria-label="Filter posts"
-                    className="dx-menu absolute right-0 top-full z-50 mt-1 max-h-[70vh] w-56 overflow-y-auto"
-                  >
-                    {SHOW_OPTIONS.map((o) => (
-                      <button
-                        key={o.key}
-                        type="button"
-                        role="menuitemradio"
-                        aria-checked={show === o.key}
-                        data-autofocus={show === o.key || undefined}
-                        onClick={() => {
-                          setShow(o.key);
-                          setFilterOpen(false);
-                        }}
-                        className="dx-menu-item justify-between"
-                      >
-                        {o.label}
-                        {show === o.key && (
-                          <IconCheck className="h-4 w-4 shrink-0 text-vk-violet-ink dark:text-vk-violet-light" />
-                        )}
-                      </button>
-                    ))}
-                  </div>
-                )}
-              </div>
+          <div className="flex items-center justify-end px-2">
+            <div className="relative" ref={filterRef}>
               <button
                 type="button"
-                onClick={() => setHowOpen((v) => !v)}
-                aria-expanded={howOpen}
-                aria-label="How your feed works"
-                title="How your feed works"
-                className="dx-icon-btn"
-              >
-                <IconInfo className="h-5 w-5" />
-              </button>
-            </div>
-          </div>
-          <div className="border-b border-vk-divider dark:border-vk-dark-border" />
-          <div
-            role="group"
-            aria-label="Feed order"
-            className="flex items-center gap-1 pt-1"
-          >
-            {(
-              [
-                ["newest", "Newest"],
-                ["top", "Top"],
-              ] as const
-            ).map(([key, label]) => (
-              <button
-                key={key}
-                type="button"
-                aria-pressed={feedSort === key}
-                onClick={() => {
-                  if (feedSort === key) return;
-                  setFeedSort(key);
-                  feedSortRef.current = key;
-                  // Reload the active tab so the server order (when
-                  // it supports ?sort=top) and its cursor match the
-                  // chosen sort; loaded posts re-order immediately
-                  // via tabPosts either way.
-                  if (feedTab === "following") void loadFollowing();
-                  else if (feedTab === "favorites" && favoritesAreBackend)
-                    void loadFavoritesTab();
-                  else void load(false);
-                }}
-                className={`min-h-11 rounded-full px-3.5 text-sm font-semibold transition-colors ${
-                  feedSort === key
-                    ? "bg-vk-violet text-white"
-                    : "text-vk-text-alt hover:bg-vk-highlight dark:text-vk-dark-muted dark:hover:bg-vk-dark-alt"
+                onClick={() => setFilterOpen((v) => !v)}
+                aria-expanded={filterOpen}
+                aria-haspopup="menu"
+                aria-label={`Filter posts, currently ${showLabel}`}
+                className={`flex min-h-11 items-center gap-1 rounded-full px-2 text-[13px] font-semibold transition-colors hover:bg-vk-highlight dark:hover:bg-vk-dark-alt ${
+                  show === "everything"
+                    ? "text-vk-text-alt dark:text-vk-dark-muted"
+                    : "text-vk-violet-ink dark:text-vk-violet-light"
                 }`}
               >
-                {label}
+                {show === "everything" ? "Filter" : showLabel}
+                <IconChevronDown
+                  className={`h-4 w-4 transition-transform ${filterOpen ? "rotate-180" : ""}`}
+                />
               </button>
-            ))}
-            <span className="px-1 text-[13px] text-vk-text-alt2 dark:text-vk-dark-muted2">
-              {feedSort === "top"
-                ? "Most reactions, comments and shares first"
-                : "Chronological, no suggestions mixed in"}
-            </span>
-          </div>
-        </div>
-
-        {howOpen && (
-          <section
-            aria-label="How your feed works"
-            className="dx-card px-4 py-4 sm:px-5"
-          >
-            <h2 className="text-[15px] font-bold text-vk-text dark:text-vk-dark-text">
-              How your feed works
-            </h2>
-            <ul className="mt-2 space-y-1.5 text-sm leading-6 text-vk-text-alt dark:text-vk-dark-muted">
-              <li>
-                <strong className="font-semibold text-vk-text dark:text-vk-dark-text">
-                  Home
-                </strong>{" "}
-                is the latest real posts on Dixlen, newest first. The
-                order never changes between loads, and nothing is
-                sample content.
-              </li>
-              <li>
-                <strong className="font-semibold text-vk-text dark:text-vk-dark-text">
-                  Following
-                </strong>{" "}
-                is posts by people you follow, newest first. Your
-                own posts are on your profile.
-              </li>
-              <li>
-                <strong className="font-semibold text-vk-text dark:text-vk-dark-text">
-                  Favorites
-                </strong>{" "}
-                holds up to {FAVORITES_MAX} people you pick.{" "}
-                {favoritesAreBackend
-                  ? "Favorites are saved on your account, so they follow you across devices."
-                  : "Favorites are saved on this device only, not on your account."}
-              </li>
-            </ul>
-
-            <h3 className="mt-5 text-sm font-bold text-vk-text dark:text-vk-dark-text">
-              Your favorites ({favorites.length} of {FAVORITES_MAX})
-            </h3>
-            {favoriteCapNote && (
-              <p role="alert" className="mt-1 text-sm font-semibold text-vk-error dark:text-vk-error-light">
-                {favoriteCapNote}
-              </p>
-            )}
-            {favoriteCandidates.length === 0 ? (
-              <p className="mt-1 text-sm text-vk-text-alt dark:text-vk-dark-muted">
-                Nobody to pick yet. When people post, they will show up here.
-              </p>
-            ) : (
-              <ul className="mt-1 divide-y divide-vk-divider dark:divide-vk-dark-border">
-                {favoriteCandidates.map(({ username, label }) => {
-                  const fav = favorites.includes(username);
-                  return (
-                    <li
-                      key={username}
-                      className="flex min-h-11 items-center justify-between gap-3 py-1"
+              {filterOpen && (
+                <div
+                  ref={filterMenuRef}
+                  role="menu"
+                  aria-label="Filter posts"
+                  className="dx-menu absolute right-0 top-full z-50 mt-1 max-h-[70vh] w-56 overflow-y-auto"
+                >
+                  {SHOW_OPTIONS.map((o) => (
+                    <button
+                      key={o.key}
+                      type="button"
+                      role="menuitemradio"
+                      aria-checked={show === o.key}
+                      data-autofocus={show === o.key || undefined}
+                      onClick={() => {
+                        setShow(o.key);
+                        setFilterOpen(false);
+                      }}
+                      className="dx-menu-item justify-between"
                     >
-                      <span
-                        title={label}
-                        className="min-w-0 break-words text-sm font-medium text-vk-text dark:text-vk-dark-text"
-                      >
-                        {label}
-                      </span>
-                      <button
-                        type="button"
-                        aria-pressed={fav}
-                        aria-busy={favoriteBusy === username}
-                        disabled={favoriteBusy !== null}
-                        onClick={() => void toggleFavorite(username)}
-                        className="dx-chip min-h-11 shrink-0 disabled:opacity-50"
-                      >
-                        {favoriteBusy === username
-                          ? "Saving…"
-                          : fav
-                            ? "Favorited"
-                            : "Add to favorites"}
-                      </button>
-                    </li>
-                  );
-                })}
-              </ul>
-            )}
-          </section>
+                      {o.label}
+                      {show === o.key && (
+                        <IconCheck className="h-4 w-4 shrink-0 text-vk-violet-ink dark:text-vk-violet-light" />
+                      )}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
         )}
 
         {q && (
-          <div className="flex items-center justify-between gap-3">
+          <div className="flex items-center justify-between gap-3 px-3">
             <p
               title={q}
               className="min-w-0 break-words text-sm font-semibold text-vk-text dark:text-vk-dark-text"
@@ -1410,9 +1140,25 @@ export function FeedClient({ q }: FeedClientProps) {
           </div>
         )}
 
+        {mutedHiddenCount > 0 && (
+          <p
+            role="status"
+            className="px-3 text-[13px] text-vk-text-alt dark:text-vk-dark-muted"
+          >
+            {mutedHiddenCount} post{mutedHiddenCount === 1 ? "" : "s"}{" "}
+            hidden by your muted words.{" "}
+            <Link
+              href="/settings#content-privacy"
+              className="font-semibold text-vk-violet-ink hover:underline dark:text-vk-violet-light"
+            >
+              Manage muted words
+            </Link>
+          </p>
+        )}
+
         {tabLoading &&
           visiblePosts.length === 0 && (
-          <div className="space-y-4" aria-busy="true">
+          <div className="space-y-1 px-0" aria-busy="true">
             <p className="sr-only" role="status">
               Loading the feed
             </p>
@@ -1426,7 +1172,7 @@ export function FeedClient({ q }: FeedClientProps) {
           ? !tabLoading &&
             tabError &&
             visiblePosts.length === 0 && (
-              <div className="dx-card px-4 py-5 text-center sm:px-5" role="alert">
+              <div className="px-4 py-10 text-center" role="alert">
                 <h2 className="text-[15px] font-bold text-vk-text dark:text-vk-dark-text">
                   {feedTab === "following"
                     ? "Following could not load"
@@ -1450,7 +1196,7 @@ export function FeedClient({ q }: FeedClientProps) {
             )
           : !loading &&
             error && (
-              <div className="dx-card px-4 py-5 text-center sm:px-5" role="alert">
+              <div className="px-4 py-10 text-center" role="alert">
                 <h2 className="text-[15px] font-bold text-vk-text dark:text-vk-dark-text">
                   The feed could not load
                 </h2>
@@ -1471,7 +1217,7 @@ export function FeedClient({ q }: FeedClientProps) {
           !tabError &&
           visiblePosts.length === 0 && (
           <>
-            <div className="dx-card px-4 py-10 text-center sm:px-5">
+            <div className="px-4 py-10 text-center">
               <h2 className="text-base font-bold text-vk-text dark:text-vk-dark-text">
                 {emptyState.title}
               </h2>
@@ -1482,7 +1228,7 @@ export function FeedClient({ q }: FeedClientProps) {
             </div>
             {/* On narrow screens the rail is hidden, so suggestions
                 ride under the empty state instead. */}
-            <div className="xl:hidden">{suggestedSection}</div>
+            <div className="px-3 pb-6">{suggestedSection}</div>
           </>
         )}
 
@@ -1491,6 +1237,7 @@ export function FeedClient({ q }: FeedClientProps) {
             key={post.id}
             post={realToPostView(post)}
             realPost={post}
+            variant="feed"
           />
         ))}
 
@@ -1531,10 +1278,6 @@ export function FeedClient({ q }: FeedClientProps) {
           </div>
         )}
       </main>
-
-      <aside className="hidden w-[300px] space-y-8 xl:block 2xl:w-[340px]">
-        {suggestedSection}
-      </aside>
     </div>
   );
 }

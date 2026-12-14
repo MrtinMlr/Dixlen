@@ -46,7 +46,28 @@ export function PostComments({
 
   const [comments, setComments] = useState<RealComment[] | null>(null);
   const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
   const [draft, setDraft] = useState("");
+  const [replyTo, setReplyTo] = useState<RealComment | null>(null);
+  const draftKey = `dixlen-comment-draft:${postId}`;
+  // Local draft: an unfinished comment survives closing the sheet
+  // or reloading, on this device only. Cleared on successful post.
+  useEffect(() => {
+    try {
+      setDraft(window.localStorage.getItem(draftKey) ?? "");
+    } catch {
+      /* draft stays in memory */
+    }
+  }, [draftKey]);
+  const updateDraft = (value: string) => {
+    setDraft(value);
+    try {
+      if (value) window.localStorage.setItem(draftKey, value);
+      else window.localStorage.removeItem(draftKey);
+    } catch {
+      /* draft stays in memory */
+    }
+  };
   const [posting, setPosting] = useState(false);
   const [deletingId, setDeletingId] = useState<string | null>(null);
   const [confirmingId, setConfirmingId] = useState<string | null>(null);
@@ -92,13 +113,18 @@ export function PostComments({
     }
     setPosting(true);
     setError("");
+    setNotice("");
     // Optimistic: the comment and the count move now, then the
     // server response replaces the temp row and reconciles the
     // count. On error both roll back and the draft comes back.
     const tempId = `temp-${crypto.randomUUID()}`;
+    const parentId = replyTo
+      ? (replyTo.parent_id ?? replyTo.id)
+      : null;
     const optimistic: RealComment = {
       id: tempId,
       post_id: postId,
+      parent_id: parentId,
       body: text,
       created_at: Date.now(),
       author_id: realUser.id,
@@ -113,7 +139,8 @@ export function PostComments({
     const previousCount = knownCountRef.current;
     setComments((prev) => [...(prev ?? []), optimistic]);
     if (previousCount !== null) reportCount(previousCount + 1);
-    setDraft("");
+    updateDraft("");
+    setReplyTo(null);
     requestAnimationFrame(() => {
       listRef.current?.scrollTo({
         top: listRef.current.scrollHeight,
@@ -121,7 +148,15 @@ export function PostComments({
       });
     });
     try {
-      const res = await createPostComment(postId, text);
+      const res = await createPostComment(postId, text, parentId);
+      if (parentId && !res.comment.parent_id) {
+        // Backend without parent_id support stored it top-level.
+        // Say so instead of showing a nesting that will vanish on
+        // reload.
+        setNotice(
+          "Your reply was posted as a regular comment: nested replies are not supported by the server yet.",
+        );
+      }
       setComments((prev) =>
         (prev ?? []).map((c) => (c.id === tempId ? res.comment : c)),
       );
@@ -131,7 +166,7 @@ export function PostComments({
     } catch (err) {
       setComments((prev) => (prev ?? []).filter((c) => c.id !== tempId));
       reportCount(previousCount);
-      setDraft((prev) => prev || text);
+      if (!draft) updateDraft(text);
       setError(
         err instanceof RealApiError ? err.message : "Could not post that comment.",
       );
@@ -195,13 +230,32 @@ export function PostComments({
             </p>
           </li>
         )}
-        {(comments ?? []).map((comment) => {
+        {(() => {
+          const all = comments ?? [];
+          const byId = new Map(all.map((c) => [c.id, c]));
+          const topLevel = all.filter(
+            (c) => !c.parent_id || !byId.has(c.parent_id),
+          );
+          const repliesOf = (parentId: string) =>
+            all.filter((c) => c.parent_id === parentId);
+          const ordered: { comment: RealComment; depth: number }[] = [];
+          for (const parent of topLevel) {
+            ordered.push({ comment: parent, depth: 0 });
+            for (const reply of repliesOf(parent.id)) {
+              ordered.push({ comment: reply, depth: 1 });
+            }
+          }
+          return ordered;
+        })().map(({ comment, depth }) => {
           const canDelete =
             isPostAuthor ||
             comment.mine === true ||
             (meUsername !== null && comment.author.username === meUsername);
           return (
-            <li key={comment.id} className="flex gap-3 py-3">
+            <li
+              key={comment.id}
+              className={`flex gap-3 py-3 ${depth > 0 ? "ml-8 border-l-2 border-vk-divider pl-3 dark:border-vk-dark-border" : ""}`}
+            >
               <Link
                 href={profileHref(comment.author.username)}
                 className="shrink-0 rounded-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-vk-violet"
@@ -235,6 +289,16 @@ export function PostComments({
                 >
                   {comment.body}
                 </p>
+                {realUser && !comment.id.startsWith("temp-") && (
+                  <button
+                    type="button"
+                    onClick={() => setReplyTo(comment)}
+                    className={`mt-0.5 flex min-h-11 items-center text-[13px] font-semibold ${muted} hover:underline`}
+                    aria-label={`Reply to @${comment.author.username}`}
+                  >
+                    Reply
+                  </button>
+                )}
               </div>
               {canDelete && confirmingId === comment.id ? (
                 <span className="flex shrink-0 flex-col items-end gap-1">
@@ -287,6 +351,11 @@ export function PostComments({
         })}
       </ul>
 
+      {notice && (
+        <p role="status" className={`px-1 pb-2 text-sm font-medium ${muted}`}>
+          {notice}
+        </p>
+      )}
       {error && (
         <p
           role="alert"
@@ -313,6 +382,24 @@ export function PostComments({
         }
       >
         {realUser ? (
+          <>
+          {replyTo && (
+            <div className={`mb-2 flex items-center justify-between gap-3 text-sm ${muted}`}>
+              <span className="min-w-0 truncate">
+                Replying to{" "}
+                <strong className={bodyText}>
+                  @{replyTo.author.username}
+                </strong>
+              </span>
+              <button
+                type="button"
+                onClick={() => setReplyTo(null)}
+                className="flex min-h-11 shrink-0 items-center font-semibold hover:underline"
+              >
+                Cancel reply
+              </button>
+            </div>
+          )}
           <form
             onSubmit={(event) => {
               event.preventDefault();
@@ -338,9 +425,13 @@ export function PostComments({
               <span className="sr-only">Add a comment</span>
               <input
                 value={draft}
-                onChange={(event) => setDraft(event.target.value)}
+                onChange={(event) => updateDraft(event.target.value)}
                 maxLength={MAX_COMMENT_CHARS}
-                placeholder={`Add a comment for ${postAuthorUsername}`}
+                placeholder={
+                  replyTo
+                    ? `Reply to @${replyTo.author.username}`
+                    : `Add a comment for ${postAuthorUsername}`
+                }
                 className={`min-w-0 flex-1 bg-transparent text-[15px] outline-none ${
                   dark
                     ? "text-white placeholder:text-white/55"
@@ -360,9 +451,10 @@ export function PostComments({
                   : "bg-vk-violet text-white"
               }`}
             >
-              {posting ? "Posting…" : "Post"}
+              {posting ? "Posting…" : replyTo ? "Reply" : "Post"}
             </button>
           </form>
+          </>
         ) : (
           <p className={`pb-1 text-sm ${muted}`}>
             <Link href={loginHref()} className="font-semibold text-vk-violet-ink dark:text-vk-violet-light hover:underline">

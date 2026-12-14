@@ -33,6 +33,7 @@ import {
 } from "../lib/real-api";
 import { SaveToHighlightSheet } from "./HighlightPicker";
 import { useOverlayFocus } from "../lib/use-overlay-focus";
+import { useLocalPrefs } from "../lib/local-prefs";
 
 // Stories, Instagram model: posts with kind="story", visible for
 // 24 hours, and only here — never in the feed, Explore/search grids
@@ -151,6 +152,7 @@ export function StoryViewer({
   onDeleted?: (id: string) => void;
 }) {
   const { realUser } = useAuth();
+  const localPrefs = useLocalPrefs();
   const router = useRouter();
   const [index, setIndex] = useState(startIndex);
   const [reply, setReply] = useState("");
@@ -238,6 +240,9 @@ export function StoryViewer({
   // Reset load state per story; text stories are ready instantly.
   // Preload the next story's image so tap-through is not black.
   useEffect(() => {
+    // Autoplay off (Settings): video stories wait for Play.
+    if (story?.mediaType?.startsWith("video/") && !localPrefs.autoplayVideos)
+      setPaused(true);
     setMediaLoaded(!story?.image);
     setMediaFailed(false);
     setMediaAttempt(0);
@@ -490,7 +495,7 @@ export function StoryViewer({
             key={`${story.id}-${mediaAttempt}`}
             ref={videoRef}
             src={`${assetUrl(story.image)}${mediaAttempt ? `${assetUrl(story.image).includes("?") ? "&" : "?"}retry=${mediaAttempt}` : ""}`}
-            autoPlay
+            autoPlay={localPrefs.autoplayVideos}
             muted
             playsInline
             preload="auto"
@@ -854,14 +859,14 @@ export function StoriesRow() {
   if (!user && groups.length === 0) return null;
 
   const circle = (story: ViewerStory, ringClass: string) => (
-    <span className={`block shrink-0 rounded-full p-[2.5px] ${ringClass}`}>
-      <span className="block overflow-hidden rounded-full border-2 border-white dark:border-vk-dark-bg">
+    <span className={`block shrink-0 rounded-full p-[3px] ${ringClass}`}>
+      <span className="block overflow-hidden rounded-full border-2 border-white dark:border-black">
         <Avatar
           username={story.username}
           displayName={story.displayName}
           avatarUrl={story.avatarUrl}
           isBot={story.isBot}
-          size="md"
+          pixelSize={72}
           ring={false}
         />
       </span>
@@ -869,8 +874,8 @@ export function StoriesRow() {
   );
 
   const plusBadge = (
-    <span className="absolute -bottom-0.5 -right-0.5 flex h-5 w-5 items-center justify-center rounded-full border-2 border-white bg-vk-violet text-white dark:border-vk-dark-bg">
-      <IconPlus className="h-3 w-3" />
+    <span className="absolute bottom-0 right-0 flex h-6 w-6 items-center justify-center rounded-full border-[2.5px] border-white bg-vk-violet text-white dark:border-black">
+      <IconPlus className="h-3.5 w-3.5" />
     </span>
   );
 
@@ -885,7 +890,7 @@ export function StoriesRow() {
         </p>
       )}
       <div
-        className="dx-no-scrollbar flex gap-4 overflow-x-auto px-1 py-1"
+        className="dx-no-scrollbar flex gap-3 overflow-x-auto px-3 pb-2 pt-1"
         role="list"
         aria-label="Stories"
       >
@@ -894,17 +899,17 @@ export function StoriesRow() {
             type="button"
             role="listitem"
             onClick={openCreateStory}
-            className="flex w-16 shrink-0 flex-col items-center gap-1.5 rounded-xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-vk-violet"
-            aria-label="Add a story"
+            className="flex w-[82px] shrink-0 flex-col items-center gap-1.5 rounded-xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-vk-violet"
+            aria-label="Add to your story"
           >
             <span className="relative">
-              <span className="block shrink-0 rounded-full bg-vk-border p-[2.5px] dark:bg-vk-dark-border">
-                <span className="block overflow-hidden rounded-full border-2 border-white dark:border-vk-dark-bg">
+              <span className="block shrink-0 rounded-full bg-vk-border p-[3px] dark:bg-vk-dark-border">
+                <span className="block overflow-hidden rounded-full border-2 border-white dark:border-black">
                   <Avatar
                     username={user.username}
                     displayName={user.display_name}
                     avatarUrl={user.avatar_url}
-                    size="md"
+                    pixelSize={72}
                     ring={false}
                   />
                 </span>
@@ -912,7 +917,7 @@ export function StoriesRow() {
               {plusBadge}
             </span>
             <span className="w-full truncate text-center text-[13px] leading-5 text-vk-text-alt dark:text-vk-dark-muted">
-              Add story
+              Your story
             </span>
           </button>
         )}
@@ -930,7 +935,7 @@ export function StoriesRow() {
             <div
               key={group.username}
               role="listitem"
-              className="relative flex w-16 shrink-0 flex-col items-center gap-1.5"
+              className="relative flex w-[82px] shrink-0 flex-col items-center gap-1.5"
             >
               <button
                 type="button"
@@ -942,11 +947,11 @@ export function StoriesRow() {
                   story,
                   group.seen
                     ? "bg-vk-border dark:bg-vk-dark-border"
-                    : "bg-vk-violet",
+                    : "bg-gradient-to-tr from-amber-400 via-rose-500 to-vk-violet",
                 )}
                 <span
                   title={name}
-                  className={`w-16 truncate text-center text-[13px] leading-5 ${
+                  className={`w-[82px] truncate text-center text-[13px] leading-5 ${
                     group.seen
                       ? "text-vk-text-alt2 dark:text-vk-dark-muted2"
                       : "font-medium text-vk-text dark:text-vk-dark-text"
@@ -960,7 +965,7 @@ export function StoriesRow() {
                   type="button"
                   onClick={openCreateStory}
                   aria-label="Add another story"
-                  className="absolute right-0 top-9 flex h-6 w-6 items-center justify-center rounded-full border-2 border-white bg-vk-violet text-white after:absolute after:-inset-2.5 after:content-[''] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-vk-violet dark:border-vk-dark-bg"
+                  className="absolute right-0.5 top-[52px] flex h-6 w-6 items-center justify-center rounded-full border-[2.5px] border-white bg-vk-violet text-white after:absolute after:-inset-2.5 after:content-[''] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-vk-violet dark:border-black"
                 >
                   <IconPlus className="h-3.5 w-3.5" />
                 </button>

@@ -336,9 +336,8 @@ export function SideRail() {
         </nav>
       </aside>
 
-      {/* Mobile bottom nav, Instagram order (Martin, 2026-12-11):
-          Home, Search, Reels centre (square-play, no Add), Messages
-          paper plane, Profile avatar. Selected item sits in a pill.
+      {/* Mobile bottom nav, Instagram order: Home, Reels, Messages,
+          Search, Profile avatar. Selected item sits in a pill.
           On Reels the bar follows the theme too (light in light
           mode, black with white icons in dark). */}
       <nav
@@ -354,6 +353,18 @@ export function SideRail() {
         <IgNavItem href="/" label="Home" active={homeActive} dark={reelsDark}>
           <IconIgHome filled={homeActive} className="h-6 w-6" />
         </IgNavItem>
+        <IgNavItem href="/reels" label="Reels" active={reelsActive} dark={reelsDark}>
+          <IconReels filled={reelsActive} className="h-6 w-6" />
+        </IgNavItem>
+        <IgNavItem
+          href="/messages"
+          label="Messages"
+          active={isActive("/messages")}
+          badge={messages}
+          dark={reelsDark}
+        >
+          <IconIgChat filled={isActive("/messages")} className="h-6 w-6" />
+        </IgNavItem>
         <IgNavItem
           href="/search"
           label="Search"
@@ -367,18 +378,6 @@ export function SideRail() {
           }
         >
           <IconIgSearch filled={searchActive} className="h-6 w-6" />
-        </IgNavItem>
-        <IgNavItem href="/reels" label="Reels" active={reelsActive} dark={reelsDark}>
-          <IconReels filled={reelsActive} className="h-6 w-6" />
-        </IgNavItem>
-        <IgNavItem
-          href="/messages"
-          label="Messages"
-          active={isActive("/messages")}
-          badge={messages}
-          dark={reelsDark}
-        >
-          <IconIgChat filled={isActive("/messages")} className="h-6 w-6" />
         </IgNavItem>
         {user ? (
           <Link

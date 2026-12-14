@@ -38,6 +38,20 @@ export default function PrivacyPage() {
             to create one. If the law where you live sets a higher minimum
             age, that higher age applies instead.
           </p>
+          <p className="mt-2 text-vk-text-alt dark:text-vk-dark-muted">
+            There is no separate teen account type and no age-based
+            defaults. We do not ask for a date of birth, so the service
+            cannot tell a younger account from any other: every new
+            account starts public, with the same settings, until its
+            owner changes them. If you are under 18, consider switching
+            your account to private in Settings, and be careful about
+            what you post and who you talk to. A parent or guardian
+            concerned about an account can reach us through the{" "}
+            <Link href="/contact" className="font-semibold text-vk-violet-ink hover:underline dark:text-vk-violet-light">
+              Contact page
+            </Link>
+            .
+          </p>
         </section>
         <section>
           <h2 className="text-base font-bold">What we store</h2>
@@ -92,6 +106,24 @@ export default function PrivacyPage() {
             not use that metadata for advertising, but we will not claim
             it does not exist.
           </p>
+          <p className="mt-2 text-vk-text-alt dark:text-vk-dark-muted">
+            How long metadata is kept: conversation, membership, follow
+            and similar records are kept for as long as the account and
+            the content they belong to exist, because the service runs
+            on them; there is no separate shorter retention schedule
+            for them today, and we will not invent one here. Short-lived
+            records do expire: stories disappear after 24 hours,
+            disappearing messages are deleted when their timer runs
+            out, and rate-limit counters are stored as hashed keys for
+            their counting window and cleaned up after it. Security
+            audit entries about your own account (such as password
+            changes and data exports, with the IP address and browser
+            details of the request) are kept while the account exists,
+            are visible to you in Settings, and are deleted with the
+            account. Reports you make or that are made about you are
+            kept while the accounts involved exist, so repeat problems
+            can be recognised.
+          </p>
         </section>
         <section>
           <h2 className="text-base font-bold">Where your data lives</h2>
@@ -100,7 +132,30 @@ export default function PrivacyPage() {
             Workers and the data is stored in a Cloudflare D1 database.
             Uploaded media is stored in that same database for now, until
             dedicated media storage (Cloudflare R2) is switched on. That
-            means Cloudflare processes your data as our hosting provider.
+            means Cloudflare processes your data as our hosting provider
+            (in data-protection terms, a processor acting on our
+            instructions): it runs the server code, stores the
+            database, and handles the connection metadata described
+            above. The website itself is served as static files by
+            GitHub Pages, which processes connection metadata for page
+            requests but holds no account data. There are no other
+            processors: no analytics, advertising, or tracking services
+            receive your data.
+          </p>
+          <p className="mt-2 text-vk-text-alt dark:text-vk-dark-muted">
+            About encryption at rest, plainly: Dixlen does not add its
+            own encryption layer over the database. Whatever
+            storage-level encryption the hosting provider applies is
+            the provider&apos;s, and it does not change who can read
+            what: content the server can read (posts, group and channel
+            messages, media, metadata) is readable by the operator and
+            processable by the provider, exactly as described on this
+            page. The protections that do exist are specific ones:
+            passwords and recovery codes are stored only as hashes, and
+            one-to-one message text is end-to-end encrypted so the
+            server stores only ciphertext. We will not dress up
+            provider storage encryption as if it made readable content
+            private from the service itself.
           </p>
         </section>
         <section>
@@ -168,13 +223,66 @@ export default function PrivacyPage() {
           </p>
           <p className="mt-2 text-vk-text-alt dark:text-vk-dark-muted">
             Deletion removes your data from the live database. It does
-            not instantly erase every backup copy: our hosting provider
-            keeps its own database backups and point-in-time restore
-            history, and deleted data can remain in those copies until
-            they age out on the provider&apos;s schedule, which we do
-            not control. We do not keep separate long-term archives of
-            deleted accounts, and backup copies are for disaster
-            recovery, not a way to keep using deleted data.
+            not instantly erase every backup copy. Two kinds of backup
+            exist: our hosting provider keeps its own database backups
+            and point-in-time restore history, and the operator keeps
+            manual database exports for disaster recovery, of which
+            only the newest seven are kept and older ones are deleted.
+            Deleted data can remain in those copies until they age out
+            or rotate away; backup copies are not edited to remove
+            individual accounts, and the provider&apos;s schedule is
+            not ours to control. We do not keep separate long-term
+            archives of deleted accounts, and backup copies are for
+            disaster recovery, not a way to keep using deleted data.
+          </p>
+        </section>
+        <section>
+          <h2 className="text-base font-bold">Your rights, including under the GDPR</h2>
+          <p className="mt-2 text-vk-text-alt dark:text-vk-dark-muted">
+            Wherever you live, the practical controls are the same and
+            mostly self-serve: you can see and change your profile,
+            download a copy of your data, make your account private,
+            block and mute people, and delete your account, all in{" "}
+            <Link href="/settings" className="font-semibold text-vk-violet-ink hover:underline dark:text-vk-violet-light">
+              Settings
+            </Link>
+            .
+          </p>
+          <p className="mt-2 text-vk-text-alt dark:text-vk-dark-muted">
+            If the EU or UK General Data Protection Regulation (GDPR)
+            applies to you, you also have the rights it gives you: to
+            be informed about how your data is used (this page), to
+            access your data and receive a copy (the Settings export),
+            to have inaccurate data corrected, to have your data
+            erased (account deletion, with the backup limits described
+            above), to restrict or object to processing, and to data
+            portability (the export is a machine-readable JSON file).
+            Because accounts hold no email address and processing is
+            limited to running the service you signed up for, there is
+            no marketing, profiling, or automated decision-making to
+            object to, and no consent-based processing to withdraw.
+            The lawful basis for processing is performing the service
+            you asked for when you created the account, plus our
+            legitimate interest in keeping the service secure (rate
+            limiting, audit entries, and handling reports).
+          </p>
+          <p className="mt-2 text-vk-text-alt dark:text-vk-dark-muted">
+            To exercise a right that Settings does not cover, use the
+            route on the{" "}
+            <Link href="/contact" className="font-semibold text-vk-violet-ink hover:underline dark:text-vk-violet-light">
+              Contact page
+            </Link>{" "}
+            and give your username. Be aware of the honest limit: with
+            no email address on file, we can only act on requests we
+            can tie to the account itself, so do not send private
+            details, your password, or your recovery code in a public
+            issue. If you believe your rights have not been respected,
+            you may also complain to your local data-protection
+            authority. Dixlen is a small project with no EU or UK
+            establishment and no appointed representative or data
+            protection officer; we state that rather than inventing
+            one, and the self-serve controls above are designed so you
+            rarely need to ask.
           </p>
         </section>
         <section>

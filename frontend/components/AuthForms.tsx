@@ -20,11 +20,30 @@ import {
 import { api, ApiError } from "../lib/api";
 import { IS_DEMO } from "../lib/demo";
 import { useAuth } from "../lib/auth";
-import { RealApiError, realResetPassword } from "../lib/real-api";
+import {
+  RealApiError,
+  TotpChallengeError,
+  realResetPassword,
+} from "../lib/real-api";
 import { FloatField } from "./FloatField";
 import { DixlenLogo } from "./DixlenLogo";
 
-export type AuthActionState = { error: string; recoveryCode?: string } | null;
+export type AuthActionState = {
+  error: string;
+  recoveryCode?: string;
+  /** Server asked for a two-factor code; show the totp_code field. */
+  needTotp?: boolean;
+  challengeToken?: string;
+} | null;
+
+/** True when a login failure is the two-factor challenge, however
+ *  the backend spells it (code or message). */
+export function isTotpChallenge(err: unknown): boolean {
+  if (err instanceof TotpChallengeError) return true;
+  const code = err instanceof RealApiError ? err.code : "";
+  const message = err instanceof Error ? err.message : "";
+  return /totp|2fa|two[-_ ]factor|authenticator/i.test(`${code} ${message}`);
+}
 export type AuthAction = (
   state: AuthActionState,
   formData: FormData,
@@ -134,6 +153,8 @@ export function passwordFieldError(value: string): string {
   if (!value) return "Enter a password.";
   if (value.length < 8)
     return `Password needs at least 8 characters (you have ${value.length}).`;
+  if (value.length > 128)
+    return `Password can be at most 128 characters (you have ${value.length}).`;
   return "";
 }
 
@@ -174,12 +195,16 @@ const METER_COLORS = [
 ];
 
 export function PasswordStrengthMeter({ password }: { password: string }) {
-  if (!password) return null;
   const { score, label, tip } = passwordStrength(password);
+  // Rules are visible before typing starts, with required rules
+  // separated from recommendations so nobody has to guess which
+  // ones block signup.
   const checks: Array<[boolean, string]> = [
-    [password.length >= 8, "At least 8 characters"],
-    [password.length >= 12, "12 or more characters"],
-    [/[a-zA-Z]/.test(password) && /\d/.test(password), "Letters and numbers"],
+    [password.length >= 8, "At least 8 characters (required)"],
+    [password.length > 0 && password.length <= 128, "At most 128 characters (required)"],
+    [password.length >= 12, "12 or more characters (recommended)"],
+    [/[a-zA-Z]/.test(password) && /\d/.test(password), "Letters and numbers (recommended)"],
+    [/[^a-zA-Z0-9]/.test(password), "A symbol, like ! or - (recommended)"],
   ];
   return (
     <div className="mt-2">
@@ -201,8 +226,14 @@ export function PasswordStrengthMeter({ password }: { password: string }) {
         ))}
       </div>
       <p aria-live="polite" className="mt-1.5 text-[13px] leading-5 text-vk-text-alt dark:text-vk-dark-muted">
-        <span className="font-semibold text-vk-text dark:text-vk-dark-text">{label}.</span>{" "}
-        {tip}
+        {password ? (
+          <>
+            <span className="font-semibold text-vk-text dark:text-vk-dark-text">{label}.</span>{" "}
+            {tip}
+          </>
+        ) : (
+          "Password rules:"
+        )}
       </p>
       <ul className="mt-1 space-y-0.5 text-[13px] leading-5">
         {checks.map(([ok, text]) => (
@@ -358,6 +389,11 @@ export function RecoveryCodePanel({
 }) {
   const [copied, setCopied] = useState(false);
   const [saved, setSaved] = useState(false);
+  const [retyped, setRetyped] = useState("");
+  const normalizeCode = (value: string) =>
+    value.replace(/\s+/g, "").toLowerCase();
+  const retypeMatches =
+    retyped.trim() !== "" && normalizeCode(retyped) === normalizeCode(code);
   const copy = async () => {
     try {
       await navigator.clipboard.writeText(code);
@@ -391,6 +427,42 @@ export function RecoveryCodePanel({
           {copied ? "Copied" : "Copy code"}
         </button>
       </div>
+      <div>
+        <label
+          htmlFor="recovery-code-retype"
+          className="text-sm font-semibold text-vk-text dark:text-vk-dark-text"
+        >
+          Type the code back to confirm you saved it
+        </label>
+        <input
+          id="recovery-code-retype"
+          type="text"
+          autoComplete="off"
+          autoCapitalize="none"
+          spellCheck={false}
+          value={retyped}
+          onChange={(e) => setRetyped(e.target.value)}
+          placeholder="Paste or type your recovery code"
+          aria-invalid={retyped.trim() !== "" && !retypeMatches ? true : undefined}
+          aria-describedby="recovery-code-retype-status"
+          className="dx-input mt-2 font-mono"
+        />
+        <p
+          id="recovery-code-retype-status"
+          role="status"
+          className={`mt-1.5 text-[13px] leading-5 ${
+            retypeMatches
+              ? "font-semibold text-emerald-700 dark:text-emerald-400"
+              : "text-vk-text-alt dark:text-vk-dark-muted"
+          }`}
+        >
+          {retypeMatches
+            ? "That matches. Keep the saved copy somewhere only you can reach."
+            : retyped.trim()
+              ? "That does not match yet. Check for missing or swapped characters."
+              : "This step proves the copy you saved is complete and readable."}
+        </p>
+      </div>
       <label className="flex min-h-11 cursor-pointer items-center gap-3 text-sm font-medium text-vk-text dark:text-vk-dark-text">
         <input
           type="checkbox"
@@ -398,11 +470,12 @@ export function RecoveryCodePanel({
           onChange={(e) => setSaved(e.target.checked)}
           className="h-5 w-5 shrink-0 accent-[#504ce0]"
         />
-        I saved this code somewhere safe.
+        I saved this code somewhere safe, and I understand it will not
+        be shown again.
       </label>
       <button
         type="button"
-        disabled={!saved}
+        disabled={!saved || !retypeMatches}
         onClick={onContinue}
         className={SUBMIT_CLS}
       >
@@ -560,6 +633,49 @@ function RecoveryResetForm({
   );
 }
 
+/** Two-factor challenge field. Hidden until the server asks for a
+ *  code (or the user opens it), so password-only accounts never see
+ *  a confusing extra box. The value posts as `totp_code`. */
+function TotpField({
+  open,
+  onOpen,
+  value,
+  onChange,
+}: {
+  open: boolean;
+  onOpen: () => void;
+  value: string;
+  onChange: (value: string) => void;
+}) {
+  if (!open) {
+    return (
+      <p className="text-center text-sm">
+        <button
+          type="button"
+          onClick={onOpen}
+          className="min-h-11 font-semibold text-vk-violet-ink hover:underline dark:text-vk-violet-light"
+        >
+          Use a two-factor code
+        </button>
+      </p>
+    );
+  }
+  return (
+    <FloatField
+      id="totp-code"
+      name="totp_code"
+      label="Two-factor code"
+      type="text"
+      autoComplete="one-time-code"
+      inputMode="numeric"
+      placeholder="6-digit code from your authenticator app"
+      hint="Only needed when two-factor authentication is on for this account."
+      defaultValue={value}
+      onChange={(e: { target: { value: string } }) => onChange(e.target.value)}
+    />
+  );
+}
+
 // --- Real account form ------------------------------------------------
 // Real username + password accounts on the backend. Used by the
 // static-export login/register pages (the live site) in both modes.
@@ -575,7 +691,7 @@ export function RealAccountForm({
    *  while registering so the one-time recovery code can be shown. */
   onRegistering?: () => void;
 }) {
-  const { loginReal, registerReal } = useAuth();
+  const { loginReal, loginTotp, registerReal } = useAuth();
   const router = useRouter();
   const [mode, setMode] = useState<"login" | "register">(initialMode);
   const [view, setView] = useState<"form" | "forgot" | "code">("form");
@@ -588,6 +704,9 @@ export function RealAccountForm({
   const [touched, setTouched] = useState<Record<string, boolean>>({});
   const [consent, setConsent] = useState(false);
   const [consentError, setConsentError] = useState("");
+  const [totpOpen, setTotpOpen] = useState(false);
+  const [totpCode, setTotpCode] = useState("");
+  const [challengeToken, setChallengeToken] = useState("");
   const destination = safeNextPath(next);
   const fieldError = (key: "username" | "password"): string => {
     if (!touched[key]) return "";
@@ -638,11 +757,31 @@ export function RealAccountForm({
         router.replace(onboardingHref(destination));
         return;
       }
-      await loginReal(username, password);
+      if (challengeToken) {
+        if (!totpCode.trim()) {
+          setError("Enter the 6-digit code from your authenticator app.");
+          return;
+        }
+        await loginTotp(challengeToken, totpCode);
+      } else {
+        await loginReal(username, password, totpCode || undefined);
+      }
       try { window.sessionStorage.removeItem("dixlen:pending-post-id"); } catch { /* ignore */ }
       router.replace(destination);
     } catch (err) {
-      setError(authErrorMessage(err, mode));
+      if (mode === "login" && isTotpChallenge(err)) {
+        if (err instanceof TotpChallengeError) {
+          setChallengeToken(err.challengeToken);
+        }
+        setTotpOpen(true);
+        setError(
+          totpCode
+            ? "That two-factor code did not work. Wait for the next code in your authenticator app and try again."
+            : "This account uses two-factor authentication. Enter the 6-digit code from your authenticator app.",
+        );
+      } else {
+        setError(authErrorMessage(err, mode));
+      }
     } finally {
       setBusy(false);
     }
@@ -722,6 +861,14 @@ export function RealAccountForm({
         </p>
       )}
       {error && <ErrorBox message={error} />}
+      {mode === "login" && (
+        <TotpField
+          open={totpOpen}
+          onOpen={() => setTotpOpen(true)}
+          value={totpCode}
+          onChange={setTotpCode}
+        />
+      )}
       {mode === "register" && (
         <ConsentCheckbox
           id="real-age-confirmed"
@@ -981,7 +1128,7 @@ function RegisterFields({
 }
 
 export function SignInForm({ action, next }: { action: AuthAction; next?: string }) {
-  const { login, user, loading } = useAuth();
+  const { login, loginTotp, user, loading } = useAuth();
   const router = useRouter();
   const [serverState, formAction] = useActionState(action, null);
   const [error, setError] = useState("");
@@ -992,6 +1139,9 @@ export function SignInForm({ action, next }: { action: AuthAction; next?: string
   const [notice, setNotice] = useState("");
   const [values, setValues] = useState<Record<string, string>>({});
   const [touched, setTouched] = useState<Record<string, boolean>>({});
+  const [totpOpen, setTotpOpen] = useState(false);
+  const [totpCode, setTotpCode] = useState("");
+  const [challengeToken, setChallengeToken] = useState("");
   const destination = safeNextPath(next);
   const track = (key: string): TrackProps => ({
     onChange: (e) => setValues((v) => ({ ...v, [key]: e.target.value })),
@@ -1024,10 +1174,30 @@ export function SignInForm({ action, next }: { action: AuthAction; next?: string
     }
     setBusy(true);
     try {
-      await login(loginName, password);
+      if (challengeToken) {
+        if (!totpCode.trim()) {
+          setError("Enter the 6-digit code from your authenticator app.");
+          return;
+        }
+        await loginTotp(challengeToken, totpCode);
+      } else {
+        await login(loginName, password, totpCode || undefined);
+      }
       window.location.href = destination;
     } catch (err) {
-      setError(authErrorMessage(err, "login"));
+      if (isTotpChallenge(err)) {
+        if (err instanceof TotpChallengeError) {
+          setChallengeToken(err.challengeToken);
+        }
+        setTotpOpen(true);
+        setError(
+          totpCode
+            ? "That two-factor code did not work. Wait for the next code in your authenticator app and try again."
+            : "This account uses two-factor authentication. Enter the 6-digit code from your authenticator app.",
+        );
+      } else {
+        setError(authErrorMessage(err, "login"));
+      }
     } finally {
       setBusy(false);
     }
@@ -1100,6 +1270,13 @@ export function SignInForm({ action, next }: { action: AuthAction; next?: string
         className="mt-8 space-y-4"
       >
         <input type="hidden" name="next" value={next ?? ""} />
+        {(challengeToken || serverState?.challengeToken) && (
+          <input
+            type="hidden"
+            name="challenge_token"
+            value={challengeToken || serverState?.challengeToken || ""}
+          />
+        )}
         <SignInFields errors={fieldErrors} track={track} />
         {notice && (
           <p role="status" className="rounded-[10px] border border-vk-border bg-vk-card-alt px-4 py-3 text-sm font-medium text-vk-text dark:border-vk-dark-border dark:bg-vk-dark-alt dark:text-vk-dark-text">
@@ -1109,6 +1286,12 @@ export function SignInForm({ action, next }: { action: AuthAction; next?: string
         {(error || serverState?.error) && (
           <ErrorBox message={error || serverState?.error || ""} />
         )}
+        <TotpField
+          open={totpOpen || Boolean(serverState?.needTotp)}
+          onOpen={() => setTotpOpen(true)}
+          value={totpCode}
+          onChange={setTotpCode}
+        />
         <button type="submit" disabled={busy} className={SUBMIT_CLS}>
           {busy ? "Logging in…" : "Log in"}
         </button>

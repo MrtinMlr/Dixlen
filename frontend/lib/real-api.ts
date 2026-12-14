@@ -38,7 +38,17 @@ function withAvatar<T extends { avatar_url?: string | null }>(user: T): T {
 
 export const REAL_TOKEN_KEY = "dixlen_real_token";
 export const REAL_USER_KEY = "dixlen_real_user";
+export const REAL_REFRESH_TOKEN_KEY = "dixlen_real_refresh_token";
+export const REAL_TOKEN_EXPIRES_KEY = "dixlen_real_token_expires_at";
 export const AUTH_MODE_KEY = "dixlen_auth_mode";
+
+/** Session pair from login/register/refresh: short-lived access
+ *  token (expires_in seconds, 900) plus a rotating refresh token. */
+export interface SessionPair {
+  token: string;
+  refresh_token?: string | null;
+  expires_in?: number | null;
+}
 
 export interface RealUser {
   id: string;
@@ -233,11 +243,45 @@ export function getStoredRealUser(): RealUser | null {
   }
 }
 
-export function storeRealSession(token: string, user: RealUser) {
+export function getRealRefreshToken(): string | null {
+  try {
+    return localStorage.getItem(REAL_REFRESH_TOKEN_KEY);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Store a session. When `pair` is given it is authoritative: a
+ * missing refresh_token clears any older one so a stale refresh
+ * token can never be paired with a newer access token. When `pair`
+ * is omitted (profile revalidation, password change) the stored
+ * refresh token is kept.
+ */
+export function storeRealSession(
+  token: string,
+  user: RealUser,
+  pair?: { refresh_token?: string | null; expires_in?: number | null },
+) {
   try {
     localStorage.setItem(REAL_TOKEN_KEY, token);
     localStorage.setItem(REAL_USER_KEY, JSON.stringify(user));
     localStorage.setItem(AUTH_MODE_KEY, "real");
+    if (pair) {
+      if (pair.refresh_token) {
+        localStorage.setItem(REAL_REFRESH_TOKEN_KEY, pair.refresh_token);
+      } else {
+        localStorage.removeItem(REAL_REFRESH_TOKEN_KEY);
+      }
+      if (typeof pair.expires_in === "number" && pair.expires_in > 0) {
+        localStorage.setItem(
+          REAL_TOKEN_EXPIRES_KEY,
+          String(Date.now() + pair.expires_in * 1000),
+        );
+      } else {
+        localStorage.removeItem(REAL_TOKEN_EXPIRES_KEY);
+      }
+    }
   } catch {
     /* storage unavailable; session lasts for this page only */
   }
@@ -246,6 +290,8 @@ export function storeRealSession(token: string, user: RealUser) {
 export function clearRealSession() {
   try {
     localStorage.removeItem(REAL_TOKEN_KEY);
+    localStorage.removeItem(REAL_REFRESH_TOKEN_KEY);
+    localStorage.removeItem(REAL_TOKEN_EXPIRES_KEY);
     localStorage.removeItem(REAL_USER_KEY);
     if (localStorage.getItem(AUTH_MODE_KEY) === "real") {
       localStorage.removeItem(AUTH_MODE_KEY);
@@ -417,15 +463,130 @@ export async function resilientLoad<T>(
 
 // --- REST -------------------------------------------------------------
 
+// Single-flight refresh: concurrent 401s share one
+// POST /auth/refresh, and the newest pair wins. If another tab
+// rotated the refresh token while this refresh was in flight, the
+// stored (newer) pair is kept and this response is discarded.
+let refreshInFlight: Promise<string | null> | null = null;
+
+export function refreshRealSession(): Promise<string | null> {
+  if (refreshInFlight) return refreshInFlight;
+  const usedRefreshToken = getRealRefreshToken();
+  if (!usedRefreshToken) return Promise.resolve(null);
+  refreshInFlight = (async (): Promise<string | null> => {
+    try {
+      const res = await fetch(`${REAL_API_URL}/auth/refresh`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ refresh_token: usedRefreshToken }),
+      });
+      if (!res.ok) {
+        // Refresh token rejected: it is dead. Clear it only if it
+        // is still the stored one (a newer tab may have replaced it).
+        if (getRealRefreshToken() === usedRefreshToken) {
+          try {
+            localStorage.removeItem(REAL_REFRESH_TOKEN_KEY);
+            localStorage.removeItem(REAL_TOKEN_EXPIRES_KEY);
+          } catch {
+            /* nothing to clear */
+          }
+        }
+        return null;
+      }
+      const data = (await res.json().catch(() => ({}))) as Partial<SessionPair> & {
+        user?: RealUser;
+      };
+      if (!data.token) return null;
+      const storedRefresh = getRealRefreshToken();
+      if (
+        storedRefresh &&
+        storedRefresh !== usedRefreshToken &&
+        storedRefresh !== data.refresh_token
+      ) {
+        // Another tab already rotated to a newer pair; keep it.
+        return getRealToken();
+      }
+      const user = data.user ?? getStoredRealUser();
+      if (user) {
+        storeRealSession(data.token, user, {
+          refresh_token: data.refresh_token ?? usedRefreshToken,
+          expires_in: data.expires_in,
+        });
+      } else {
+        try {
+          localStorage.setItem(REAL_TOKEN_KEY, data.token);
+          if (data.refresh_token)
+            localStorage.setItem(REAL_REFRESH_TOKEN_KEY, data.refresh_token);
+        } catch {
+          /* session lasts for this page only */
+        }
+      }
+      return data.token;
+    } catch {
+      return null;
+    } finally {
+      refreshInFlight = null;
+    }
+  })();
+  return refreshInFlight;
+}
+
+/**
+ * fetch with the real session: attaches the access token, and on
+ * 401 refreshes once (single-flight) and retries the same request
+ * with the newest token. Every sibling API client routes through
+ * here so the 15-minute access token never surfaces as a logout.
+ */
+export async function fetchWithRealAuth(
+  input: string,
+  init: RequestInit = {},
+): Promise<Response> {
+  const withToken = (token: string | null): RequestInit => {
+    const headers = new Headers(init.headers);
+    if (token) headers.set("Authorization", `Bearer ${token}`);
+    else headers.delete("Authorization");
+    return { ...init, headers };
+  };
+  const firstToken = getRealToken();
+  const res = await fetch(input, withToken(firstToken));
+  if (res.status !== 401 || !getRealRefreshToken()) return res;
+  // If the token already changed since this request started, a
+  // refresh already happened; just retry with the newest token.
+  const currentToken = getRealToken();
+  const nextToken =
+    currentToken && currentToken !== firstToken
+      ? currentToken
+      : await refreshRealSession();
+  if (!nextToken || nextToken === firstToken) return res;
+  return fetch(input, withToken(nextToken));
+}
+
+/** POST /auth/logout {refresh_token}: revoke this session server-side. */
+export async function realLogout(): Promise<void> {
+  const refreshToken = getRealRefreshToken();
+  try {
+    await fetch(`${REAL_API_URL}/auth/logout`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        ...(getRealToken()
+          ? { Authorization: `Bearer ${getRealToken()}` }
+          : {}),
+      },
+      body: JSON.stringify(
+        refreshToken ? { refresh_token: refreshToken } : {},
+      ),
+    });
+  } catch {
+    /* local sign-out still proceeds */
+  }
+}
+
 async function request<T>(
   path: string,
   options: { method?: string; body?: unknown; auth?: boolean } = {},
 ): Promise<T> {
   const headers: Record<string, string> = { "Content-Type": "application/json" };
-  if (options.auth !== false) {
-    const token = getRealToken();
-    if (token) headers["Authorization"] = `Bearer ${token}`;
-  }
   // A stalled workers.dev route must fail (and become retryable)
   // instead of hanging the surface forever: this client previously
   // had no timeout at all, unlike social/notifications clients.
@@ -433,12 +594,26 @@ async function request<T>(
   const timer = window.setTimeout(() => controller.abort(), 15_000);
   let res: Response;
   try {
-    res = await fetch(`${REAL_API_URL}${path}`, {
-      method: options.method ?? "GET",
-      headers,
-      body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
-      signal: controller.signal,
-    });
+    res =
+      options.auth === false
+        ? await fetch(`${REAL_API_URL}${path}`, {
+            method: options.method ?? "GET",
+            headers,
+            body:
+              options.body !== undefined
+                ? JSON.stringify(options.body)
+                : undefined,
+            signal: controller.signal,
+          })
+        : await fetchWithRealAuth(`${REAL_API_URL}${path}`, {
+            method: options.method ?? "GET",
+            headers,
+            body:
+              options.body !== undefined
+                ? JSON.stringify(options.body)
+                : undefined,
+            signal: controller.signal,
+          });
   } catch (err) {
     const timedOut = err instanceof DOMException && err.name === "AbortError";
     throw new RealApiError(
@@ -475,8 +650,7 @@ async function request<T>(
   return data;
 }
 
-export interface RealRegisterResult {
-  token: string;
+export interface RealRegisterResult extends SessionPair {
   user: RealUser;
   /** Shown once at signup; the only way back in (no email reset). */
   recovery_code?: string;
@@ -513,21 +687,78 @@ export async function realRegister(
       ...(ref ? { ref } : {}),
     },
   });
-  storeRealSession(res.token, res.user);
+  storeRealSession(res.token, res.user, res);
   return res;
+}
+
+/** Login needs a TOTP code: answer with realLoginTotp(). */
+export class TotpChallengeError extends RealApiError {
+  challengeToken: string;
+  constructor(challengeToken: string) {
+    super(
+      "This account uses two-factor authentication. Enter the 6-digit code from your authenticator app.",
+      401,
+      "requires_totp",
+    );
+    this.challengeToken = challengeToken;
+  }
 }
 
 export async function realLogin(
   username: string,
   password: string,
+  totpCode?: string,
 ): Promise<{ token: string; user: RealUser }> {
-  const res = await request<{ token: string; user: RealUser }>("/auth/login", {
+  const code = totpCode?.replace(/\s+/g, "");
+  const res = await request<
+    Partial<SessionPair> & {
+      user?: RealUser;
+      requires_totp?: boolean;
+      challenge_token?: string;
+    }
+  >("/auth/login", {
     method: "POST",
     auth: false,
-    body: { username: username.trim().toLowerCase(), password },
+    body: {
+      username: username.trim().toLowerCase(),
+      password,
+      // Legacy inline answer, only when the user entered one
+      // before the challenge; the challenge flow below is primary.
+      ...(code ? { totp_code: code } : {}),
+    },
   });
-  storeRealSession(res.token, res.user);
-  return res;
+  if (res.requires_totp && res.challenge_token) {
+    throw new TotpChallengeError(res.challenge_token);
+  }
+  if (!res.token || !res.user) {
+    throw new RealApiError(
+      "Sign-in did not complete. Try again.",
+      200,
+      "bad_response",
+    );
+  }
+  storeRealSession(res.token, res.user, res);
+  return { token: res.token, user: res.user };
+}
+
+/** POST /auth/login/totp {challenge_token, code} -> session pair. */
+export async function realLoginTotp(
+  challengeToken: string,
+  code: string,
+): Promise<{ token: string; user: RealUser }> {
+  const res = await request<SessionPair & { user: RealUser }>(
+    "/auth/login/totp",
+    {
+      method: "POST",
+      auth: false,
+      body: {
+        challenge_token: challengeToken,
+        code: code.replace(/\s+/g, ""),
+      },
+    },
+  );
+  storeRealSession(res.token, res.user, res);
+  return { token: res.token, user: res.user };
 }
 
 /** Forgot password: username + recovery code -> new password.
@@ -928,6 +1159,13 @@ export async function uploadConversationAvatar(
     if (err instanceof RealApiError && err.code === "network") {
       onProgress?.(0);
       avatarUrl = await attempt();
+    } else if (
+      err instanceof RealApiError &&
+      err.status === 401 &&
+      (await refreshRealSession())
+    ) {
+      onProgress?.(0);
+      avatarUrl = await attempt();
     } else {
       throw err;
     }
@@ -976,7 +1214,7 @@ export async function realUploadMedia(file: File): Promise<RealMediaUpload> {
     const token = getRealToken();
     let res: Response;
     try {
-      res = await fetch(`${REAL_API_URL}/media`, {
+      res = await fetchWithRealAuth(`${REAL_API_URL}/media`, {
         method: "POST",
         headers: {
           "Content-Type": prepared.type || "application/octet-stream",

@@ -9,7 +9,16 @@
 // the final production setting.
 
 export const PBKDF2_ITERATIONS = 100_000;
-const JWT_TTL_SECONDS = 60 * 60 * 24 * 30; // 30 days (audit-6: 7d read as random logout)
+// Short-lived access token (security batch, migration 0024): 15
+// minutes. Long-lived authority lives in the rotating refresh token
+// (refresh_tokens table, hash-only at rest, reuse revokes the
+// family), so a leaked access JWT is useful for minutes, not a
+// month. verifyJwt caps lifetime at this TTL, which also means
+// pre-0024 30-day tokens stop verifying the moment this deploys:
+// every existing session signs in once more. That one forced
+// re-login is the price of actually retiring the long tokens.
+export const ACCESS_TOKEN_TTL_SECONDS = 15 * 60;
+const JWT_TTL_SECONDS = ACCESS_TOKEN_TTL_SECONDS;
 
 const enc = new TextEncoder();
 const dec = new TextDecoder();
@@ -98,7 +107,7 @@ export async function verifyJwt(token: string, secret: string, nowSeconds = Math
     };
     // Strict claim shape: a session JWT is exactly what signJwt
     // mints — string sub/username, numeric iat/exp, lifetime at
-    // most the 30-day TTL, not issued in the future (60s skew).
+    // most the access TTL, not issued in the future (60s skew).
     // Anything else (incl. purpose-scoped tokens) is rejected even
     // if the signature is valid.
     if (typeof payload.sub !== "string" || !payload.sub) return null;
@@ -162,4 +171,87 @@ export function normalizeRecoveryCode(input: unknown): string | null {
 
 export async function hashRecoveryCode(username: string, normalizedCode: string): Promise<string> {
   return sha256Hex(`dixlen-recovery-v1:${username}:${normalizedCode}`);
+}
+
+// --- Refresh tokens -------------------------------------------------
+// Opaque, prefixed so a leaked string is recognisable in logs and
+// secret scanners. Only the SHA-256 hash is stored (refresh_tokens
+// .token_hash); the plaintext is shown to the client exactly once
+// per rotation. 32 random bytes = 256 bits, so a fast hash at rest
+// is enough (same reasoning as recovery codes).
+export const REFRESH_TOKEN_TTL_SECONDS = 60 * 60 * 24 * 30; // 30 days
+export function generateRefreshToken(): string {
+  return `dxr_${randomToken()}`;
+}
+export function isRefreshTokenShape(value: unknown): value is string {
+  return typeof value === "string" && /^dxr_[A-Za-z0-9_-]{43}$/.test(value);
+}
+export async function hashRefreshToken(token: string): Promise<string> {
+  return sha256Hex(`dixlen-refresh-v1:${token}`);
+}
+
+// --- TOTP login challenge -------------------------------------------
+// After a correct password on a 2FA account, login returns this
+// short-lived purpose token instead of a session. It is NOT an
+// access token: typ is pinned to "totp-challenge" and verifyJwt
+// rejects both the typ and the purpose claim, so it cannot call
+// any authenticated route. tv is carried so a password change /
+// logout-all between the two steps kills the challenge too.
+export const TOTP_CHALLENGE_TTL_SECONDS = 5 * 60;
+export interface TotpChallengePayload {
+  sub: string;
+  username: string;
+  tv: number;
+  iat: number;
+  exp: number;
+}
+export async function signTotpChallenge(
+  userId: string, username: string, secret: string, tokenVersion = 0,
+  nowSeconds = Math.floor(Date.now() / 1000),
+): Promise<string> {
+  const header = base64UrlEncode(
+    enc.encode(JSON.stringify({ alg: "HS256", typ: "totp-challenge" })));
+  const payload = {
+    sub: userId, username, tv: tokenVersion,
+    purpose: "totp_login",
+    iat: nowSeconds, exp: nowSeconds + TOTP_CHALLENGE_TTL_SECONDS,
+  };
+  const body = base64UrlEncode(enc.encode(JSON.stringify(payload)));
+  const data = `${header}.${body}`;
+  const sig = await crypto.subtle.sign(
+    "HMAC", await hmacKey(secret), enc.encode(data));
+  return `${data}.${base64UrlEncode(new Uint8Array(sig))}`;
+}
+export async function verifyTotpChallenge(
+  token: unknown, secret: string,
+  nowSeconds = Math.floor(Date.now() / 1000),
+): Promise<TotpChallengePayload | null> {
+  if (typeof token !== "string") return null;
+  const parts = token.split(".");
+  if (parts.length !== 3) return null;
+  const [header, body, sig] = parts;
+  try {
+    const headerJson = JSON.parse(dec.decode(base64UrlDecode(header)));
+    if (headerJson.alg !== "HS256" || headerJson.typ !== "totp-challenge") {
+      return null;
+    }
+    const ok = await crypto.subtle.verify(
+      "HMAC", await hmacKey(secret),
+      base64UrlDecode(sig) as BufferSource,
+      enc.encode(`${header}.${body}`),
+    );
+    if (!ok) return null;
+    const payload = JSON.parse(dec.decode(base64UrlDecode(body)));
+    if (payload.purpose !== "totp_login") return null;
+    if (typeof payload.sub !== "string" || !payload.sub) return null;
+    if (typeof payload.username !== "string" || !payload.username) return null;
+    if (!Number.isInteger(payload.tv) || payload.tv < 0) return null;
+    if (typeof payload.iat !== "number" || typeof payload.exp !== "number") return null;
+    if (payload.exp <= nowSeconds) return null;
+    if (payload.iat > nowSeconds + 60) return null;
+    if (payload.exp - payload.iat > TOTP_CHALLENGE_TTL_SECONDS + 60) return null;
+    return payload as TotpChallengePayload;
+  } catch {
+    return null;
+  }
 }

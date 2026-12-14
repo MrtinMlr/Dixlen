@@ -20,8 +20,9 @@ Last verified against the code: 14 December 2026.
   messages persist via REST into D1 first.
 - **Media:** R2 is not enabled on the account yet, so uploaded bytes
   (25 MB cap, `MAX_MEDIA_BYTES` in `backend-cloudflare/src/index.ts`)
-  are stored chunked in D1 behind the same API. `GET /health` reports
-  `media_storage: "d1"` until that changes. Media is served from
+  are stored chunked in D1 behind the same API. `GET /health` is
+  deliberately minimal (`{ok, db}`) and does not advertise the
+  storage mode. Media is served from
   `/media/<key>` where the key contains an unguessable UUID; anyone
   who has the full URL can fetch the file. That is a deliberate
   trade-off so plain `<img>` tags work, and it means a leaked media

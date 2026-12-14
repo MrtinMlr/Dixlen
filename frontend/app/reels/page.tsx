@@ -80,6 +80,7 @@ import {
 import { EditCaptionDialog } from "../../components/OwnPostMenu";
 import { PostComments } from "../../components/PostComments";
 import { useOverlayFocus } from "../../lib/use-overlay-focus";
+import { useLocalPrefs } from "../../lib/local-prefs";
 
 // A reel in the stage: real reels only, from GET /posts?kind=reel
 // (a deep-linked real photo post opens here too). `reposts` is the
@@ -462,6 +463,7 @@ function ReelsInner() {
   // Pause is per reel id, never one global flag: pausing one reel
   // must not leave every following reel stopped (Martin, 2026-12-12).
   const [pausedIds, setPausedIds] = useState<Set<string>>(new Set());
+  const localPrefs = useLocalPrefs();
   // Sound (Martin, 2026-12-12): reels must not be silent by default.
   // `soundOn` is the user's preference (default ON, remembered in
   // localStorage). `autoplayMuted` is separate: the browser blocked
@@ -682,7 +684,8 @@ function ReelsInner() {
     scrollerRef.current?.scrollTo({ top: 0 });
   }, [deepItem]);
 
-  // Arriving on a reel always starts it playing, and counts one
+  // Arriving on a reel starts it playing (unless autoplay is off
+  // in Settings, then it waits for a tap), and counts one
   // real view per session for real posts (server skips the author).
   const viewedRef = useRef<Set<string>>(new Set());
   const activeReelId = reel?.id;
@@ -691,9 +694,9 @@ function ReelsInner() {
     setElapsed(0);
     setVideoDuration(0);
     setPausedIds((prev) => {
-      if (!prev.has(activeReelId)) return prev;
       const next = new Set(prev);
-      next.delete(activeReelId);
+      if (localPrefs.autoplayVideos) next.delete(activeReelId);
+      else next.add(activeReelId);
       return next;
     });
     if (realUser && !viewedRef.current.has(activeReelId)) {
@@ -702,7 +705,7 @@ function ReelsInner() {
         viewedRef.current.delete(activeReelId);
       });
     }
-  }, [activeReelId, realUser]);
+  }, [activeReelId, realUser, localPrefs.autoplayVideos]);
 
   const goTo = useCallback(
     (index: number) => {

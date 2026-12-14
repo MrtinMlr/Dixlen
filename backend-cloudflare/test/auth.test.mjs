@@ -105,7 +105,7 @@ test("jwt strict claims: purpose token and wrong typ rejected", async () => {
     return `${h}.${b}.${base64UrlEncode(new Uint8Array(sig))}`;
   };
   const now = 1_700_000_000;
-  const base = { sub: "u1", username: "alice", iat: now, exp: now + 3600 };
+  const base = { sub: "u1", username: "alice", iat: now, exp: now + 600 };
   assert.ok(await verifyJwt(await craft({ alg: "HS256", typ: "JWT" }, base), "test-secret", now));
   assert.equal(await verifyJwt(
     await craft({ alg: "HS256", typ: "JWT" }, { ...base, purpose: "ws" }), "test-secret", now), null);
@@ -113,6 +113,11 @@ test("jwt strict claims: purpose token and wrong typ rejected", async () => {
     await craft({ alg: "HS256", typ: "at+jwt" }, base), "test-secret", now), null);
   assert.equal(await verifyJwt(
     await craft({ alg: "HS256", typ: "JWT" }, { ...base, exp: now + 31 * 24 * 3600 }), "test-secret", now), null);
+  // Pre-0024 30-day access tokens no longer verify at all (0024
+  // shortened access JWTs to 15 minutes; refresh tokens carry the
+  // long-lived authority now), even with a valid signature.
+  assert.equal(await verifyJwt(
+    await craft({ alg: "HS256", typ: "JWT" }, { ...base, exp: now + 30 * 24 * 3600 }), "test-secret", now), null);
   assert.equal(await verifyJwt(
     await craft({ alg: "HS256", typ: "JWT" }, { ...base, iat: now + 3600 }), "test-secret", now), null);
 });

@@ -45,6 +45,7 @@ import {
 import {
   REAL_API_URL,
   RealApiError,
+  fetchWithRealAuth,
   getRealToken,
   getStoredRealUser,
   realAvatarUrl,
@@ -73,7 +74,7 @@ async function chatApi<T>(
   const token = getRealToken();
   let res: Response;
   try {
-    res = await fetch(`${REAL_API_URL}${path}`, {
+    res = await fetchWithRealAuth(`${REAL_API_URL}${path}`, {
       method,
       headers: {
         "Content-Type": "application/json",
@@ -492,6 +493,135 @@ export interface ChatProfileSheetProps {
   links: ChatSharedLink[];
   reposts: ChatSharedRepost[];
   onOpenMedia?: (url: string) => void;
+}
+
+/**
+ * Key verification: copyable safety number plus a compare box.
+ * No QR library is bundled, so the code itself is the shareable
+ * artifact. A match can be marked verified on this device; the
+ * mark is keyed to the exact number, so a changed key un-verifies
+ * automatically.
+ */
+function SafetyNumberVerify({
+  safetyNumber,
+  username,
+}: {
+  safetyNumber: string;
+  username?: string | null;
+}) {
+  const [copied, setCopied] = useState(false);
+  const [compare, setCompare] = useState("");
+  const [verified, setVerified] = useState(false);
+  const storageKey = `dixlen-verified-safety:${(username ?? "chat").toLowerCase()}`;
+  const digits = (value: string) => value.replace(/\D/g, "");
+  const compareDigits = digits(compare);
+  const matches =
+    compareDigits.length > 0 && compareDigits === digits(safetyNumber);
+
+  useEffect(() => {
+    try {
+      setVerified(window.localStorage.getItem(storageKey) === safetyNumber);
+    } catch {
+      setVerified(false);
+    }
+  }, [storageKey, safetyNumber]);
+
+  const copy = async () => {
+    try {
+      await navigator.clipboard.writeText(safetyNumber);
+      setCopied(true);
+    } catch {
+      setCopied(false);
+    }
+  };
+
+  const toggleVerified = () => {
+    const next = !verified;
+    setVerified(next);
+    try {
+      if (next) window.localStorage.setItem(storageKey, safetyNumber);
+      else window.localStorage.removeItem(storageKey);
+    } catch {
+      /* mark stays in memory */
+    }
+  };
+
+  return (
+    <div className="rounded-[16px] bg-vk-highlight px-4 py-3 dark:bg-vk-dark-alt">
+      <p className="flex flex-wrap items-center justify-between gap-2 text-[13px] font-semibold text-vk-text-alt dark:text-vk-dark-muted">
+        Safety number
+        {verified && (
+          <span className="rounded-full bg-emerald-50 px-2.5 py-1 text-xs font-bold text-emerald-700 dark:bg-emerald-950/50 dark:text-emerald-300">
+            Verified on this device
+          </span>
+        )}
+      </p>
+      <p className="mt-1 select-all break-words font-mono text-sm leading-6">
+        {safetyNumber}
+      </p>
+      <p className="mt-1 text-[13px] leading-5 text-vk-text-alt dark:text-vk-dark-muted">
+        Compare this with {username ? `@${username}` : "the other person"} in
+        person or over a trusted channel. If it matches, nobody is in
+        the middle. If either of you changes device or key, this
+        number changes and must be checked again.
+      </p>
+      <button
+        type="button"
+        onClick={() => void copy()}
+        className="dx-btn dx-btn-secondary mt-3 min-h-11 px-4 text-sm"
+      >
+        {copied ? "Copied" : "Copy safety number"}
+      </button>
+      <div className="mt-4">
+        <label
+          htmlFor="safety-number-compare"
+          className="text-[13px] font-semibold text-vk-text dark:text-vk-dark-text"
+        >
+          Paste the number they see
+        </label>
+        <input
+          id="safety-number-compare"
+          type="text"
+          inputMode="numeric"
+          autoComplete="off"
+          value={compare}
+          onChange={(e) => setCompare(e.target.value)}
+          placeholder="12345 67890 …"
+          aria-describedby="safety-number-compare-status"
+          className="dx-input mt-2 font-mono"
+        />
+        <p
+          id="safety-number-compare-status"
+          role="status"
+          className={`mt-1.5 text-[13px] leading-5 ${
+            matches
+              ? "font-semibold text-emerald-700 dark:text-emerald-400"
+              : "text-vk-text-alt dark:text-vk-dark-muted"
+          }`}
+        >
+          {matches
+            ? "Matches. You are both looking at the same keys."
+            : compareDigits
+              ? "Does not match yet. Check every group of digits."
+              : "Spaces do not matter; only the digits are compared."}
+        </p>
+      </div>
+      <button
+        type="button"
+        onClick={toggleVerified}
+        disabled={!verified && !matches}
+        className="dx-btn dx-btn-primary mt-3 min-h-11 px-4 text-sm disabled:opacity-50"
+      >
+        {verified ? "Remove verified mark" : "Mark as verified"}
+      </button>
+      {!verified && !matches && (
+        <p className="mt-1.5 text-[13px] leading-5 text-vk-text-alt dark:text-vk-dark-muted">
+          The verified mark unlocks after a matching comparison, so it
+          cannot be set by accident.
+        </p>
+      )}
+    </div>
+  );
 }
 
 export function ChatProfileSheet(props: ChatProfileSheetProps) {
@@ -1556,19 +1686,10 @@ export function ChatProfileSheet(props: ChatProfileSheetProps) {
                   be read on your and {username ? `@${username}'s` : "the other person's"} devices.
                 </p>
                 {encryption.safetyNumber && (
-                  <div className="rounded-[16px] bg-vk-highlight px-4 py-3 dark:bg-vk-dark-alt">
-                    <p className="text-[13px] font-semibold text-vk-text-alt dark:text-vk-dark-muted">
-                      Safety number
-                    </p>
-                    <p className="mt-1 break-words font-mono text-sm leading-6">
-                      {encryption.safetyNumber}
-                    </p>
-                    <p className="mt-1 text-[13px] leading-5 text-vk-text-alt dark:text-vk-dark-muted">
-                      Compare this with {username ? `@${username}` : "the other person"} in
-                      person or over a trusted channel. If it matches,
-                      nobody is in the middle.
-                    </p>
-                  </div>
+                  <SafetyNumberVerify
+                    safetyNumber={encryption.safetyNumber}
+                    username={username}
+                  />
                 )}
               </>
             ) : encryption.state === "bot" ? (

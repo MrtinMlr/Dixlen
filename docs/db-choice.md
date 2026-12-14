@@ -1,5 +1,12 @@
 # DB choice — PostgreSQL (recommended) vs MongoDB
 
+> **Superseded.** This was an early proposal, written before any
+> database was wired up. Production runs on Cloudflare D1
+> (SQLite); see [adr/0001-production-database-d1.md](adr/0001-production-database-d1.md).
+> The PostgreSQL-vs-MongoDB reasoning below is kept as history and
+> still explains why a relational database was chosen over a
+> document store.
+
 ## Recommendation: PostgreSQL
 
 A social community is a **relational graph**: feeds join posts → authors →
