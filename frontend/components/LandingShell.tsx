@@ -12,7 +12,7 @@ import { PUBLIC_LINKS } from "./PublicPage";
 // users. The form component owns the wordmark and tagline.
 //
 // Antislop pass (Martin approved, 2026-12-13): one specific headline
-// instead of a slogan, the audience named (Iranian creators first,
+// instead of a slogan, neutral product copy (
 // international platform), no decorative icon tiles, and no equal
 // feature rows. The most important feature, private encrypted chat,
 // is shown in full with its limits; the rest is a plain list. Every
@@ -47,8 +47,8 @@ export function LandingShell({
             </span>
           </h2>
           <p className="mt-4 max-w-md text-[16px] leading-7 text-vk-text-alt dark:text-vk-dark-muted">
-            Dixlen is an international community built with Iranian
-            creators first. Post your work, run your own group or
+            Dixlen is an open social community. Post your work, run
+            your own group or
             channel, and talk to people directly, with no ads in
             between.
           </p>

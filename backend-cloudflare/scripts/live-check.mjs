@@ -538,7 +538,7 @@ check("empty upload JSON error + CORS", r.status === 400 && r.data.error.code ==
 // --- v4: E2E key directory, encrypted DM text, post share,
 // voice, saved GIFs ---
 r = await api("GET", "/health");
-check("health api_version 6 + db ok", r.data.api_version === 6 && r.data.db === "ok", JSON.stringify(r.data));
+check("health minimal {ok,db} only, no info leak", r.data.ok === true && r.data.db === "ok" && !("api_version" in r.data) && !("media_storage" in r.data) && !("max_media_bytes" in r.data), JSON.stringify(r.data));
 r = await api("GET", `/users/${c.username}/public-key`, { token: a.token });
 check("public-key null before publish", r.status === 200 && r.data.username === c.username && r.data.public_key === null, JSON.stringify(r.data));
 r = await api("GET", `/users/${b.username}/public-key`);

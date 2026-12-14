@@ -254,9 +254,8 @@ function Wordmark({ compact = false }: { compact?: boolean }) {
       </h1>
       {!compact && (
         <p className="mx-auto mt-3 max-w-sm text-[15px] leading-6 text-vk-text-alt dark:text-vk-dark-muted">
-          Built with Iranian creators first, open to everyone. Your
-          posts, your group, and DM text only two people can read. No
-          ads.
+          Your posts, your group, and DM text only two people can
+          read. No ads.
         </p>
       )}
     </div>

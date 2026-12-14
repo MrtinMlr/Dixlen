@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
 import { MobileHeader } from "./MobileHeader";
@@ -23,7 +24,7 @@ import { loginHref } from "../lib/login-href";
 // 3-column grid and the right rail live there, untouched.
 // No footer — removed entirely (Martin, 2026-12-05).
 // /login, /register, the public pages (/about, /contact, /faq,
-// /guidelines, /changelog, /privacy, /terms) are bare — no chrome,
+// /guidelines, /changelog, /privacy, /terms, /transparency) are bare — no chrome,
 // and guests may read them. /onboarding is bare too but signed-in
 // only: it is the step right after signup. Every
 // other page is signed-in only (Martin, 2026-12-01): the guard below
@@ -42,6 +43,7 @@ const PUBLIC_PATHS = [
   "/changelog",
   "/privacy",
   "/terms",
+  "/transparency",
 ];
 
 export function Shell({ children }: { children: React.ReactNode }) {
@@ -50,6 +52,15 @@ export function Shell({ children }: { children: React.ReactNode }) {
   const { user, loading, logout } = useAuth();
   const [loopBroken, setLoopBroken] = useState(false);
   const isPublic = PUBLIC_PATHS.includes(pathname);
+  // Guest public-profile exception (audit batch B): ONLY /u and
+  // /u/<username> may render signed-out, because the profile bundle
+  // endpoint is anonymous-allowed and private accounts still lock
+  // their content server-side (can_view_content). The general login
+  // gate is untouched: feed, search, messages and every other app
+  // page still redirect guests to /login. Follow/Message on a
+  // guest profile already route to /login?next=/@username.
+  const isGuestProfile =
+    pathname === "/u" || pathname.startsWith("/u/");
   const bare = isPublic || pathname === "/onboarding";
   const immersive = pathname === "/reels";
 
@@ -74,7 +85,7 @@ export function Shell({ children }: { children: React.ReactNode }) {
     }
   }, [user]);
   useEffect(() => {
-    if (isPublic || loading || user) return;
+    if (isPublic || isGuestProfile || loading || user) return;
     const toLogin = () => {
       // Loop breaker: if /login keeps sending us back here while
       // auth still resolves signed-out (stale cookie vs dead local
@@ -116,13 +127,55 @@ export function Shell({ children }: { children: React.ReactNode }) {
     }
     const timer = window.setTimeout(toLogin, 3000);
     return () => window.clearTimeout(timer);
-  }, [isPublic, loading, user, pathname, router]);
+  }, [isPublic, isGuestProfile, loading, user, pathname, router]);
 
   if (isPublic) {
     return (
       <div className="min-h-full">
         <BootSplash ready={!loading} />
         {children}
+      </div>
+    );
+  }
+
+  // Guest on a public profile: bare page with a minimal header, no
+  // app chrome (TopBar/SideRail assume a signed-in user). While
+  // auth is still resolving, fall through to the loading state so
+  // a signed-in user never flashes the guest header.
+  if (isGuestProfile && !loading && !user) {
+    return (
+      <div className="min-h-full">
+        <BootSplash ready={!loading} />
+        <header className="mx-auto flex min-h-14 w-full max-w-2xl items-center justify-between gap-4 px-4 sm:px-6">
+          <Link
+            href="/login"
+            className="flex min-h-11 items-center gap-2 text-lg font-bold tracking-tight text-vk-text hover:underline dark:text-vk-dark-text"
+          >
+            <DixlenLogo className="h-8 w-8" />
+            Dixlen
+          </Link>
+          <span className="flex items-center gap-1 text-sm font-semibold">
+            <Link
+              href="/login"
+              className="flex min-h-11 items-center px-2 text-vk-violet-ink hover:underline dark:text-vk-violet-light"
+            >
+              Log in
+            </Link>
+            <Link
+              href="/register"
+              className="flex min-h-11 items-center px-2 text-vk-violet-ink hover:underline dark:text-vk-violet-light"
+            >
+              Create account
+            </Link>
+          </span>
+        </header>
+        <main
+          id="main-content"
+          tabIndex={-1}
+          className="mx-auto w-full max-w-2xl px-4 pb-12 pt-2 outline-none sm:px-6"
+        >
+          {children}
+        </main>
       </div>
     );
   }

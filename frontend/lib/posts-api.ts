@@ -288,19 +288,22 @@ function patchPostCaches(
   // The paged feed cache ({posts, next_before}) gets the same patch
   // so a cache-first paint never resurrects pre-toggle save/like
   // state; the cursor is untouched.
-  updateStaleCache<RealPostsPage>("feed-posts-page-v1", (data) =>
-    data && Array.isArray(data.posts)
-      ? {
-          ...data,
-          posts:
-            patch === null
-              ? data.posts.filter((post) => post.id !== postId)
-              : data.posts.map((post) =>
-                  post.id === postId ? { ...post, ...patch } : post,
-                ),
-        }
-      : data,
-  );
+  // One cache per feed sort (newest/top); patch both.
+  for (const key of ["feed-posts-page-v1:newest", "feed-posts-page-v1:top"]) {
+    updateStaleCache<RealPostsPage>(key, (data) =>
+      data && Array.isArray(data.posts)
+        ? {
+            ...data,
+            posts:
+              patch === null
+                ? data.posts.filter((post) => post.id !== postId)
+                : data.posts.map((post) =>
+                    post.id === postId ? { ...post, ...patch } : post,
+                  ),
+          }
+        : data,
+    );
+  }
   // Shared in-memory reconcile: every mounted list (feed tabs,
   // profile grids, search, saved) merges the server-confirmed patch
   // into its own copy, so repost/like/comment state can never go
@@ -864,6 +867,9 @@ export async function listRealPostsPage(
     kind?: RealPostKind;
     limit?: number;
     scope?: "all" | "following" | "favorites";
+    /** "top" asks the backend for engagement order (audit batch B);
+     * older backends ignore it and the feed re-sorts client-side. */
+    sort?: "newest" | "top";
     before?: number | null;
     beforeId?: string | null;
   } = {},
@@ -871,6 +877,7 @@ export async function listRealPostsPage(
   const params = new URLSearchParams();
   if (options.kind) params.set("kind", options.kind);
   if (options.scope) params.set("scope", options.scope);
+  if (options.sort && options.sort !== "newest") params.set("sort", options.sort);
   if (typeof options.before === "number" && Number.isFinite(options.before)) {
     params.set("before", String(options.before));
     if (options.beforeId) params.set("before_id", options.beforeId);

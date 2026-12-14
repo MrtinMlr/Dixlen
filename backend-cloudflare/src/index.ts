@@ -23,6 +23,7 @@ import {
 } from "./auth";
 import { checkRateLimit, clientIp, type RateLimitResult } from "./ratelimit";
 import { callGemini, type BotHistoryTurn } from "./bot";
+import { fetchLinkPreview } from "./linkpreview";
 import {
   validBio, validCiphertext, validClientId, validDisplayName, validDurationMs,
   validEmoji, validGifRef, validGifUrl, validIv, validMessageBody, validPassword,
@@ -384,6 +385,36 @@ async function authUserRow(env: Env, userId: string): Promise<AuthUserRow | null
 // so the very next request here re-reads the new version.
 function invalidateAuthCache(userId: string): void {
   isolateCache.delete(`auth:${userId}`);
+}
+
+// User-visible audit log (migration 0023): one row per sensitive
+// account action, read back by the owner via GET /me/audit-log so
+// an action they did not take is visible with its IP/user-agent.
+// Best-effort by design: a failed audit insert (e.g. Worker
+// deployed before the migration) must never fail the password
+// change / export it describes; the error is logged, not hidden.
+type AuditAction =
+  | "password_changed" | "password_change_failed" | "password_reset"
+  | "logout_all" | "data_export" | "account_deletion_failed"
+  | "recovery_code_rotated";
+async function auditLog(
+  env: Env, request: Request, userId: string,
+  action: AuditAction, detail = "",
+): Promise<void> {
+  try {
+    await env.DB.prepare(
+      `INSERT INTO audit_log (id, user_id, action, detail, ip, user_agent, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`,
+    ).bind(
+      crypto.randomUUID(), userId, action, detail.slice(0, 200),
+      clientIp(request),
+      (request.headers.get("User-Agent") ?? "").slice(0, 300) || null,
+      Date.now(),
+    ).run();
+  } catch (err) {
+    console.error("audit_log_failed", action,
+      err instanceof Error ? err.message : String(err));
+  }
 }
 
 function mediaUrl(origin: string, key: string | null): string | null {
@@ -842,6 +873,35 @@ async function nicknamesFor(
   return Object.fromEntries(results.map((r) => [r.username, r.nickname]));
 }
 
+// Delete stored media bytes for keys nothing references any more.
+// Story/disappearing purges used to delete only the post/message
+// row: the bytes stayed fetchable forever at the public
+// /media/<key> URL anyone who saw the story/message already had.
+// Call AFTER the referencing rows are deleted; a key still used by
+// another post (media or poster), message, avatar or conversation
+// avatar is kept. Best-effort per key, like removeProfileAvatar.
+async function deleteUnreferencedMedia(
+  env: Env, keys: Array<string | null | undefined>,
+): Promise<void> {
+  const unique = [...new Set(keys.filter(
+    (k): k is string => typeof k === "string" && k.length > 0))];
+  for (const key of unique.slice(0, 200)) {
+    const referenced = await env.DB.prepare(
+      `SELECT 1 AS ok WHERE
+         EXISTS (SELECT 1 FROM users WHERE avatar_key = ?)
+         OR EXISTS (SELECT 1 FROM conversations WHERE avatar_key = ?)
+         OR EXISTS (SELECT 1 FROM posts WHERE media_key = ? OR poster_key = ?)
+         OR EXISTS (SELECT 1 FROM messages WHERE media_key = ?)`,
+    ).bind(key, key, key, key, key).first().catch(() => ({ ok: 1 }));
+    if (referenced) continue;
+    await env.DB.batch([
+      env.DB.prepare("DELETE FROM media_chunks WHERE key = ?").bind(key),
+      env.DB.prepare("DELETE FROM media_objects WHERE key = ?").bind(key),
+    ]).catch(() => {});
+    if (env.MEDIA) await env.MEDIA.delete(key).catch(() => {});
+  }
+}
+
 // Hard-delete expired disappearing messages (reactions, pin and
 // reply references first so FKs cannot block the delete).
 let lastGlobalPurgeAt = 0;
@@ -869,12 +929,22 @@ async function purgeExpired(env: Env, conversationId?: string): Promise<void> {
   const scope = conversationId ? " AND conversation_id = ?" : "";
   const binds: unknown[] = conversationId ? [now, conversationId] : [now];
   const expired = `SELECT id FROM messages WHERE expires_at IS NOT NULL AND expires_at <= ?${scope}`;
+  // Capture media keys before the rows go: the bytes must be
+  // deleted too, not just unlinked (see deleteUnreferencedMedia).
+  const { results: mediaRows } = await env.DB.prepare(
+    `SELECT media_key FROM messages
+     WHERE expires_at IS NOT NULL AND expires_at <= ?${scope}
+       AND media_key IS NOT NULL LIMIT 200`,
+  ).bind(...binds).all<{ media_key: string }>().catch(
+    () => ({ results: [] as Array<{ media_key: string }> }));
   await env.DB.batch([
     env.DB.prepare(`DELETE FROM message_reactions WHERE message_id IN (${expired})`).bind(...binds),
+    env.DB.prepare(`DELETE FROM message_hides WHERE message_id IN (${expired})`).bind(...binds),
     env.DB.prepare(`UPDATE conversations SET pinned_message_id = NULL WHERE pinned_message_id IN (${expired})`).bind(...binds),
     env.DB.prepare(`UPDATE messages SET reply_to_id = NULL WHERE reply_to_id IN (${expired})`).bind(...binds),
     env.DB.prepare(`DELETE FROM messages WHERE expires_at IS NOT NULL AND expires_at <= ?${scope}`).bind(...binds),
   ]);
+  await deleteUnreferencedMedia(env, mediaRows.map((r) => r.media_key));
 }
 
 // Hard-delete stories past their 24h life (likes/reposts first,
@@ -911,6 +981,16 @@ async function purgeExpiredStories(env: Env, force = false): Promise<void> {
   if (!probe) return;
   const expired = `SELECT id FROM posts WHERE kind = 'story' AND created_at <= ?
     AND id NOT IN (SELECT post_id FROM highlight_items)`;
+  // Capture media/poster keys before the rows go: expired story
+  // bytes must not stay fetchable at their public /media/<key> URL
+  // (a story_reply snapshot referencing the same key keeps it).
+  const { results: mediaRows } = await env.DB.prepare(
+    `SELECT media_key, poster_key FROM posts WHERE id IN (${expired})
+       AND (media_key IS NOT NULL OR poster_key IS NOT NULL) LIMIT 200`,
+  ).bind(cutoff).all<{ media_key: string | null; poster_key: string | null }>()
+    .catch(() => ({
+      results: [] as Array<{ media_key: string | null; poster_key: string | null }>,
+    }));
   await env.DB.batch([
     // Notifications first: notifications.comment_id references
     // post_comments, so deleting comments first FK-fails when a
@@ -926,6 +1006,8 @@ async function purgeExpiredStories(env: Env, force = false): Promise<void> {
     env.DB.prepare(`UPDATE messages SET post_id = NULL WHERE post_id IN (${expired}) AND kind != 'story_reply'`).bind(cutoff),
     env.DB.prepare(`DELETE FROM posts WHERE id IN (${expired})`).bind(cutoff),
   ]);
+  await deleteUnreferencedMedia(
+    env, mediaRows.flatMap((r) => [r.media_key, r.poster_key]));
 }
 
 // --- Notifications (migration 0011) --------------------------------
@@ -1945,10 +2027,11 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
           .then(() => "ok").catch(() => "error");
         cacheSet("health:db", db, 60_000);
       }
-      return json(request, env, {
-        ok: true, api_version: 6, media_storage: env.MEDIA ? "r2" : "d1",
-        max_media_bytes: MAX_MEDIA_BYTES, db,
-      });
+      // Minimal on purpose (audit batch A): unauthenticated, so it
+      // must not advertise api_version, the media storage backend
+      // or upload limits to anyone who asks. Clients that need
+      // limits learn them from the upload error itself.
+      return json(request, env, { ok: true, db });
     }
 
     // Media bytes are public by unguessable key (<img> tags cannot
@@ -2133,6 +2216,8 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
         return error(request, env, 401, "bad_recovery", "Wrong username or recovery code.");
       }
       invalidateAuthCache(row.id);
+      await auditLog(env, request, row.id, "password_reset",
+        "Password reset with recovery code; all sessions revoked");
       return json(request, env, { ok: true, recovery_code: recoveryCode });
     }
 
@@ -2341,6 +2426,7 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
       await env.DB.prepare(
         "UPDATE users SET recovery_code_hash = ? WHERE id = ?",
       ).bind(recoveryCodeHash, me).run();
+      await auditLog(env, request, me, "recovery_code_rotated");
       return json(request, env, { ok: true, recovery_code: recoveryCode });
     }
 
@@ -2369,6 +2455,8 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
             row.password_hash, row.password_salt, row.password_iterations)
         : false;
       if (!ok) {
+        await auditLog(env, request, me, "password_change_failed",
+          "Wrong current password");
         return error(request, env, 401, "bad_credentials",
           "Current password is wrong.");
       }
@@ -2380,6 +2468,8 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
       ).bind(hashed.hash, hashed.salt, hashed.iterations, me)
         .first<{ token_version: number }>();
       invalidateAuthCache(me);
+      await auditLog(env, request, me, "password_changed",
+        "All other sessions revoked");
       const token = await signJwt(me, auth.username, env.JWT_SECRET,
         updated?.token_version ?? 0);
       return json(request, env, { ok: true, token });
@@ -2397,6 +2487,8 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
          WHERE id = ? RETURNING token_version`,
       ).bind(me).first<{ token_version: number }>();
       invalidateAuthCache(me);
+      await auditLog(env, request, me, "logout_all",
+        "All sessions revoked");
       const token = await signJwt(me, auth.username, env.JWT_SECRET,
         updated?.token_version ?? 0);
       return json(request, env, { ok: true, token });
@@ -2434,6 +2526,20 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
       await env.DB.prepare("DELETE FROM key_backups WHERE user_id = ?")
         .bind(me).run();
       return json(request, env, { ok: true });
+    }
+
+    // User-visible audit log (migration 0023): my own sensitive
+    // account actions, newest first. Scoped to user_id = me; there
+    // is no way to read another account's log.
+    if (path === "/me/audit-log" && method === "GET") {
+      const limit = Math.min(Math.max(parseInt(url.searchParams.get("limit") ?? "50", 10) || 50, 1), 200);
+      const offset = Math.min(Math.max(parseInt(url.searchParams.get("offset") ?? "0", 10) || 0, 0), 10000);
+      const { results } = await env.DB.prepare(
+        `SELECT id, action, detail, ip, user_agent, created_at
+         FROM audit_log WHERE user_id = ?
+         ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?`,
+      ).bind(me, limit, offset).all<Record<string, unknown>>();
+      return json(request, env, { entries: results });
     }
 
     // --- Notifications --------------------------------------------------
@@ -2737,6 +2843,10 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
       if (!limit.allowed) return rateLimited(request, env, limit);
       const row = await myRow();
       if (!row) return error(request, env, 404, "not_found", "User not found.");
+      // Expired disappearing messages / stories must not reappear
+      // in an export just because no read purged them yet.
+      await purgeExpired(env);
+      await purgeExpiredStories(env);
       const CAPS = {
         posts: 5000, comments: 5000, messages: 10000,
         conversations: 1000, follows: 5000, media: 5000,
@@ -2746,7 +2856,7 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
         likesRes, repostsRes, savesRes, reactionsRes, followersRes,
         followingRes, blockedRes, closeFriendsRes, gifsRes,
         noteRow, highlightsRes, highlightItemsRes, mediaRes,
-        conversationsRes, participantsRes, messagesRes,
+        conversationsRes, participantsRes, messagesRes, auditRes,
       ] = await Promise.all([
         env.DB.prepare(
           `SELECT u.username AS username FROM users me
@@ -2839,8 +2949,15 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
                   sticker_id, post_id, duration_ms, reply_to_id,
                   edited_at, deleted_at, expires_at, created_at
            FROM messages WHERE sender_id = ?
+             AND (expires_at IS NULL OR expires_at > ?)
            ORDER BY created_at DESC, id DESC LIMIT ?`,
-        ).bind(me, CAPS.messages + 1).all<Record<string, unknown>>(),
+        ).bind(me, Date.now(), CAPS.messages + 1).all<Record<string, unknown>>(),
+        env.DB.prepare(
+          `SELECT action, detail, ip, user_agent, created_at
+           FROM audit_log WHERE user_id = ?
+           ORDER BY created_at DESC, id DESC LIMIT 1000`,
+        ).bind(me).all<Record<string, unknown>>()
+          .catch(() => ({ results: [] as Array<Record<string, unknown>> })),
       ]);
       const capped = <T,>(rows: T[], cap: number) => ({
         items: rows.slice(0, cap),
@@ -2863,6 +2980,7 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
         list.push({ post_id: item.post_id, created_at: item.created_at });
         highlightItems.set(item.highlight_id as string, list);
       }
+      await auditLog(env, request, me, "data_export");
       return json(request, env, {
         export_version: 1,
         exported_at: Date.now(),
@@ -2917,6 +3035,7 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
             : { ciphertext: null }),
         })),
         messages_truncated: messages.truncated,
+        audit_log: auditRes.results,
       }, 200, {
         "Content-Disposition":
           `attachment; filename="dixlen-export-${row.username}.json"`,
@@ -2986,6 +3105,8 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
         );
       }
       if (!verified) {
+        await auditLog(env, request, me, "account_deletion_failed",
+          "Wrong password; account not deleted");
         return error(request, env, 401, "bad_password",
           "Wrong password. Your account was not deleted.");
       }
@@ -3011,6 +3132,9 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
         env.DB.prepare("DELETE FROM close_friends WHERE user_id = ? OR friend_id = ?").bind(me, me),
         env.DB.prepare("DELETE FROM favorite_users WHERE user_id = ? OR favorite_id = ?").bind(me, me),
         env.DB.prepare("DELETE FROM key_backups WHERE user_id = ?").bind(me),
+        // Audit log goes with the account (it holds IPs/user-agents;
+        // keeping it would contradict the deletion promise).
+        env.DB.prepare("DELETE FROM audit_log WHERE user_id = ?").bind(me),
         env.DB.prepare(`DELETE FROM message_hides WHERE user_id = ?
              OR message_id IN (${myMessages})`).bind(me, me),
         env.DB.prepare("DELETE FROM blocks WHERE blocker_id = ? OR blocked_id = ?").bind(me, me),
@@ -3728,30 +3852,123 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
       });
     }
 
+    // Global search: users + posts + groups/channels + hashtags.
+    // Groups/channels are discoverable by title only (kind, title,
+    // avatar, member count, whether I am already in); message
+    // content is never searched, and a conversation I cannot join
+    // from here still only exposes that metadata. Hashtags are
+    // derived from captions (no tag table): a "#tag" query matches
+    // captions containing it, and the response carries the tag with
+    // a visible-post count so the UI can render a tag row.
     if (path === "/search" && method === "GET") {
       const searchLimit = await checkRateLimit(env.DB, `search:${me}`, 60);
       if (!searchLimit.allowed) return rateLimited(request, env, searchLimit);
       const rawQ = (url.searchParams.get("q") ?? "").trim().toLowerCase();
-      if (rawQ.length < 1) return json(request, env, { users: [], posts: [] });
+      if (rawQ.length < 1) {
+        return json(request, env, {
+          users: [], posts: [], groups: [], channels: [], hashtags: [],
+        });
+      }
+      const hashtag = rawQ.replace(/^#+/, "");
+      const isHashtagQuery = rawQ.startsWith("#") &&
+        /^[a-z0-9_\u0600-\u06ff]{1,64}$/.test(hashtag);
       const q = rawQ.replace(/([%_\\])/g, "\\$1");
       const like = `%${q}%`;
       // Global search keeps AI bots discoverable, but test-pattern
       // throwaways (and their posts) never surface here either.
-      const userRows = await searchUsers(
+      const userRows = isHashtagQuery ? [] : await searchUsers(
         env, like, me, "is_bot DESC, username", []);
       await purgeExpiredStories(env);
-      const posts = await fetchPosts(
-        env, origin, me,
-        `(LOWER(p.caption) LIKE ? ESCAPE '\\' OR u.username LIKE ? ESCAPE '\\' OR LOWER(u.display_name) LIKE ? ESCAPE '\\') AND p.kind != 'story' AND ${visibleAuthorSql()}`,
-        [like, like, like], 30,
-      );
+      const posts = isHashtagQuery
+        ? await fetchPosts(
+            env, origin, me,
+            `LOWER(p.caption) LIKE ? ESCAPE '\\' AND p.kind != 'story' AND ${visibleAuthorSql()}`,
+            [`%#${hashtag.replace(/([%_\\])/g, "\\$1")}%`], 30,
+          )
+        : await fetchPosts(
+            env, origin, me,
+            `(LOWER(p.caption) LIKE ? ESCAPE '\\' OR u.username LIKE ? ESCAPE '\\' OR LOWER(u.display_name) LIKE ? ESCAPE '\\') AND p.kind != 'story' AND ${visibleAuthorSql()}`,
+            [like, like, like], 30,
+          );
+      const { results: convRows } = isHashtagQuery
+        ? { results: [] as Array<Record<string, unknown>> }
+        : await env.DB.prepare(
+            `SELECT c.id AS conversation_id, c.kind, c.title, c.avatar_key,
+                    c.owner_id, c.created_at,
+                    (SELECT COUNT(*) FROM participants pp
+                     WHERE pp.conversation_id = c.id) AS member_count,
+                    EXISTS(SELECT 1 FROM participants pm
+                     WHERE pm.conversation_id = c.id AND pm.user_id = ?) AS joined
+             FROM conversations c
+             WHERE c.kind IN ('group', 'channel')
+               AND LOWER(c.title) LIKE ? ESCAPE '\\'
+             ORDER BY joined DESC, member_count DESC, c.created_at DESC
+             LIMIT 20`,
+          ).bind(me, like).all<Record<string, unknown>>();
+      const serializeConv = (r: Record<string, unknown>) => ({
+        conversation_id: r.conversation_id,
+        kind: r.kind,
+        title: r.title,
+        avatar_key: r.avatar_key ?? null,
+        avatar_url: mediaUrl(origin, (r.avatar_key as string | null) ?? null),
+        owner_id: r.owner_id ?? null,
+        member_count: r.member_count ?? 0,
+        joined: r.joined === 1,
+        created_at: r.created_at,
+      });
+      // Hashtag rows: the queried tag (when #-prefixed) plus tags
+      // found in the matched captions, each with a count over
+      // posts visible to me (private authors I do not follow and
+      // test-pattern authors excluded, same gate as fetchPosts).
+      const tagCandidates = new Set<string>();
+      if (isHashtagQuery) tagCandidates.add(hashtag);
+      for (const post of posts) {
+        for (const match of (post.caption ?? "").toLowerCase()
+            .matchAll(/#([a-z0-9_\u0600-\u06ff]{1,64})/g)) {
+          if (match[1].includes(hashtag) || hashtag.includes(match[1])) {
+            tagCandidates.add(match[1]);
+          }
+        }
+      }
+      const hashtags: Array<{ tag: string; post_count: number }> = [];
+      for (const tag of [...tagCandidates].slice(0, 10)) {
+        const countRow = await env.DB.prepare(
+          `SELECT COUNT(*) AS n FROM posts p JOIN users u ON u.id = p.author_id
+           WHERE LOWER(p.caption) LIKE ? ESCAPE '\\' AND p.kind != 'story'
+             AND ${publishedSql("p")} AND ${visibleAuthorSql()}
+             AND (u.is_private = 0 OR p.author_id = ? OR EXISTS (
+               SELECT 1 FROM follows pf
+               WHERE pf.follower_id = ? AND pf.followee_id = p.author_id))`,
+        ).bind(`%#${tag.replace(/([%_\\])/g, "\\$1")}%`, me, me)
+          .first<{ n: number }>().catch(() => null);
+        if (countRow && countRow.n > 0) {
+          hashtags.push({ tag, post_count: countRow.n });
+        }
+      }
+      hashtags.sort((a, b) => b.post_count - a.post_count);
       return json(request, env, {
         users: userRows.map((u) => ({
           ...publicUser(u, origin),
           post_count: u.post_count, follower_count: u.follower_count,
         })),
         posts,
+        groups: convRows.filter((r) => r.kind === "group").map(serializeConv),
+        channels: convRows.filter((r) => r.kind === "channel").map(serializeConv),
+        hashtags,
       });
+    }
+
+    // Link preview (Open Graph unfurl). Authenticated + rate
+    // limited; src/linkpreview.ts gates every hop against SSRF
+    // (private/loopback/link-local hosts, non-default ports,
+    // credentials, redirect bounces), caps time and body size,
+    // and returns parsed metadata only -- never the raw page.
+    // Any failure is one honest {preview: null}.
+    if (path === "/link-preview" && method === "GET") {
+      const previewLimit = await checkRateLimit(env.DB, `link_preview:${me}`, 30);
+      if (!previewLimit.allowed) return rateLimited(request, env, previewLimit);
+      const preview = await fetchLinkPreview(url.searchParams.get("url"));
+      return json(request, env, { preview });
     }
 
     const userActionMatch = path.match(/^\/users\/([^/]+)\/(block|report)$/);
@@ -3785,13 +4002,135 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
         ]);
         return json(request, env, { blocked: true, username: target.username });
       }
+      // Report (migration 0023): optionally names WHAT is reported
+      // -- {kind: "message"|"post"|"conversation", conversation_id,
+      // message_id, post_id} -- with a server-derived context
+      // snapshot. E2E honesty: for an encrypted DM (enc=1) the
+      // context is metadata only (enc flag, kind, timestamps). The
+      // server has no plaintext to attach, and it does not attach
+      // the ciphertext either; a client-sent "plaintext" field is
+      // never accepted or stored, so reporting cannot become a
+      // side channel that uploads decrypted DM content. Plaintext
+      // surfaces (group/channel message, post caption) snapshot an
+      // excerpt, which the server already holds. The reporter must
+      // actually be able to see the thing reported (participant /
+      // can-view-author), so reports cannot probe private content.
+      const reportLimit = await checkRateLimit(env.DB, `report:${me}`, 20);
+      if (!reportLimit.allowed) return rateLimited(request, env, reportLimit);
       const body = await readJson(request);
       const reason = typeof body?.reason === "string" ? body.reason.trim().slice(0, 500) : "";
+      const kindRaw = typeof body?.kind === "string" ? body.kind : "user";
+      if (!["user", "message", "post", "conversation"].includes(kindRaw)) {
+        return error(request, env, 400, "bad_kind",
+          "kind must be user, message, post or conversation.");
+      }
+      const kind = kindRaw as "user" | "message" | "post" | "conversation";
+      const idField = (value: unknown): string | null =>
+        typeof value === "string" && value.length > 0 && value.length <= 128
+          ? value : null;
+      let conversationId = idField(body?.conversation_id);
+      let messageId = idField(body?.message_id);
+      let postId = idField(body?.post_id);
+      let context: Record<string, unknown> = { kind };
+      if (kind === "message") {
+        if (!messageId) {
+          return error(request, env, 400, "bad_message_id",
+            "message_id is required for a message report.");
+        }
+        const msg = await env.DB.prepare(
+          `SELECT m.id, m.conversation_id, m.sender_id, m.kind, m.enc,
+                  m.body, m.created_at, m.deleted_at, c.kind AS conv_kind
+           FROM messages m JOIN conversations c ON c.id = m.conversation_id
+           WHERE m.id = ?`,
+        ).bind(messageId).first<{
+          id: string; conversation_id: string; sender_id: string;
+          kind: string; enc: number; body: string; created_at: number;
+          deleted_at: number | null; conv_kind: string;
+        }>();
+        const participant = msg ? await env.DB.prepare(
+          "SELECT 1 AS ok FROM participants WHERE conversation_id = ? AND user_id = ?",
+        ).bind(msg.conversation_id, me).first() : null;
+        if (!msg || !participant || msg.sender_id !== target.id) {
+          return error(request, env, 404, "not_found", "No such message.");
+        }
+        conversationId = msg.conversation_id;
+        context = {
+          kind, conversation_kind: msg.conv_kind,
+          message_kind: msg.kind, encrypted: msg.enc === 1,
+          message_created_at: msg.created_at,
+          deleted: msg.deleted_at !== null,
+          // Plaintext only where the server already holds it
+          // (group/channel/legacy); enc=1 gets no body at all.
+          ...(msg.enc === 1
+            ? { body: null, note: "End-to-end encrypted: metadata only, no plaintext exists server-side." }
+            : { body: excerpt(msg.body) }),
+        };
+      } else if (kind === "post") {
+        if (!postId) {
+          return error(request, env, 400, "bad_post_id",
+            "post_id is required for a post report.");
+        }
+        const post = await env.DB.prepare(
+          "SELECT id, author_id, kind, caption, created_at FROM posts WHERE id = ?",
+        ).bind(postId).first<{
+          id: string; author_id: string; kind: string;
+          caption: string; created_at: number;
+        }>();
+        if (!post || post.author_id !== target.id ||
+            !(await canViewAuthor(env, post.author_id, me))) {
+          return error(request, env, 404, "not_found", "No such post.");
+        }
+        conversationId = null; messageId = null;
+        context = {
+          kind, post_kind: post.kind, caption: excerpt(post.caption),
+          post_created_at: post.created_at,
+        };
+      } else if (kind === "conversation") {
+        if (!conversationId) {
+          return error(request, env, 400, "bad_conversation_id",
+            "conversation_id is required for a conversation report.");
+        }
+        const conv = await env.DB.prepare(
+          `SELECT c.id, c.kind, c.title, c.owner_id FROM conversations c
+           JOIN participants p ON p.conversation_id = c.id AND p.user_id = ?
+           WHERE c.id = ?`,
+        ).bind(me, conversationId).first<{
+          id: string; kind: string; title: string | null;
+          owner_id: string | null;
+        }>();
+        if (!conv || conv.kind === "saved") {
+          return error(request, env, 404, "not_found", "No such conversation.");
+        }
+        messageId = null; postId = null;
+        context = {
+          kind, conversation_kind: conv.kind, title: conv.title,
+          owner_is_reported: conv.owner_id === target.id,
+        };
+      } else {
+        conversationId = null; messageId = null; postId = null;
+      }
       const reportId = crypto.randomUUID();
-      await env.DB.prepare(
-        "INSERT INTO reports (id, reporter_id, reported_id, reason, created_at) VALUES (?, ?, ?, ?, ?)",
-      ).bind(reportId, me, target.id, reason, Date.now()).run();
-      return json(request, env, { ok: true, report_id: reportId, username: target.username });
+      const contextJson = JSON.stringify(context).slice(0, 2000);
+      try {
+        await env.DB.prepare(
+          `INSERT INTO reports (id, reporter_id, reported_id, reason, created_at,
+             kind, conversation_id, message_id, post_id, context)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        ).bind(reportId, me, target.id, reason, Date.now(),
+          kind, conversationId, messageId, postId, contextJson).run();
+      } catch (err) {
+        if (isD1QuotaError(err)) return quotaError(request, env);
+        // Pre-0023 schema (Worker deployed before the migration):
+        // keep the report itself rather than failing the user.
+        console.error("report_context_insert_failed",
+          err instanceof Error ? err.message : String(err));
+        await env.DB.prepare(
+          "INSERT INTO reports (id, reporter_id, reported_id, reason, created_at) VALUES (?, ?, ?, ?, ?)",
+        ).bind(reportId, me, target.id, reason, Date.now()).run();
+      }
+      return json(request, env, {
+        ok: true, report_id: reportId, username: target.username, kind,
+      });
     }
 
     // --- Contacts -----------------------------------------------------
@@ -4095,6 +4434,17 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
       }
       const limit = Math.min(Math.max(parseInt(url.searchParams.get("limit") ?? "30", 10) || 30, 1), 100);
       const before = parseInt(url.searchParams.get("before") ?? "", 10);
+      // sort=newest (default, cursor-paginated as before) or
+      // sort=top: most-liked first, then most-viewed, then newest.
+      // Top is a ranking, not a timeline, so the before/before_id
+      // cursor does not apply (next_before reads null); the counts
+      // are index-backed subqueries evaluated per candidate, which
+      // is why top still honours the same limit cap.
+      const sort = url.searchParams.get("sort") ?? "newest";
+      if (sort !== "newest" && sort !== "top") {
+        return error(request, env, 400, "bad_sort",
+          "sort must be newest or top.");
+      }
       await purgeExpiredStories(env);
       // Explore/feed/reels/story tray: test-pattern authors never
       // surface (bots stay). No kind excludes stories; kind=story
@@ -4135,19 +4485,25 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
       // same-millisecond posts from being skipped or repeated;
       // before alone still works (legacy, tie-unsafe).
       const beforeId = url.searchParams.get("before_id") ?? "";
-      if (Number.isFinite(before) && beforeId) {
+      if (sort === "newest" && Number.isFinite(before) && beforeId) {
         clauses.push(`(COALESCE(p.publish_at, p.created_at) < ?
           OR (COALESCE(p.publish_at, p.created_at) = ? AND p.id < ?))`);
         binds.push(before, before, beforeId);
-      } else if (Number.isFinite(before)) {
+      } else if (sort === "newest" && Number.isFinite(before)) {
         clauses.push("COALESCE(p.publish_at, p.created_at) < ?");
         binds.push(before);
       }
-      const posts = await fetchPosts(env, origin, me, clauses.join(" AND "), binds, limit);
-      const lastPost = posts.length === limit && posts.length > 0
-        ? posts[posts.length - 1] : null;
+      const order = sort === "top"
+        ? `(SELECT COUNT(*) FROM post_likes tl WHERE tl.post_id = p.id) DESC,
+           p.views DESC, COALESCE(p.publish_at, p.created_at) DESC, p.id DESC`
+        : undefined;
+      const posts = await fetchPosts(
+        env, origin, me, clauses.join(" AND "), binds, limit, order);
+      const lastPost = sort === "newest" && posts.length === limit &&
+          posts.length > 0 ? posts[posts.length - 1] : null;
       return json(request, env, {
         posts,
+        sort,
         next_before: lastPost
           ? (lastPost.publish_at ?? lastPost.created_at) : null,
         next_before_id: lastPost ? lastPost.id : null,
@@ -5083,6 +5439,7 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
                 lsp.kind AS last_shared_kind,
                 lm.created_at AS last_at,
                 (SELECT COUNT(*) FROM messages m WHERE m.conversation_id = c.id
+                   AND (m.expires_at IS NULL OR m.expires_at > ${Date.now()})
                    AND m.sender_id != ? AND m.deleted_at IS NULL
                    AND m.created_at > COALESCE(p.last_read_at, 0)
                    AND m.created_at > COALESCE(pref.cleared_before_at, 0)) AS unread,
@@ -5098,6 +5455,7 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
          LEFT JOIN users u ON u.id = p2.user_id
          LEFT JOIN messages lm ON lm.id = (
            SELECT m.id FROM messages m WHERE m.conversation_id = c.id
+             AND (m.expires_at IS NULL OR m.expires_at > ${Date.now()})
              AND m.created_at > COALESCE(pref.cleared_before_at, 0)
            ORDER BY m.created_at DESC, m.id DESC LIMIT 1)
          LEFT JOIN posts lsp ON lsp.id = lm.post_id AND ${publishedSql("lsp")}
@@ -5687,11 +6045,25 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
           if (typeof body.post_id !== "string" || !body.post_id) {
             return error(request, env, 400, "bad_post_id", "post_id is required for post_share messages.");
           }
-          const shared = await env.DB.prepare("SELECT id, kind, created_at, publish_at FROM posts WHERE id = ?")
-            .bind(body.post_id).first<{ id: string; kind: string; created_at: number; publish_at: number | null }>();
+          const shared = await env.DB.prepare("SELECT id, author_id, kind, created_at, publish_at FROM posts WHERE id = ?")
+            .bind(body.post_id).first<{ id: string; author_id: string; kind: string; created_at: number; publish_at: number | null }>();
           if (!shared || isExpiredStory(shared.kind, shared.created_at) ||
               isScheduledPost(shared.publish_at)) {
             return error(request, env, 404, "post_not_found", "No such post.");
+          }
+          // Private account: a follower must not reshare a private
+          // author's post into a conversation whose members may not
+          // follow the author -- the embedded summary (caption +
+          // media) would leak past the private gate. The author
+          // sharing their own post is their choice and stays allowed.
+          if (shared.author_id !== me) {
+            const authorRow = await env.DB.prepare(
+              "SELECT is_private FROM users WHERE id = ?",
+            ).bind(shared.author_id).first<{ is_private: number }>();
+            if (authorRow?.is_private === 1) {
+              return error(request, env, 403, "private_post",
+                "Posts from private accounts cannot be shared.");
+            }
           }
           postId = shared.id;
         }
@@ -5726,6 +6098,9 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
             }
             if (isExpiredStory(story.kind, story.created_at)) {
               return error(request, env, 410, "story_expired", "That story has expired.");
+            }
+            if (!(await canViewAuthor(env, story.author_id, me))) {
+              return error(request, env, 404, "post_not_found", "No such story.");
             }
             postId = story.id;
             contextText = story.caption ?? "";

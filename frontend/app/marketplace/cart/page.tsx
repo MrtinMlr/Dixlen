@@ -6,7 +6,7 @@ export default function CartPage() {
   return (
     <NotOpenYet
       title="Marketplace is not connected yet"
-      text="Creators cannot sell on Dixlen yet, so there is no cart and nothing to check out."
+      text="Selling is not available on Dixlen yet, so there is no cart and nothing to check out."
       actionHref="/marketplace"
       actionLabel="About the marketplace"
     />

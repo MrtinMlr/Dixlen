@@ -126,6 +126,51 @@ const APPLE_SPLASH: Array<[number, number, number, number]> = [
   [2048, 2732, 1024, 1366],
 ];
 
+// Content-Security-Policy via <meta> (audit batch B): the static
+// export on GitHub Pages cannot set response headers, so the policy
+// rides in the document. It must be the first thing in <head> to
+// cover everything after it. Production only: Next dev HMR needs
+// eval + a localhost socket, and a dev-only relaxation would teach
+// the wrong policy. Known meta limits: frame-ancestors and
+// report-uri are ignored in <meta> (they need real headers, e.g.
+// if Dixlen moves behind Cloudflare), so they are not listed.
+// 'unsafe-inline' for scripts/styles is required by the static
+// export itself: Next inlines the RSC payload and the theme-init
+// script below, and there is no server to mint per-request nonces.
+// Everything else is pinned: API + WebSocket to the workers.dev
+// origin (or NEXT_PUBLIC_API_URL when the build sets one), media
+// from that origin plus blob:/data: previews, images https: wide
+// because avatars, saved GIFs and link-preview thumbnails can live
+// on arbitrary hosts, frames only YouTube embeds (PostCard).
+const API_ORIGIN = (() => {
+  try {
+    return new URL(
+      process.env.NEXT_PUBLIC_API_URL ??
+        "https://dixlen-api.dixlen.workers.dev",
+    ).origin;
+  } catch {
+    return "https://dixlen-api.dixlen.workers.dev";
+  }
+})();
+const API_WS_ORIGIN = API_ORIGIN.replace(/^http/, "ws");
+const CSP = [
+  "default-src 'self'",
+  "script-src 'self' 'unsafe-inline'",
+  "style-src 'self' 'unsafe-inline'",
+  "img-src 'self' data: blob: https:",
+  // https: wide like img-src: saved GIFs / shared media can carry
+  // an external https media_url; media elements cannot execute code.
+  "media-src 'self' data: blob: https:",
+  "font-src 'self' data:",
+  `connect-src 'self' ${API_ORIGIN} ${API_WS_ORIGIN}`,
+  "frame-src https://www.youtube.com https://www.youtube-nocookie.com",
+  "worker-src 'self'",
+  "manifest-src 'self'",
+  "object-src 'none'",
+  "base-uri 'self'",
+  "form-action 'self'",
+].join("; ");
+
 const THEME_INIT_SCRIPT = `(function(){try{var t=localStorage.getItem('dixlen-theme');if(t==='dark'||(!t&&window.matchMedia('(prefers-color-scheme: dark)').matches)){document.documentElement.classList.add('dark')}}catch(e){}})();`;
 
 export default function RootLayout({ children }: LayoutProps<"/">) {
@@ -137,6 +182,9 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
       className={`${inter.variable} h-full antialiased`}
     >
       <head>
+        {process.env.NODE_ENV === "production" && (
+          <meta httpEquiv="Content-Security-Policy" content={CSP} />
+        )}
         <script dangerouslySetInnerHTML={{ __html: THEME_INIT_SCRIPT }} />
         {/* PWA manifest: manual link via assetUrl() so the href
             carries the /Dixlen basePath in the static export and is

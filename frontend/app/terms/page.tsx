@@ -27,7 +27,7 @@ export default function TermsPage() {
         Terms
       </h1>
       <p className="mt-1 text-sm text-vk-text-alt dark:text-vk-dark-muted">
-        Last updated 13 December 2026. Short and plain.
+        Last updated 14 December 2026. Short and plain.
       </p>
 
       <div className="dx-card mt-6 space-y-6 p-5 text-[15px] leading-7 text-vk-text sm:p-7 dark:text-vk-dark-text">
@@ -51,9 +51,22 @@ export default function TermsPage() {
         <section>
           <h2 className="text-base font-bold">Your posts are yours</h2>
           <p className="mt-2 text-vk-text-alt dark:text-vk-dark-muted">
-            You own what you post. By posting it here you give Dixlen
-            permission to show it to other members, which is how the site
-            works. Do not post things you do not have the right to share.
+            You keep ownership of what you post; posting does not
+            transfer it to Dixlen. By posting it here you give Dixlen a
+            non-exclusive permission to store it and show it to the
+            members your settings allow, and to do the technical things
+            that requires, such as resizing images, making thumbnails,
+            and keeping provider backups. That permission exists only to
+            run the service: it is not a right to sell your work or use
+            it in advertising. When you delete a post or your account,
+            the permission ends for that content, except for copies
+            other members have already shared into their own posts or
+            messages, and backup copies that age out on the
+            provider&apos;s schedule (see the{" "}
+            <Link href="/privacy" className="font-semibold text-vk-violet-ink hover:underline dark:text-vk-violet-light">
+              Privacy page
+            </Link>
+            ). Do not post things you do not have the right to share.
           </p>
         </section>
         <section>
@@ -77,8 +90,27 @@ export default function TermsPage() {
           <h2 className="text-base font-bold">What happens if you break the rules</h2>
           <p className="mt-2 text-vk-text-alt dark:text-vk-dark-muted">
             We may remove offending posts or, for repeated or serious
-            problems, remove the account. If you think a decision was wrong,
-            contact us and a person will look at it.
+            problems, remove the account. If you think a decision about
+            your content or account was wrong, you can appeal through
+            the route on the{" "}
+            <Link href="/contact" className="font-semibold text-vk-violet-ink hover:underline dark:text-vk-violet-light">
+              Contact page
+            </Link>
+            : give your username and what happened, and a person will
+            review it. Keep private details, your password, and your
+            recovery code out of any public report. Dixlen is a small
+            project, so there is no promised response time, and an
+            appeal does not guarantee the decision changes.
+          </p>
+        </section>
+        <section>
+          <h2 className="text-base font-bold">Open-source code</h2>
+          <p className="mt-2 text-vk-text-alt dark:text-vk-dark-muted">
+            The Dixlen code is public under the AGPL-3.0 license, so you
+            may read, modify, and run it under that license&apos;s terms.
+            The license covers the code only: it gives no rights to
+            other members&apos; posts or messages, and a copy you run is
+            your own service, not Dixlen.
           </p>
         </section>
         <section>

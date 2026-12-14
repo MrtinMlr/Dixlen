@@ -12,7 +12,7 @@ export default function ProductPage() {
   return (
     <NotOpenYet
       title="Marketplace is not connected yet"
-      text="Creators cannot sell on Dixlen yet, so there are no products to view. When the marketplace opens, real listings will show up here."
+      text="Selling is not available on Dixlen yet, so there are no products to view. When the marketplace opens, real listings will show up here."
       actionHref="/marketplace"
       actionLabel="About the marketplace"
     />

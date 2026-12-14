@@ -36,16 +36,18 @@ export default function ContactPage() {
           Dixlen will ask for them.
         </p>
       </PublicSection>
-      <PublicSection title="Help inside the app">
+      <PublicSection title="Account questions">
         <p>
-          If you already have an account, sign in and open{" "}
+          Most account actions are self-serve in{" "}
           <Link href="/settings" className={linkCls}>
             Settings
           </Link>
-          , then Help. That is the route for account questions, including
-          asking for your account to be removed. For a person who is
-          bothering you, blocking and muting live in Settings too, and
-          the{" "}
+          : downloading your data, deleting your account, a fresh
+          recovery code, and blocking and muting. In-app reporting and
+          a help centre are not connected yet, so for anything Settings
+          cannot do, including appealing a moderation decision, use the
+          GitHub route above and keep private details out of the public
+          issue. The{" "}
           <Link href="/guidelines" className={linkCls}>
             Community guidelines
           </Link>{" "}

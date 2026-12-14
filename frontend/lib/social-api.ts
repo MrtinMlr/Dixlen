@@ -8,7 +8,12 @@
 // callers check hasRealSession() first and show the demo note instead
 // of firing requests that can only 401.
 
-import { REAL_API_URL, getRealToken, realAvatarUrl } from "./real-api";
+import {
+  REAL_API_URL,
+  getRealToken,
+  realAvatarUrl,
+  realListConversations,
+} from "./real-api";
 import { isTestUsername, nonStoryPosts, type RealPost } from "./posts-api";
 
 export { isTestUsername };
@@ -192,20 +197,144 @@ export function createChannel(
 // search page can still show its demo results, labelled.
 
 
+export interface SearchGroup {
+  conversation_id: string;
+  title: string;
+  kind: "group" | "channel";
+  avatar_url: string | null;
+  member_count: number | null;
+  /** True when this came from my own conversation list (client
+   * fallback), not a server-wide group search. UI labels it. */
+  mine: boolean;
+}
+
+export interface SearchHashtag {
+  tag: string;
+  /** Posts in the result set carrying the tag, or the server count. */
+  count: number;
+}
+
 export interface SearchResults {
   users: SocialUser[];
   posts: RealPost[];
+  groups: SearchGroup[];
+  hashtags: SearchHashtag[];
+}
+
+type RawSearchGroup = Record<string, unknown>;
+
+function normalizeSearchGroups(raw: unknown): SearchGroup[] | null {
+  if (!Array.isArray(raw)) return null;
+  return raw
+    .filter((g): g is RawSearchGroup => Boolean(g) && typeof g === "object")
+    .map((g) => ({
+      conversation_id: String(g.conversation_id ?? g.id ?? ""),
+      title: String(g.title ?? g.name ?? ""),
+      kind: g.kind === "channel" ? ("channel" as const) : ("group" as const),
+      avatar_url: realAvatarUrl(
+        typeof g.avatar_url === "string" ? g.avatar_url : null,
+      ),
+      member_count:
+        typeof g.member_count === "number"
+          ? g.member_count
+          : typeof g.members_count === "number"
+            ? g.members_count
+            : null,
+      mine: false,
+    }))
+    .filter((g) => g.conversation_id && g.title);
+}
+
+function normalizeSearchHashtags(raw: unknown): SearchHashtag[] | null {
+  if (!Array.isArray(raw)) return null;
+  const out: SearchHashtag[] = [];
+  for (const item of raw) {
+    if (typeof item === "string") {
+      const tag = item.replace(/^#/, "").toLowerCase();
+      if (tag) out.push({ tag, count: 0 });
+    } else if (item && typeof item === "object") {
+      const row = item as Record<string, unknown>;
+      const tag = String(row.tag ?? row.name ?? row.hashtag ?? "")
+        .replace(/^#/, "")
+        .toLowerCase();
+      if (tag) {
+        out.push({
+          tag,
+          count:
+            typeof row.count === "number"
+              ? row.count
+              : typeof row.posts_count === "number"
+                ? row.posts_count
+                : 0,
+        });
+      }
+    }
+  }
+  return out;
+}
+
+/** Hashtags present in the returned posts, matching the query. */
+function hashtagsFromPosts(posts: RealPost[], q: string): SearchHashtag[] {
+  const needle = q.replace(/^#/, "").toLowerCase();
+  const counts = new Map<string, number>();
+  for (const post of posts) {
+    const seen = new Set<string>();
+    for (const match of (post.caption ?? "").matchAll(
+      /#([\p{L}\p{N}_]+)/gu,
+    )) {
+      const tag = match[1].toLowerCase();
+      if (!tag.includes(needle) || seen.has(tag)) continue;
+      seen.add(tag);
+      counts.set(tag, (counts.get(tag) ?? 0) + 1);
+    }
+  }
+  return [...counts.entries()]
+    .map(([tag, count]) => ({ tag, count }))
+    .sort((a, b) => b.count - a.count || a.tag.localeCompare(b.tag));
+}
+
+/**
+ * Client fallback for group search until /search returns groups:
+ * my own groups/channels whose title matches. Labelled `mine` so
+ * the UI never presents it as a server-wide directory.
+ */
+async function myGroupsMatching(q: string): Promise<SearchGroup[]> {
+  try {
+    const conversations = await realListConversations();
+    const needle = q.toLowerCase();
+    return conversations
+      .filter(
+        (c) =>
+          (c.kind === "group" || c.kind === "channel") &&
+          c.title &&
+          c.title.toLowerCase().includes(needle),
+      )
+      .map((c) => ({
+        conversation_id: c.conversation_id,
+        title: c.title as string,
+        kind: c.kind === "channel" ? ("channel" as const) : ("group" as const),
+        avatar_url: c.avatar_url ?? null,
+        member_count: c.member_count ?? null,
+        mine: true,
+      }));
+  } catch {
+    return [];
+  }
 }
 
 export async function searchAll(query: string): Promise<SearchResults> {
   const q = query.trim().replace(/^@/, "");
-  if (!q) return { users: [], posts: [] };
+  if (!q) return { users: [], posts: [], groups: [], hashtags: [] };
   try {
-    const res = await request<{ users?: SocialUser[]; posts?: RealPost[] }>(
-      `/search?q=${encodeURIComponent(q)}`,
-    );
+    const res = await request<{
+      users?: SocialUser[];
+      posts?: RealPost[];
+      groups?: unknown;
+      hashtags?: unknown;
+      tags?: unknown;
+    }>(`/search?q=${encodeURIComponent(q)}`);
     const seenUsers = new Set<string>();
-    return {
+    const result: SearchResults = {
       // Global search keeps bots discoverable; test throwaways go.
       users: (Array.isArray(res.users) ? res.users : [])
         .filter((u) => {
@@ -219,10 +348,22 @@ export async function searchAll(query: string): Promise<SearchResults> {
         .map((u) => ({ ...u, posts_count: u.posts_count ?? u.post_count })),
       // Stories never appear in search results; dedupe by post id.
       posts: nonStoryPosts(Array.isArray(res.posts) ? res.posts : []),
+      groups: [],
+      hashtags: [],
     };
+    // Groups/hashtags: server fields when the backend sends them
+    // (parallel audit work), honest client fallbacks until then.
+    const serverGroups = normalizeSearchGroups(res.groups);
+    result.groups = serverGroups ?? (await myGroupsMatching(q));
+    const serverTags = normalizeSearchHashtags(res.hashtags ?? res.tags);
+    result.hashtags =
+      serverTags && serverTags.length > 0
+        ? serverTags
+        : hashtagsFromPosts(result.posts, q);
+    return result;
   } catch (err) {
     if (err instanceof SocialApiError && err.status === 404) {
-      return { users: [], posts: [] };
+      return { users: [], posts: [], groups: [], hashtags: [] };
     }
     throw err;
   }

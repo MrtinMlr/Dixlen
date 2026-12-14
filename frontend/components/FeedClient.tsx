@@ -267,6 +267,32 @@ function mergeFreshPosts(
   });
 }
 
+/**
+ * Engagement score for the Top sort (audit batch B). The backend
+ * gets ?sort=top and may order server-side; this client ordering
+ * over the loaded posts keeps the toggle honest and visible even
+ * on a backend that ignores the param yet. Views count least:
+ * they accrue passively, reactions/comments/shares are choices.
+ */
+function topScore(post: RealPost): number {
+  return (
+    (post.like_count ?? 0) +
+    (post.comment_count ?? post.comments_count ?? 0) * 2 +
+    (post.share_count ?? 0) * 3 +
+    (post.repost_count ?? 0) * 3 +
+    (post.save_count ?? 0) * 2 +
+    (post.view_count ?? 0) / 20
+  );
+}
+
+function sortPostsTop(posts: RealPost[]): RealPost[] {
+  return [...posts].sort(
+    (a, b) =>
+      topScore(b) - topScore(a) ||
+      (b.publish_at ?? b.created_at) - (a.publish_at ?? a.created_at),
+  );
+}
+
 export function FeedClient({ q }: FeedClientProps) {
   const { user, realUser } = useAuth();
   const router = useRouter();
@@ -284,6 +310,11 @@ export function FeedClient({ q }: FeedClientProps) {
   const [feedTab, setFeedTab] = useState<"home" | "following" | "favorites">(
     "home",
   );
+  // Newest (default, chronological) vs Top (engagement). Passed to
+  // the API as ?sort=top and applied client-side over loaded posts.
+  const [feedSort, setFeedSort] = useState<"newest" | "top">("newest");
+  const feedSortRef = useRef(feedSort);
+  feedSortRef.current = feedSort;
   const [howOpen, setHowOpen] = useState(false);
   const localFavorites = useFavorites();
   // Account favorites (null = not loaded / no real session: the
@@ -352,7 +383,9 @@ export function FeedClient({ q }: FeedClientProps) {
     const startedAt = Date.now();
     if (showLoading) setLoading(true);
     try {
-      const cached = peekStaleCache<RealPostsPage>("feed-posts-page-v1");
+      const cached = peekStaleCache<RealPostsPage>(
+        `feed-posts-page-v1:${feedSortRef.current}`,
+      );
       if (cached && postsRef.current.length === 0) {
         // Filter test-pattern authors out of the cache paint too:
         // they must never flash in and vanish on the fresh list.
@@ -365,8 +398,13 @@ export function FeedClient({ q }: FeedClientProps) {
         setNextBeforeId(cached.data.next_before_id ?? null);
       }
       const { data: page, stale } = await resilientLoad(
-        "feed-posts-page-v1",
-        () => listRealPostsPage({ kind: "post", limit: FEED_PAGE_SIZE }),
+        `feed-posts-page-v1:${feedSortRef.current}`,
+        () =>
+          listRealPostsPage({
+            kind: "post",
+            limit: FEED_PAGE_SIZE,
+            sort: feedSortRef.current,
+          }),
       );
       const fresh = nonStoryPosts(
         filterVisiblePosts(page.posts, meUsernameRef.current),
@@ -630,6 +668,7 @@ export function FeedClient({ q }: FeedClientProps) {
         kind: "post",
         limit: FEED_PAGE_SIZE,
         scope: "following",
+        sort: feedSortRef.current,
       });
       const fresh = nonStoryPosts(
         filterVisiblePosts(page.posts, meUsernameRef.current),
@@ -786,6 +825,7 @@ export function FeedClient({ q }: FeedClientProps) {
         kind: "post",
         limit: FEED_PAGE_SIZE,
         scope: "favorites",
+        sort: feedSortRef.current,
       });
       const fresh = nonStoryPosts(
         filterVisiblePosts(page.posts, meUsernameRef.current),
@@ -858,6 +898,7 @@ export function FeedClient({ q }: FeedClientProps) {
           : forFavorites
             ? "favorites"
             : undefined,
+        sort: feedSortRef.current,
         before: activeNextBefore,
         beforeId: activeNextBeforeId,
       });
@@ -898,7 +939,7 @@ export function FeedClient({ q }: FeedClientProps) {
     }
   };
 
-  const tabPosts = sortPostsNewest(
+  const tabPosts = (feedSort === "top" ? sortPostsTop : sortPostsNewest)(
     feedTab === "home"
       ? posts
       : feedTab === "following"
@@ -1198,6 +1239,49 @@ export function FeedClient({ q }: FeedClientProps) {
             </div>
           </div>
           <div className="border-b border-vk-divider dark:border-vk-dark-border" />
+          <div
+            role="group"
+            aria-label="Feed order"
+            className="flex items-center gap-1 pt-1"
+          >
+            {(
+              [
+                ["newest", "Newest"],
+                ["top", "Top"],
+              ] as const
+            ).map(([key, label]) => (
+              <button
+                key={key}
+                type="button"
+                aria-pressed={feedSort === key}
+                onClick={() => {
+                  if (feedSort === key) return;
+                  setFeedSort(key);
+                  feedSortRef.current = key;
+                  // Reload the active tab so the server order (when
+                  // it supports ?sort=top) and its cursor match the
+                  // chosen sort; loaded posts re-order immediately
+                  // via tabPosts either way.
+                  if (feedTab === "following") void loadFollowing();
+                  else if (feedTab === "favorites" && favoritesAreBackend)
+                    void loadFavoritesTab();
+                  else void load(false);
+                }}
+                className={`min-h-11 rounded-full px-3.5 text-sm font-semibold transition-colors ${
+                  feedSort === key
+                    ? "bg-vk-violet text-white"
+                    : "text-vk-text-alt hover:bg-vk-highlight dark:text-vk-dark-muted dark:hover:bg-vk-dark-alt"
+                }`}
+              >
+                {label}
+              </button>
+            ))}
+            <span className="px-1 text-[13px] text-vk-text-alt2 dark:text-vk-dark-muted2">
+              {feedSort === "top"
+                ? "Most reactions, comments and shares first"
+                : "Chronological, no suggestions mixed in"}
+            </span>
+          </div>
         </div>
 
         {howOpen && (

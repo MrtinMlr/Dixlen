@@ -6,7 +6,7 @@ export default function CheckoutPage() {
   return (
     <NotOpenYet
       title="Marketplace is not connected yet"
-      text="Creators cannot sell on Dixlen yet and there are no payments, so there is nothing to check out."
+      text="Selling is not available on Dixlen yet and there are no payments, so there is nothing to check out."
       actionHref="/marketplace"
       actionLabel="About the marketplace"
     />

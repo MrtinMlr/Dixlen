@@ -24,7 +24,7 @@
 
 ## What is built
 
-- **Accounts:** register/login (PBKDF2-SHA256 password hashing, HS256 JWT, 7 days), recovery codes instead of email reset, private accounts, Close Friends, invite links (`/register/?ref=<username>`, attribution only), data export (`GET /me/export`, JSON), and password-confirmed account deletion (`DELETE /me`) that removes your posts and messages and invalidates every session.
+- **Accounts:** register/login (PBKDF2-SHA256 password hashing, HS256 JWT, 30 days, revocable via token version), recovery codes instead of email reset, private accounts, Close Friends, invite links (`/register/?ref=<username>`, attribution only), data export (`GET /me/export`, JSON), and password-confirmed account deletion (`DELETE /me`) that removes your posts and messages and invalidates every session.
 - **Feed:** posts, reels and 24-hour stories, likes, post reactions, one-level comments, reposts, shares, scheduled posts, view counts, highlights, notes, search (people + posts).
 - **Chat:** 1:1 DMs, groups and channels over REST + WebSocket, reactions, pins, replies, forwards, voice notes, GIFs and saved GIFs, disappearing messages, nicknames, mute/archive, read receipts, typing and presence.
 - **End-to-end encrypted DM text:** clients generate an EC P-256 keypair on-device, publish only the public key, and derive a shared key per peer (ECDH + AES-GCM). The server stores ciphertext and cannot read, search or forward those messages. Honest limits: media bytes (images, voice, files) are **not** end-to-end encrypted, metadata (who messaged whom, when) is visible to the server, and group/channel key distribution is not solved by the key directory alone.
@@ -113,7 +113,7 @@ Auth state lives in `frontend/lib/auth.tsx`; the real-account API client is `fro
 
 ### Contributing
 
-Issues and pull requests are welcome. Please keep changes small and focused, write what changed and why in your commit messages, and never include secrets. User-facing strings stay English-first.
+Issues and pull requests are welcome — see [CONTRIBUTING.md](CONTRIBUTING.md) and the [Code of Conduct](CODE_OF_CONDUCT.md). Please keep changes small and focused, write what changed and why in your commit messages, and never include secrets. User-facing strings stay English-first. Security reports: [SECURITY.md](SECURITY.md) (no bug bounty); how auth, encryption, metadata, backups and hosting actually work: [docs/SECURITY-ARCHITECTURE.md](docs/SECURITY-ARCHITECTURE.md). Changes: [CHANGELOG.md](CHANGELOG.md).
 
 ## License
 
@@ -123,7 +123,7 @@ Dixlen is licensed under the GNU Affero General Public License v3 — see [LICEN
 
 - Production stack: Cloudflare Workers + D1 + Durable Objects API, Next.js static-export frontend on GitHub Pages (CI via GitHub Actions)
 - Login gate: site entry is the login page; feed only after sign-in; no demo personas
-- Auth: username + password (PBKDF2-SHA256), JWT (HS256, 7 days), recovery code instead of email reset; no email collected, no OAuth yet
+- Auth: username + password (PBKDF2-SHA256), JWT (HS256, 30 days, revocable), recovery code instead of email reset; no email collected, no OAuth yet
 - DM text end-to-end encrypted (ECDH P-256 + AES-GCM, keys on-device); media not E2E yet
 - Language of the API and site: English-first, LTR
 - Eventual home: dixlen.com
@@ -131,6 +131,5 @@ Dixlen is licensed under the GNU Affero General Public License v3 — see [LICEN
 
 ## Still open
 
-- **Positioning:** general social network vs one small dense community first. The market review (`market-review-2026-12-01.md`) argues for a beachhead community first, then grow group by group; the product is currently general.
 - **Hosting:** the Cloudflare free tier carries the current scale. The Rust + Postgres VPS path (`backend/`) remains the option if/when Workers/D1 limits or media traffic (R2 still off) force a move.
 - **dixlen.com:** the domain is not yet serving the app; the live home today is the GitHub Pages URL above.

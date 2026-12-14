@@ -48,23 +48,28 @@ export default function AboutPage() {
           explains, in plain language, what is stored and why.
         </p>
       </PublicSection>
-      <PublicSection title="International, with Iranian creators first">
+      <PublicSection title="Open to everyone">
         <p>
-          Dixlen is for everyone, anywhere. It is being built with
-          Iranian creators first, because they are the community it
-          started with and the people whose feedback shapes it today.
-          If you create, post, or run a small group, in Persian, in
-          English, or in any language, you are welcome here.
+          Dixlen is for everyone, anywhere. If you post, share media,
+          or run a small group, in any language, you are welcome here.
         </p>
       </PublicSection>
       <PublicSection title="Private conversations">
         <p>
-          Private direct messages are end-to-end encrypted: they are
-          encrypted on your device and only the person you are talking
-          to can read them. Group and channel messages are protected in
-          transit and shown only to their members. We label the
-          difference honestly in the app instead of claiming everything
-          is encrypted the same way.
+          Text in private direct messages is end-to-end encrypted once
+          both people have an encryption key: it is encrypted on your
+          device and only the person you are talking to can read it.
+          That covers message text and captions only. Media, voice
+          messages, and group and channel messages are shown only to
+          their members but are stored in a form the server can read,
+          and messages sent before the other person has a key are
+          readable on the server too. We label the difference honestly
+          in the app instead of claiming everything is encrypted the
+          same way. The{" "}
+          <Link href="/transparency" className={linkCls}>
+            Transparency page
+          </Link>{" "}
+          states the full picture, metadata included.
         </p>
         <p>
           Accounts use a username and password, with a recovery code you

@@ -14,6 +14,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useMemo, useState, type FormEvent } from "react";
 import { Avatar } from "../../components/Avatar";
+import { AuditLog } from "../../components/AuditLog";
 import { useOverlayFocus } from "../../lib/use-overlay-focus";
 import { EditProfile } from "../../components/EditProfile";
 import {
@@ -2161,6 +2162,11 @@ export default function SettingsPage() {
           </div>
         </section>
       ))}
+
+      {/* Account activity: real sessions only (the audit log is
+          account state; demo mode has none to show). Hidden while
+          searching settings so it never fights the filter. */}
+      {!q && realUser && <AuditLog />}
 
       {confirmAction && (
         <div

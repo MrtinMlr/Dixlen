@@ -54,6 +54,8 @@ import {
   followSeedOverride,
   searchAll,
   toggleFollowUser,
+  type SearchGroup,
+  type SearchHashtag,
   type FollowChangedDetail,
   type SocialUser,
 } from "../../lib/social-api";
@@ -114,6 +116,15 @@ function SearchInner() {
   const [showAllRecents, setShowAllRecents] = useState(false);
   const [realUsers, setRealUsers] = useState<SocialUser[]>([]);
   const [realPostResults, setRealPostResults] = useState<RealPost[]>([]);
+  const [realGroups, setRealGroups] = useState<SearchGroup[]>([]);
+  const [realHashtags, setRealHashtags] = useState<SearchHashtag[]>([]);
+  // Result tabs (audit batch B): All keeps the mixed list; the rest
+  // filter to one kind. Groups/hashtags come from /search when the
+  // backend sends them, else honest client fallbacks (my groups,
+  // tags in the returned posts) -- see lib/social-api.ts.
+  const [searchTab, setSearchTab] = useState<
+    "all" | "people" | "posts" | "groups" | "hashtags"
+  >("all");
   const [loading, setLoading] = useState(false);
   const [searchedQuery, setSearchedQuery] = useState("");
   const [showSaved, setShowSaved] = useState(savedParam);
@@ -335,6 +346,8 @@ function SearchInner() {
       if (!q) {
         setRealUsers([]);
         setRealPostResults([]);
+        setRealGroups([]);
+        setRealHashtags([]);
         setSearchedQuery("");
         setLoading(false);
         setSearchError(false);
@@ -362,6 +375,8 @@ function SearchInner() {
         // sit under the error pretending to answer this query.
         setRealUsers([]);
         setRealPostResults([]);
+        setRealGroups([]);
+        setRealHashtags([]);
         setSearchStale(false);
         setSearchError(true);
         setSearchedQuery(q);
@@ -377,10 +392,17 @@ function SearchInner() {
       );
       setRealUsers(users);
       setRealPostResults(posts);
+      setRealGroups(real.groups ?? []);
+      setRealHashtags(real.hashtags ?? []);
       setSearchedQuery(q);
       setSearchStale(stale);
       setLoading(false);
-      const anyResults = users.length + posts.length > 0;
+      const anyResults =
+        users.length +
+          posts.length +
+          (real.groups?.length ?? 0) +
+          (real.hashtags?.length ?? 0) >
+        0;
       if (pendingSaveRef.current && anyResults) saveRecent(q);
       pendingSaveRef.current = false;
     },
@@ -417,6 +439,8 @@ function SearchInner() {
       setSearchedQuery("");
       setRealUsers([]);
       setRealPostResults([]);
+      setRealGroups([]);
+      setRealHashtags([]);
       setLoading(false);
       setShowAllRecents(false);
     }
@@ -433,6 +457,8 @@ function SearchInner() {
       setSearchedQuery("");
       setRealUsers([]);
       setRealPostResults([]);
+      setRealGroups([]);
+      setRealHashtags([]);
       setLoading(false);
       setShowAllRecents(false);
       if (qParam || focusParam || savedParam) router.replace("/search");
@@ -468,6 +494,8 @@ function SearchInner() {
     setSearchedQuery("");
     setRealUsers([]);
     setRealPostResults([]);
+    setRealGroups([]);
+    setRealHashtags([]);
     setLoading(false);
     setShowAllRecents(false);
     setShowSaved(false);
@@ -643,7 +671,22 @@ function SearchInner() {
   );
 
   const trimmed = query.trim();
-  const hasRealResults = realUsers.length > 0 || realPostResults.length > 0;
+  const hasRealResults =
+    realUsers.length > 0 ||
+    realPostResults.length > 0 ||
+    realGroups.length > 0 ||
+    realHashtags.length > 0;
+  const tabCounts = {
+    all: realUsers.length + realPostResults.length + realGroups.length + realHashtags.length,
+    people: realUsers.length,
+    posts: realPostResults.length,
+    groups: realGroups.length,
+    hashtags: realHashtags.length,
+  };
+  const showPeople = searchTab === "all" || searchTab === "people";
+  const showPosts = searchTab === "all" || searchTab === "posts";
+  const showGroups = searchTab === "all" || searchTab === "groups";
+  const showHashtags = searchTab === "all" || searchTab === "hashtags";
   // Pending from the first keystroke, not from when the debounced
   // request starts: while the typed query differs from the last
   // completed one the skeleton shows immediately, so typing never
@@ -1153,6 +1196,43 @@ function SearchInner() {
               aria-label="Results"
               className={searchPending ? "opacity-60 transition-opacity" : "transition-opacity"}
             >
+              <div
+                role="tablist"
+                aria-label="Search result types"
+                className="mb-2 flex gap-1 overflow-x-auto px-1"
+              >
+                {(
+                  [
+                    ["all", "All"],
+                    ["people", "People"],
+                    ["posts", "Posts"],
+                    ["groups", "Groups"],
+                    ["hashtags", "Hashtags"],
+                  ] as const
+                ).map(([key, label]) => (
+                  <button
+                    key={key}
+                    type="button"
+                    role="tab"
+                    aria-selected={searchTab === key}
+                    onClick={() => setSearchTab(key)}
+                    className={`min-h-11 shrink-0 rounded-full px-3.5 text-sm font-semibold transition-colors ${
+                      searchTab === key
+                        ? "bg-vk-violet text-white"
+                        : "text-vk-text-alt hover:bg-vk-highlight dark:text-vk-dark-muted dark:hover:bg-vk-dark-alt"
+                    }`}
+                  >
+                    {label}
+                    {tabCounts[key] > 0 ? ` ${tabCounts[key]}` : ""}
+                  </button>
+                ))}
+              </div>
+              {tabCounts[searchTab] === 0 && (
+                <p className="px-2 py-10 text-center text-sm text-vk-text-alt dark:text-vk-dark-muted">
+                  No {searchTab} match &ldquo;{trimmed}&rdquo;.
+                </p>
+              )}
+              {showPeople && (
               <ul>
                 {realUsers.map((u) =>
                   userRow(
@@ -1175,7 +1255,76 @@ function SearchInner() {
                   ),
                 )}
               </ul>
-              {realPostResults.length > 0 && (
+              )}
+              {showGroups && realGroups.length > 0 && (
+                <ul aria-label="Groups">
+                  {realGroups.map((group) => (
+                    <li key={`group-${group.conversation_id}`}>
+                      <Link
+                        href={`/messages/thread?id=${encodeURIComponent(group.conversation_id)}`}
+                        onClick={() => saveRecent(trimmed)}
+                        className="flex min-h-14 items-center gap-3 rounded-xl px-2 py-2 transition-colors hover:bg-vk-highlight dark:hover:bg-vk-dark-alt"
+                      >
+                        <Avatar
+                          username={group.title}
+                          displayName={group.title}
+                          avatarUrl={group.avatar_url}
+                          size="sm"
+                          ring={false}
+                        />
+                        <span className="min-w-0 flex-1">
+                          <span className="block break-words text-[15px] font-semibold leading-snug text-vk-text dark:text-vk-dark-text">
+                            {group.title}
+                          </span>
+                          <span className="block break-words text-[13px] capitalize leading-snug text-vk-text-alt dark:text-vk-dark-muted">
+                            {group.kind}
+                            {group.mine ? " · you are a member" : ""}
+                            {group.member_count !== null
+                              ? ` · ${fmtK(group.member_count)} members`
+                              : ""}
+                          </span>
+                        </span>
+                      </Link>
+                    </li>
+                  ))}
+                </ul>
+              )}
+              {showHashtags && realHashtags.length > 0 && (
+                <ul aria-label="Hashtags">
+                  {realHashtags.map((hashtag) => (
+                    <li key={`tag-${hashtag.tag}`}>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSearchTab("posts");
+                          setQuery(`#${hashtag.tag}`);
+                          pendingSaveRef.current = true;
+                        }}
+                        className="flex min-h-14 w-full items-center gap-3 rounded-xl px-2 py-2 text-left transition-colors hover:bg-vk-highlight dark:hover:bg-vk-dark-alt"
+                      >
+                        <span
+                          aria-hidden="true"
+                          className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full border border-vk-border text-base font-bold text-vk-text-alt dark:border-vk-dark-border dark:text-vk-dark-muted"
+                        >
+                          #
+                        </span>
+                        <span className="min-w-0 flex-1">
+                          <span className="block break-words text-[15px] font-semibold leading-snug text-vk-text dark:text-vk-dark-text">
+                            #{hashtag.tag}
+                          </span>
+                          {hashtag.count > 0 && (
+                            <span className="block text-[13px] leading-snug text-vk-text-alt dark:text-vk-dark-muted">
+                              {fmtK(hashtag.count)}{" "}
+                              {hashtag.count === 1 ? "post" : "posts"}
+                            </span>
+                          )}
+                        </span>
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              )}
+              {showPosts && realPostResults.length > 0 && (
                 <ul>
                   {realPostResults.map((post) => (
                     <li key={`real-post-${post.id}`}>

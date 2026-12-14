@@ -30,10 +30,13 @@ export default function FaqPage() {
       </PublicSection>
       <PublicSection title="Why do I have to sign in to see anything?">
         <p>
-          On purpose. Dixlen is a members-only community, so guests land
-          on the sign-in page and the feed only appears after login.
-          Creating an account is free and takes a username and a
-          password.
+          Mostly on purpose. Dixlen is a members-only community: the
+          feed, search, groups and messages only appear after login.
+          The one exception is a public profile link (/@username),
+          which guests can view; private accounts still hide their
+          posts from guests, and following or messaging asks you to
+          sign in first. Creating an account is free and takes a
+          username and a password.
         </p>
       </PublicSection>
       <PublicSection title="What is the recovery code, and why is there no email reset?">
@@ -53,11 +56,18 @@ export default function FaqPage() {
       </PublicSection>
       <PublicSection title="Are my messages encrypted?">
         <p>
-          Private direct messages are end-to-end encrypted, so only you
-          and the person you are talking to can read them. Group and
-          channel messages are shown only to their members and protected
-          in transit, but they are not end-to-end encrypted in the same
-          way, and the app says so where it matters.
+          Text in private direct messages is end-to-end encrypted once
+          both of you have an encryption key, so only you and the
+          person you are talking to can read it. Media and voice
+          messages are not covered, group and channel messages are
+          shown only to their members but stored readable on the
+          server, and messages sent before the other person has a key
+          are readable on the server too. The app labels which state a
+          chat is in, and the{" "}
+          <Link href="/transparency" className={linkCls}>
+            Transparency page
+          </Link>{" "}
+          explains the limits, including metadata.
         </p>
       </PublicSection>
       <PublicSection title="Who can see my profile and posts?">
@@ -103,13 +113,14 @@ export default function FaqPage() {
       </PublicSection>
       <PublicSection title="How do I delete my account?">
         <p>
-          You can edit or remove your profile information from Settings.
-          To have the whole account removed, ask through the in-app help
-          route described on the{" "}
-          <Link href="/contact" className={linkCls}>
-            Contact page
-          </Link>
-          .
+          Both are self-serve in Settings: download your data first if
+          you want a copy, then Delete account, confirmed with your
+          password. It is permanent. The{" "}
+          <Link href="/privacy" className={linkCls}>
+            Privacy page
+          </Link>{" "}
+          explains what deletion removes, what survives by design, and
+          why provider backups age out instead of vanishing instantly.
         </p>
       </PublicSection>
       <PublicSection title="I found a bug. Where do I report it?">

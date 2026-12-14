@@ -9,7 +9,7 @@
     "db:migrate:local": "wrangler d1 migrations apply dixlen --local",
     "db:migrate:remote": "wrangler d1 migrations apply dixlen --remote",
     "typecheck": "tsc --noEmit",
-    "test": "node --experimental-strip-types --test test/auth.test.mjs test/bot.test.mjs"
+    "test": "node --experimental-strip-types --test test/auth.test.mjs test/bot.test.mjs test/linkpreview.test.mjs"
   },
   "devDependencies": {
     "@cloudflare/workers-types": "^4.20251201.0",

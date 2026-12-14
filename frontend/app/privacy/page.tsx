@@ -27,7 +27,7 @@ export default function PrivacyPage() {
         Privacy
       </h1>
       <p className="mt-1 text-sm text-vk-text-alt dark:text-vk-dark-muted">
-        Last updated 13 December 2026. Plain language, no legalese.
+        Last updated 14 December 2026. Plain language, no legalese.
       </p>
 
       <div className="dx-card mt-6 space-y-6 p-5 text-[15px] leading-7 text-vk-text sm:p-7 dark:text-vk-dark-text">
@@ -81,6 +81,19 @@ export default function PrivacyPage() {
           </p>
         </section>
         <section>
+          <h2 className="text-base font-bold">Metadata</h2>
+          <p className="mt-2 text-vk-text-alt dark:text-vk-dark-muted">
+            Encryption protects message text, not metadata. The server
+            necessarily records who is in which conversation, who sent
+            what and when, memberships, follows, and similar records the
+            service runs on. Cloudflare, our hosting provider, also
+            processes connection metadata such as IP addresses and
+            browser details when your device talks to the server. We do
+            not use that metadata for advertising, but we will not claim
+            it does not exist.
+          </p>
+        </section>
+        <section>
           <h2 className="text-base font-bold">Where your data lives</h2>
           <p className="mt-2 text-vk-text-alt dark:text-vk-dark-muted">
             Dixlen runs on Cloudflare: the server code runs on Cloudflare
@@ -93,9 +106,11 @@ export default function PrivacyPage() {
         <section>
           <h2 className="text-base font-bold">What we do with it</h2>
           <p className="mt-2 text-vk-text-alt dark:text-vk-dark-muted">
-            We show your profile, posts and group activity to other members
-            according to your privacy settings, because that is what a
-            community is. Private messages are shown only to the people in
+            We show your profile and posts according to your privacy
+            settings: a public profile is visible to anyone with the
+            link, including signed-out guests, while a private account
+            hides its posts from guests and from members who do not
+            follow you. Group activity is shown to group members. Private messages are shown only to the people in
             the conversation. We do not sell your data. There are no ads, no
             trackers and no analytics on Dixlen, and we do not share your
             data with advertisers.
@@ -133,9 +148,13 @@ export default function PrivacyPage() {
             </Link>
             , no need to contact us. Download your data gives you one JSON
             file with your profile, posts, comments, followers,
-            conversations and your own messages; end-to-end encrypted
-            messages stay encrypted in the export, because the server cannot
-            decrypt them.
+            conversations and your own messages. End-to-end encrypted
+            messages appear in the export as ciphertext, exactly as the
+            server stores them, because the server cannot decrypt them;
+            the export does not contain your private key, so it cannot
+            be used to read them without your device or your encrypted
+            key backup. Conversation metadata (who, when) is included
+            in readable form, like it is on the server.
           </p>
           <p className="mt-2 text-vk-text-alt dark:text-vk-dark-muted">
             Delete account, confirmed with your password, permanently
@@ -146,6 +165,16 @@ export default function PrivacyPage() {
             an owner, people you invited keep their accounts, and media of
             yours that someone else still uses in their own post or message
             stays so their content does not break.
+          </p>
+          <p className="mt-2 text-vk-text-alt dark:text-vk-dark-muted">
+            Deletion removes your data from the live database. It does
+            not instantly erase every backup copy: our hosting provider
+            keeps its own database backups and point-in-time restore
+            history, and deleted data can remain in those copies until
+            they age out on the provider&apos;s schedule, which we do
+            not control. We do not keep separate long-term archives of
+            deleted accounts, and backup copies are for disaster
+            recovery, not a way to keep using deleted data.
           </p>
         </section>
         <section>

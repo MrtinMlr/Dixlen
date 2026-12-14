@@ -36,6 +36,7 @@ import {
 import { profileHref, shareReelUrl } from "../lib/profile-link";
 import { RealApiError } from "../lib/real-api";
 import { Avatar } from "./Avatar";
+import { LinkPreviewCard } from "./LinkPreviewCard";
 import { useOverlayFocus } from "../lib/use-overlay-focus";
 import { EditCaptionDialog, menuOpensUp } from "./OwnPostMenu";
 import { PostComments } from "./PostComments";
@@ -1441,8 +1442,9 @@ export function PostCard({
             {isFavoriteAuthor(post.author.username)
               ? `${author.name} is in your Favorites, so their posts are collected in your Favorites tab.`
               : "This is one of the latest real posts on Dixlen."}{" "}
-            Home, Following and Favorites are all newest first, with
-            no suggestions mixed in.
+            Home, Following and Favorites follow your Newest or Top
+            choice at the top of the feed, with no suggestions mixed
+            in.
           </p>
           <button
             type="button"
@@ -1475,6 +1477,10 @@ export function PostCard({
       {post.media && <MediaTile media={post.media} href={mediaHref} authorName={author.name} />}
 
       {post.poll && <PollBox poll={post.poll} />}
+
+      {/* Link preview for the first URL in the caption; renders
+          nothing when the endpoint/page gives no preview. */}
+      {showBody && <LinkPreviewCard text={displayBody} />}
 
       {realPost?.media_url && realPost.media_type?.startsWith("video/") && (
         <Link
