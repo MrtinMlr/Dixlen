@@ -100,15 +100,15 @@ export function realToPostView(post: RealPost): PostView {
 
 function PostSkeleton() {
   return (
-    <div className="animate-pulse border-b border-vk-divider pb-4 dark:border-vk-dark-border" aria-hidden="true">
+    <div className="border-b border-vk-divider pb-4 dark:border-vk-dark-border" aria-hidden="true">
       <div className="flex items-center gap-3 px-3 py-2">
-        <span className="h-11 w-11 shrink-0 rounded-full bg-vk-highlight dark:bg-vk-dark-alt" />
+        <span className="h-12 w-12 shrink-0 dx-skeleton rounded-full" />
         <span className="min-w-0 flex-1 space-y-2">
-          <span className="block h-3.5 w-32 max-w-full rounded bg-vk-highlight dark:bg-vk-dark-alt" />
-          <span className="block h-3 w-24 max-w-full rounded bg-vk-highlight dark:bg-vk-dark-alt" />
+          <span className="block h-3.5 w-32 max-w-full dx-skeleton rounded" />
+          <span className="block h-3 w-24 max-w-full dx-skeleton rounded" />
         </span>
       </div>
-      <span className="block aspect-[4/5] w-full bg-vk-highlight dark:bg-vk-dark-alt sm:aspect-square" />
+      <span className="dx-skeleton block aspect-[4/5] w-full sm:aspect-square" />
     </div>
   );
 }
@@ -1116,13 +1116,20 @@ export function FeedClient({ q }: FeedClientProps) {
           </>
         )}
 
-        {visiblePosts.map((post) => (
-          <PostCard
+        {visiblePosts.map((post, index) => (
+          // Smooth staggered reveal on first paint / load-more;
+          // keyed by post id, so polls and refreshes never replay it.
+          <div
             key={post.id}
-            post={realToPostView(post)}
-            realPost={post}
-            variant="feed"
-          />
+            className="dx-row-in"
+            style={{ animationDelay: `${Math.min(index, 6) * 45}ms` }}
+          >
+            <PostCard
+              post={realToPostView(post)}
+              realPost={post}
+              variant="feed"
+            />
+          </div>
         ))}
 
         {activeNextBefore !== null &&

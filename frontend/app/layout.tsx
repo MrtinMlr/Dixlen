@@ -216,7 +216,10 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
           dangerouslySetInnerHTML={{ __html: JSON.stringify(JSON_LD) }}
         />
       </head>
-      <body className="min-h-full bg-vk-bg text-vk-text dark:bg-vk-dark-bg dark:text-vk-dark-text">
+      <body className="min-h-full bg-vk-bg font-sans text-vk-text dark:bg-vk-dark-bg dark:text-vk-dark-text">
+        {/* Ambient violet light field (globals.css .dx-ambient):
+            fixed, behind everything, purely decorative. */}
+        <div aria-hidden="true" className="dx-ambient" />
         {/* First focusable element on every page: keyboard users skip
             the header/rail straight to <main id="main-content">. */}
         <a href="#main-content" className="dx-skip-link">

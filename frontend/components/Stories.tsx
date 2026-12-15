@@ -418,7 +418,7 @@ export function StoryViewer({
       role="dialog"
       aria-modal="true"
       aria-label={`${authorName}'s story`}
-      className="fixed inset-0 z-[95] flex h-dvh flex-col bg-black outline-none"
+      className="dx-fade-in fixed inset-0 z-[95] flex h-dvh flex-col bg-black outline-none"
     >
       {/* Progress segments: this author's stories */}
       <div className="flex gap-1 px-3 pt-3" aria-hidden="true">
@@ -873,7 +873,7 @@ export function StoriesRow() {
       />
     ) : (
       <span
-        className={`block h-[66px] w-[66px] shrink-0 rounded-full p-[3px] ${ringClass}`}
+        className={`block h-[66px] w-[66px] shrink-0 rounded-full p-[3px] transition-[background-color] duration-300 ${ringClass}`}
       >
         <span className="block overflow-hidden rounded-full border-2 border-white dark:border-black">
           <Avatar
@@ -914,7 +914,7 @@ export function StoriesRow() {
             type="button"
             role="listitem"
             onClick={openCreateStory}
-            className="flex w-[76px] shrink-0 flex-col items-center gap-1.5 rounded-xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-vk-violet"
+            className="dx-row-in flex w-[76px] shrink-0 flex-col items-center gap-1.5 rounded-xl transition-transform active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-vk-violet"
             aria-label="Add to your story"
           >
             <span className="relative">
@@ -933,7 +933,7 @@ export function StoriesRow() {
           </button>
         )}
 
-        {groups.map((group) => {
+        {groups.map((group, groupIndex) => {
           const story = group.stories[group.stories.length - 1];
           const isOwn = group.username === meUsername;
           const name = isOwn
@@ -946,12 +946,13 @@ export function StoriesRow() {
             <div
               key={group.username}
               role="listitem"
-              className="relative flex w-[76px] shrink-0 flex-col items-center gap-1.5"
+              className="dx-row-in relative flex w-[76px] shrink-0 flex-col items-center gap-1.5"
+              style={{ animationDelay: `${Math.min(groupIndex, 8) * 35}ms` }}
             >
               <button
                 type="button"
                 onClick={() => setOpenIndex(startIndex)}
-                className="flex flex-col items-center gap-1.5 rounded-xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-vk-violet"
+                className="flex flex-col items-center gap-1.5 rounded-xl transition-transform active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-vk-violet"
                 aria-label={`${name}${story.isBot ? " (AI)" : ""}${group.seen ? " (viewed)" : ""}`}
               >
                 {circle(
@@ -1003,9 +1004,10 @@ export function StoriesRow() {
 }
 
 /**
- * Profile-header avatar with the Instagram story ring: violet ring
- * + tap-to-view while the author has an active (<24h) story, quiet
- * grey once viewed, and on your own profile a + badge to add one.
+ * Profile-header avatar with the Instagram story ring: the same
+ * gradient ring as the feed row + tap-to-view while the author has
+ * an active (<24h) story, quiet grey once viewed, and on your own
+ * profile a + badge to add one.
  * `children` is the avatar itself (Avatar / BotAvatar), ring={false}.
  */
 export function ProfileStoryAvatar({
@@ -1078,11 +1080,11 @@ export function ProfileStoryAvatar({
 
   const ringed = (
     <span
-      className={`block shrink-0 rounded-full p-[3px] ${
+      className={`block shrink-0 rounded-full p-[3px] transition-[background-color] duration-300 ${
         hasStory
           ? seen
             ? "bg-vk-border dark:bg-vk-dark-border"
-            : "bg-vk-violet"
+            : "bg-gradient-to-tr from-amber-400 via-rose-500 to-vk-violet"
           : "bg-transparent"
       }`}
     >
@@ -1099,7 +1101,7 @@ export function ProfileStoryAvatar({
           type="button"
           onClick={() => setOpen(true)}
           aria-label={`View ${isOwn ? "your" : `${name}'s`} story`}
-          className="block rounded-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-vk-violet"
+          className="block rounded-full transition-transform active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-vk-violet"
         >
           {ringed}
         </button>
@@ -1108,7 +1110,7 @@ export function ProfileStoryAvatar({
           type="button"
           onClick={openCreateStory}
           aria-label="Add a story"
-          className="block rounded-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-vk-violet"
+          className="block rounded-full transition-transform active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-vk-violet"
         >
           {ringed}
         </button>

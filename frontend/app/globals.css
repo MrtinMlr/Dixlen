@@ -714,3 +714,372 @@ html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
 .dark .dx-tail-peer::after { background: #1f1f26; }
 @keyframes dx-fab-pop { from { opacity: 0; transform: translateY(10px) scale(.85); } to { opacity: 1; transform: none; } }
 .dx-fab-pop { animation: dx-fab-pop .22s var(--dx-ease) both; }
+
+/* ==================================================================
+   MASTERPIECE LAYER (2026-12-15). Violet identity, Inter, light/dark,
+   spring micro-interactions in pure CSS (the `motion` package lands
+   separately; nothing here depends on it). This layer is unlayered
+   on purpose: it refines the @layer components primitives above and
+   the Tailwind utilities on chrome it cannot edit (TopBar/SideRail
+   are reached through the `.dx-chrome` wrapper Shell renders).
+   Transform/opacity/filter only; every animation collapses under
+   prefers-reduced-motion (strengthened at the bottom of this layer).
+
+   New utilities for other surfaces:
+     .dx-ambient     fixed violet light field (rendered by layout)
+     .dx-glass       translucent blurred bar surface, both themes
+     .dx-wordmark    violet gradient wordmark text (large text only)
+     .dx-stagger     children rise in sequence (first 8 staggered)
+     .dx-lift        hover lift for interactive cards (hover devices)
+     .dx-badge-pop   spring pop for count badges on mount/change
+     .dx-header-in   header content fade/slide on route change
+   ================================================================== */
+:root {
+  color-scheme: light;
+  /* Spring family: overshoot for pops/presses, soft for entrances,
+     expo-out for page transitions. One family, three weights. */
+  --dx-spring: cubic-bezier(0.34, 1.56, 0.64, 1);
+  --dx-spring-soft: cubic-bezier(0.22, 1.25, 0.36, 1);
+  --dx-ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+  --dx-violet-grad: linear-gradient(135deg, #5b58f5 0%, #453fd6 100%);
+  --dx-ring: 0 0 0 5px rgba(97, 93, 250, 0.16);
+}
+.dark {
+  color-scheme: dark;
+  --dx-ring: 0 0 0 5px rgba(165, 161, 255, 0.22);
+}
+
+/* Overscroll / rubber-band area matches the theme, never white flash. */
+html { background: #fafafa; }
+html.dark { background: #0c0c0f; }
+
+body {
+  letter-spacing: -0.011em;
+  text-rendering: optimizeLegibility;
+  font-optical-sizing: auto;
+  font-feature-settings: "cv11", "ss01";
+  transition: background-color 0.3s ease, color 0.3s ease;
+}
+h1, h2, h3, h4, h5, h6 { letter-spacing: -0.021em; }
+::selection { background: rgba(97, 93, 250, 0.28); color: inherit; }
+.dark ::selection { background: rgba(165, 161, 255, 0.35); }
+.dark * { scrollbar-color: #34343e transparent; }
+.dark *::-webkit-scrollbar-thumb { background: #34343e; }
+
+/* Ambient violet light field: two quiet pools behind everything.
+   Fixed, non-interactive, behind content (layout renders it first). */
+.dx-ambient {
+  position: fixed;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  background:
+    radial-gradient(560px 380px at 8% -6%, rgba(97, 93, 250, 0.09), transparent 65%),
+    radial-gradient(520px 360px at 102% 108%, rgba(97, 93, 250, 0.06), transparent 65%);
+}.dark .dx-ambient {
+  background:
+    radial-gradient(560px 380px at 8% -6%, rgba(97, 93, 250, 0.16), transparent 65%),
+    radial-gradient(520px 360px at 102% 108%, rgba(97, 93, 250, 0.1), transparent 65%);
+}
+
+/* Glass chrome: top bar, mobile header and bottom nav float over
+   scrolling content with blur + saturation and a violet-tinted
+   hairline. Opaque fallback where backdrop-filter is unavailable. */
+.dx-glass,
+.dx-chrome > header,
+.dx-chrome > nav[aria-label="Sections"] {
+  background: rgba(255, 255, 255, 0.78);
+  -webkit-backdrop-filter: blur(18px) saturate(1.6);
+  backdrop-filter: blur(18px) saturate(1.6);
+  transition: background-color 0.3s ease, border-color 0.3s ease;
+}
+.dark .dx-glass,
+.dark .dx-chrome > header,
+.dark .dx-chrome > nav[aria-label="Sections"] {
+  background: rgba(20, 20, 25, 0.72);
+}
+.dx-chrome > header { box-shadow: 0 12px 28px -18px rgba(23, 23, 28, 0.28); }
+.dx-chrome > nav[aria-label="Sections"] {
+  box-shadow: 0 -12px 28px -18px rgba(23, 23, 28, 0.32);
+}
+@supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  .dx-glass, .dx-chrome > header, .dx-chrome > nav[aria-label="Sections"] {
+    background: #ffffff;
+  }
+  .dark .dx-glass, .dark .dx-chrome > header,
+  .dark .dx-chrome > nav[aria-label="Sections"] { background: #141419; }
+}
+
+/* Wordmark: violet gradient, large bold text only (AA large-text). */
+.dx-wordmark {
+  background: linear-gradient(100deg, #615dfa 0%, #453fd6 100%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  letter-spacing: -0.03em;
+}
+.dark .dx-wordmark {
+  background: linear-gradient(100deg, #a5a1ff 0%, #7b78ff 100%);
+  -webkit-background-clip: text;
+  background-clip: text;
+}
+
+/* Focus: one unmistakable violet ring + soft halo, keyboard only.
+   Pointer focus stays clean (Martin's rule above); text fields keep
+   their border-carried state, refined below. */
+a:focus-visible,
+button:focus-visible,
+summary:focus-visible,
+[role="button"]:focus-visible,
+[contenteditable]:focus-visible,
+[tabindex]:focus-visible {
+  outline: 2px solid #615dfa;
+  outline-offset: 2px;
+  box-shadow: var(--dx-ring);
+}
+.dark a:focus-visible,
+.dark button:focus-visible,
+.dark summary:focus-visible,
+.dark [role="button"]:focus-visible,
+.dark [contenteditable]:focus-visible,
+.dark [tabindex]:focus-visible {
+  outline-color: #a5a1ff;
+}
+.dx-input { border-radius: 12px; transition: border-color 0.18s ease, box-shadow 0.18s ease; }
+.dx-input:focus {
+  border-color: #615dfa;
+  box-shadow: 0 0 0 3px rgba(97, 93, 250, 0.18);
+}
+.dark .dx-input:focus {
+  border-color: #a5a1ff;
+  box-shadow: 0 0 0 3px rgba(165, 161, 255, 0.22);
+}
+
+/* Buttons: spring press, primary carries the violet identity with a
+   soft coloured shadow (white on the lightest gradient stop is
+   ~5.0:1). Hover lift only where hover is real. */
+.dx-btn {
+  transition:
+    transform 0.22s var(--dx-spring),
+    background-color 0.18s ease, color 0.18s ease,
+    border-color 0.18s ease, box-shadow 0.22s ease;
+}
+.dx-btn:active { transform: scale(0.965); }
+.dx-btn-primary {
+  background: var(--dx-violet-grad);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.18),
+    0 6px 16px -6px rgba(80, 76, 224, 0.55);
+}
+.dx-btn-primary:hover:not(:disabled) { background: var(--dx-violet-grad); }
+@media (hover: hover) {
+  .dx-btn-primary:hover:not(:disabled) {
+    transform: translateY(-1px);
+    box-shadow:
+      inset 0 1px 0 rgba(255, 255, 255, 0.18),
+      0 10px 22px -6px rgba(80, 76, 224, 0.6);
+  }
+  .dx-btn-secondary:hover:not(:disabled),
+  .dx-btn-outline:hover:not(:disabled) { transform: translateY(-1px); }
+}
+.dx-icon-btn {
+  transition:
+    background-color 0.18s ease, color 0.18s ease,
+    transform 0.22s var(--dx-spring);
+}
+.dx-icon-btn:hover { background: #eeeeff; color: #453fd6; }
+.dark .dx-icon-btn:hover { background: rgba(97, 93, 250, 0.16); color: #a5a1ff; }
+.dx-icon-btn:active { transform: scale(0.9); }
+.dx-press {
+  transition:
+    transform 0.22s var(--dx-spring),
+    background-color 0.18s ease, color 0.18s ease, opacity 0.18s ease;
+}
+.dx-press:active { transform: scale(0.93); }
+
+/* Chips/tabs: selected = violet, quiet but unmistakable. */
+.dx-chip {
+  transition:
+    background-color 0.2s ease, color 0.2s ease,
+    border-color 0.2s ease, transform 0.22s var(--dx-spring);
+}
+.dx-chip:active { transform: scale(0.95); }
+.dx-chip[aria-pressed="true"],
+.dx-chip[data-active="true"] {
+  background: #eeeeff;
+  border-color: rgba(97, 93, 250, 0.35);
+  color: #453fd6;
+}
+.dark .dx-chip[aria-pressed="true"],
+.dark .dx-chip[data-active="true"] {
+  background: rgba(97, 93, 250, 0.2);
+  border-color: rgba(165, 161, 255, 0.4);
+  color: #a5a1ff;
+}
+.dx-tab { transition: color 0.18s ease, background-color 0.18s ease; }
+.dx-tab[aria-selected="true"],
+.dx-tab[data-active="true"] { color: #453fd6; }
+.dark .dx-tab[aria-selected="true"],
+.dark .dx-tab[data-active="true"] { color: #a5a1ff; }
+.dx-tab[aria-selected="true"]::after,
+.dx-tab[data-active="true"]::after {
+  background: var(--dx-violet-grad);
+  animation: dx-nav-pill 0.38s var(--dx-spring) both;
+}
+
+/* Surfaces: slightly rounder, theme-crossfade, menu springs open. */
+.dx-card { border-radius: 16px; transition: background-color 0.3s ease, border-color 0.3s ease; }
+.dx-menu { border-radius: 16px; animation: dx-pop 0.26s var(--dx-spring-soft) both; }
+.dx-menu-item { transition: background-color 0.15s ease, transform 0.2s var(--dx-spring); }
+@media (hover: hover) {
+  .dx-menu-item:hover { transform: translateX(2px); }
+  .dx-lift { transition: transform 0.28s var(--dx-spring-soft), box-shadow 0.28s ease, border-color 0.2s ease; }
+  .dx-lift:hover {
+    transform: translateY(-2px);
+    box-shadow: 0 14px 30px -16px rgba(23, 23, 28, 0.25);
+  }
+}
+.dx-switch { transition: background-color 0.22s ease; }
+.dx-switch::after { transition: transform 0.3s var(--dx-spring); }
+.dx-switch:checked { background: var(--dx-violet-grad); }
+
+/* Page transition: fade + rise + settle, expo-out. Shell keys this
+   wrapper by pathname, so every route change replays it once. */
+@keyframes dx-page-in {
+  from { opacity: 0; transform: translateY(12px) scale(0.996); }
+  to { opacity: 1; transform: none; }
+}
+.dx-page-in { animation: dx-page-in 0.42s var(--dx-ease-out) backwards; }
+@keyframes dx-header-in {
+  from { opacity: 0; transform: translateY(-6px); }
+  to { opacity: 1; transform: none; }
+}
+.dx-header-in { animation: dx-header-in 0.34s var(--dx-ease-out) backwards; }
+
+/* Staggered entrances for lists/grids (first 8 children). */
+.dx-stagger > * { animation: dx-row-in 0.45s var(--dx-ease-out) backwards; }
+.dx-stagger > *:nth-child(2) { animation-delay: 40ms; }
+.dx-stagger > *:nth-child(3) { animation-delay: 80ms; }
+.dx-stagger > *:nth-child(4) { animation-delay: 120ms; }
+.dx-stagger > *:nth-child(5) { animation-delay: 160ms; }
+.dx-stagger > *:nth-child(6) { animation-delay: 200ms; }
+.dx-stagger > *:nth-child(7) { animation-delay: 240ms; }
+.dx-stagger > *:nth-child(8) { animation-delay: 280ms; }
+.dx-row-in { animation: dx-row-in 0.4s var(--dx-ease-out) both; }
+.dx-msg-in { animation: dx-msg-in 0.34s var(--dx-spring-soft) both; }
+.dx-pop { animation: dx-pop 0.26s var(--dx-spring-soft) both; }
+.dx-sheet-up { animation: dx-sheet-up 0.42s var(--dx-spring-soft) both; }
+.dx-reaction-pop { animation: dx-reaction-pop 0.36s var(--dx-spring) both; }
+.dx-fab-in, .dx-fab-pop { animation-timing-function: var(--dx-spring-soft); }
+
+/* Skeleton: GPU sheen sweep with a violet tint, not a flat pulse. */
+.dx-skeleton {
+  position: relative;
+  overflow: hidden;
+  background: #ececf0;
+  animation: none;
+}
+.dark .dx-skeleton { background: #1f1f26; }
+.dx-skeleton::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(
+    100deg,
+    transparent 20%,
+    rgba(255, 255, 255, 0.7) 50%,
+    rgba(97, 93, 250, 0.12) 62%,
+    transparent 82%
+  );
+  transform: translateX(-100%);
+  animation: dx-sheen 1.6s ease-in-out infinite;
+}
+.dark .dx-skeleton::after {
+  background: linear-gradient(
+    100deg,
+    transparent 20%,
+    rgba(165, 161, 255, 0.16) 50%,
+    transparent 82%
+  );
+}
+@keyframes dx-sheen { to { transform: translateX(100%); } }
+
+/* Bottom nav / rail: the active pill springs in with overshoot and
+   carries violet; the icon inside pops a beat behind it. Press
+   feedback lives on the inner span so it never fights the pill's
+   fill-forwards transform. */
+@keyframes dx-nav-pill {
+  0% { transform: scale(0.72); opacity: 0.4; }
+  55% { transform: scale(1.06); opacity: 1; }
+  100% { transform: scale(1); opacity: 1; }
+}
+.dx-nav-pill {
+  animation: dx-nav-pill 0.42s var(--dx-spring) both;
+  box-shadow: inset 0 0 0 1px rgba(97, 93, 250, 0.22);
+}
+.dx-chrome > nav[aria-label="Sections"] .dx-nav-pill {
+  background: #eeeeff;
+  color: #453fd6;
+}
+.dark .dx-chrome > nav[aria-label="Sections"] .dx-nav-pill {
+  background: rgba(97, 93, 250, 0.24);
+  color: #ffffff;
+  box-shadow: inset 0 0 0 1px rgba(165, 161, 255, 0.35);
+}
+@keyframes dx-icon-pop {
+  0% { transform: scale(0.8); }
+  55% { transform: scale(1.14); }
+  100% { transform: scale(1); }
+}
+.dx-nav-pill > span { animation: dx-icon-pop 0.42s var(--dx-spring) both; }
+.dx-chrome nav[aria-label="Sections"] a > span {
+  transition: transform 0.22s var(--dx-spring);
+}
+.dx-chrome nav[aria-label="Sections"] a:active > span { transform: scale(0.88); }
+
+/* Count badges spring in; key them by count to replay on change. */
+@keyframes dx-badge-pop {
+  0% { transform: scale(0.4); }
+  60% { transform: scale(1.25); }
+  100% { transform: scale(1); }
+}
+.dx-badge-pop { animation: dx-badge-pop 0.36s var(--dx-spring) both; }
+
+/* Branded loading bar (Shell auth gate): indeterminate violet sweep. */
+.dx-loading-track {
+  width: 9rem;
+  height: 4px;
+  border-radius: 999px;
+  overflow: hidden;
+  background: #e6e6ec;
+}
+.dark .dx-loading-track { background: #26262e; }
+.dx-loading-fill {
+  height: 100%;
+  width: 40%;
+  border-radius: 999px;
+  background: var(--dx-violet-grad);
+  animation: dx-loading-sweep 1.15s ease-in-out infinite;
+}
+@keyframes dx-loading-sweep {
+  0% { transform: translateX(-110%); }
+  100% { transform: translateX(280%); }
+}
+
+/* Reduced motion: no entrances, no press scaling, no loops. The
+   blanket rule near the top collapses durations; this removes the
+   transforms themselves so nothing jumps either. */
+@media (prefers-reduced-motion: reduce) {
+  .dx-page-in, .dx-header-in, .dx-stagger > *, .dx-row-in,
+  .dx-msg-in, .dx-pop, .dx-menu, .dx-nav-pill, .dx-nav-pill > span,
+  .dx-badge-pop, .dx-skeleton::after, .dx-loading-fill,
+  .dx-splash-mark, .dx-splash-bar-fill {
+    animation: none !important;
+  }
+  .dx-press:active, .dx-btn:active, .dx-icon-btn:active,
+  .dx-chip:active,
+  .dx-chrome nav[aria-label="Sections"] a:active > span {
+    transform: none;
+  }
+  .dx-ambient { background: none; }
+}

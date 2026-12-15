@@ -11,22 +11,25 @@ import {
   useState,
 } from "react";
 import {
+  IconCheck,
   IconCheckCircle,
   IconChevronDown,
   IconEdit,
   IconIgBookmark,
   IconIgChat,
   IconIgComment,
+  IconIgEye,
   IconIgHeart,
   IconIgMoreLines,
   IconIgRepost,
+  IconIgSearch,
   IconInfoCircle,
   IconLinkCopy,
   IconPlayCircle,
   IconPlus,
   IconReport,
   IconShareNodes,
-  IconStoryPlus,
+  IconSmallView,
   IconUserPlus,
   IconVolume,
   IconWhatsApp,
@@ -223,11 +226,35 @@ function ReelsInner() {
   userRef.current = user;
   const realUserRef = useRef(realUser);
   realUserRef.current = realUser;
-  const [friendsOnly, setFriendsOnly] = useState(false);
+  // Top tabs (TikTok pattern): "For You" is every reel, newest
+  // first; "Following" filters to authors I follow (plus my own).
+  const [followingOnly, setFollowingOnly] = useState(false);
   const [realReels, setRealReels] = useState<ReelItem[]>([]);
   const [reelsLoading, setReelsLoading] = useState(true);
   const [reelsError, setReelsError] = useState("");
-  const [contacts, setContacts] = useState<SocialUser[]>([]);
+  // "Not interested" hides the reel for this session.
+  const [dismissedIds, setDismissedIds] = useState<Set<string>>(new Set());
+  // Follow state per author username (audit-6): the post payload
+  // carries no author is_following, so this set is seeded from the
+  // profile bundle (the one endpoint that has it) per distinct
+  // author below. Until an author's state is known their button is
+  // disabled -- a "Follow" tap on someone already followed would
+  // silently unfollow them. Declared here because the Following
+  // tab filter below reads it.
+  const [following, setFollowing] = useState<Set<string>>(new Set());
+  const [followKnown, setFollowKnown] = useState<Set<string>>(new Set());
+  // Authors whose seed lookup failed: still unknown for the follow
+  // button, but the Following tab stops calling itself "loading".
+  const [followSeedFailed, setFollowSeedFailed] = useState<Set<string>>(
+    new Set(),
+  );
+  const [followBusy, setFollowBusy] = useState<Set<string>>(new Set());
+  const followBusyRef = useRef<Set<string>>(new Set());
+  // Authors whose seed lookup is in flight or done (per account):
+  // a reels reload must not refetch every bundle, and the local
+  // toggle state is the truth once known.
+  const followSeededRef = useRef<Set<string>>(new Set());
+  const followSeededForRef = useRef<string | null>(null);
   const [deepItem, setDeepItem] = useState<ReelItem | null>(null);
   const [deepState, setDeepState] = useState<
     "none" | "pending" | "found" | "missing" | "error"
@@ -263,21 +290,42 @@ function ReelsInner() {
   // resurrect their repost orphan (audit-6 #4).
   const deletedIdsRef = useRef<Set<string>>(new Set());
   const reels = useMemo<ReelItem[]>(() => {
-    const contactNames = new Set(contacts.map((c) => c.username));
-    const base: ReelItem[] = friendsOnly
-      ? realReels.filter(
+    const visible = realReels.filter((r) => !dismissedIds.has(r.id));
+    const myName = realUser?.username ?? user?.username;
+    const base: ReelItem[] = followingOnly
+      ? visible.filter(
           (r) =>
-            contactNames.has(r.author.username) ||
-            r.author.username === user?.username,
+            following.has(r.author.username) ||
+            r.author.username === myName,
         )
-      : realReels;
-    if (!targetId || friendsOnly) return base;
-    if (deepItem)
+      : visible;
+    if (!targetId || followingOnly) return base;
+    if (deepItem && !dismissedIds.has(deepItem.id))
       return [deepItem, ...base.filter((r) => r.id !== deepItem.id)];
     const index = base.findIndex((r) => r.id === targetId);
     if (index <= 0) return base;
     return [base[index], ...base.filter((_, i) => i !== index)];
-  }, [friendsOnly, realReels, targetId, deepItem, contacts, user?.username]);
+  }, [
+    followingOnly,
+    realReels,
+    targetId,
+    deepItem,
+    following,
+    dismissedIds,
+    realUser?.username,
+    user?.username,
+  ]);
+  // Following tab still seeding author follow states: an empty
+  // list here is "loading", not "nobody you follow posted".
+  const followingSeeding =
+    followingOnly &&
+    Boolean(realUser) &&
+    realReels.some(
+      (r) =>
+        r.author.username !== realUser?.username &&
+        !followKnown.has(r.author.username) &&
+        !followSeedFailed.has(r.author.username),
+    );
 
   // Real reels only. Failure is an honest error state with retry;
   // an empty backend is an honest empty state.
@@ -387,27 +435,6 @@ function ReelsInner() {
       window.removeEventListener("dixlen:post-published", onPublished);
     };
   }, []);
-  // Friends = people you already message (real contacts).
-  useEffect(() => {
-    if (!realUser) return;
-    let cancelled = false;
-    listContacts()
-      .then((rows) => {
-        if (!cancelled)
-          setContacts(
-            rows.filter(
-              (u) => !u.is_bot && !isTestUsername(u.username),
-            ),
-          );
-      })
-      .catch(() => {
-        /* Friends stays empty */
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [realUser]);
-
   // Resolve a real deep link by id (GET /posts/:id): a shared
   // reel must open even when it is far outside the latest-posts
   // window. The old latest-60 scan reported live shared reels as
@@ -539,6 +566,12 @@ function ReelsInner() {
   // (0 = unknown yet; progress stays 0 until it is known).
   const [videoDuration, setVideoDuration] = useState(0);
   const [sheet, setSheet] = useState<Sheet>(null);
+  // Clear display (long-press menu): hides tabs, rail, caption
+  // and scrub bar for the active reel; resets on reel change.
+  const [clearDisplay, setClearDisplay] = useState(false);
+  // The active stage's long-press menu is open: wheel/keyboard
+  // reel navigation pauses while it is up.
+  const [stageMenuOpen, setStageMenuOpen] = useState(false);
   const [notice, setNotice] = useState("");
   const [burst, setBurst] = useState<{ id: string; n: number } | null>(null);
   const [liked, setLiked] = useState<Set<string>>(new Set());
@@ -548,21 +581,6 @@ function ReelsInner() {
   const meUsername = realUser?.username ?? user?.username ?? null;
   const [savedIds, setSavedIds] = useState<Set<string>>(new Set());
   const [reposted, setReposted] = useState<Set<string>>(new Set());
-  // Follow state per author username (audit-6): the post payload
-  // carries no author is_following, so this set is seeded from the
-  // profile bundle (the one endpoint that has it) per distinct
-  // author below. Until an author's state is known their button is
-  // disabled -- a "Follow" tap on someone already followed would
-  // silently unfollow them.
-  const [following, setFollowing] = useState<Set<string>>(new Set());
-  const [followKnown, setFollowKnown] = useState<Set<string>>(new Set());
-  const [followBusy, setFollowBusy] = useState<Set<string>>(new Set());
-  const followBusyRef = useRef<Set<string>>(new Set());
-  // Authors whose seed lookup is in flight or done (per account):
-  // a reels reload must not refetch every bundle, and the local
-  // toggle state is the truth once known.
-  const followSeededRef = useRef<Set<string>>(new Set());
-  const followSeededForRef = useRef<string | null>(null);
   const [editingCaption, setEditingCaption] = useState(false);
   const scrollerRef = useRef<HTMLDivElement>(null);
   const sectionRefs = useRef<(HTMLElement | null)[]>([]);
@@ -599,6 +617,7 @@ function ReelsInner() {
       followSeededRef.current = new Set();
       setFollowing(new Set());
       setFollowKnown(new Set());
+      setFollowSeedFailed(new Set());
     }
     const authors = new Set<string>();
     for (const item of realReels) authors.add(item.author.username);
@@ -607,6 +626,12 @@ function ReelsInner() {
     for (const username of authors) {
       if (followSeededRef.current.has(username)) continue;
       followSeededRef.current.add(username);
+      setFollowSeedFailed((prev) => {
+        if (!prev.has(username)) return prev;
+        const next = new Set(prev);
+        next.delete(username);
+        return next;
+      });
       const seedStartedAt = Date.now();
       getProfileBundle(username)
         .then((bundle) => {
@@ -616,6 +641,7 @@ function ReelsInner() {
             typeof bundle.user.is_following !== "boolean"
           ) {
             followSeededRef.current.delete(username);
+            setFollowSeedFailed((prev) => new Set(prev).add(username));
             return;
           }
           const following = override ?? Boolean(bundle.user.is_following);
@@ -629,6 +655,7 @@ function ReelsInner() {
         })
         .catch(() => {
           followSeededRef.current.delete(username);
+          setFollowSeedFailed((prev) => new Set(prev).add(username));
         });
     }
   }, [realReels, deepItem, realUser]);
@@ -693,6 +720,8 @@ function ReelsInner() {
     if (!activeReelId) return;
     setElapsed(0);
     setVideoDuration(0);
+    setClearDisplay(false);
+    setStageMenuOpen(false);
     setPausedIds((prev) => {
       const next = new Set(prev);
       if (localPrefs.autoplayVideos) next.delete(activeReelId);
@@ -766,7 +795,7 @@ function ReelsInner() {
   //   (or scrollend where supported) while no finger is down; only
   //   then do the anchor clear and the settled index advance, so
   //   the next gesture may move one more.
-  // - programmatic scrolls (goTo, deep-link, Friends toggle) are
+  // - programmatic scrolls (goTo, deep-link, tab switch) are
   //   suppressed until they settle or their 900ms window expires.
   const hasReels = reels.length > 0;
   useEffect(() => {
@@ -895,7 +924,7 @@ function ReelsInner() {
     const root = scrollerRef.current;
     if (!root || !hasReels) return;
     const onWheelNav = (event: WheelEvent) => {
-      if (sheet || event.ctrlKey) return;
+      if (sheet || stageMenuOpen || event.ctrlKey) return;
       if (Math.abs(event.deltaX) > Math.abs(event.deltaY)) return;
       // Let inner scrollables (comments sheet, caption) scroll.
       const target = event.target as HTMLElement | null;
@@ -920,7 +949,7 @@ function ReelsInner() {
     };
     root.addEventListener("wheel", onWheelNav, { passive: false });
     return () => root.removeEventListener("wheel", onWheelNav);
-  }, [hasReels, sheet, goTo]);
+  }, [hasReels, sheet, stageMenuOpen, goTo]);
 
   // Keyboard: arrows and j/k move between reels, Escape closes sheets.
   useEffect(() => {
@@ -929,12 +958,15 @@ function ReelsInner() {
         if (event.key === "Escape") setSheet(null);
         return;
       }
+      // Long-press menu handles its own Escape; arrows must not
+      // change reels underneath it.
+      if (stageMenuOpen) return;
       if (event.key === "ArrowDown" || event.key === "j") goTo(active + 1);
       if (event.key === "ArrowUp" || event.key === "k") goTo(active - 1);
     };
     document.addEventListener("keydown", onKey);
     return () => document.removeEventListener("keydown", onKey);
-  }, [sheet, active, goTo]);
+  }, [sheet, stageMenuOpen, active, goTo]);
 
   // Lock page scroll while a sheet is open.
   useEffect(() => {
@@ -1382,17 +1414,25 @@ function ReelsInner() {
     }, 280);
   };
 
-  // Reels / Friends top tabs: switching feed restarts at the top
-  // reel (which restarts from 0 via ReelVideo's activation reset).
-  const switchFeed = (friends: boolean) => {
-    if (friends === friendsOnly) return;
-    setFriendsOnly(friends);
+  // Following / For You top tabs: switching feed restarts at the
+  // top reel (which restarts from 0 via ReelVideo's reset).
+  const switchFeed = (followingTab: boolean) => {
+    if (followingTab === followingOnly) return;
+    setFollowingOnly(followingTab);
     setActive(0);
     setElapsed(0);
     settledIndexRef.current = 0;
     gestureAnchorRef.current = null;
     programmaticRef.current = { target: 0, until: Date.now() + 900 };
     scrollerRef.current?.scrollTo({ top: 0 });
+  };
+
+  // Not interested: hide this reel for the session; the next reel
+  // slides into its place (same scroll offset, same active index).
+  const dismissReel = (target: ReelItem) => {
+    setSheet(null);
+    setDismissedIds((prev) => new Set(prev).add(target.id));
+    showNotice("Got it, showing less like this");
   };
 
   if (deepState === "pending") {
@@ -1433,8 +1473,10 @@ function ReelsInner() {
                 ? "That post could not be found"
                 : deepState === "error"
                   ? "That post could not be loaded"
-                  : friendsOnly
-                    ? "No reels from friends yet"
+                  : followingOnly
+                    ? followingSeeding
+                      ? "Loading your Following feed…"
+                      : "No reels from people you follow yet"
                     : "No reels yet"}
             </h2>
             <p className="mt-2 max-w-sm text-sm leading-6 text-black/60 dark:text-white/70">
@@ -1442,8 +1484,12 @@ function ReelsInner() {
                 ? "It may have been deleted, or the link is from an older version of Dixlen."
                 : deepState === "error"
                   ? "Check your connection and try the link again."
-                  : friendsOnly
-                    ? "Reels by people you message will show up here."
+                  : followingOnly
+                    ? followingSeeding
+                      ? "Checking who you follow."
+                      : realUser
+                        ? "Follow creators and their reels will show up here."
+                        : "Log in and follow creators to fill this feed."
                     : "Nobody has published a reel yet. Be the first."}
             </p>
             {(deepState === "missing" || deepState === "error") && (
@@ -1476,13 +1522,13 @@ function ReelsInner() {
               >
                 Create a reel
               </button>
-              {friendsOnly && (
+              {followingOnly && (
                 <button
                   type="button"
                   onClick={() => switchFeed(false)}
                   className="dx-btn min-h-11 bg-black/5 px-5 text-vk-text dark:bg-white/10 dark:text-white"
                 >
-                  All reels
+                  For You
                 </button>
               )}
             </div>
@@ -1537,7 +1583,6 @@ function ReelsInner() {
             )}
             onReact={(reaction) => reactReel(item, reaction)}
             saved={savedIds.has(item.id)}
-            reposted={reposted.has(item.id)}
             following={following.has(item.author.username)}
             followKnown={
               !authLoading &&
@@ -1551,10 +1596,15 @@ function ReelsInner() {
             sectionRef={(el) => {
               sectionRefs.current[index] = el;
             }}
+            clearDisplay={clearDisplay && index === active}
+            onToggleClearDisplay={() => setClearDisplay((v) => !v)}
+            autoScroll={autoplayNext}
+            onToggleAutoScroll={() => setAutoplayNext((a) => !a)}
+            onLongPressMenuChange={setStageMenuOpen}
+            onNotice={showNotice}
             onMediaTap={() => onMediaTap(item, index)}
             onLike={() => likeReel(item)}
             onComment={() => setSheet("comments")}
-            onRepost={() => repostReel(item)}
             onShare={() => setSheet("share")}
             onSave={() => {
               if (!meUsername) {
@@ -1592,80 +1642,80 @@ function ReelsInner() {
       </div>
 
 
-      {/* Fixed top bar: + / Reels / Friends stay put while reels
-          scroll underneath (Martin, 2026-12-12), theme-aware
-          since 2026-12-13 (light bar in light mode; gradient
-          scrim + white text in dark mode). */}
-      <div
-        aria-hidden="true"
-        className="pointer-events-none absolute inset-x-0 top-0 z-20 h-28 bg-gradient-to-b from-black/60 via-black/30 to-transparent opacity-0 dark:opacity-100 lg:mx-auto lg:w-[calc(min(100dvh,820px)*9/16)]"
-      />
-      {/* Theme-aware top bar: in light mode it is a real light bar
-          (white surface, dark text, hairline) over the video; in
-          dark mode it stays the transparent overlay on the scrim. */}
-      <div className="pointer-events-none absolute inset-x-0 top-0 z-30 mx-auto flex w-full items-start border-b border-black/10 bg-white/90 px-4 pb-1 pt-[calc(0.75rem+env(safe-area-inset-top))] backdrop-blur dark:border-transparent dark:bg-transparent dark:pb-0 dark:backdrop-blur-none lg:w-[calc(min(100dvh,820px)*9/16)]">
-        <button
-          type="button"
-          aria-label="Create"
-          onClick={() => window.dispatchEvent(new Event("dixlen:create"))}
-          className="pointer-events-auto flex h-11 w-11 items-center justify-center rounded-full text-vk-text dark:text-white dark:drop-shadow-[0_1px_8px_rgba(0,0,0,0.85)]"
-        >
-          <IconPlus className="h-8 w-8" />
-        </button>
-        <div className="pointer-events-auto mx-auto flex items-center gap-6 pt-1.5">
-          <button
-            type="button"
-            onClick={() => switchFeed(false)}
-            aria-pressed={!friendsOnly}
-            className={`flex min-h-11 items-center gap-1 text-[20px] font-bold dark:drop-shadow-[0_1px_8px_rgba(0,0,0,0.85)] ${
-              friendsOnly
-                ? "text-black/55 dark:text-white/85"
-                : "text-vk-text dark:text-white"
-            }`}
-          >
-            Reels
-            <IconChevronDown className="h-4 w-4" />
-          </button>
-          <button
-            type="button"
-            onClick={() => switchFeed(true)}
-            aria-pressed={friendsOnly}
-            className={`flex min-h-11 items-center gap-2 text-[20px] font-semibold dark:drop-shadow-[0_1px_8px_rgba(0,0,0,0.85)] ${
-              friendsOnly
-                ? "text-vk-text dark:text-white"
-                : "text-black/55 dark:text-white/85"
-            }`}
-          >
-            Friends
-            {contacts.length > 0 && (
-              <span className="flex -space-x-2.5" aria-hidden="true">
-                {contacts.slice(0, 3).map((u) =>
-                  u.avatar_url ? (
-                    <img
-                      key={u.id}
-                      src={u.avatar_url}
-                      alt=""
-                      className="h-6 w-6 rounded-full border-2 border-black/30 object-cover"
-                    />
-                  ) : (
-                    <span
-                      key={u.id}
-                      className="flex h-6 w-6 items-center justify-center rounded-full border-2 border-black/30 bg-vk-violet text-[10px] font-bold text-white"
-                    >
-                      {u.username.charAt(0).toUpperCase()}
-                    </span>
-                  ),
-                )}
-              </span>
-            )}
-          </button>
-        </div>
-        <span className="h-11 w-11" aria-hidden="true" />
-      </div>
+      {/* Fixed top tabs (TikTok pattern): create / Following /
+          For You / search stay put while reels scroll underneath.
+          Hidden in clear-display mode. Theme-aware since
+          2026-12-13 (light bar in light mode; gradient scrim +
+          white text in dark mode). */}
+      {!clearDisplay && (
+        <>
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute inset-x-0 top-0 z-20 h-28 bg-gradient-to-b from-black/60 via-black/30 to-transparent opacity-0 dark:opacity-100 lg:mx-auto lg:w-[calc(min(100dvh,820px)*9/16)]"
+          />
+          <div className="pointer-events-none absolute inset-x-0 top-0 z-30 mx-auto flex w-full items-start border-b border-black/10 bg-white/90 px-4 pb-1 pt-[calc(0.75rem+env(safe-area-inset-top))] backdrop-blur dark:border-transparent dark:bg-transparent dark:pb-0 dark:backdrop-blur-none lg:w-[calc(min(100dvh,820px)*9/16)]">
+            <button
+              type="button"
+              aria-label="Create"
+              onClick={() => window.dispatchEvent(new Event("dixlen:create"))}
+              className="pointer-events-auto flex h-11 w-11 items-center justify-center rounded-full text-vk-text dark:text-white dark:drop-shadow-[0_1px_8px_rgba(0,0,0,0.85)]"
+            >
+              <IconPlus className="h-8 w-8" />
+            </button>
+            <div
+              role="tablist"
+              aria-label="Reels feed"
+              className="pointer-events-auto mx-auto flex items-center gap-7 pt-1.5"
+            >
+              {(
+                [
+                  { label: "Following", followingTab: true },
+                  { label: "For You", followingTab: false },
+                ] as const
+              ).map((tab) => {
+                const selected = followingOnly === tab.followingTab;
+                return (
+                  <button
+                    key={tab.label}
+                    type="button"
+                    role="tab"
+                    aria-selected={selected}
+                    onClick={() => switchFeed(tab.followingTab)}
+                    className={`relative flex min-h-11 items-center text-[17px] dark:drop-shadow-[0_1px_8px_rgba(0,0,0,0.85)] ${
+                      selected
+                        ? "font-bold text-vk-text dark:text-white"
+                        : "font-semibold text-black/55 dark:text-white/70"
+                    }`}
+                  >
+                    {tab.label}
+                    {selected && (
+                      <span
+                        aria-hidden="true"
+                        className="absolute inset-x-1 bottom-1 h-[3px] rounded-full bg-current"
+                      />
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+            <Link
+              href="/search"
+              aria-label="Search"
+              className="pointer-events-auto flex h-11 w-11 items-center justify-center rounded-full text-vk-text dark:text-white dark:drop-shadow-[0_1px_8px_rgba(0,0,0,0.85)]"
+            >
+              <IconIgSearch className="h-7 w-7" />
+            </Link>
+          </div>
+        </>
+      )}
 
       {/* Desktop mouse navigation: visible prev/next beside the
           stage, so Reels never depends on wheel deltas alone. */}
-      <div className="absolute right-5 top-1/2 z-30 hidden -translate-y-1/2 flex-col gap-3 lg:flex">
+      <div
+        className={`absolute right-5 top-1/2 z-30 hidden -translate-y-1/2 flex-col gap-3 ${
+          clearDisplay ? "" : "lg:flex"
+        }`}
+      >
         <button
           type="button"
           aria-label="Previous reel"
@@ -1759,7 +1809,18 @@ function ReelsInner() {
             </>
           )}
           {sheet === "share" && (
-            <ShareSheet reel={reel} onNotice={showNotice} />
+            <ShareSheet
+              reel={reel}
+              onNotice={showNotice}
+              reposted={reposted.has(reel.id)}
+              isOwn={
+                (realUser?.username ?? user?.username) ===
+                reel.author.username
+              }
+              onRepost={() => repostReel(reel)}
+              onReport={() => setSheet("report")}
+              onNotInterested={() => dismissReel(reel)}
+            />
           )}
           {sheet === "more" && (
             <MoreSheet
@@ -1780,11 +1841,7 @@ function ReelsInner() {
                 setSheet(null);
                 showNotice("Thanks, we will show more like this");
               }}
-              onNotInterested={() => {
-                setSheet(null);
-                showNotice("Got it, showing less like this");
-                goTo(active + 1);
-              }}
+              onNotInterested={() => dismissReel(reel)}
               onReport={() => setSheet("report")}
             />
           )}
@@ -1992,7 +2049,6 @@ function ReelVideo(props: {
       autoPlay={props.playing && props.isActive}
       preload={props.isActive || props.isNext ? "auto" : "metadata"}
       controlsList="nodownload"
-      disablePictureInPicture
       draggable={false}
       onContextMenu={(e) => e.preventDefault()}
       onLoadedMetadata={(e) => {
@@ -2047,7 +2103,6 @@ function ReelStage(props: {
   reactionTotal: number;
   onReact: (reaction: ReactionKey) => void;
   saved: boolean;
-  reposted: boolean;
   following: boolean;
   /** Server follow state for this author has landed (button live). */
   followKnown: boolean;
@@ -2055,10 +2110,17 @@ function ReelStage(props: {
   isOwn: boolean;
   commentCount: number;
   sectionRef: (el: HTMLElement | null) => void;
+  /** Clear display: rail, caption and scrub bar hidden. */
+  clearDisplay: boolean;
+  onToggleClearDisplay: () => void;
+  /** Auto-scroll: advance to the next reel when this one ends. */
+  autoScroll: boolean;
+  onToggleAutoScroll: () => void;
+  onLongPressMenuChange: (open: boolean) => void;
+  onNotice: (text: string) => void;
   onMediaTap: () => void;
   onLike: () => void;
   onComment: () => void;
-  onRepost: () => void;
   onShare: () => void;
   onSave: () => void;
   onMore: () => void;
@@ -2121,7 +2183,15 @@ function ReelStage(props: {
   const [duration, setDuration] = useState(0);
   const [scrubRatio, setScrubRatio] = useState<number | null>(null);
   const [speed2x, setSpeed2x] = useState(false);
+  // Long-press menu playback speed (0.5x-2x). The hold-right-side
+  // 2x is temporary on top of it: releasing restores this speed,
+  // not always 1x.
+  const [speed, setSpeed] = useState(1);
+  const speedRef = useRef(1);
+  speedRef.current = speed;
+  const [menuOpen, setMenuOpen] = useState(false);
   const holdTimerRef = useRef<number | null>(null);
+  const longPressTimerRef = useRef<number | null>(null);
   const holdStartRef = useRef<{ x: number; y: number } | null>(null);
   const suppressTapRef = useRef(false);
   const endHold = useCallback(() => {
@@ -2129,8 +2199,13 @@ function ReelStage(props: {
       window.clearTimeout(holdTimerRef.current);
       holdTimerRef.current = null;
     }
+    if (longPressTimerRef.current) {
+      window.clearTimeout(longPressTimerRef.current);
+      longPressTimerRef.current = null;
+    }
     holdStartRef.current = null;
-    if (videoElRef.current) videoElRef.current.playbackRate = 1;
+    if (videoElRef.current)
+      videoElRef.current.playbackRate = speedRef.current;
     setSpeed2x(false);
   }, []);
   useEffect(() => {
@@ -2138,8 +2213,65 @@ function ReelStage(props: {
       endHold();
       setScrubRatio(null);
       setWaiting(false);
+      setMenuOpen(false);
     }
   }, [props.isActive, endHold]);
+  // Apply the chosen speed whenever it changes or this reel
+  // becomes active (activation restarts the element).
+  useEffect(() => {
+    if (props.isActive && videoElRef.current && !speed2x)
+      videoElRef.current.playbackRate = speed;
+  }, [speed, props.isActive, speed2x]);
+  const { onLongPressMenuChange } = props;
+  useEffect(() => {
+    if (props.isActive) onLongPressMenuChange(menuOpen);
+  }, [menuOpen, props.isActive, onLongPressMenuChange]);
+  useEffect(() => {
+    if (!menuOpen) return;
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setMenuOpen(false);
+    };
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
+  }, [menuOpen]);
+  const pipSupported =
+    typeof document !== "undefined" &&
+    (document.pictureInPictureEnabled ||
+      typeof (
+        videoElRef.current as
+          | (HTMLVideoElement & {
+              webkitSupportsPresentationMode?: (mode: string) => boolean;
+            })
+          | null
+      )?.webkitSupportsPresentationMode === "function");
+  const togglePictureInPicture = async () => {
+    const video = videoElRef.current as
+      | (HTMLVideoElement & {
+          webkitSetPresentationMode?: (mode: string) => void;
+          webkitPresentationMode?: string;
+        })
+      | null;
+    if (!video) return;
+    try {
+      if (document.pictureInPictureElement) {
+        await document.exitPictureInPicture();
+      } else if (typeof video.requestPictureInPicture === "function") {
+        await video.requestPictureInPicture();
+      } else if (video.webkitSetPresentationMode) {
+        video.webkitSetPresentationMode(
+          video.webkitPresentationMode === "picture-in-picture"
+            ? "inline"
+            : "picture-in-picture",
+        );
+      } else {
+        props.onNotice("Picture in picture is not available here");
+        return;
+      }
+      setMenuOpen(false);
+    } catch {
+      props.onNotice("Picture in picture could not start");
+    }
+  };
   const seekToRatio = useCallback(
     (ratio: number) => {
       const v = videoElRef.current;
@@ -2175,8 +2307,8 @@ function ReelStage(props: {
           aria-label={
             isVideo
               ? props.playing
-                ? "Pause reel"
-                : "Play reel"
+                ? "Pause reel. Long-press for playback options"
+                : "Play reel. Long-press for playback options"
               : `Post by ${reel.author.username}. Double-tap to like`
           }
           onClick={() => {
@@ -2186,21 +2318,40 @@ function ReelStage(props: {
             }
             props.onMediaTap();
           }}
-          onContextMenu={(e) => e.preventDefault()}
+          onContextMenu={(e) => {
+            e.preventDefault();
+            // Desktop right-click opens the same menu as a
+            // long-press (TikTok pattern).
+            if (isVideo && props.isActive) setMenuOpen(true);
+          }}
           onPointerDown={(e) => {
             if (!isVideo || !props.isActive || !e.isPrimary || e.button > 0)
               return;
             const rect = e.currentTarget.getBoundingClientRect();
-            // Hold on the right side = 2x while held (Instagram).
-            if (e.clientX - rect.left < rect.width * 0.55) return;
             holdStartRef.current = { x: e.clientX, y: e.clientY };
-            if (holdTimerRef.current) window.clearTimeout(holdTimerRef.current);
-            holdTimerRef.current = window.setTimeout(() => {
-              holdTimerRef.current = null;
-              suppressTapRef.current = true;
-              if (videoElRef.current) videoElRef.current.playbackRate = 2;
-              setSpeed2x(true);
-            }, 350);
+            // Hold on the right side = 2x while held (Instagram);
+            // long-press anywhere else opens the playback menu
+            // (speed, clear display, auto-scroll, PiP).
+            if (e.clientX - rect.left >= rect.width * 0.55) {
+              if (holdTimerRef.current)
+                window.clearTimeout(holdTimerRef.current);
+              holdTimerRef.current = window.setTimeout(() => {
+                holdTimerRef.current = null;
+                suppressTapRef.current = true;
+                if (videoElRef.current)
+                  videoElRef.current.playbackRate = 2;
+                setSpeed2x(true);
+              }, 350);
+            } else {
+              if (longPressTimerRef.current)
+                window.clearTimeout(longPressTimerRef.current);
+              longPressTimerRef.current = window.setTimeout(() => {
+                longPressTimerRef.current = null;
+                suppressTapRef.current = true;
+                navigator.vibrate?.(10);
+                setMenuOpen(true);
+              }, 500);
+            }
           }}
           onPointerMove={(e) => {
             const start = holdStartRef.current;
@@ -2210,6 +2361,8 @@ function ReelStage(props: {
               (Math.abs(e.clientX - start.x) > 14 ||
                 Math.abs(e.clientY - start.y) > 14)
             ) {
+              // A swipe starting on the reel must not open the
+              // menu or engage 2x mid-scroll.
               endHold();
             }
           }}
@@ -2308,7 +2461,7 @@ function ReelStage(props: {
         {/* Sound toggle lives above the center play icon and only
             shows while paused (Martin screenshot, 2026-12-13);
             no standalone sound button during playback. */}
-        {props.isActive && isVideo && !props.playing && (
+        {props.isActive && isVideo && !props.playing && !props.clearDisplay && (
           <button
             type="button"
             data-reels-sound-toggle
@@ -2321,9 +2474,68 @@ function ReelStage(props: {
           </button>
         )}
 
-        {/* Right action rail: heart / comment / repost / share /
-            save / more, compact count under each (Instagram). */}
-        <div className="absolute bottom-20 right-2.5 z-10 flex flex-col items-center gap-4">
+        {/* Right action rail (TikTok pattern): author avatar with
+            follow badge, then heart / comment / save / share with
+            compact counts, more at the bottom. Repost lives in
+            the share sheet. */}
+        <div
+          className={`absolute bottom-20 right-2.5 z-10 flex-col items-center gap-3 ${
+            props.clearDisplay ? "hidden" : "flex"
+          }`}
+        >
+          <div className="relative mb-1.5">
+            <Link
+              href={profileHref(reel.author.username)}
+              aria-label={`${reel.author.username} profile`}
+              className="block"
+            >
+              {reel.author.is_bot || botForUsername(reel.author.username) ? (
+                <BotAvatar username={reel.author.username} size={48} />
+              ) : reel.author.avatar_url ? (
+                <img
+                  src={assetUrl(reel.author.avatar_url)}
+                  alt=""
+                  aria-hidden="true"
+                  className="h-12 w-12 rounded-full border-2 border-white object-cover"
+                />
+              ) : (
+                <span className="flex h-12 w-12 items-center justify-center rounded-full border-2 border-white bg-vk-violet text-base font-bold text-white">
+                  {reel.author.username.charAt(0).toUpperCase()}
+                </span>
+              )}
+            </Link>
+            {!props.isOwn && (
+              <button
+                type="button"
+                disabled={!props.followKnown || props.followBusy}
+                aria-busy={!props.followKnown || props.followBusy}
+                aria-pressed={props.following}
+                aria-label={
+                  !props.followKnown
+                    ? `Loading follow state for @${reel.author.username}`
+                    : props.following
+                      ? `Following @${reel.author.username}. Tap to unfollow`
+                      : `Follow @${reel.author.username}`
+                }
+                onClick={() =>
+                  props.following
+                    ? setConfirmingUnfollow(true)
+                    : props.onFollow()
+                }
+                className={`absolute -bottom-2.5 left-1/2 flex h-5 w-5 -translate-x-1/2 items-center justify-center rounded-full shadow after:absolute after:-inset-2.5 after:content-[''] disabled:opacity-60 ${
+                  props.following
+                    ? "bg-white text-[#fe2c55]"
+                    : "bg-[#fe2c55] text-white"
+                }`}
+              >
+                {props.following ? (
+                  <IconCheck className="h-3.5 w-3.5" />
+                ) : (
+                  <IconPlus className="h-3.5 w-3.5" />
+                )}
+              </button>
+            )}
+          </div>
           <div
             className="relative"
             ref={pickerWrapRef}
@@ -2422,13 +2634,11 @@ function ReelStage(props: {
             <IconIgComment className="h-8 w-8 text-white" />
           </RailAction>
           <RailAction
-            label={`${props.reposted ? "Remove repost" : "Repost"}, ${countNoun(reel.reposts, "repost")}`}
-            count={fmt(reel.reposts)}
-            onClick={props.onRepost}
+            label={`Save, ${countNoun(reel.saves + (props.saved ? 1 : 0), "save")}`}
+            count={fmt(reel.saves + (props.saved ? 1 : 0))}
+            onClick={props.onSave}
           >
-            <IconIgRepost
-              className={`h-8 w-8 ${props.reposted ? "text-emerald-400" : "text-white"}`}
-            />
+            <IconIgBookmark filled={props.saved} className="h-8 w-8 text-white" />
           </RailAction>
           <RailAction
             label={`Share, ${countNoun(reel.shares, "share")}`}
@@ -2437,47 +2647,26 @@ function ReelStage(props: {
           >
             <IconIgChat className="h-8 w-8 text-white" />
           </RailAction>
-          <RailAction
-            label={`Save, ${countNoun(reel.saves + (props.saved ? 1 : 0), "save")}`}
-            count={fmt(reel.saves + (props.saved ? 1 : 0))}
-            onClick={props.onSave}
-          >
-            <IconIgBookmark filled={props.saved} className="h-8 w-8 text-white" />
-          </RailAction>
           <RailAction label="More options" onClick={props.onMore}>
             <IconIgMoreLines className="h-8 w-8 text-white" />
           </RailAction>
         </div>
 
-        {/* Author + caption */}
-        <div className="absolute bottom-7 left-4 right-20 z-10">
+        {/* Author + caption: @handle with the follow pill beside
+            it (Shorts subscribe-pill pattern); the avatar itself
+            lives on the right rail. */}
+        <div
+          className={`absolute bottom-7 left-4 right-20 z-10 ${
+            props.clearDisplay ? "hidden" : ""
+          }`}
+        >
           <div className="flex items-center gap-2.5">
             <>
               <Link
                 href={profileHref(reel.author.username)}
-                aria-label={`${reel.author.username} profile`}
-                className="shrink-0"
+                className="truncate text-[15px] font-bold text-white drop-shadow-[0_1px_6px_rgba(0,0,0,0.7)]"
               >
-                {reel.author.is_bot || botForUsername(reel.author.username) ? (
-                  <BotAvatar username={reel.author.username} size={40} />
-                ) : reel.author.avatar_url ? (
-                  <img
-                    src={assetUrl(reel.author.avatar_url)}
-                    alt=""
-                    aria-hidden="true"
-                    className="h-10 w-10 rounded-full border border-white/40 object-cover"
-                  />
-                ) : (
-                  <span className="flex h-10 w-10 items-center justify-center rounded-full border border-white/40 bg-vk-violet text-sm font-bold text-white">
-                    {reel.author.username.charAt(0).toUpperCase()}
-                  </span>
-                )}
-              </Link>
-              <Link
-                href={profileHref(reel.author.username)}
-                className="truncate text-[15px] font-bold drop-shadow-[0_1px_6px_rgba(0,0,0,0.7)]"
-              >
-                {reel.author.username}
+                @{reel.author.username}
               </Link>
               {(reel.author.is_bot || botForUsername(reel.author.username)) && (
                 <AiBadge />
@@ -2526,10 +2715,10 @@ function ReelStage(props: {
                         ? `Following @${reel.author.username}. Tap to unfollow`
                         : `Follow @${reel.author.username}`
                   }
-                  className={`min-h-9 shrink-0 rounded-full border px-4 text-sm font-semibold transition-colors disabled:opacity-60 ${
+                  className={`min-h-9 shrink-0 rounded-full border px-4 text-sm font-bold transition-colors disabled:opacity-60 ${
                     props.following
-                      ? "border-white bg-white text-black"
-                      : "border-white/80 bg-black/20 text-white hover:bg-black/40"
+                      ? "border-white/35 bg-white/15 text-white backdrop-blur-sm hover:bg-white/25"
+                      : "border-white bg-white text-black hover:bg-white/90"
                   }`}
                 >
                   {!props.followKnown
@@ -2566,9 +2755,21 @@ function ReelStage(props: {
           )}
         </div>
 
+        {/* Clear display exit: the one control that stays. */}
+        {props.clearDisplay && props.isActive && (
+          <button
+            type="button"
+            aria-label="Show controls"
+            onClick={props.onToggleClearDisplay}
+            className="absolute bottom-6 right-3 z-20 flex h-11 w-11 items-center justify-center rounded-full bg-black/35 text-white/85 backdrop-blur-sm transition-transform active:scale-95"
+          >
+            <IconIgEye className="h-6 w-6" />
+          </button>
+        )}
+
         {/* Draggable progress: buffered track, played fill, thumb
             and time preview while scrubbing (video only). */}
-        {isVideo && props.isActive && (
+        {isVideo && props.isActive && !props.clearDisplay && (
           <div
             className="absolute inset-x-0 bottom-0 z-20 flex h-7 cursor-pointer touch-none items-end"
             role="slider"
@@ -2623,6 +2824,132 @@ function ReelStage(props: {
                 className={`absolute top-1/2 -translate-x-1/2 -translate-y-1/2 rounded-full bg-white shadow ${scrubRatio !== null ? "h-3.5 w-3.5" : "h-2.5 w-2.5"}`}
                 style={{ left: `${shownRatio * 100}%` }}
               />
+            </div>
+          </div>
+        )}
+
+        {/* Long-press menu (TikTok pattern): playback speed,
+            clear display, auto-scroll, picture in picture. */}
+        {menuOpen && props.isActive && (
+          <div className="absolute inset-0 z-40">
+            <button
+              type="button"
+              aria-label="Close playback options"
+              onClick={() => setMenuOpen(false)}
+              className="dx-fade-in absolute inset-0 cursor-default bg-black/45"
+            />
+            <div
+              role="menu"
+              aria-label="Playback options"
+              className="dx-sheet-up absolute inset-x-3 bottom-3 rounded-3xl bg-[#16181d]/95 p-4 text-white shadow-2xl backdrop-blur"
+            >
+              <div className="flex items-center justify-between gap-3 px-1">
+                <h2 className="text-[15px] font-bold">Playback speed</h2>
+                <span className="text-xs text-white/55">
+                  Hold right side for 2×
+                </span>
+              </div>
+              <div
+                role="group"
+                aria-label="Playback speed"
+                className="mt-2.5 flex gap-1.5"
+              >
+                {[0.5, 0.75, 1, 1.25, 1.5, 2].map((value) => (
+                  <button
+                    key={value}
+                    type="button"
+                    aria-pressed={speed === value}
+                    onClick={() => setSpeed(value)}
+                    className={`min-h-11 flex-1 rounded-full text-sm font-bold transition-colors ${
+                      speed === value
+                        ? "bg-white text-black"
+                        : "bg-white/10 text-white hover:bg-white/20"
+                    }`}
+                  >
+                    {value}×
+                  </button>
+                ))}
+              </div>
+              <div className="mt-2 divide-y divide-white/10">
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={props.clearDisplay}
+                  onClick={() => {
+                    props.onToggleClearDisplay();
+                    setMenuOpen(false);
+                  }}
+                  className="flex min-h-14 w-full items-center gap-4 px-1 text-left"
+                >
+                  <IconIgEye className="h-6 w-6 shrink-0" />
+                  <span className="min-w-0 flex-1">
+                    <span className="block text-[15px] font-medium">
+                      Clear display
+                    </span>
+                    <span className="block text-[13px] text-white/55">
+                      Hide buttons and caption
+                    </span>
+                  </span>
+                  <span
+                    aria-hidden="true"
+                    className={`relative h-8 w-[52px] shrink-0 rounded-full transition-colors ${
+                      props.clearDisplay ? "bg-sky-500" : "bg-white/25"
+                    }`}
+                  >
+                    <span
+                      className={`absolute top-1 h-6 w-6 rounded-full bg-white transition-all ${
+                        props.clearDisplay ? "left-[24px]" : "left-1"
+                      }`}
+                    />
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={props.autoScroll}
+                  onClick={props.onToggleAutoScroll}
+                  className="flex min-h-14 w-full items-center gap-4 px-1 text-left"
+                >
+                  <IconPlayCircle className="h-6 w-6 shrink-0" />
+                  <span className="min-w-0 flex-1">
+                    <span className="block text-[15px] font-medium">
+                      Auto-scroll
+                    </span>
+                    <span className="block text-[13px] text-white/55">
+                      Next reel when this one ends
+                    </span>
+                  </span>
+                  <span
+                    aria-hidden="true"
+                    className={`relative h-8 w-[52px] shrink-0 rounded-full transition-colors ${
+                      props.autoScroll ? "bg-sky-500" : "bg-white/25"
+                    }`}
+                  >
+                    <span
+                      className={`absolute top-1 h-6 w-6 rounded-full bg-white transition-all ${
+                        props.autoScroll ? "left-[24px]" : "left-1"
+                      }`}
+                    />
+                  </span>
+                </button>
+                {pipSupported && (
+                  <button
+                    type="button"
+                    onClick={() => void togglePictureInPicture()}
+                    className="flex min-h-14 w-full items-center gap-4 px-1 text-left"
+                  >
+                    <IconSmallView className="h-6 w-6 shrink-0" />
+                    <span className="min-w-0 flex-1">
+                      <span className="block text-[15px] font-medium">
+                        Picture in picture
+                      </span>
+                      <span className="block text-[13px] text-white/55">
+                        Keep watching in a floating window
+                      </span>
+                    </span>
+                  </button>
+                )}
+              </div>
             </div>
           </div>
         )}
@@ -2783,6 +3110,11 @@ function SheetShell(props: {
 function ShareSheet(props: {
   reel: ReelItem;
   onNotice: (text: string) => void;
+  reposted: boolean;
+  isOwn: boolean;
+  onRepost: () => void;
+  onReport: () => void;
+  onNotInterested: () => void;
 }) {
   const { realUser } = useAuth();
   const [query, setQuery] = useState("");
@@ -3009,15 +3341,32 @@ function ShareSheet(props: {
         )}
       </div>
 
-      <div className="flex shrink-0 justify-between gap-1 border-t border-white/10 px-3 pb-[calc(1rem+env(safe-area-inset-bottom))] pt-4">
-        <ShareAction
-          label="Add to story"
-          onClick={() =>
-            props.onNotice("Adding a reel to your story is not connected yet")
-          }
-        >
+      {/* TikTok share actions: copy link / repost / share /
+          WhatsApp / not interested / report. */}
+      <div className="dx-no-scrollbar flex shrink-0 gap-1 overflow-x-auto border-t border-white/10 px-3 pb-[calc(1rem+env(safe-area-inset-bottom))] pt-4">
+        <ShareAction label="Copy link" onClick={copyLink}>
           <span className="flex h-14 w-14 items-center justify-center rounded-full bg-white/10">
-            <IconStoryPlus className="h-7 w-7" />
+            <IconLinkCopy className="h-7 w-7" />
+          </span>
+        </ShareAction>
+        <ShareAction
+          label={props.reposted ? "Reposted" : "Repost"}
+          pressed={props.reposted}
+          onClick={props.onRepost}
+        >
+          <span
+            className={`flex h-14 w-14 items-center justify-center rounded-full ${
+              props.reposted
+                ? "bg-emerald-500/20 text-emerald-400"
+                : "bg-white/10"
+            }`}
+          >
+            <IconIgRepost className="h-7 w-7" />
+          </span>
+        </ShareAction>
+        <ShareAction label="Share" onClick={share}>
+          <span className="flex h-14 w-14 items-center justify-center rounded-full bg-white/10">
+            <IconShareNodes className="h-7 w-7" />
           </span>
         </ShareAction>
         <ShareAction
@@ -3034,26 +3383,20 @@ function ShareSheet(props: {
             <IconWhatsApp className="h-7 w-7" />
           </span>
         </ShareAction>
-        <ShareAction
-          label="WhatsApp Status"
-          onClick={() =>
-            props.onNotice("WhatsApp Status is not connected yet")
-          }
-        >
-          <span className="flex h-14 w-14 items-center justify-center rounded-full border-2 border-dashed border-[#25d366] bg-white/10 text-[#25d366]">
-            <IconWhatsApp className="h-6 w-6" />
-          </span>
-        </ShareAction>
-        <ShareAction label="Share" onClick={share}>
-          <span className="flex h-14 w-14 items-center justify-center rounded-full bg-white/10">
-            <IconShareNodes className="h-7 w-7" />
-          </span>
-        </ShareAction>
-        <ShareAction label="Copy link" onClick={copyLink}>
-          <span className="flex h-14 w-14 items-center justify-center rounded-full bg-white/10">
-            <IconLinkCopy className="h-7 w-7" />
-          </span>
-        </ShareAction>
+        {!props.isOwn && (
+          <ShareAction label="Not interested" onClick={props.onNotInterested}>
+            <span className="flex h-14 w-14 items-center justify-center rounded-full bg-white/10">
+              <IconXCircle className="h-7 w-7" />
+            </span>
+          </ShareAction>
+        )}
+        {!props.isOwn && (
+          <ShareAction label="Report" danger onClick={props.onReport}>
+            <span className="flex h-14 w-14 items-center justify-center rounded-full bg-red-500/15 text-red-400">
+              <IconReport className="h-7 w-7" />
+            </span>
+          </ShareAction>
+        )}
       </div>
     </>
   );
@@ -3062,13 +3405,18 @@ function ShareSheet(props: {
 function ShareAction(props: {
   label: string;
   onClick: () => void;
+  pressed?: boolean;
+  danger?: boolean;
   children: React.ReactNode;
 }) {
   return (
     <button
       type="button"
+      aria-pressed={props.pressed}
       onClick={props.onClick}
-      className="flex w-[68px] min-w-0 flex-col items-center gap-2 text-center text-[12px] font-medium leading-tight"
+      className={`flex w-[68px] shrink-0 flex-col items-center gap-2 text-center text-[12px] font-medium leading-tight ${
+        props.danger ? "text-red-400" : ""
+      }`}
     >
       {props.children}
       {props.label}
@@ -3198,7 +3546,7 @@ function PlaybackSheet(props: {
       icon: <IconVolume muted={props.muted} className="h-7 w-7" />,
     },
     {
-      label: "Autoplay next reel",
+      label: "Auto-scroll",
       hint: "Move on when this reel ends",
       value: props.autoplayNext,
       onClick: props.onToggleAutoplay,

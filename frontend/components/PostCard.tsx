@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { displayNameOf, timeAgo, type PostView } from "../lib/api";
 import { loginHref as loginHrefFor } from "../lib/login-href";
 import { useAuth } from "../lib/auth";
@@ -34,7 +35,14 @@ import {
   type RealPost,
 } from "../lib/posts-api";
 import { profileHref, shareReelUrl } from "../lib/profile-link";
-import { RealApiError } from "../lib/real-api";
+import { RealApiError, sendPostShare } from "../lib/real-api";
+import {
+  createDm,
+  isTestUsername,
+  listContacts,
+  searchUsers,
+  type SocialUser,
+} from "../lib/social-api";
 import { Avatar } from "./Avatar";
 import { LinkPreviewCard } from "./LinkPreviewCard";
 import { useOverlayFocus } from "../lib/use-overlay-focus";
@@ -55,6 +63,7 @@ import {
   IconImage,
   IconInfo,
   IconMute,
+  IconSend,
   IconShare,
   IconThumbsUp,
   IconVerified,
@@ -384,6 +393,326 @@ function ActionSentence({ post }: { post: PostView }) {
 type SafetyAction = "mute" | "block" | "report";
 type MenuView = "main" | "save" | "confirm" | "done" | "delete";
 
+/**
+ * Instagram-style share sheet: "Send to" a person (lands in the DM
+ * as a post_share card, same flow as the Reels sheet), with Copy
+ * link / native Share kept in the footer so the old one-tap copy
+ * is never lost. Real people only: DM contacts first, then
+ * username search; bots and test-pattern accounts never list.
+ */
+function ShareSheet({
+  postId,
+  caption,
+  shareUrl,
+  kindNoun,
+  onClose,
+  onCopyLink,
+  onSent,
+}: {
+  postId: string;
+  caption: string;
+  shareUrl: string;
+  kindNoun: string;
+  onClose: () => void;
+  onCopyLink: () => void;
+  onSent: () => void;
+}) {
+  const { realUser } = useAuth();
+  const [query, setQuery] = useState("");
+  const [contacts, setContacts] = useState<SocialUser[]>([]);
+  const [results, setResults] = useState<SocialUser[]>([]);
+  const [loading, setLoading] = useState(Boolean(realUser));
+  const [loadError, setLoadError] = useState("");
+  const [sentTo, setSentTo] = useState<Set<string>>(new Set());
+  const [sendingTo, setSendingTo] = useState<string | null>(null);
+  const [notice, setNotice] = useState("");
+  const panelRef = useOverlayFocus(true, onClose);
+
+  useEffect(() => {
+    const previous = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    return () => {
+      document.body.style.overflow = previous;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!realUser) return;
+    let cancelled = false;
+    listContacts()
+      .then((rows) => {
+        if (cancelled) return;
+        setContacts(
+          rows.filter(
+            (u) =>
+              !u.is_bot &&
+              !isTestUsername(u.username) &&
+              u.username !== realUser.username,
+          ),
+        );
+      })
+      .catch(() => {
+        if (!cancelled)
+          setLoadError(
+            "Your contacts could not be loaded. Search by username instead.",
+          );
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [realUser]);
+
+  useEffect(() => {
+    const q = query.trim();
+    if (!realUser || !q) {
+      setResults([]);
+      return;
+    }
+    let cancelled = false;
+    const timer = window.setTimeout(() => {
+      searchUsers(q)
+        .then((rows) => {
+          if (!cancelled)
+            setResults(rows.filter((u) => u.username !== realUser.username));
+        })
+        .catch(() => {
+          if (!cancelled) setResults([]);
+        });
+    }, 250);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [query, realUser]);
+
+  const q = query.trim().toLowerCase();
+  const people = q
+    ? [
+        ...contacts.filter(
+          (u) =>
+            u.username.includes(q) ||
+            u.display_name.toLowerCase().includes(q),
+        ),
+        ...results.filter(
+          (u) => !contacts.some((c) => c.username === u.username),
+        ),
+      ]
+    : contacts;
+
+  const sendTo = async (person: SocialUser) => {
+    if (sentTo.has(person.username) || sendingTo) return;
+    setSendingTo(person.username);
+    setNotice("");
+    try {
+      const conversationId = await createDm(person.username);
+      await sendPostShare(conversationId, postId, {
+        caption: caption.trim() || undefined,
+      });
+      setSentTo((prev) => new Set(prev).add(person.username));
+      setNotice(`Sent to @${person.username}`);
+      onSent();
+    } catch (err) {
+      setNotice(
+        err instanceof Error
+          ? err.message
+          : `Could not send to @${person.username}. Try again.`,
+      );
+    } finally {
+      setSendingTo(null);
+    }
+  };
+
+  const nativeShare = async () => {
+    if (navigator.share) {
+      try {
+        await navigator.share({ title: `Dixlen ${kindNoun}`, url: shareUrl });
+        onClose();
+        return;
+      } catch {
+        /* dismissed: stay in the sheet */
+        return;
+      }
+    }
+    onCopyLink();
+    onClose();
+  };
+
+  return createPortal(
+    <div className="fixed inset-0 z-[90] flex items-end justify-center sm:items-center">
+      <button
+        type="button"
+        aria-label="Close share sheet"
+        onClick={onClose}
+        className="dx-fade-in absolute inset-0 cursor-default bg-black/55"
+      />
+      <div
+        ref={panelRef}
+        role="dialog"
+        aria-modal="true"
+        aria-label={`Share this ${kindNoun}`}
+        className="dx-sheet-up relative flex max-h-[82dvh] w-full max-w-md flex-col rounded-t-3xl bg-white pb-[env(safe-area-inset-bottom)] dark:bg-vk-dark-card sm:rounded-3xl"
+      >
+        <div
+          aria-hidden="true"
+          className="mx-auto mt-2.5 h-1 w-10 shrink-0 rounded-full bg-vk-border dark:bg-vk-dark-border"
+        />
+        <div className="flex shrink-0 items-center justify-between px-5 pb-1 pt-2">
+          <h2 className="text-base font-bold text-vk-text dark:text-vk-dark-text">
+            Share
+          </h2>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Close"
+            className="dx-icon-btn -mr-2"
+          >
+            <IconX className="h-5 w-5" />
+          </button>
+        </div>
+
+        {realUser ? (
+          <>
+            <div className="shrink-0 px-5 pb-2">
+              <label className="flex min-h-11 items-center rounded-xl bg-vk-highlight px-3.5 dark:bg-vk-dark-alt">
+                <span className="sr-only">Search people</span>
+                <input
+                  value={query}
+                  onChange={(e) => setQuery(e.target.value)}
+                  placeholder="Search"
+                  className="min-w-0 flex-1 bg-transparent text-base text-vk-text outline-none placeholder:text-vk-text-alt2 dark:text-vk-dark-text dark:placeholder:text-vk-dark-muted2"
+                />
+                {query && (
+                  <button
+                    type="button"
+                    aria-label="Clear search"
+                    onClick={() => setQuery("")}
+                    className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-vk-text-alt dark:text-vk-dark-muted"
+                  >
+                    <IconX className="h-4 w-4" />
+                  </button>
+                )}
+              </label>
+            </div>
+            <div className="min-h-0 flex-1 overflow-y-auto px-5 py-2">
+              {loading ? (
+                <p
+                  role="status"
+                  className="py-10 text-center text-sm text-vk-text-alt dark:text-vk-dark-muted"
+                >
+                  Loading your people…
+                </p>
+              ) : people.length === 0 ? (
+                <p className="py-10 text-center text-sm leading-6 text-vk-text-alt dark:text-vk-dark-muted">
+                  {q
+                    ? `No people match “${query.trim()}”.`
+                    : loadError ||
+                      "No chats yet. Search a username to send this."}
+                </p>
+              ) : (
+                <>
+                  {!q && (
+                    <p className="pb-3 text-sm font-semibold text-vk-text dark:text-vk-dark-text">
+                      Send to
+                    </p>
+                  )}
+                  <ul className="grid grid-cols-4 gap-x-2 gap-y-5 pb-2">
+                    {people.map((person) => {
+                      const sent = sentTo.has(person.username);
+                      const sending = sendingTo === person.username;
+                      return (
+                        <li key={person.id}>
+                          <button
+                            type="button"
+                            aria-pressed={sent}
+                            aria-label={
+                              sent
+                                ? `Sent to @${person.username}`
+                                : `Send to @${person.username}`
+                            }
+                            disabled={sending || sent}
+                            onClick={() => void sendTo(person)}
+                            className="flex w-full flex-col items-center gap-1.5 rounded-2xl transition-transform active:scale-95 disabled:opacity-70"
+                          >
+                            <span className="relative">
+                              <Avatar
+                                username={person.username}
+                                displayName={person.display_name}
+                                avatarUrl={person.avatar_url}
+                                pixelSize={64}
+                                ring={false}
+                              />
+                              {sent && (
+                                <span className="dx-reaction-pop absolute bottom-0 right-0 flex h-6 w-6 items-center justify-center rounded-full bg-sky-500 text-white ring-2 ring-white dark:ring-vk-dark-card">
+                                  <IconCheck className="h-3.5 w-3.5" />
+                                </span>
+                              )}
+                            </span>
+                            <span className="w-full truncate text-center text-[13px] font-medium text-vk-text dark:text-vk-dark-text">
+                              {sending
+                                ? "Sending…"
+                                : sent
+                                  ? "Sent"
+                                  : person.username}
+                            </span>
+                          </button>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                </>
+              )}
+            </div>
+          </>
+        ) : (
+          <p className="px-5 py-6 text-center text-sm leading-6 text-vk-text-alt dark:text-vk-dark-muted">
+            Log in to send this {kindNoun} to a friend. Copy link still
+            works below.
+          </p>
+        )}
+
+        {notice && (
+          <p
+            role="status"
+            className="dx-pop shrink-0 px-5 pb-1 text-center text-sm font-semibold text-vk-text dark:text-vk-dark-text"
+          >
+            {notice}
+          </p>
+        )}
+
+        <div className="flex shrink-0 items-start justify-center gap-6 border-t border-vk-divider px-5 py-4 dark:border-vk-dark-border">
+          <button
+            type="button"
+            onClick={() => {
+              onCopyLink();
+              onClose();
+            }}
+            className="flex w-[72px] flex-col items-center gap-1.5 text-[13px] font-medium text-vk-text transition-transform active:scale-95 dark:text-vk-dark-text"
+          >
+            <span className="flex h-14 w-14 items-center justify-center rounded-full bg-vk-highlight dark:bg-vk-dark-alt">
+              <IconShare className="h-6 w-6" />
+            </span>
+            Copy link
+          </button>
+          <button
+            type="button"
+            onClick={() => void nativeShare()}
+            className="flex w-[72px] flex-col items-center gap-1.5 text-[13px] font-medium text-vk-text transition-transform active:scale-95 dark:text-vk-dark-text"
+          >
+            <span className="flex h-14 w-14 items-center justify-center rounded-full bg-vk-highlight dark:bg-vk-dark-alt">
+              <IconSend className="h-6 w-6" />
+            </span>
+            Share via…
+          </button>
+        </div>
+      </div>
+    </div>,
+    document.body,
+  );
+}
+
 export function PostCard({
   post: initialPost,
   defaultCommentsOpen = false,
@@ -430,7 +759,21 @@ export function PostCard({
   const [repostBusy, setRepostBusy] = useState(false);
   const [actionError, setActionError] = useState("");
   const [linkCopied, setLinkCopied] = useState(false);
+  const [shareOpen, setShareOpen] = useState(false);
   const [shareCount, setShareCount] = useState<number | null>(null);
+  // Double-tap heart burst on feed media + like-button pop.
+  const [burst, setBurst] = useState<{ x: number; y: number; key: number } | null>(null);
+  const [likePopKey, setLikePopKey] = useState(0);
+  const lastTapRef = useRef<{ t: number; href: string } | null>(null);
+  const navTimerRef = useRef<number | null>(null);
+  const burstTimerRef = useRef<number | null>(null);
+  useEffect(
+    () => () => {
+      if (navTimerRef.current) window.clearTimeout(navTimerRef.current);
+      if (burstTimerRef.current) window.clearTimeout(burstTimerRef.current);
+    },
+    [],
+  );
   const [, setSaveTick] = useState(0);
   const menuRef = useRef<HTMLDivElement>(null);
   const pickerRef = useRef<HTMLDivElement>(null);
@@ -701,6 +1044,7 @@ export function PostCard({
     // Picking my current reaction again removes it.
     const next = current === reaction ? null : reaction;
     reactionBusyRef.current = true;
+    if (next) setLikePopKey((k) => k + 1);
     applyReactionOptimistic(next);
     setActionError("");
     try {
@@ -932,15 +1276,15 @@ export function PostCard({
       window.setTimeout(() => setCopied(false), 2000);
     });
 
+  const shareUrl = isVideoMedia
+    ? shareReelUrl(effectivePostId)
+    : shareReelUrl(effectivePostId).replace(
+        `/reels?id=${encodeURIComponent(effectivePostId)}`,
+        `/posts/${encodeURIComponent(effectivePostId)}`,
+      );
+
   const sharePost = () =>
-    void copyText(
-      isVideoMedia
-        ? shareReelUrl(effectivePostId)
-        : shareReelUrl(effectivePostId).replace(
-            `/reels?id=${encodeURIComponent(effectivePostId)}`,
-            `/posts/${encodeURIComponent(effectivePostId)}`,
-          ),
-      () => {
+    void copyText(shareUrl, () => {
       setLinkCopied(true);
       window.setTimeout(() => setLinkCopied(false), 2000);
       // External share: count it for the author's insights. Own
@@ -954,6 +1298,59 @@ export function PostCard({
           });
       }
     });
+
+  // Instagram double-tap on feed media: heart burst at the tap
+  // point and Like (never un-like, never switch a reaction).
+  // Single tap keeps opening the post/Reels, after a short window
+  // that lets the second tap land; keyboard activation (detail 0)
+  // and modified clicks navigate immediately as before.
+  const onMediaClickCapture = (event: React.MouseEvent<HTMLDivElement>) => {
+    if (!feed) return;
+    const anchor = (event.target as HTMLElement).closest("a");
+    if (!anchor) return;
+    if (
+      event.metaKey ||
+      event.ctrlKey ||
+      event.shiftKey ||
+      event.altKey ||
+      event.button !== 0 ||
+      event.detail === 0
+    )
+      return;
+    const href = anchor.getAttribute("href");
+    if (!href) return;
+    event.preventDefault();
+    event.stopPropagation();
+    const now = Date.now();
+    const last = lastTapRef.current;
+    if (last && last.href === href && now - last.t < 300) {
+      lastTapRef.current = null;
+      if (navTimerRef.current) window.clearTimeout(navTimerRef.current);
+      navTimerRef.current = null;
+      if (!me || !realUser) {
+        router.push(loginHref);
+        return;
+      }
+      const rect = event.currentTarget.getBoundingClientRect();
+      setBurst({
+        x: ((event.clientX - rect.left) / rect.width) * 100,
+        y: ((event.clientY - rect.top) / rect.height) * 100,
+        key: now,
+      });
+      if (burstTimerRef.current) window.clearTimeout(burstTimerRef.current);
+      burstTimerRef.current = window.setTimeout(() => setBurst(null), 850);
+      if (!post.my_reaction) void onReact("like");
+      else setLikePopKey((k) => k + 1);
+      return;
+    }
+    lastTapRef.current = { t: now, href };
+    if (navTimerRef.current) window.clearTimeout(navTimerRef.current);
+    navTimerRef.current = window.setTimeout(() => {
+      navTimerRef.current = null;
+      lastTapRef.current = null;
+      router.push(href);
+    }, 280);
+  };
 
   const total = totalReactions(post.reaction_counts);
   const myReaction = REACTIONS.find((r) => r.key === post.my_reaction);
@@ -1029,7 +1426,7 @@ export function PostCard({
   // the feed around (the old in-flow "Link copied" pill and
   // appearing counts/labels shifted everything under the card).
   const actionBtn = feed
-    ? "flex h-11 min-w-0 items-center gap-1.5 px-1 text-sm font-semibold text-vk-text transition-opacity hover:opacity-70 dark:text-vk-dark-text"
+    ? "flex h-11 min-w-0 origin-left items-center gap-1.5 px-1 text-sm font-semibold text-vk-text transition hover:opacity-70 active:scale-95 dark:text-vk-dark-text"
     : "flex h-11 min-w-0 flex-1 items-center justify-center gap-1 rounded-full px-0 text-[13px] font-semibold transition-colors hover:bg-vk-highlight dark:hover:bg-vk-dark-alt sm:gap-1.5 sm:px-1 sm:text-sm";
   // Labels only where five of them truly fit; between 420-560px
   // "Comment" + count overflowed its fifth of the card and was
@@ -1115,10 +1512,16 @@ export function PostCard({
                 {post.author.verified && (
                   <IconVerified className="h-4 w-4 shrink-0" aria-label="Verified" />
                 )}
+                <span aria-hidden="true" className="shrink-0 text-vk-text-alt2 dark:text-vk-dark-muted2">•</span>
+                <span className="shrink-0 font-normal text-vk-text-alt dark:text-vk-dark-muted">
+                  {timeAgo(post.created_at)}
+                </span>
               </p>
-              <p className="truncate text-[13px] leading-5 text-vk-text-alt dark:text-vk-dark-muted">
-                {timeAgo(post.created_at)}{audienceLabel ? ` · ${audienceLabel}` : ""}
-              </p>
+              {audienceLabel && (
+                <p className="truncate text-[13px] leading-5 text-vk-text-alt dark:text-vk-dark-muted">
+                  {audienceLabel}
+                </p>
+              )}
             </>
           ) : (
             <>
@@ -1555,6 +1958,13 @@ export function PostCard({
           </Link>
         ))}
 
+      <div
+        className="relative touch-manipulation select-none [-webkit-touch-callout:none]"
+        onClickCapture={onMediaClickCapture}
+        onDoubleClick={(e) => {
+          if (feed) e.preventDefault();
+        }}
+      >
       {post.media && <MediaTile media={post.media} href={mediaHref} authorName={author.name} bleedClass={bleed} />}
 
       {post.poll && <PollBox poll={post.poll} />}
@@ -1595,6 +2005,23 @@ export function PostCard({
           />
         </Link>
       )}
+
+      {burst && (
+        <span
+          key={burst.key}
+          aria-hidden="true"
+          className="dx-heart-burst pointer-events-none absolute z-10"
+          style={{ left: `${burst.x}%`, top: `${burst.y}%` }}
+        >
+          <span className="block -translate-x-1/2 -translate-y-1/2">
+            <IconIgHeart
+              filled
+              className="h-24 w-24 text-white drop-shadow-[0_4px_16px_rgba(0,0,0,0.45)]"
+            />
+          </span>
+        </span>
+      )}
+      </div>
 
       {feed && mediaCount > 1 && (
         <div className="flex justify-center gap-1.5 pt-2" aria-hidden="true">
@@ -1645,7 +2072,11 @@ export function PostCard({
                 : "text-vk-text-alt dark:text-vk-dark-muted"
             }`}
           >
-            <span aria-hidden="true" className="w-5 shrink-0 text-center text-base leading-none">
+            <span
+              key={likePopKey}
+              aria-hidden="true"
+              className={`w-5 shrink-0 text-center text-base leading-none ${likePopKey > 0 && myReaction ? "dx-reaction-pop" : ""}`}
+            >
               {feed ? (
                 myReaction && myReaction.key !== "like" ? (
                   myReaction.emoji
@@ -1749,8 +2180,10 @@ export function PostCard({
         </button>
         <button
           type="button"
-          onClick={sharePost}
-          aria-label={`Copy link to this ${kindNoun}, ${shares} share${shares === 1 ? "" : "s"}`}
+          onClick={() => setShareOpen(true)}
+          aria-haspopup="dialog"
+          aria-expanded={shareOpen}
+          aria-label={`Share this ${kindNoun}, ${shares} share${shares === 1 ? "" : "s"}`}
           className={`${actionBtn} text-vk-text-alt dark:text-vk-dark-muted`}
         >
           <IconShare className={`${feed ? "h-6 w-6" : "h-[18px] w-[18px]"} shrink-0`} />
@@ -1785,8 +2218,17 @@ export function PostCard({
             {displayBody}
           </p>
           {displayBody.length > 90 && (
-            <button type="button" onClick={() => setCaptionExpanded((v) => !v)} className="min-h-11 text-sm text-vk-text-alt dark:text-vk-dark-muted">
+            <button type="button" onClick={() => setCaptionExpanded((v) => !v)} className="min-h-11 text-sm text-vk-text-alt transition-opacity hover:opacity-70 dark:text-vk-dark-muted">
               {captionExpanded ? "less" : "more"}
+            </button>
+          )}
+          {!commentsOpen && commentCount > 0 && (
+            <button
+              type="button"
+              onClick={() => setCommentsOpen(true)}
+              className="flex min-h-11 items-center text-sm text-vk-text-alt transition-opacity hover:opacity-70 dark:text-vk-dark-muted"
+            >
+              View all {commentCount} comment{commentCount === 1 ? "" : "s"}
             </button>
           )}
           <LinkPreviewCard text={displayBody} />
@@ -1822,6 +2264,20 @@ export function PostCard({
         </div>
       )}
 
+      {shareOpen && (
+        <ShareSheet
+          postId={effectivePostId}
+          caption={displayBody}
+          shareUrl={shareUrl}
+          kindNoun={kindNoun}
+          onClose={() => setShareOpen(false)}
+          onCopyLink={sharePost}
+          onSent={() =>
+            setShareCount((prev) => (prev ?? post.shares_count ?? 0) + 1)
+          }
+        />
+      )}
+
       {editingCaption && (
         <EditCaptionDialog
           post={{ id: effectivePostId, caption: displayBody }}
@@ -1832,4 +2288,3 @@ export function PostCard({
     </article>
   );
 }
-

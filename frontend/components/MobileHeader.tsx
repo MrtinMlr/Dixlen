@@ -55,12 +55,12 @@ const TITLES: Record<string, string> = {
 };
 
 const iconBtn =
-  "dx-press relative flex h-11 w-11 shrink-0 items-center justify-center rounded-full text-vk-text transition-colors hover:bg-vk-highlight focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-vk-violet dark:text-vk-dark-text dark:hover:bg-vk-dark-alt";
+  "dx-press relative flex h-11 w-11 shrink-0 items-center justify-center rounded-full text-vk-text hover:bg-vk-violet-soft hover:text-vk-violet-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-vk-violet dark:text-vk-dark-text dark:hover:bg-vk-violet/15 dark:hover:text-vk-violet-light";
 
 function Badge({ count }: { count: number }) {
   if (count <= 0) return null;
   return (
-    <span className="absolute right-1 top-1 flex h-[15px] min-w-[15px] items-center justify-center rounded-full bg-vk-red px-0.5 text-[9px] font-bold leading-none text-white ring-2 ring-white dark:ring-vk-dark-card">
+    <span key={count} className="dx-badge-pop absolute right-1 top-1 flex h-[15px] min-w-[15px] items-center justify-center rounded-full bg-vk-red px-0.5 text-[9px] font-bold leading-none text-white ring-2 ring-white dark:ring-vk-dark-card">
       {count > 99 ? "99+" : count}
     </span>
   );
@@ -284,7 +284,7 @@ export function MobileHeader() {
       className="dx-press flex h-11 min-w-0 items-center gap-1 rounded-full px-2 text-[17px] font-bold tracking-tight text-vk-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-vk-violet dark:text-vk-dark-text"
     >
       <span className="truncate">{username}</span>
-      <IconChevronDown className="h-4 w-4 shrink-0" />
+      <IconChevronDown className={`h-4 w-4 shrink-0 text-vk-violet-ink transition-transform duration-300 [transition-timing-function:cubic-bezier(0.34,1.56,0.64,1)] dark:text-vk-violet-light ${menuOpen ? "rotate-180" : ""}`} />
     </button>
   );
 
@@ -293,9 +293,9 @@ export function MobileHeader() {
     content = (
       <>
         <button type="button" onClick={create} aria-label="Create" className={iconBtn}>
-          <span aria-hidden="true" className="text-[28px] font-light leading-none">+</span>
+          <span aria-hidden="true" className="flex h-9 w-9 items-center justify-center rounded-full bg-vk-violet-soft text-[26px] font-light leading-none text-vk-violet-ink dark:bg-vk-violet/20 dark:text-vk-violet-light">+</span>
         </button>
-        <span className="min-w-0 flex-1 truncate text-center text-[22px] font-bold tracking-tight text-vk-text dark:text-vk-dark-text">
+        <span className="dx-wordmark min-w-0 flex-1 truncate text-center text-[23px] font-extrabold">
           Dixlen
         </span>
         <Link
@@ -312,7 +312,7 @@ export function MobileHeader() {
     content = (
       <>
         <button type="button" onClick={create} aria-label="Create" className={iconBtn}>
-          <span aria-hidden="true" className="text-[28px] font-light leading-none">+</span>
+          <span aria-hidden="true" className="flex h-9 w-9 items-center justify-center rounded-full bg-vk-violet-soft text-[26px] font-light leading-none text-vk-violet-ink dark:bg-vk-violet/20 dark:text-vk-violet-light">+</span>
         </button>
         <span className="flex min-w-0 flex-1 justify-center">{usernameButton}</span>
         <button
@@ -332,7 +332,7 @@ export function MobileHeader() {
           type="button"
           aria-label="Search Dixlen"
           onClick={() => router.push("/search?focus=1")}
-          className="flex h-11 min-w-0 flex-1 items-center gap-2 rounded-full bg-vk-highlight pl-3.5 pr-1.5 text-left dark:bg-vk-dark-alt"
+          className="dx-press flex h-11 min-w-0 flex-1 items-center gap-2 rounded-full border border-vk-divider bg-vk-highlight pl-3.5 pr-1.5 text-left hover:border-vk-violet/30 dark:border-vk-dark-border dark:bg-vk-dark-alt dark:hover:border-vk-violet-light/30"
         >
           <IconIgSearch className="h-5 w-5 shrink-0 text-vk-text-alt2 dark:text-vk-dark-muted" />
           <span className="truncate text-base text-vk-text-alt2 dark:text-vk-dark-muted2">
@@ -340,7 +340,7 @@ export function MobileHeader() {
           </span>
         </button>
         <button type="button" onClick={create} aria-label="Create" className={iconBtn}>
-          <span aria-hidden="true" className="text-[28px] font-light leading-none">+</span>
+          <span aria-hidden="true" className="flex h-9 w-9 items-center justify-center rounded-full bg-vk-violet-soft text-[26px] font-light leading-none text-vk-violet-ink dark:bg-vk-violet/20 dark:text-vk-violet-light">+</span>
         </button>
         <Link href="/search?saved=1" aria-label="Saved" className={iconBtn}>
           <IconIgBookmark className="h-6 w-6" />
@@ -351,7 +351,7 @@ export function MobileHeader() {
     content = (
       <>
         <button type="button" onClick={create} aria-label="Create" className={iconBtn}>
-          <span aria-hidden="true" className="text-[28px] font-light leading-none">+</span>
+          <span aria-hidden="true" className="flex h-9 w-9 items-center justify-center rounded-full bg-vk-violet-soft text-[26px] font-light leading-none text-vk-violet-ink dark:bg-vk-violet/20 dark:text-vk-violet-light">+</span>
         </button>
         <span className="flex min-w-0 flex-1 justify-center">{usernameButton}</span>
         <button
@@ -387,15 +387,15 @@ export function MobileHeader() {
           {title}
         </span>
         <button type="button" onClick={create} aria-label="Create" className={iconBtn}>
-          <span aria-hidden="true" className="text-[28px] font-light leading-none">+</span>
+          <span aria-hidden="true" className="flex h-9 w-9 items-center justify-center rounded-full bg-vk-violet-soft text-[26px] font-light leading-none text-vk-violet-ink dark:bg-vk-violet/20 dark:text-vk-violet-light">+</span>
         </button>
       </>
     );
   }
 
   return (
-    <header className="fixed inset-x-0 top-0 z-50 h-14 border-b border-vk-divider bg-white dark:border-vk-dark-border dark:bg-vk-dark-card lg:hidden">
-      <div className="relative mx-auto flex h-full w-full min-w-0 items-center gap-1 px-2">
+    <header className="dx-glass fixed inset-x-0 top-0 z-50 h-[calc(3.5rem+env(safe-area-inset-top))] border-b border-vk-divider pt-[env(safe-area-inset-top)] dark:border-vk-dark-border lg:hidden">
+      <div key={pathname} className="dx-header-in relative mx-auto flex h-full w-full min-w-0 items-center gap-1 px-2">
         {content}
         {accountMenu}
       </div>

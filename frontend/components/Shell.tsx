@@ -133,7 +133,9 @@ export function Shell({ children }: { children: React.ReactNode }) {
     return (
       <div className="min-h-full">
         <BootSplash ready={!loading} />
-        {children}
+        <div key={pathname} className="dx-page-in">
+          {children}
+        </div>
       </div>
     );
   }
@@ -146,35 +148,37 @@ export function Shell({ children }: { children: React.ReactNode }) {
     return (
       <div className="min-h-full">
         <BootSplash ready={!loading} />
-        <header className="mx-auto flex min-h-14 w-full max-w-2xl items-center justify-between gap-4 px-4 sm:px-6">
+        <header className="dx-glass sticky top-0 z-50 border-b border-vk-divider dark:border-vk-dark-border">
+          <div className="mx-auto flex min-h-14 w-full max-w-2xl items-center justify-between gap-4 px-4 sm:px-6">
           <Link
             href="/login"
             className="flex min-h-11 items-center gap-2 text-lg font-bold tracking-tight text-vk-text hover:underline dark:text-vk-dark-text"
           >
             <DixlenLogo className="h-8 w-8" />
-            Dixlen
+            <span className="dx-wordmark">Dixlen</span>
           </Link>
           <span className="flex items-center gap-1 text-sm font-semibold">
             <Link
               href="/login"
-              className="flex min-h-11 items-center px-2 text-vk-violet-ink hover:underline dark:text-vk-violet-light"
+              className="dx-press flex min-h-11 items-center rounded-full px-3 text-vk-violet-ink hover:bg-vk-violet-soft dark:text-vk-violet-light dark:hover:bg-vk-violet/15"
             >
               Log in
             </Link>
             <Link
               href="/register"
-              className="flex min-h-11 items-center px-2 text-vk-violet-ink hover:underline dark:text-vk-violet-light"
+              className="dx-btn dx-btn-primary min-h-11 px-4"
             >
               Create account
             </Link>
           </span>
+          </div>
         </header>
         <main
           id="main-content"
           tabIndex={-1}
           className="mx-auto w-full max-w-2xl px-4 pb-12 pt-2 outline-none sm:px-6"
         >
-          {children}
+          <div key={pathname} className="dx-page-in">{children}</div>
         </main>
       </div>
     );
@@ -192,8 +196,9 @@ export function Shell({ children }: { children: React.ReactNode }) {
   // is baked in at build time with the demo basePath (assetUrl()).
   if (loopBroken && !loading && !user) {
     return (
-      <div id="main-content" tabIndex={-1} className="flex min-h-screen flex-col items-center justify-center gap-4 bg-vk-bg px-4 text-center outline-none dark:bg-vk-dark-bg">
-        <DixlenLogo className="h-20 w-20" />
+      <div id="main-content" tabIndex={-1} className="flex min-h-screen flex-col items-center justify-center px-4 text-center outline-none">
+        <div className="dx-card dx-page-in flex w-full max-w-md flex-col items-center gap-4 p-8 shadow-vk-over dark:shadow-vk-over-dark">
+        <DixlenLogo className="dx-splash-mark h-20 w-20" />
         <h1 className="text-xl font-bold text-vk-text dark:text-vk-dark-text">
           Your session could not be restored
         </h1>
@@ -234,6 +239,7 @@ export function Shell({ children }: { children: React.ReactNode }) {
             Sign out and sign in again
           </button>
         </div>
+        </div>
       </div>
     );
   }
@@ -242,14 +248,13 @@ export function Shell({ children }: { children: React.ReactNode }) {
     return (
       <div id="main-content" tabIndex={-1} className="flex min-h-screen flex-col items-center justify-center gap-4 bg-vk-bg px-4 outline-none dark:bg-vk-dark-bg">
         <BootSplash ready={!loading} />
-        <DixlenLogo className="h-24 w-24" />
-        <span className="text-2xl font-bold tracking-tight text-vk-text dark:text-vk-dark-text">
+        <DixlenLogo className="dx-splash-mark h-24 w-24" />
+        <span className="dx-wordmark text-[28px] font-extrabold">
           Dixlen
         </span>
-        <span
-          aria-hidden="true"
-          className="h-6 w-6 animate-spin rounded-full border-[3px] border-vk-border border-t-vk-violet dark:border-vk-dark-border dark:border-t-vk-violet"
-        />
+        <span aria-hidden="true" className="dx-loading-track">
+          <span className="dx-loading-fill block" />
+        </span>
         <p className="text-sm font-medium text-vk-text-alt dark:text-vk-dark-muted">
           Loading your community…
         </p>
@@ -263,7 +268,9 @@ export function Shell({ children }: { children: React.ReactNode }) {
     return (
       <div className="min-h-full">
         <BootSplash ready={!loading} />
-        {children}
+        <div key={pathname} className="dx-page-in">
+          {children}
+        </div>
       </div>
     );
   }
@@ -272,8 +279,12 @@ export function Shell({ children }: { children: React.ReactNode }) {
     return (
       <div className="min-h-full bg-white dark:bg-black">
         <BootSplash ready={!loading} />
-        <SideRail />
-        <main id="main-content" tabIndex={-1} className="outline-none lg:pl-20 xl:pl-60">{children}</main>
+        <div className="dx-chrome">
+          <SideRail />
+        </div>
+        <main id="main-content" tabIndex={-1} className="outline-none lg:pl-20 xl:pl-60">
+          <div key={pathname} className="dx-fade-in">{children}</div>
+        </main>
       </div>
     );
   }
@@ -290,17 +301,23 @@ export function Shell({ children }: { children: React.ReactNode }) {
   return (
     <div className="min-h-full">
       <BootSplash ready={!loading} />
-      <TopBar />
-      <MobileHeader />
+      {/* dx-chrome: globals.css gives the fixed bars inside (top bar,
+          mobile header, bottom nav) their glass blur + violet pill
+          without those components needing to know. Plain wrapper:
+          no transform/filter, so fixed positioning is untouched. */}
+      <div className="dx-chrome">
+        <TopBar />
+        <MobileHeader />
       {/* Bottom nav on every surface EXCEPT inside a conversation
           thread (Telegram/IG): the thread is full-height and its
           composer owns the bottom edge. SideRail hides itself there. */}
-      <SideRail />
+        <SideRail />
+      </div>
       <main
         id="main-content"
         tabIndex={-1}
         className={`w-full min-w-0 max-w-full outline-none lg:pl-20 lg:pt-14 xl:pl-60 ${
-          noMobileHeader ? "pt-0" : "pt-14"
+          noMobileHeader ? "pt-0" : "pt-[calc(3.5rem+env(safe-area-inset-top))]"
         }`}
       >
         <div

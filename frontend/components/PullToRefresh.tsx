@@ -8,8 +8,9 @@
 // gesture. Touch only; desktop keeps its normal scroll.
 import { useEffect, useRef, useState } from "react";
 
-const THRESHOLD = 72;
-const MAX_PULL = 110;
+const THRESHOLD = 64;
+const MAX_PULL = 104;
+const HOLD = 56;
 
 export function PullToRefresh({
   onRefresh,
@@ -19,9 +20,10 @@ export function PullToRefresh({
   children: React.ReactNode;
 }) {
   const [pull, setPull] = useState(0);
+  const [dragging, setDragging] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const rootRef = useRef<HTMLDivElement>(null);
-  const startYRef = useRef<number | null>(null);
+  const startRef = useRef<{ x: number; y: number } | null>(null);
   const pullRef = useRef(0);
   const refreshingRef = useRef(false);
   const onRefreshRef = useRef(onRefresh);
@@ -31,16 +33,33 @@ export function PullToRefresh({
     const el = rootRef.current;
     if (!el) return;
 
+    const reset = () => {
+      startRef.current = null;
+      pullRef.current = 0;
+      setPull(0);
+      setDragging(false);
+    };
+
     const onTouchStart = (e: TouchEvent) => {
       if (refreshingRef.current) return;
-      startYRef.current =
+      // A modal/sheet owns the screen (body scroll locked): the
+      // feed behind it must not pull-refresh.
+      if (document.body.style.overflow === "hidden") return;
+      startRef.current =
         window.scrollY <= 0 && e.touches.length === 1
-          ? e.touches[0].clientY
+          ? { x: e.touches[0].clientX, y: e.touches[0].clientY }
           : null;
     };
     const onTouchMove = (e: TouchEvent) => {
-      if (startYRef.current === null || refreshingRef.current) return;
-      const dy = e.touches[0].clientY - startYRef.current;
+      const start = startRef.current;
+      if (!start || refreshingRef.current) return;
+      const dx = e.touches[0].clientX - start.x;
+      const dy = e.touches[0].clientY - start.y;
+      // Mostly-horizontal drag (stories row, carousel): not ours.
+      if (pullRef.current === 0 && Math.abs(dx) > Math.abs(dy) && Math.abs(dx) > 12) {
+        startRef.current = null;
+        return;
+      }
       if (dy <= 0) {
         if (pullRef.current !== 0) {
           pullRef.current = 0;
@@ -49,26 +68,28 @@ export function PullToRefresh({
         return;
       }
       if (window.scrollY > 0) {
-        startYRef.current = null;
-        pullRef.current = 0;
-        setPull(0);
+        reset();
         return;
       }
       // We own this gesture: stop the browser from scrolling or
       // triggering its native pull-to-reload.
       e.preventDefault();
-      const next = Math.min(MAX_PULL, dy * 0.55);
+      setDragging(true);
+      // Rubber-band resistance: fast at first, easing toward the
+      // cap, so the spinner settles instead of tracking 1:1.
+      const next = MAX_PULL * (1 - Math.exp(-dy / 110));
       pullRef.current = next;
       setPull(next);
     };
     const onTouchEnd = () => {
-      if (startYRef.current === null) return;
-      startYRef.current = null;
+      if (!startRef.current) return;
+      startRef.current = null;
+      setDragging(false);
       if (pullRef.current >= THRESHOLD && !refreshingRef.current) {
         refreshingRef.current = true;
         setRefreshing(true);
-        pullRef.current = THRESHOLD;
-        setPull(THRESHOLD);
+        pullRef.current = HOLD;
+        setPull(HOLD);
         void Promise.resolve(onRefreshRef.current())
           .catch(() => {})
           .finally(() => {
@@ -96,6 +117,7 @@ export function PullToRefresh({
   }, []);
 
   const progress = Math.min(1, pull / THRESHOLD);
+  const armed = pull >= THRESHOLD;
   return (
     <div ref={rootRef}>
       <div
@@ -105,23 +127,25 @@ export function PullToRefresh({
         className="flex items-center justify-center overflow-hidden"
         style={{
           height: pull > 0 ? pull : 0,
-          transition:
-            startYRef.current === null && !refreshing
-              ? "height 220ms ease"
-              : undefined,
+          transition: dragging
+            ? undefined
+            : "height 280ms cubic-bezier(.32,.72,0,1)",
+          willChange: pull > 0 ? "height" : undefined,
         }}
       >
         {(pull > 6 || refreshing) && (
           <span
-            className={`block h-7 w-7 rounded-full border-2 border-vk-border border-t-vk-text dark:border-vk-dark-border dark:border-t-vk-dark-text ${
-              refreshing ? "animate-spin" : ""
-            }`}
+            className={`block h-7 w-7 rounded-full border-2 ${
+              armed || refreshing
+                ? "border-vk-border border-t-vk-violet dark:border-vk-dark-border dark:border-t-vk-violet-light"
+                : "border-vk-border border-t-vk-text dark:border-vk-dark-border dark:border-t-vk-dark-text"
+            } ${refreshing ? "animate-spin" : ""}`}
             style={
               refreshing
                 ? undefined
                 : {
-                    transform: `rotate(${progress * 270}deg)`,
-                    opacity: 0.35 + progress * 0.65,
+                    transform: `rotate(${progress * 270}deg) scale(${0.65 + progress * 0.35})`,
+                    opacity: 0.3 + progress * 0.7,
                   }
             }
           />
