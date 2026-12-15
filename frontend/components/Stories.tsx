@@ -858,20 +858,35 @@ export function StoriesRow() {
   // always there — at minimum your own add ring.
   if (!user && groups.length === 0) return null;
 
-  const circle = (story: ViewerStory, ringClass: string) => (
-    <span className={`block shrink-0 rounded-full p-[3px] ${ringClass}`}>
-      <span className="block overflow-hidden rounded-full border-2 border-white dark:border-black">
-        <Avatar
-          username={story.username}
-          displayName={story.displayName}
-          avatarUrl={story.avatarUrl}
-          isBot={story.isBot}
-          pixelSize={72}
-          ring={false}
-        />
+  // One size for every story circle (Martin, 2026-12-15): 66px
+  // outer, own story included. Own story carries no ring at all,
+  // just the avatar and the small + badge.
+  const circle = (story: ViewerStory, ringClass: string, own = false) =>
+    own ? (
+      <Avatar
+        username={story.username}
+        displayName={story.displayName}
+        avatarUrl={story.avatarUrl}
+        isBot={story.isBot}
+        pixelSize={66}
+        ring={false}
+      />
+    ) : (
+      <span
+        className={`block h-[66px] w-[66px] shrink-0 rounded-full p-[3px] ${ringClass}`}
+      >
+        <span className="block overflow-hidden rounded-full border-2 border-white dark:border-black">
+          <Avatar
+            username={story.username}
+            displayName={story.displayName}
+            avatarUrl={story.avatarUrl}
+            isBot={story.isBot}
+            pixelSize={56}
+            ring={false}
+          />
+        </span>
       </span>
-    </span>
-  );
+    );
 
   const plusBadge = (
     <span className="absolute bottom-0 right-0 flex h-6 w-6 items-center justify-center rounded-full border-[2.5px] border-white bg-vk-violet text-white dark:border-black">
@@ -899,21 +914,17 @@ export function StoriesRow() {
             type="button"
             role="listitem"
             onClick={openCreateStory}
-            className="flex w-[82px] shrink-0 flex-col items-center gap-1.5 rounded-xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-vk-violet"
+            className="flex w-[76px] shrink-0 flex-col items-center gap-1.5 rounded-xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-vk-violet"
             aria-label="Add to your story"
           >
             <span className="relative">
-              <span className="block shrink-0 rounded-full bg-vk-border p-[3px] dark:bg-vk-dark-border">
-                <span className="block overflow-hidden rounded-full border-2 border-white dark:border-black">
-                  <Avatar
-                    username={user.username}
-                    displayName={user.display_name}
-                    avatarUrl={user.avatar_url}
-                    pixelSize={72}
-                    ring={false}
-                  />
-                </span>
-              </span>
+              <Avatar
+                username={user.username}
+                displayName={user.display_name}
+                avatarUrl={user.avatar_url}
+                pixelSize={66}
+                ring={false}
+              />
               {plusBadge}
             </span>
             <span className="w-full truncate text-center text-[13px] leading-5 text-vk-text-alt dark:text-vk-dark-muted">
@@ -935,7 +946,7 @@ export function StoriesRow() {
             <div
               key={group.username}
               role="listitem"
-              className="relative flex w-[82px] shrink-0 flex-col items-center gap-1.5"
+              className="relative flex w-[76px] shrink-0 flex-col items-center gap-1.5"
             >
               <button
                 type="button"
@@ -948,10 +959,11 @@ export function StoriesRow() {
                   group.seen
                     ? "bg-vk-border dark:bg-vk-dark-border"
                     : "bg-gradient-to-tr from-amber-400 via-rose-500 to-vk-violet",
+                  isOwn,
                 )}
                 <span
                   title={name}
-                  className={`w-[82px] truncate text-center text-[13px] leading-5 ${
+                  className={`w-[76px] truncate text-center text-[13px] leading-5 ${
                     group.seen
                       ? "text-vk-text-alt2 dark:text-vk-dark-muted2"
                       : "font-medium text-vk-text dark:text-vk-dark-text"
@@ -965,7 +977,7 @@ export function StoriesRow() {
                   type="button"
                   onClick={openCreateStory}
                   aria-label="Add another story"
-                  className="absolute right-0.5 top-[52px] flex h-6 w-6 items-center justify-center rounded-full border-[2.5px] border-white bg-vk-violet text-white after:absolute after:-inset-2.5 after:content-[''] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-vk-violet dark:border-black"
+                  className="absolute right-1 top-[42px] flex h-6 w-6 items-center justify-center rounded-full border-[2.5px] border-white bg-vk-violet text-white after:absolute after:-inset-2.5 after:content-[''] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-vk-violet dark:border-black"
                 >
                   <IconPlus className="h-3.5 w-3.5" />
                 </button>

@@ -116,7 +116,7 @@ body {
      leaving the app at half width with black on the right
      (Martin's 2026-12-11 phone screenshot). Clip instead. */
   overflow-x: clip;
-  overscroll-behavior-x: none;
+  overscroll-behavior: none;
 }
 
 body {

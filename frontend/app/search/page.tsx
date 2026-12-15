@@ -1,9 +1,9 @@
 "use client";
 
-// Explore (Martin, 2026-12-12, Instagram pattern; audit2 merged
-// the old /discover page into here so there is ONE Explore surface
-// and one name): suggested people, then the latest real
-// posts/reels grid. /discover redirects here.
+// Explore (Martin, 2026-12-15, Instagram pattern): search pill +
+// bookmark on top, then ONLY reels in the edge-to-edge grid with
+// view counts. No suggested-people section. /discover redirects
+// here.
 // Tapping the search pill opens search: Recent searches
 // (localStorage), then live real users + posts from /search (AI
 // bots labelled AI). No sample tiles, products, streams or people.
@@ -14,6 +14,7 @@ import { Avatar } from "../../components/Avatar";
 import { RealPostTile } from "../../components/ProfileTabs";
 import { SafeImage, SafeVideo } from "../../components/SafeMedia";
 import { RECENT_SEARCHES_KEY } from "../../components/SearchBar";
+import { PullToRefresh } from "../../components/PullToRefresh";
 import { fmtK } from "../../lib/api";
 import { useAuth } from "../../lib/auth";
 import { AiBadge, BotAvatar } from "../../lib/bot-avatar";
@@ -31,7 +32,6 @@ import {
   IconIgBookmark,
   IconIgPlay,
   IconIgSearch,
-  IconPlus,
   IconX,
 } from "../../components/icons";
 import {
@@ -51,18 +51,11 @@ import {
 import { profileHref } from "../../lib/profile-link";
 import { peekStaleCache, resilientLoad } from "../../lib/real-api";
 import {
-  followSeedOverride,
   searchAll,
-  toggleFollowUser,
   type SearchGroup,
   type SearchHashtag,
-  type FollowChangedDetail,
   type SocialUser,
 } from "../../lib/social-api";
-import {
-  loadSuggestedPeople,
-  type SuggestedPerson,
-} from "../../lib/suggestions";
 
 // Edge-to-edge on mobile (cancels the Shell container padding),
 // centered with more columns on desktop. 2px gaps, dense flow so
@@ -135,14 +128,6 @@ function SearchInner() {
   const [searchError, setSearchError] = useState(false);
   const [searchStale, setSearchStale] = useState(false);
   const [exploreLoading, setExploreLoading] = useState(true);
-  const [suggested, setSuggested] = useState<SuggestedPerson[]>([]);
-  const [followed, setFollowed] = useState<Set<string>>(new Set());
-  // Usernames whose follow state is KNOWN; suggested-but-unknown
-  // renders a disabled "…" button, never an enabled "Follow" that
-  // could silently unfollow (the endpoint toggles).
-  const [knownFollow, setKnownFollow] = useState<Set<string>>(new Set());
-  const [followBusy, setFollowBusy] = useState<string | null>(null);
-  const [confirmUnfollow, setConfirmUnfollow] = useState<string | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const pendingSaveRef = useRef(false);
   const meUsernameRef = useRef<string | null>(null);
@@ -181,28 +166,32 @@ function SearchInner() {
     storeRecents([]);
   };
 
-  // Explore is the latest real posts and reels. Transient failure
+  // Explore is the latest real reels only. Transient failure
   // retries with backoff and falls back to the last good grid from
   // the stale cache (banner, not a blank page); only a failure
   // with no cache shows the honest error. Never sample tiles.
   const loadExplore = useCallback(async () => {
-    const cached = peekStaleCache<RealPost[]>("explore-posts");
+    const cached = peekStaleCache<RealPost[]>("explore-reels");
     if (cached) {
       setExploreRealPosts(
         sortPostsNewest(
-          nonStoryPosts(visiblePosts(cached.data, meUsernameRef.current)),
+          visiblePosts(cached.data, meUsernameRef.current).filter(
+            (post) => post.kind === "reel",
+          ),
         ),
       );
       setExploreLoading(false);
     }
     try {
-      const { data, stale } = await resilientLoad("explore-posts", () =>
-        listRealPosts({ limit: 60 }),
+      const { data, stale } = await resilientLoad("explore-reels", () =>
+        listRealPosts({ kind: "reel", limit: 60 }),
       );
-      // Explore is posts/reels only: stories excluded, deduped by id.
+      // Explore is reels only (Martin, 2026-12-15).
       setExploreRealPosts(
         sortPostsNewest(
-          nonStoryPosts(visiblePosts(data, meUsernameRef.current)),
+          visiblePosts(data, meUsernameRef.current).filter(
+            (post) => post.kind === "reel",
+          ),
         ),
       );
       setExploreError(false);
@@ -213,96 +202,6 @@ function SearchInner() {
       setExploreLoading(false);
     }
   }, []);
-
-  useEffect(() => {
-    let cancelled = false;
-    const seedStartedAt = Date.now();
-    loadSuggestedPeople(realUser?.username ?? user?.username ?? null, 8, {
-      withFollowState: true,
-    })
-      .then((people) => {
-        if (cancelled) return;
-        setSuggested(people);
-        // Seed Following from the server: someone already followed
-        // must read "Following" (tap asks to confirm unfollow),
-        // never "Follow" (which would unfollow on tap). Merge, and
-        // never overwrite a toggle confirmed after the seed started
-        // -- that flipped buttons back on their own (audit-7).
-        const known = new Set<string>();
-        setFollowed((prev) => {
-          const next = new Set(prev);
-          for (const person of people) {
-            const following =
-              followSeedOverride(person.username, seedStartedAt) ??
-              (person.followState === "unknown"
-                ? undefined
-                : person.followState === "following");
-            if (following === undefined) continue;
-            known.add(person.username);
-            if (following) next.add(person.username);
-            else next.delete(person.username);
-          }
-          return next;
-        });
-        setKnownFollow((prev) => new Set([...prev, ...known]));
-      })
-      .catch(() => {
-        /* suggestions are optional; the grid still works */
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [realUser?.username, user?.username]);
-
-  useEffect(() => {
-    const onFollowChanged = (event: Event) => {
-      const detail = (event as CustomEvent<FollowChangedDetail>).detail;
-      if (!detail) return;
-      setKnownFollow((prev) => new Set(prev).add(detail.username));
-      setFollowed((prev) => {
-        const updated = new Set(prev);
-        if (detail.following) updated.add(detail.username);
-        else updated.delete(detail.username);
-        return updated;
-      });
-    };
-    window.addEventListener("dixlen:follow-changed", onFollowChanged);
-    return () =>
-      window.removeEventListener("dixlen:follow-changed", onFollowChanged);
-  }, []);
-
-  const followSuggested = async (username: string, next: boolean) => {
-    // Fail-safe: never toggle on unknown state (could unfollow).
-    if (followBusy || !knownFollow.has(username)) return;
-    setFollowBusy(username);
-    // Optimistic: the button flips to Following (or back to Follow
-    // after a confirmed unfollow) on tap, not seconds later when
-    // the request lands. Reverted if the server disagrees/fails.
-    setFollowed((prev) => {
-      const updated = new Set(prev);
-      if (next) updated.add(username);
-      else updated.delete(username);
-      return updated;
-    });
-    try {
-      const res = await toggleFollowUser(username);
-      setFollowed((prev) => {
-        const updated = new Set(prev);
-        if (res.following) updated.add(username);
-        else updated.delete(username);
-        return updated;
-      });
-    } catch {
-      setFollowed((prev) => {
-        const updated = new Set(prev);
-        if (next) updated.delete(username);
-        else updated.add(username);
-        return updated;
-      });
-    } finally {
-      setFollowBusy(null);
-    }
-  };
 
   useEffect(() => {
     void loadExplore();
@@ -738,6 +637,11 @@ function SearchInner() {
   );
 
   return (
+    <PullToRefresh
+      onRefresh={async () => {
+        if (view === "explore" && !showSaved) await loadExplore();
+      }}
+    >
     <div>
       <h1 className="sr-only">Explore</h1>
 
@@ -754,20 +658,11 @@ function SearchInner() {
           >
             <IconChevronLeft className="h-6 w-6" />
           </button>
-        ) : (
-          <button
-            type="button"
-            onClick={() => window.dispatchEvent(new Event("dixlen:create"))}
-            aria-label="Create"
-            className="dx-icon-btn shrink-0"
-          >
-            <IconPlus className="h-6 w-6" />
-          </button>
-        )}
+        ) : null}
         <form
           role="search"
           onSubmit={submit}
-          className="flex h-11 min-w-0 flex-1 items-center gap-2 rounded-full bg-vk-highlight pl-4 pr-1.5 transition-colors focus-within:bg-white focus-within:ring-2 focus-within:ring-vk-violet dark:bg-vk-dark-alt dark:focus-within:bg-vk-dark-card"
+          className="flex h-11 min-w-0 flex-1 items-center gap-2 rounded-xl bg-vk-highlight pl-4 pr-1.5 transition-colors focus-within:bg-white focus-within:ring-2 focus-within:ring-vk-violet dark:bg-vk-dark-alt dark:focus-within:bg-vk-dark-card"
         >
           <IconIgSearch className="h-5 w-5 shrink-0 text-vk-text-alt2 dark:text-vk-dark-muted" />
           <input
@@ -777,7 +672,7 @@ function SearchInner() {
             onChange={(e) => setQuery(e.target.value)}
             onFocus={openSearch}
             onClick={openSearch}
-            placeholder="Search people and posts"
+            placeholder="Search"
             aria-label="Search Dixlen"
             autoComplete="off"
             className="min-w-0 flex-1 bg-transparent text-base text-vk-text outline-none placeholder:text-vk-text-alt2 dark:text-vk-dark-text dark:placeholder:text-vk-dark-muted2 [&::-webkit-search-cancel-button]:hidden"
@@ -811,109 +706,6 @@ function SearchInner() {
           <span className="h-11 w-11 shrink-0" aria-hidden="true" />
         )}
       </div>
-
-      {view === "explore" && !showSaved && suggested.length > 0 && (
-        <section aria-label="Suggested people" className="mx-auto max-w-5xl pb-4">
-          <h2 className="px-1 pb-2 text-[15px] font-bold text-vk-text dark:text-vk-dark-text">
-            Suggested people
-          </h2>
-          <ul className="dx-no-scrollbar -mx-4 flex gap-3 overflow-x-auto px-4 sm:-mx-6 sm:px-6 lg:mx-0 lg:px-1">
-            {suggested.map((person) => (
-              <li
-                key={person.username}
-                className="flex w-36 shrink-0 flex-col items-center rounded-2xl border border-vk-divider px-3 py-4 text-center dark:border-vk-dark-border"
-              >
-                <Link
-                  href={profileHref(person.username)}
-                  className="flex min-h-11 flex-col items-center gap-2 rounded-xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-vk-violet"
-                >
-                  <Avatar
-                    username={person.username}
-                    displayName={person.displayName}
-                    avatarUrl={person.avatarUrl}
-                    isBot={person.isBot}
-                    size="md"
-                    ring={false}
-                  />
-                  <span className="flex max-w-full items-center gap-1.5">
-                    <span
-                      title={person.displayName}
-                      className="truncate text-sm font-semibold text-vk-text dark:text-vk-dark-text"
-                    >
-                      {person.displayName}
-                    </span>
-                    {person.isBot && <AiBadge />}
-                  </span>
-                  <span
-                    title={`@${person.username} · ${person.reason}`}
-                    className="block max-w-full truncate text-[13px] text-vk-text-alt dark:text-vk-dark-muted"
-                  >
-                    @{person.username} · {person.reason}
-                  </span>
-                </Link>
-                {confirmUnfollow === person.username ? (
-                  <span className="mt-3 flex w-full flex-col gap-1">
-                    <button
-                      type="button"
-                      disabled={followBusy === person.username}
-                      aria-busy={followBusy === person.username}
-                      aria-label={`Unfollow @${person.username}`}
-                      onClick={() => {
-                        setConfirmUnfollow(null);
-                        void followSuggested(person.username, false);
-                      }}
-                      className="dx-chip min-h-11 w-full justify-center whitespace-nowrap text-vk-error dark:text-vk-error-light"
-                    >
-                      Unfollow?
-                    </button>
-                    <button
-                      type="button"
-                      autoFocus
-                      onClick={() => setConfirmUnfollow(null)}
-                      className="dx-chip min-h-11 w-full justify-center"
-                    >
-                      Keep following
-                    </button>
-                  </span>
-                ) : (
-                  <button
-                    type="button"
-                    disabled={
-                      followBusy === person.username ||
-                      !knownFollow.has(person.username)
-                    }
-                    aria-busy={followBusy === person.username}
-                    aria-pressed={
-                      knownFollow.has(person.username)
-                        ? followed.has(person.username)
-                        : undefined
-                    }
-                    aria-label={
-                      !knownFollow.has(person.username)
-                        ? `Checking follow status for @${person.username}`
-                        : followed.has(person.username)
-                          ? `Following @${person.username}. Tap to unfollow`
-                          : `Follow @${person.username}`
-                    }
-                    onClick={() =>
-                      followed.has(person.username)
-                        ? setConfirmUnfollow(person.username)
-                        : void followSuggested(person.username, true)
-                    }
-                    className="dx-chip mt-3 min-h-11 w-full justify-center"
-                  >
-                    {!knownFollow.has(person.username)
-                      ? "…"
-                      : followed.has(person.username)
-                        ? "Following"
-                        : "Follow"}
-                  </button>
-                )}
-              </li>
-            ))}
-          </ul>
-        </section>
-      )}
 
       {view === "explore" &&
         (showSaved ? (
@@ -1006,8 +798,8 @@ function SearchInner() {
                 className="mx-auto mb-3 max-w-2xl rounded-[10px] bg-vk-highlight px-4 py-3 text-sm font-medium text-vk-text dark:bg-vk-dark-alt dark:text-vk-dark-text"
               >
                 {exploreStale
-                  ? "Connection hiccup — showing saved posts while we retry. "
-                  : "New posts could not be loaded. "}
+                  ? "Connection hiccup — showing saved reels while we retry. "
+                  : "New reels could not be loaded. "}
                 <button
                   type="button"
                   onClick={() => void loadExplore()}
@@ -1018,12 +810,8 @@ function SearchInner() {
               </p>
             )}
             <ExploreGrid>
-              {exploreRealPosts.map((post, i) => (
-                <RealPostTile
-                  key={post.id}
-                  post={post}
-                  tall={i === 0 && post.media_url !== null}
-                />
+              {exploreRealPosts.map((post) => (
+                <RealPostTile key={post.id} post={post} />
               ))}
             </ExploreGrid>
           </section>
@@ -1037,8 +825,8 @@ function SearchInner() {
           <div className="py-12 text-center">
             <p className="text-sm text-vk-text-alt dark:text-vk-dark-muted">
               {exploreError
-                ? "Posts could not be loaded. Check your connection."
-                : "No posts yet. Nothing has been published on Dixlen yet. Be the first."}
+                ? "Reels could not be loaded. Check your connection."
+                : "No reels yet. Nothing has been published on Dixlen yet. Be the first."}
             </p>
             <button
               type="button"
@@ -1386,6 +1174,7 @@ function SearchInner() {
       )}
 
     </div>
+    </PullToRefresh>
   );
 }
 

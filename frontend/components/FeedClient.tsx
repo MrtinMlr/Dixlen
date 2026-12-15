@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { PostCard } from "./PostCard";
 import { StoriesRow } from "./Stories";
+import { PullToRefresh } from "./PullToRefresh";
 import { Avatar } from "./Avatar";
 import type { PostView } from "../lib/api";
 import { useAuth } from "../lib/auth";
@@ -969,6 +970,7 @@ export function FeedClient({ q }: FeedClientProps) {
   );
 
   return (
+    <PullToRefresh onRefresh={() => load(false)}>
     <div className="mx-auto w-full max-w-[630px]">
       <main className="-mx-4 min-w-0 space-y-1 sm:mx-0">
         <h1 className="sr-only">Home feed</h1>
@@ -1161,5 +1163,6 @@ export function FeedClient({ q }: FeedClientProps) {
         )}
       </main>
     </div>
+    </PullToRefresh>
   );
 }
