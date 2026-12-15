@@ -6,8 +6,6 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { PostCard } from "./PostCard";
 import { StoriesRow } from "./Stories";
 import { Avatar } from "./Avatar";
-import { useOverlayFocus } from "../lib/use-overlay-focus";
-import { IconCheck, IconChevronDown } from "./icons";
 import type { PostView } from "../lib/api";
 import { useAuth } from "../lib/auth";
 import { AiBadge } from "../lib/bot-avatar";
@@ -73,30 +71,6 @@ const FEED_PAGE_SIZE = 30;
 export interface FeedClientProps {
   /** Search query, read on the server and passed down. */
   q: string;
-}
-
-type ShowFilter = "everything" | "text" | "photos" | "videos";
-
-const SHOW_OPTIONS: { key: ShowFilter; label: string }[] = [
-  { key: "everything", label: "Everything" },
-  { key: "text", label: "Text posts" },
-  { key: "photos", label: "Photos" },
-  { key: "videos", label: "Videos" },
-];
-
-function matchesShow(post: RealPost, show: ShowFilter): boolean {
-  switch (show) {
-    case "everything":
-      return true;
-    case "text":
-      return !post.media_url;
-    case "photos":
-      return Boolean(
-        post.media_url && !post.media_type?.startsWith("video/"),
-      );
-    case "videos":
-      return Boolean(post.media_type?.startsWith("video/"));
-  }
 }
 
 /** Adapt a real backend post to the PostCard view shape. */
@@ -302,8 +276,6 @@ export function FeedClient({ q }: FeedClientProps) {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [feedStale, setFeedStale] = useState(false);
-  const [show, setShow] = useState<ShowFilter>("everything");
-  const [filterOpen, setFilterOpen] = useState(false);
   // Home is one simple chronological feed; no tab/sort switchers.
   const [feedTab] = useState<"home" | "following" | "favorites">("home");
   // Newest (default, chronological) vs Top (engagement). Passed to
@@ -357,7 +329,6 @@ export function FeedClient({ q }: FeedClientProps) {
   // over the confirmed ones (the 1 -> 2 -> 1 counter jump).
   const engagementAtRef = useRef<Map<string, number>>(new Map());
   const [followError, setFollowError] = useState("");
-  const filterRef = useRef<HTMLDivElement>(null);
 
   const meUsername = realUser?.username ?? user?.username ?? null;
   const meUsernameRef = useRef(meUsername);
@@ -570,26 +541,6 @@ export function FeedClient({ q }: FeedClientProps) {
       cancelled = true;
     };
   }, [meUsername]);
-
-  // Filter menu: focus the checked option on open, arrows move,
-  // Escape/Tab close and return focus to the Filter button.
-  const filterMenuRef = useOverlayFocus(
-    filterOpen,
-    () => setFilterOpen(false),
-    { mode: "menu" },
-  );
-  useEffect(() => {
-    if (!filterOpen) return;
-    const onClick = (e: MouseEvent) => {
-      if (filterRef.current && !filterRef.current.contains(e.target as Node)) {
-        setFilterOpen(false);
-      }
-    };
-    document.addEventListener("mousedown", onClick);
-    return () => {
-      document.removeEventListener("mousedown", onClick);
-    };
-  }, [filterOpen]);
 
   // Another surface toggled this person: agree at once.
   useEffect(() => {
@@ -907,11 +858,8 @@ export function FeedClient({ q }: FeedClientProps) {
       )
     )
       return false;
-    return matchesShow(p, show);
+    return true;
   });
-
-  const showLabel =
-    SHOW_OPTIONS.find((o) => o.key === show)?.label ?? "Everything";
 
   const createCta = (
     <button
@@ -937,21 +885,7 @@ export function FeedClient({ q }: FeedClientProps) {
           </button>
         ),
       }
-    : show !== "everything"
-      ? {
-          title: `No ${showLabel.toLowerCase()} in ${feedTab === "home" ? "Home" : feedTab === "following" ? "Following" : "Favorites"} yet`,
-          body: "This filter is empty in this tab right now. Everything shows every post in the tab.",
-          action: (
-            <button
-              type="button"
-              onClick={() => setShow("everything")}
-              className="dx-btn dx-btn-primary mt-4"
-            >
-              Show everything
-            </button>
-          ),
-        }
-      : feedTab === "following"
+    : feedTab === "following"
         ? {
             title: "Nothing from people you follow yet",
             body: "Following shows posts by people you follow, newest first. Your own posts live on your profile, not here.",
@@ -1044,58 +978,6 @@ export function FeedClient({ q }: FeedClientProps) {
           <p role="status" className="mx-3 rounded-xl bg-amber-500/10 px-3 py-2 text-[13px] text-amber-700 dark:text-amber-300">
             Connection hiccup — showing saved posts while we retry.
           </p>
-        )}
-
-        {!q && (
-          <div className="flex items-center justify-end px-2">
-            <div className="relative" ref={filterRef}>
-              <button
-                type="button"
-                onClick={() => setFilterOpen((v) => !v)}
-                aria-expanded={filterOpen}
-                aria-haspopup="menu"
-                aria-label={`Filter posts, currently ${showLabel}`}
-                className={`flex min-h-11 items-center gap-1 rounded-full px-2 text-[13px] font-semibold transition-colors hover:bg-vk-highlight dark:hover:bg-vk-dark-alt ${
-                  show === "everything"
-                    ? "text-vk-text-alt dark:text-vk-dark-muted"
-                    : "text-vk-violet-ink dark:text-vk-violet-light"
-                }`}
-              >
-                {show === "everything" ? "Filter" : showLabel}
-                <IconChevronDown
-                  className={`h-4 w-4 transition-transform ${filterOpen ? "rotate-180" : ""}`}
-                />
-              </button>
-              {filterOpen && (
-                <div
-                  ref={filterMenuRef}
-                  role="menu"
-                  aria-label="Filter posts"
-                  className="dx-menu absolute right-0 top-full z-50 mt-1 max-h-[70vh] w-56 overflow-y-auto"
-                >
-                  {SHOW_OPTIONS.map((o) => (
-                    <button
-                      key={o.key}
-                      type="button"
-                      role="menuitemradio"
-                      aria-checked={show === o.key}
-                      data-autofocus={show === o.key || undefined}
-                      onClick={() => {
-                        setShow(o.key);
-                        setFilterOpen(false);
-                      }}
-                      className="dx-menu-item justify-between"
-                    >
-                      {o.label}
-                      {show === o.key && (
-                        <IconCheck className="h-4 w-4 shrink-0 text-vk-violet-ink dark:text-vk-violet-light" />
-                      )}
-                    </button>
-                  ))}
-                </div>
-              )}
-            </div>
-          </div>
         )}
 
         {q && (

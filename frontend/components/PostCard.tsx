@@ -49,12 +49,12 @@ import {
   IconCheck,
   IconDots,
   IconIgBookmark,
+  IconIgHeart,
   IconIgRepost,
   IconIgPlay,
   IconImage,
   IconInfo,
   IconMute,
-  IconMusic,
   IconShare,
   IconThumbsUp,
   IconVerified,
@@ -419,6 +419,7 @@ export function PostCard({
   const [safetyAction, setSafetyAction] = useState<SafetyAction>("report");
   const [newCollectionName, setNewCollectionName] = useState("");
   const [whyOpen, setWhyOpen] = useState(false);
+  const [captionExpanded, setCaptionExpanded] = useState(false);
   const [copied, setCopied] = useState(false);
   const [pickerOpen, setPickerOpen] = useState(false);
   // Picker opened from the keyboard (ArrowDown on Like) takes
@@ -964,6 +965,10 @@ export function PostCard({
         ? "Close Friends only"
         : null;
   const displayBody = captionOverride ?? post.body;
+  const mediaCount =
+    (post.media ? 1 : 0) +
+    (realPost?.media_url && realPost.media_type?.startsWith("video/") ? 1 : 0) +
+    (post.image_url && !realPost?.media_type?.startsWith("video/") ? 1 : 0);
   const showBody = displayBody && !(post.poll && displayBody === post.poll.question);
   // Reactive: saving in Reels / Saved unfills this bookmark too.
   const myCollections = useCollections(me?.username);
@@ -1023,13 +1028,15 @@ export function PostCard({
   // like/save/repost must never change the card's height or shove
   // the feed around (the old in-flow "Link copied" pill and
   // appearing counts/labels shifted everything under the card).
-  const actionBtn =
-    "flex h-11 min-w-0 flex-1 items-center justify-center gap-1 rounded-full px-0 text-[13px] font-semibold transition-colors hover:bg-vk-highlight dark:hover:bg-vk-dark-alt sm:gap-1.5 sm:px-1 sm:text-sm";
+  const actionBtn = feed
+    ? "flex h-11 min-w-0 items-center gap-1.5 px-1 text-sm font-semibold text-vk-text transition-opacity hover:opacity-70 dark:text-vk-dark-text"
+    : "flex h-11 min-w-0 flex-1 items-center justify-center gap-1 rounded-full px-0 text-[13px] font-semibold transition-colors hover:bg-vk-highlight dark:hover:bg-vk-dark-alt sm:gap-1.5 sm:px-1 sm:text-sm";
   // Labels only where five of them truly fit; between 420-560px
   // "Comment" + count overflowed its fifth of the card and was
   // cut off (audit-6 #11). Icon + count carry it below that.
-  const actionLabel =
-    "hidden min-w-0 truncate whitespace-nowrap text-left min-[560px]:inline-block";
+  const actionLabel = feed
+    ? "hidden"
+    : "hidden min-w-0 truncate whitespace-nowrap text-left min-[560px]:inline-block";
   const actionCount =
     "inline-block min-w-[1ch] shrink-0 text-left tabular-nums";
 
@@ -1108,24 +1115,9 @@ export function PostCard({
                 {post.author.verified && (
                   <IconVerified className="h-4 w-4 shrink-0" aria-label="Verified" />
                 )}
-                <span className="shrink-0 text-vk-text-alt2 dark:text-vk-dark-muted2">
-                  · {timeAgo(post.created_at)}
-                </span>
               </p>
-              <p className="flex min-w-0 items-center gap-1 truncate text-[13px] leading-5 text-vk-text-alt dark:text-vk-dark-muted">
-                {isVideoMedia ? (
-                  <>
-                    <IconMusic className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                    <span className="truncate">
-                      {post.author.username} · Original audio
-                    </span>
-                  </>
-                ) : (
-                  <span className="truncate">
-                    {author.name}
-                    {audienceLabel ? ` · ${audienceLabel}` : ""}
-                  </span>
-                )}
+              <p className="truncate text-[13px] leading-5 text-vk-text-alt dark:text-vk-dark-muted">
+                {timeAgo(post.created_at)}{audienceLabel ? ` · ${audienceLabel}` : ""}
               </p>
             </>
           ) : (
@@ -1546,7 +1538,7 @@ export function PostCard({
         </div>
       )}
 
-      {showBody &&
+      {showBody && !feed &&
         (pathname.startsWith("/posts/") ? (
           <p className={`mt-2 whitespace-pre-wrap break-words text-[15px] leading-6 text-vk-text dark:text-vk-dark-text ${feed ? "px-3" : ""}`}>
             {displayBody}
@@ -1569,7 +1561,7 @@ export function PostCard({
 
       {/* Link preview for the first URL in the caption; renders
           nothing when the endpoint/page gives no preview. */}
-      {showBody && <LinkPreviewCard text={displayBody} />}
+      {showBody && !feed && <LinkPreviewCard text={displayBody} />}
 
       {realPost?.media_url && realPost.media_type?.startsWith("video/") && (
         <Link
@@ -1604,10 +1596,18 @@ export function PostCard({
         </Link>
       )}
 
+      {feed && mediaCount > 1 && (
+        <div className="flex justify-center gap-1.5 pt-2" aria-hidden="true">
+          {Array.from({ length: mediaCount }).map((_, i) => (
+            <span key={i} className={`h-1.5 w-1.5 rounded-full ${i === 0 ? "bg-vk-violet" : "bg-vk-text-alt2/50 dark:bg-vk-dark-muted2/50"}`} />
+          ))}
+        </div>
+      )}
+
       {/* Actions: Like, Comment, Repost, Share, Save. */}
-      <div className={`relative mt-1 flex items-center gap-1 pt-1 ${feed ? "px-1" : "border-t border-vk-divider dark:border-vk-dark-border"}`}>
+      <div className={`relative mt-1 flex items-center ${feed ? "gap-3 px-3" : "gap-1 border-t border-vk-divider pt-1 dark:border-vk-dark-border"}`}>
         <div
-          className="flex min-w-0 flex-1"
+          className={feed ? "flex min-w-0" : "flex min-w-0 flex-1"}
           ref={pickerRef}
           onMouseEnter={pickerMouseEnter}
           onMouseLeave={pickerMouseLeave}
@@ -1646,7 +1646,13 @@ export function PostCard({
             }`}
           >
             <span aria-hidden="true" className="w-5 shrink-0 text-center text-base leading-none">
-              {myReaction && myReaction.key !== "like" ? (
+              {feed ? (
+                myReaction && myReaction.key !== "like" ? (
+                  myReaction.emoji
+                ) : (
+                  <IconIgHeart filled={Boolean(myReaction)} className={`h-6 w-6 ${myReaction ? "text-rose-500" : ""}`} />
+                )
+              ) : myReaction && myReaction.key !== "like" ? (
                 myReaction.emoji
               ) : (
                 <IconThumbsUp className="h-5 w-5" />
@@ -1655,7 +1661,7 @@ export function PostCard({
             <span className={actionLabel}>
               {myReaction ? myReaction.label : "Like"}
             </span>
-            <span className={`${actionCount} ${total > 0 ? "" : "invisible"}`}>
+            <span className={`${actionCount} ${feed || total > 0 ? "" : "invisible"}`}>
               {total > 0 ? total : "0"}
             </span>
             <IconChevronDown
@@ -1713,10 +1719,10 @@ export function PostCard({
           aria-label={`Comments, ${commentCount} comment${commentCount === 1 ? "" : "s"}`}
           className={`${actionBtn} text-vk-text-alt dark:text-vk-dark-muted`}
         >
-          <IconChat className="h-5 w-5 shrink-0" />
+          <IconChat className={`${feed ? "h-6 w-6" : "h-5 w-5"} shrink-0`} />
           <span className={actionLabel}>Comment</span>
           <span
-            className={`${actionCount} ${commentCount > 0 ? "" : "invisible"}`}
+            className={`${actionCount} ${feed || commentCount > 0 ? "" : "invisible"}`}
           >
             {commentCount > 0 ? commentCount : "0"}
           </span>
@@ -1733,10 +1739,10 @@ export function PostCard({
               : "text-vk-text-alt dark:text-vk-dark-muted"
           }`}
         >
-          <IconIgRepost className="h-5 w-5 shrink-0" />
+          <IconIgRepost className={`${feed ? "h-6 w-6" : "h-5 w-5"} shrink-0`} />
           <span className={actionLabel}>Repost</span>
           <span
-            className={`${actionCount} ${repostCount > 0 ? "" : "invisible"}`}
+            className={`${actionCount} ${feed || repostCount > 0 ? "" : "invisible"}`}
           >
             {repostCount > 0 ? repostCount : "0"}
           </span>
@@ -1747,9 +1753,9 @@ export function PostCard({
           aria-label={`Copy link to this ${kindNoun}, ${shares} share${shares === 1 ? "" : "s"}`}
           className={`${actionBtn} text-vk-text-alt dark:text-vk-dark-muted`}
         >
-          <IconShare className="h-[18px] w-[18px] shrink-0" />
+          <IconShare className={`${feed ? "h-6 w-6" : "h-[18px] w-[18px]"} shrink-0`} />
           <span className={actionLabel}>Share</span>
-          <span className={`${actionCount} ${shares > 0 ? "" : "invisible"}`}>
+          <span className={`${actionCount} ${feed || shares > 0 ? "" : "invisible"}`}>
             {shares > 0 ? shares : "0"}
           </span>
         </button>
@@ -1760,15 +1766,32 @@ export function PostCard({
           aria-label={
             isSaved ? `Remove from saved ${kindNoun}s` : `Save this ${kindNoun}`
           }
-          className={`${actionBtn} ${
+          className={`${actionBtn} ${feed ? "ml-auto" : ""} ${
             isSaved ? "text-vk-violet-ink" : "text-vk-text-alt dark:text-vk-dark-muted"
           }`}
         >
-          <IconIgBookmark filled={isSaved} className="h-5 w-5 shrink-0" />
+          <IconIgBookmark filled={isSaved} className={`${feed ? "h-6 w-6" : "h-5 w-5"} shrink-0`} />
           <span className={actionLabel}>Save</span>
-          <span className={`${actionCount} invisible`}>0</span>
+          {!feed && <span className={`${actionCount} invisible`}>0</span>}
         </button>
       </div>
+
+      {feed && showBody && (
+        <div className="px-3">
+          <p dir="auto" className={`break-words text-sm leading-6 text-vk-text dark:text-vk-dark-text ${captionExpanded ? "whitespace-pre-wrap" : "line-clamp-2"}`}>
+            <Link href={profileHref(post.author.username)} className="font-bold hover:underline">
+              {post.author.username}
+            </Link>{" "}
+            {displayBody}
+          </p>
+          {displayBody.length > 90 && (
+            <button type="button" onClick={() => setCaptionExpanded((v) => !v)} className="min-h-11 text-sm text-vk-text-alt dark:text-vk-dark-muted">
+              {captionExpanded ? "less" : "more"}
+            </button>
+          )}
+          <LinkPreviewCard text={displayBody} />
+        </div>
+      )}
 
       {linkCopied && (
         <p
