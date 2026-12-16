@@ -197,6 +197,7 @@ export interface RealConversationInfo {
   other_display_name?: string | null;
   other_avatar_url?: string | null;
   other_is_bot?: boolean;
+  other_last_read_at?: number | null;
 }
 
 export type RealEvent =
@@ -1046,11 +1047,11 @@ const msgPath = (id: string, mid: string) =>
 export async function realEditMessage(
   conversationId: string,
   messageId: string,
-  body: string,
+  fields: { body: string; enc?: 1; iv?: string },
 ): Promise<RealMessage> {
   const res = await request<{ message: RealMessage }>(msgPath(conversationId, messageId), {
     method: "PATCH",
-    body: { body },
+    body: fields,
   });
   return res.message;
 }

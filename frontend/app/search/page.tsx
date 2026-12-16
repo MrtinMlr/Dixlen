@@ -20,7 +20,7 @@ import { PullToRefresh } from "../../components/PullToRefresh";
 import { fmtK } from "../../lib/api";
 import { useAuth } from "../../lib/auth";
 import { AiBadge, BotAvatar } from "../../lib/bot-avatar";
-import { botForUsername } from "../../lib/bots";
+import { botForUsername, botMatchesQuery } from "../../lib/bots";
 import {
   isPostSaved,
   purgeSavedPost,
@@ -274,19 +274,45 @@ function SearchInner() {
         if (seq !== runSeqRef.current) return;
         // Distinct error state: previous query's results must not
         // sit under the error pretending to answer this query.
-        setRealUsers([]);
+        // Known bots are local knowledge, though: "gif" still finds
+        // the Gif bot while the server search is down.
+        const localBots = botMatchesQuery(q).map((b) => ({
+          id: `bot-${b.username}`,
+          username: b.username,
+          display_name: b.name,
+          avatar_url: null,
+          is_bot: true,
+          bio: b.bio,
+        }));
+        setRealUsers(localBots);
         setRealPostResults([]);
         setRealGroups([]);
         setRealHashtags([]);
         setSearchStale(false);
-        setSearchError(true);
+        setSearchError(localBots.length === 0);
         setSearchedQuery(q);
         setLoading(false);
         pendingSaveRef.current = false;
         return;
       }
       if (seq !== runSeqRef.current) return;
-      const users = real.users ?? [];
+      // Merge known bots the server did not return (not seeded yet,
+      // or filtered): searching "gif"/"video" must find the Gif bot.
+      const serverUsers = real.users ?? [];
+      const haveUser = new Set(serverUsers.map((u) => u.username.toLowerCase()));
+      const users = [
+        ...botMatchesQuery(q)
+          .filter((b) => !haveUser.has(b.username))
+          .map((b) => ({
+            id: `bot-${b.username}`,
+            username: b.username,
+            display_name: b.name,
+            avatar_url: null,
+            is_bot: true,
+            bio: b.bio,
+          })),
+        ...serverUsers,
+      ];
       // Search results never carry stories; dedupe by post id.
       const posts = nonStoryPosts(
         visiblePosts(real.posts ?? [], meUsernameRef.current),
@@ -628,7 +654,7 @@ function SearchInner() {
             <span className="break-words text-[15px] font-semibold leading-snug text-vk-text dark:text-vk-dark-text">
               {displayName || username}
             </span>
-            {isBot && <AiBadge />}
+            {isBot && <AiBadge username={username} />}
             <FounderBadge username={username} />
           </span>
           <span className="block break-words text-[13px] leading-snug text-vk-text-alt dark:text-vk-dark-muted">
@@ -1040,8 +1066,10 @@ function SearchInner() {
                     u.display_name,
                     u.avatar_url,
                     `@${u.username}${
-                      u.is_bot
-                        ? " · AI chat"
+                      botForUsername(u.username)?.tagline
+                        ? ` · ${botForUsername(u.username)!.tagline}`
+                        : u.is_bot
+                          ? " · AI chat"
                         : u.followers_count !== undefined
                           ? ` · ${fmtK(u.followers_count)} followers`
                           : u.posts_count !== undefined

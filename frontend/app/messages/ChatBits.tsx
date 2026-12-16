@@ -33,6 +33,7 @@ import {
   IconSend,
   IconSmile,
   IconThumbtack,
+  IconTranslate,
   IconUser,
   IconX,
 } from "../../components/icons";
@@ -552,7 +553,8 @@ export function ConfirmDialog({
 }
 
 // --- Message context menu ----------------------------------------------
-// Long-press (touch) / right-click (desktop): reaction row on top
+// Single tap, long-press (touch) or right-click (desktop):
+// reaction row on top
 // with an expand chevron, then the action menu. Telegram's layout.
 
 export interface ContextMenuAction {
@@ -566,6 +568,7 @@ export interface ContextMenuAction {
 export function MessageContextMenu({
   x,
   y,
+  header,
   myReactions,
   actions,
   onReact,
@@ -573,6 +576,8 @@ export function MessageContextMenu({
 }: {
   x: number;
   y: number;
+  /** Read-at / sent-at line at the top of the action card. */
+  header?: ReactNode;
   myReactions: Set<string>;
   actions: ContextMenuAction[];
   onReact: (emoji: string) => void;
@@ -588,7 +593,7 @@ export function MessageContextMenu({
   // Clamp by the menu's real estimated height (reaction row +
   // expanded emoji grid + actions) so long-pressing a bubble near
   // the bottom never pushes Delete off-screen.
-  const estHeight = 52 + (expanded ? 196 : 0) + 8 + actions.length * 44 + 12;
+  const estHeight = 52 + (expanded ? 196 : 0) + 8 + (header ? 34 : 0) + actions.length * 44 + 12;
   const top = Math.max(
     8,
     Math.min(y - 24, window.innerHeight - Math.min(estHeight, window.innerHeight - 16) - 8),
@@ -656,6 +661,11 @@ export function MessageContextMenu({
           </div>
         )}
         <div className="mt-2 max-h-[46dvh] overflow-y-auto rounded-[20px] bg-white p-1.5 shadow-vk-over ring-1 ring-black/5 dark:bg-vk-dark-card">
+          {header && (
+            <p className="flex items-center gap-1.5 px-3 pb-1 pt-2 text-[13px] font-medium text-vk-text-alt dark:text-vk-dark-muted">
+              {header}
+            </p>
+          )}
           {actions.map((action, actionIdx) => (
             <div key={action.key}>
               {action.danger && actionIdx > 0 && (
@@ -692,6 +702,7 @@ export const menuIcons = {
   copy: <IconCopy className="h-5 w-5" />,
   forward: <IconForward className="h-5 w-5" />,
   pin: <IconThumbtack className="h-5 w-5" />,
+  translate: <IconTranslate className="h-5 w-5" />,
   edit: <IconEdit className="h-5 w-5" />,
   delete: <IconDelete className="h-5 w-5" />,
 };
@@ -1282,17 +1293,17 @@ export function VoiceBubble({
   };
   return (
     <div
-      className={`flex min-w-56 items-center gap-3 rounded-[20px] px-3.5 py-3 shadow-sm ${
+      className={`flex min-w-56 items-center gap-2.5 rounded-[16px] px-[11px] py-2 shadow-sm ${
         mine
-          ? "rounded-br-md bg-vk-violet text-white"
-          : "rounded-bl-md bg-white text-vk-text dark:bg-vk-dark-alt dark:text-vk-dark-text"
+          ? "rounded-br-[5px] bg-vk-violet text-white"
+          : "rounded-bl-[5px] bg-white text-vk-text dark:bg-vk-dark-alt dark:text-vk-dark-text"
       }`}
     >
       <button
         type="button"
         onClick={toggle}
         aria-label={playing ? "Pause voice message" : "Play voice message"}
-        className={`dx-press flex h-11 w-11 shrink-0 items-center justify-center rounded-full ${
+        className={`dx-press flex h-10 w-10 shrink-0 items-center justify-center rounded-full ${
           mine ? "bg-white/20 text-white" : "bg-vk-violet text-white"
         }`}
       >

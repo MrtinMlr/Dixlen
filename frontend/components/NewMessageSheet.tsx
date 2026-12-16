@@ -47,9 +47,20 @@ interface AiSuggestion {
   /** Initial-letter disc colour when there is no asset. */
   disc?: string;
   initial?: string;
+  /** Tool bots do real work on-device; never "not connected". */
+  tagline?: string;
 }
 
 const AI_SUGGESTIONS: AiSuggestion[] = [
+  // Gif first: it actually works today (video -> GIF on-device,
+  // lib/gif-bot.ts), ahead of the AI chats still waiting on keys.
+  {
+    username: "gif",
+    name: "Gif",
+    disc: "#9333ea",
+    initial: "GIF",
+    tagline: "Send a video, get a GIF",
+  },
   { username: "claude", name: "Claude", logo: "/ai/claude.svg" },
   { username: "chatgpt", name: "ChatGPT", logo: "/ai/chatgpt.svg" },
   { username: "deepseek", name: "DeepSeek", disc: "#4d6bfe", initial: "D" },
@@ -71,7 +82,9 @@ function botMatches(query: string, existing: SocialUser[]): SocialUser[] {
   return AI_SUGGESTIONS.filter(
     (ai) =>
       !have.has(ai.username) &&
-      (ai.username.includes(q) || ai.name.toLowerCase().includes(q)),
+      (ai.username.includes(q) ||
+        ai.name.toLowerCase().includes(q) ||
+        (ai.tagline?.toLowerCase().includes(q) ?? false)),
   ).map((ai) => ({
     id: `bot-${ai.username}`,
     username: ai.username,
@@ -179,7 +192,9 @@ function AiAvatar({ ai }: { ai: AiSuggestion }) {
   return (
     <span
       aria-hidden="true"
-      className="flex h-12 w-12 shrink-0 items-center justify-center rounded-full text-lg font-bold text-white"
+      className={`flex h-12 w-12 shrink-0 items-center justify-center rounded-full font-bold text-white ${
+        (ai.initial?.length ?? 1) > 1 ? "text-[13px] tracking-wide" : "text-lg"
+      }`}
       style={{ backgroundColor: ai.disc }}
     >
       {ai.initial}
@@ -939,9 +954,11 @@ export function NewMessageSheet({
                       <span className="block truncate text-[13px] text-vk-text-alt2 dark:text-vk-dark-muted2">
                         {busy === ai.username
                           ? "Opening…"
-                          : real
-                            ? `@${ai.username} · AI chat · replies not connected yet`
-                            : `@${ai.username} · AI chat · needs a real account`}
+                          : ai.tagline
+                            ? `@${ai.username} · ${ai.tagline}${real ? "" : " · needs a real account"}`
+                            : real
+                              ? `@${ai.username} · AI chat · replies not connected yet`
+                              : `@${ai.username} · AI chat · needs a real account`}
                       </span>
                     </span>
                   </button>
@@ -999,9 +1016,11 @@ export function NewMessageSheet({
                           {c.display_name || c.username}
                         </span>
                         <span className="block truncate text-[13px] text-vk-text-alt2 dark:text-vk-dark-muted2">
-                          {c.is_bot
-                            ? "AI chat · replies not connected yet"
-                            : lastSeenLabel(c.last_active_at)}
+                          {c.username === "gif"
+                            ? "Send a video, get a GIF"
+                            : c.is_bot
+                              ? "AI chat · replies not connected yet"
+                              : lastSeenLabel(c.last_active_at)}
                         </span>
                       </span>
                     </button>

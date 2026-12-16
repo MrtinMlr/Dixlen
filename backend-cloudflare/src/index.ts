@@ -1476,7 +1476,7 @@ function previewBody(fields: {
   body?: string | null; shared_kind?: string | null;
 }, excerptPlain = false): string {
   if (fields.deleted_at) return "";
-  if (fields.enc === 1) return "Encrypted message";
+  if (fields.enc === 1) return "Message";
   if (fields.kind === "post_share") {
     return fields.shared_kind === "reel" ? "Shared a reel" : "Shared a post";
   }
@@ -2146,6 +2146,7 @@ async function maybeBotReply(
   env: Env, conversationId: string, bot: UserRow, origin: string,
   senderId: string,
 ): Promise<{ system_note: string; bot_offline: { username: string } } | { bot_replied: true } | null> {
+  if (bot.username === "gif") return null; // tool bot, client-side
   // No provider key configured: honest offline, never a fake reply.
   if (!env.GEMINI_API_KEY) {
     const note = `${bot.display_name} is not connected yet. Your message is saved; replies will start once the AI integration is live.`;
@@ -6487,6 +6488,11 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
         const pref = await env.DB.prepare(
           "SELECT muted, cleared_before_at, deleted_at FROM conversation_prefs WHERE user_id = ? AND conversation_id = ?",
         ).bind(me, conversationId).first<{ muted: number; cleared_before_at: number | null; deleted_at: number | null }>();
+        // Peer's read watermark (DM read-at / ticks on open, not
+        // only from live socket events). Max over other members.
+        const otherRead = await env.DB.prepare(
+          "SELECT MAX(last_read_at) AS at FROM participants WHERE conversation_id = ? AND user_id != ?",
+        ).bind(conversationId, me).first<{ at: number | null }>();
         return {
           conversation_id: conv.id, kind: conv.kind, title: conv.title,
           is_saved: isSaved,
@@ -6499,6 +6505,7 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
           disappearing_seconds: conv.disappearing_seconds ?? 0,
           nicknames: await myNicknames(),
           muted: pref?.muted === 1,
+          other_last_read_at: otherRead?.at ?? null,
           cleared_before_at: pref?.cleared_before_at ?? null,
           created_at: conv.created_at,
         };
@@ -7022,6 +7029,9 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
         }
         const messageId = crypto.randomUUID();
         const now = Date.now();
+        const senderId = dmOther?.username === "gif" && kind === "gif" &&
+          typeof body.media_name === "string" &&
+          body.media_name.startsWith("dixlen-gif-bot-") ? dmOther.id : me;
         try {
           const expiresAt = conv.disappearing_seconds > 0
             ? now + conv.disappearing_seconds * 1000 : null;
@@ -7032,7 +7042,7 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
                context_text, context_username, created_at)
              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
           ).bind(
-            messageId, conversationId, me, text, kind, replyToId, stickerId,
+            messageId, conversationId, senderId, text, kind, replyToId, stickerId,
             mediaKey, mediaUrlField,
             typeof body.media_name === "string" && kind !== "story_reply" && kind !== "note_reply"
               ? body.media_name.slice(0, 255) : null,
@@ -7111,17 +7121,43 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
         if (action === "" && method === "PATCH") {
           if (row.sender_id !== me) return error(request, env, 403, "not_yours", "You can only edit your own messages.");
           if (row.deleted_at) return error(request, env, 400, "message_deleted", "Deleted messages cannot be edited.");
-          if (row.enc === 1 || row.kind === "sticker" || row.kind === "post_share" || row.kind === "voice" || row.kind === "gif" || row.kind === "story_reply" || row.kind === "note_reply") {
-            return error(request, env, 400, "not_editable", "Encrypted, sticker, post_share, voice, gif, story_reply and note_reply messages cannot be edited.");
+          if (row.kind === "sticker" || row.kind === "post_share" || row.kind === "voice" || row.kind === "gif" || row.kind === "story_reply" || row.kind === "note_reply") {
+            return error(request, env, 400, "not_editable", "This kind of message cannot be edited.");
           }
           const body = await readJson(request);
-          const text = typeof body?.body === "string" ? body.body.trim() : null;
-          if (text === null || text.length > 4000 || (row.kind === "text" && text.length === 0)) {
+          // Encrypted text edits carry fresh ciphertext + iv, same
+          // contract as sending. A plaintext edit of an encrypted
+          // message is refused (it would downgrade the chat), and
+          // only text can become encrypted.
+          const enc = body?.enc === 1 || body?.enc === true ? 1 : 0;
+          if (body?.enc !== undefined && body.enc !== 0 && body.enc !== false && enc !== 1) {
+            return error(request, env, 400, "bad_enc", "enc must be 1 (encrypted) or omitted/0.");
+          }
+          if (row.enc === 1 && enc !== 1) {
+            return error(request, env, 400, "not_editable", "This message cannot be edited on this device.");
+          }
+          let iv: string | null = null;
+          if (enc === 1) {
+            if (row.kind !== "text") {
+              return error(request, env, 400, "bad_enc", "Only text messages can be encrypted (enc=1).");
+            }
+            if (!validCiphertext(body?.body)) {
+              return error(request, env, 400, "bad_body", "Encrypted body must be base64 ciphertext of at most 64k characters.");
+            }
+            if (!validIv(body?.iv)) {
+              return error(request, env, 400, "bad_iv", "iv (base64/base64url, 8-64 chars) is required for encrypted messages.");
+            }
+            iv = body.iv;
+          }
+          const text = enc === 1
+            ? (body.body as string)
+            : typeof body?.body === "string" ? body.body.trim() : null;
+          if (text === null || (enc === 0 && (text.length > 4000 || (row.kind === "text" && text.length === 0)))) {
             return error(request, env, 400, "bad_body", "Message must be 1-4000 characters.");
           }
           const now = Date.now();
-          await env.DB.prepare("UPDATE messages SET body = ?, edited_at = ? WHERE id = ?")
-            .bind(text, now, messageId).run();
+          await env.DB.prepare("UPDATE messages SET body = ?, enc = ?, iv = ?, edited_at = ? WHERE id = ?")
+            .bind(text, enc, iv, now, messageId).run();
           const updated = await getMessage(env, messageId);
           const message = await serializeWithReactions(env, updated!, origin, me);
           await broadcast(env, conversationId, { type: "message:edited", message });

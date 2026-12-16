@@ -7,12 +7,23 @@
 // dead rows. Theme is device-local and really applied; profile
 // privacy, notification preferences, blocked accounts, Close
 // Friends and muted chats are real server state
-// (lib/settings-api.ts). Panels are a multi-open accordion:
-// opening one never closes another.
+// (lib/settings-api.ts). Nothing expands under a row: every
+// category and every panel row navigates to its own subpage at
+// /settings/?section=<id> (a query route, because the static
+// export cannot prerender a page per section), with a back
+// button to its parent list. Legacy /settings#<id> links are
+// replaced with the matching ?section= URL on load.
 
 import Link from "next/link";
-import { useRouter } from "next/navigation";
-import { useEffect, useMemo, useState, type FormEvent } from "react";
+import { useRouter, useSearchParams } from "next/navigation";
+import {
+  Suspense,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type FormEvent,
+} from "react";
 import { Avatar } from "../../components/Avatar";
 import { AuditLog } from "../../components/AuditLog";
 import {
@@ -42,7 +53,6 @@ import {
   IconUser,
   IconBell,
   IconCalendar,
-  IconChevronDown,
   IconChevronLeft,
   IconChevronRight,
   IconClock,
@@ -279,17 +289,72 @@ function formatBytes(bytes: number): string {
   return `${(bytes / 1024 ** i).toFixed(i === 0 ? 0 : 1)} ${units[i]}`;
 }
 
-export default function SettingsPage() {
+// One URL per settings subpage: /settings/?section=<id>, where
+// <id> is a category id (its row list, or its panel when the
+// category is a single setting) or a panel id. Panel ids are
+// unique against category ids (the storage and device-activity
+// panels live inside the data-storage / devices categories), so
+// a section value always names exactly one subpage.
+const sectionHref = (section: string) =>
+  `/settings/?section=${encodeURIComponent(section)}`;
+
+// Legacy /settings#<id> deep links (other pages still link that
+// way) land on the same subpage the row now opens. Hashes that
+// named a category, or the saved row (a link out to Explore),
+// land on the owning category list.
+const HASH_SECTIONS: Record<string, string> = {
+  account: "account", "edit-profile": "edit-profile",
+  username: "username", invite: "invite", activity: "activity",
+  scheduled: "scheduled", insights: "insights", saved: "account",
+  archive: "archive",
+  "chat-settings": "chat-settings", appearance: "appearance",
+  "content-privacy": "content-privacy", muted: "muted",
+  "privacy-security": "privacy-security", privacy: "privacy",
+  "close-friends": "close-friends", blocked: "blocked",
+  "recovery-code": "recovery-code",
+  "change-password": "change-password",
+  "two-factor": "two-factor", "key-backup": "key-backup",
+  notifications: "notifications",
+  "data-storage": "data-storage", storage: "storage",
+  "export-data": "export-data",
+  "chat-folders": "chat-folders",
+  devices: "devices", "device-activity": "device-activity",
+  "power-saving": "power-saving", language: "language",
+  help: "help", about: "about", "delete-account": "delete-account",
+};
+
+function SettingsInner() {
   const { token, user, realUser, loading, refreshMe, logout } = useAuth();
   const router = useRouter();
   const [query, setQuery] = useState("");
-  // Multi-open accordion: any number of panels can stay open.
-  const [openPanels, setOpenPanels] = useState<string[]>([]);
-  const [openCats, setOpenCats] = useState<string[]>([]);
-  const toggleCat = (id: string) =>
-    setOpenCats((prev) =>
-      prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id],
-    );
+  // The open subpage, if any: ?section=<category-or-panel-id>.
+  // No section is the root list (search, profile card, categories).
+  const searchParams = useSearchParams();
+  const section = searchParams.get("section");
+  // Sections visited since this page mounted, oldest first. The
+  // in-page back button uses real history when the user navigated
+  // here from inside Settings (so browser back/forward and the
+  // root search text behave), and pushes the parent list when
+  // the subpage was deep-linked, where history would leave
+  // Settings entirely.
+  const navStackRef = useRef<(string | null)[]>([section]);
+  useEffect(() => {
+    const stack = navStackRef.current;
+    if (stack[stack.length - 1] === section) return;
+    if (stack.length > 1 && stack[stack.length - 2] === section) {
+      stack.pop();
+    } else {
+      stack.push(section);
+    }
+  }, [section]);
+  const goBack = (parent: string | null) => {
+    if (navStackRef.current.length > 1) {
+      router.back();
+    } else {
+      navStackRef.current = [parent];
+      router.push(parent ? sectionHref(parent) : "/settings");
+    }
+  };
   const localPrefs = useLocalPrefs();
   const [reduceAnimations, setReduceAnimations] = useState(false);
   const [folders, setFolders] = useState<string[]>([]);
@@ -298,12 +363,6 @@ export default function SettingsPage() {
     usage: number;
     quota: number;
   } | null>(null);
-  const togglePanel = (id: string) =>
-    setOpenPanels((prev) =>
-      prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id],
-    );
-  const closePanel = (id: string) =>
-    setOpenPanels((prev) => prev.filter((x) => x !== id));
   const [editOpen, setEditOpen] = useState(false);
   const [realProfile, setRealProfile] = useState<RealProfile | null>(null);
   const [activity, setActivity] = useState<string>("");
@@ -385,7 +444,7 @@ export default function SettingsPage() {
   const [deleteError, setDeleteError] = useState("");
 
   useEffect(() => {
-    if (!loading && !user) router.replace(loginHref("/settings"));
+    if (!loading && !user) router.replace(loginHref());
   }, [loading, user, router]);
 
   useEffect(() => {
@@ -416,37 +475,14 @@ export default function SettingsPage() {
         .catch(() => setStorageUsage(null));
     }
     setRealProfile(getStoredRealProfile());
-    // Deep links: /settings#archive, #scheduled, #insights, plus
-    // category ids (#privacy-security, #power-saving, ...). Open
-    // the owning category and the panel, then scroll to the row.
-    const hashPanel = window.location.hash.slice(1);
-    const panelCategory: Record<string, string> = {
-      archive: "account", scheduled: "account", insights: "account",
-      activity: "account", invite: "account", username: "account",
-      "edit-profile": "account", saved: "account",
-      appearance: "chat-settings", "content-privacy": "chat-settings",
-      muted: "chat-settings",
-      privacy: "privacy-security", "close-friends": "privacy-security",
-      blocked: "privacy-security", "recovery-code": "privacy-security",
-      "change-password": "privacy-security", "two-factor": "privacy-security",
-      "key-backup": "privacy-security",
-      notifications: "notifications",
-      "data-storage": "data-storage", "export-data": "data-storage",
-      "chat-folders": "chat-folders", devices: "devices",
-      "power-saving": "power-saving", language: "language",
-    };
-    const categoryIds = [...new Set(Object.values(panelCategory))];
-    if (panelCategory[hashPanel] || categoryIds.includes(hashPanel)) {
-      const cat = panelCategory[hashPanel] ?? hashPanel;
-      setOpenCats((prev) => (prev.includes(cat) ? prev : [...prev, cat]));
-      if (panelCategory[hashPanel]) {
-        setOpenPanels((prev) => (prev.includes(hashPanel) ? prev : [...prev, hashPanel]));
-      }
-      window.setTimeout(() => {
-        document
-          .getElementById(`settings-${hashPanel}`)
-          ?.scrollIntoView({ behavior: "smooth", block: "center" });
-      }, 60);
+    // Legacy hash deep links (/settings#archive, #scheduled,
+    // #content-privacy, category ids, ...): replace with the
+    // ?section= subpage for the same setting. Only from the root
+    // list, so a hash never overrides an explicit section.
+    const hashSection = HASH_SECTIONS[window.location.hash.slice(1)];
+    if (hashSection && !new URLSearchParams(window.location.search).has("section")) {
+      navStackRef.current = [hashSection];
+      router.replace(sectionHref(hashSection));
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [user?.username, realUser?.username]);
@@ -485,7 +521,7 @@ export default function SettingsPage() {
   }, [realUser]);
 
   useEffect(() => {
-    if (!realUser || !openPanels.includes("activity")) return;
+    if (!realUser || section !== "activity") return;
     let cancelled = false;
     Promise.all([
       listUserPosts(realUser.username, { kind: "post", limit: 100 }),
@@ -504,7 +540,7 @@ export default function SettingsPage() {
     return () => {
       cancelled = true;
     };
-  }, [realUser, openPanels]);
+  }, [realUser, section]);
 
   const dirty = JSON.stringify(form) !== JSON.stringify(savedForm);
 
@@ -941,8 +977,7 @@ export default function SettingsPage() {
             id: "edit-profile", label: "Edit profile", sub: "Photo, display name and bio",
             icon: <IconEdit className={iconCls} />, tile: "#615dfa",
             keywords: "edit profile photo avatar name bio",
-            onClick: realUser ? () => setEditOpen(true) : () => togglePanel("edit-profile"),
-            panel: realUser ? undefined : "edit-profile",
+            panel: "edit-profile",
           },
           {
             id: "username", label: "Username", value: `@${user.username}`,
@@ -1104,7 +1139,7 @@ export default function SettingsPage() {
             id: "data-storage-panel", label: "Storage and data saver",
             sub: storageUsage ? `${formatBytes(storageUsage.usage)} used on this device` : "How much space Dixlen uses here",
             icon: <IconInfoCircle className={iconCls} />, tile: "#0e9594",
-            keywords: "storage usage data saver autoplay cache space", panel: "data-storage",
+            keywords: "storage usage data saver autoplay cache space", panel: "storage",
           },
           {
             id: "export-data", label: "Download your data", sub: "Export your account as JSON",
@@ -1136,7 +1171,7 @@ export default function SettingsPage() {
             id: "devices-panel", label: "This device and account activity",
             sub: "Security events and signed-in sessions",
             icon: <IconMonitor className={iconCls} />, tile: "#98a2b3",
-            keywords: "devices sessions activity audit log sign in", panel: "devices",
+            keywords: "devices sessions activity audit log sign in", panel: "device-activity",
           },
           {
             id: "logout-everywhere", label: "Log out everywhere",
@@ -1295,6 +1330,24 @@ export default function SettingsPage() {
     }
     switch (id) {
       case "edit-profile":
+        if (realUser) {
+          return (
+            <div className="space-y-3">
+              <p className="text-sm leading-6 text-vk-text-alt dark:text-vk-dark-muted">
+                Photo, display name, bio and your other profile
+                details are edited in the profile editor and saved
+                to your account.
+              </p>
+              <button
+                type="button"
+                onClick={() => setEditOpen(true)}
+                className="dx-btn dx-btn-primary min-h-11 px-5"
+              >
+                Edit profile
+              </button>
+            </div>
+          );
+        }
         return (
           <form onSubmit={(e) => void saveProfile(e)} className="space-y-4">
             <Field
@@ -1399,7 +1452,7 @@ export default function SettingsPage() {
             continueLabel="Done"
             onContinue={() => {
               setRecoveryCode("");
-              closePanel("recovery-code");
+              goBack("privacy-security");
             }}
           />
         ) : (
@@ -2289,7 +2342,7 @@ export default function SettingsPage() {
             </div>
           </div>
         );
-      case "data-storage":
+      case "storage":
         return (
           <div className="space-y-3">
             <p className="text-sm leading-6 text-vk-text-alt dark:text-vk-dark-muted">
@@ -2311,8 +2364,8 @@ export default function SettingsPage() {
             </label>
             <p className="text-[13px] leading-5 text-vk-text-alt dark:text-vk-dark-muted">
               There is no offline media cache to clear yet, so there is
-              no fake &ldquo;clear cache&rdquo; button here. Use Download
-              your data below for a copy of your account.
+              no fake &ldquo;clear cache&rdquo; button here. Use
+              Download your data in Data and Storage for a copy of your account.
             </p>
           </div>
         );
@@ -2357,7 +2410,7 @@ export default function SettingsPage() {
             )}
           </div>
         );
-      case "devices":
+      case "device-activity":
         return (
           <div className="space-y-3">
             <div className="flex items-start gap-3">
@@ -2374,7 +2427,7 @@ export default function SettingsPage() {
             <p className="text-sm leading-6 text-vk-text-alt dark:text-vk-dark-muted">
               Dixlen does not list your other signed-in devices yet.
               To sign them out, change your password in Privacy &amp;
-              Security, or use Log out everywhere below — that revokes
+              Security, or use Log out everywhere in Devices — that revokes
               every session, including this one.
             </p>
             {realUser ? <AuditLog /> : (
@@ -2426,8 +2479,10 @@ export default function SettingsPage() {
     }
   };
 
+  // A row either navigates (its panel subpage, or an href out
+  // of Settings) or runs an action (log out, with its confirm
+  // dialog). Nothing expands under the row.
   const renderRow = (row: Row, index: number) => {
-    const expanded = row.panel !== undefined && openPanels.includes(row.panel);
     const content = (
       <>
         <span
@@ -2451,42 +2506,208 @@ export default function SettingsPage() {
         {row.value && (
           <span className="max-w-[38%] shrink-0 truncate text-sm text-vk-text-alt dark:text-vk-dark-muted">{row.value}</span>
         )}
-        {row.panel ? (
-          <IconChevronDown className={`h-5 w-5 shrink-0 text-vk-text-alt2 transition-transform dark:text-vk-dark-muted2 ${expanded ? "rotate-180" : ""}`} />
-        ) : (
-          !row.danger && <IconChevronRight className="h-5 w-5 shrink-0 text-vk-text-alt2 dark:text-vk-dark-muted2" />
+        {(row.panel || row.href || !row.danger) && (
+          <IconChevronRight className="h-5 w-5 shrink-0 text-vk-text-alt2 dark:text-vk-dark-muted2" />
         )}
       </>
     );
     const cls = `flex min-h-14 w-full items-center gap-3 px-3.5 py-2 text-left transition-colors hover:bg-vk-highlight focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-vk-violet dark:hover:bg-vk-dark-alt ${index > 0 ? "border-t border-vk-divider dark:border-vk-dark-border" : ""}`;
+    if (row.panel || row.href) {
+      return (
+        <Link
+          key={row.id}
+          href={row.panel ? sectionHref(row.panel) : (row.href as string)}
+          className={cls}
+        >
+          {content}
+        </Link>
+      );
+    }
     return (
-      <div key={row.id} id={`settings-${row.id}`} className="scroll-mt-20">
-        {row.href ? (
-          <Link href={row.href} className={cls}>{content}</Link>
-        ) : (
-          <button
-            type="button"
-            aria-expanded={row.panel ? expanded : undefined}
-            onClick={() => {
-              if (row.onClick) row.onClick();
-              else if (row.panel) togglePanel(row.panel);
-            }}
-            className={cls}
-          >
-            {content}
-          </button>
-        )}
-        {expanded && row.panel && (
-          <div className="border-t border-vk-divider bg-vk-card-alt px-4 py-4 dark:border-vk-dark-border dark:bg-vk-dark-bg">
-            {panelBody(row.panel)}
-          </div>
-        )}
-      </div>
+      <button
+        key={row.id}
+        type="button"
+        onClick={row.onClick}
+        className={cls}
+      >
+        {content}
+      </button>
     );
   };
 
   const displayName = realProfile?.display_name ?? user.display_name ?? user.username;
   const bio = realProfile?.bio ?? user.bio;
+
+  const confirmDialog = confirmAction && (
+      <div
+        className="fixed inset-0 z-[90] flex items-center justify-center bg-black/55 px-4"
+        role="dialog"
+        aria-modal="true"
+        aria-label={confirmAction.title}
+      >
+        <div ref={confirmPanelRef} tabIndex={-1} className="w-full max-w-sm rounded-3xl bg-white p-5 shadow-2xl outline-none dark:bg-vk-dark-card">
+          <h2 className="text-[17px] font-bold text-vk-text dark:text-vk-dark-text">
+            {confirmAction.title}
+          </h2>
+          <p className="mt-2 text-sm leading-6 text-vk-text-alt dark:text-vk-dark-muted">
+            {confirmAction.body}
+          </p>
+          {confirmError && (
+            <p role="alert" className="mt-3 rounded-[10px] border border-vk-error/30 bg-red-50 px-4 py-3 text-sm font-medium text-vk-error dark:bg-red-950/40 dark:text-vk-error-light">
+              {confirmError}
+            </p>
+          )}
+          <div className="mt-5 flex gap-2">
+            <button
+              type="button"
+              data-autofocus
+              disabled={confirmBusy}
+              onClick={() => {
+                setConfirmError("");
+                setConfirmAction(null);
+              }}
+              className="dx-btn min-h-11 flex-1 bg-vk-highlight font-semibold text-vk-text dark:bg-vk-dark-alt dark:text-vk-dark-text"
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              disabled={confirmBusy}
+              onClick={() => {
+                const action = confirmAction;
+                setConfirmBusy(true);
+                setConfirmError("");
+                void Promise.resolve(action.run())
+                  .then(() => {
+                    setConfirmAction(null);
+                  })
+                  .catch((err: unknown) => {
+                    // Stay open with the real error visible.
+                    setConfirmError(
+                      err instanceof Error
+                        ? err.message
+                        : "That could not be done. Try again.",
+                    );
+                  })
+                  .finally(() => {
+                    setConfirmBusy(false);
+                  });
+              }}
+              className="min-h-11 flex-1 rounded-full bg-red-500 px-4 font-semibold text-white disabled:opacity-60"
+            >
+              {confirmBusy ? "Working…" : confirmAction.confirmLabel}
+            </button>
+          </div>
+        </div>
+      </div>
+  );
+
+  const editProfileSheet = (
+    <EditProfile
+      open={editOpen}
+      onClose={() => setEditOpen(false)}
+      onSaved={(saved) => setRealProfile(saved)}
+    />
+  );
+
+  // Resolve ?section= to exactly one subpage: a category's row
+  // list, a single-setting category's panel, a row's panel (back
+  // to its category), or an extra-section row's panel (back to
+  // the root list). An unknown section says so instead of
+  // silently showing the root list.
+  const activeCat = section
+    ? categories.find((cat) => cat.id === section)
+    : undefined;
+  const categoryView = activeCat?.rows ? activeCat : null;
+  let panelView: {
+    panel: string;
+    title: string;
+    sub?: string;
+    parent: string | null;
+  } | null = null;
+  if (section && activeCat?.panel) {
+    panelView = {
+      panel: activeCat.panel,
+      title: activeCat.label,
+      sub: activeCat.sub,
+      parent: null,
+    };
+  } else if (section && !activeCat) {
+    for (const cat of categories) {
+      const row = cat.rows?.find((r) => r.panel === section);
+      if (row) {
+        panelView = { panel: section, title: row.label, sub: row.sub, parent: cat.id };
+        break;
+      }
+    }
+    if (!panelView) {
+      for (const extra of extraSections) {
+        const row = extra.rows.find((r) => r.panel === section);
+        if (row) {
+          panelView = { panel: section, title: row.label, sub: row.sub, parent: null };
+          break;
+        }
+      }
+    }
+  }
+
+  if (section) {
+    const parentCat = panelView?.parent
+      ? categories.find((cat) => cat.id === panelView.parent)
+      : undefined;
+    const subTitle = categoryView?.label ?? panelView?.title ?? "Settings";
+    const subSub = categoryView?.sub ?? panelView?.sub;
+    return (
+      <div className="mx-auto w-full min-w-0 max-w-[640px] pb-4">
+        <div className="flex min-h-11 items-center gap-2">
+          <button
+            type="button"
+            onClick={() => goBack(panelView?.parent ?? null)}
+            aria-label={`Back to ${parentCat?.label ?? "Settings"}`}
+            className="dx-icon-btn -ml-2 shrink-0"
+          >
+            <IconChevronLeft className="h-6 w-6" />
+          </button>
+          <div className="min-w-0">
+            <h1 className="truncate text-[22px] font-bold leading-tight text-vk-text dark:text-vk-dark-text">
+              {subTitle}
+            </h1>
+            {subSub && (
+              <p className="truncate text-[13px] text-vk-text-alt dark:text-vk-dark-muted">
+                {subSub}
+              </p>
+            )}
+          </div>
+        </div>
+
+        {categoryView ? (
+          <div className="mt-4 overflow-hidden rounded-[16px] border border-vk-divider bg-white dark:border-vk-dark-border dark:bg-vk-dark-card">
+            {(categoryView.rows ?? []).map((row, i) => renderRow(row, i))}
+          </div>
+        ) : panelView ? (
+          <div className="mt-4 rounded-[16px] border border-vk-divider bg-white px-4 py-4 dark:border-vk-dark-border dark:bg-vk-dark-card">
+            {panelBody(panelView.panel)}
+          </div>
+        ) : (
+          <div className="mt-4 space-y-3 rounded-[16px] border border-vk-divider bg-white px-4 py-4 dark:border-vk-dark-border dark:bg-vk-dark-card">
+            <p className="text-sm leading-6 text-vk-text-alt dark:text-vk-dark-muted">
+              This settings section does not exist. It may have been
+              renamed since the link was copied.
+            </p>
+            <Link
+              href="/settings"
+              className="inline-flex min-h-11 items-center font-semibold text-vk-violet-ink hover:underline dark:text-vk-violet-light"
+            >
+              Back to Settings
+            </Link>
+          </div>
+        )}
+
+        {confirmDialog}
+        {editProfileSheet}
+      </div>
+    );
+  }
 
   return (
     <div className="mx-auto w-full min-w-0 max-w-[640px] pb-4">
@@ -2556,125 +2777,59 @@ export default function SettingsPage() {
       ) : (
         <>
           <div className="mt-4 overflow-hidden rounded-[16px] border border-vk-divider bg-white dark:border-vk-dark-border dark:bg-vk-dark-card">
-            {categories.map((cat, index) => {
-              const expanded = openCats.includes(cat.id);
-              return (
-                <div key={cat.id} id={`settings-${cat.id}`} className="scroll-mt-20">
-                  <button
-                    type="button" aria-expanded={expanded}
-                    onClick={() => toggleCat(cat.id)}
-                    className={`flex min-h-[60px] w-full items-center gap-3 px-3.5 py-2.5 text-left transition-colors hover:bg-vk-highlight focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-vk-violet dark:hover:bg-vk-dark-alt ${index > 0 ? "border-t border-vk-divider dark:border-vk-dark-border" : ""}`}
-                  >
-                    <span aria-hidden="true" className="flex h-9 w-9 shrink-0 items-center justify-center rounded-[10px] text-white" style={{ backgroundColor: cat.tile }}>
-                      {cat.icon}
-                    </span>
-                    <span className="min-w-0 flex-1">
-                      <span className="block truncate text-[15px] font-semibold text-vk-text dark:text-vk-dark-text">{cat.label}</span>
-                      <span className="block truncate text-[13px] text-vk-text-alt dark:text-vk-dark-muted">{cat.sub}</span>
-                    </span>
-                    <IconChevronDown className={`h-5 w-5 shrink-0 text-vk-text-alt2 transition-transform dark:text-vk-dark-muted2 ${expanded ? "rotate-180" : ""}`} />
-                  </button>
-                  {expanded && (
-                    <div className="border-t border-vk-divider bg-vk-card-alt dark:border-vk-dark-border dark:bg-vk-dark-bg">
-                      {cat.panel ? (
-                        <div className="px-4 py-4">{panelBody(cat.panel)}</div>
-                      ) : (
-                        <div className="bg-white dark:bg-vk-dark-card">
-                          {cat.rows?.map((row, i) => renderRow(row, i))}
-                        </div>
-                      )}
-                    </div>
-                  )}
-                </div>
-              );
-            })}
+            {categories.map((cat, index) => (
+              <Link
+                key={cat.id}
+                href={sectionHref(cat.id)}
+                className={`flex min-h-[60px] w-full items-center gap-3 px-3.5 py-2.5 text-left transition-colors hover:bg-vk-highlight focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-vk-violet dark:hover:bg-vk-dark-alt ${index > 0 ? "border-t border-vk-divider dark:border-vk-dark-border" : ""}`}
+              >
+                <span aria-hidden="true" className="flex h-9 w-9 shrink-0 items-center justify-center rounded-[10px] text-white" style={{ backgroundColor: cat.tile }}>
+                  {cat.icon}
+                </span>
+                <span className="min-w-0 flex-1">
+                  <span className="block truncate text-[15px] font-semibold text-vk-text dark:text-vk-dark-text">{cat.label}</span>
+                  <span className="block truncate text-[13px] text-vk-text-alt dark:text-vk-dark-muted">{cat.sub}</span>
+                </span>
+                <IconChevronRight className="h-5 w-5 shrink-0 text-vk-text-alt2 dark:text-vk-dark-muted2" />
+              </Link>
+            ))}
           </div>
 
-          {extraSections.map((section) => (
-            <section key={section.title || "session"} className="mt-5">
-              {section.title && (
+          {extraSections.map((extra) => (
+            <section key={extra.title || "session"} className="mt-5">
+              {extra.title && (
                 <h2 className="px-1.5 pb-1.5 text-[13px] font-bold uppercase tracking-wide text-vk-text-alt2 dark:text-vk-dark-muted2">
-                  {section.title}
+                  {extra.title}
                 </h2>
               )}
               <div className="overflow-hidden rounded-[16px] border border-vk-divider bg-white dark:border-vk-dark-border dark:bg-vk-dark-card">
-                {section.rows.map((row, i) => renderRow(row, i))}
+                {extra.rows.map((row, i) => renderRow(row, i))}
               </div>
             </section>
           ))}
         </>
       )}
 
-      {confirmAction && (
-        <div
-          className="fixed inset-0 z-[90] flex items-center justify-center bg-black/55 px-4"
-          role="dialog"
-          aria-modal="true"
-          aria-label={confirmAction.title}
-        >
-          <div ref={confirmPanelRef} tabIndex={-1} className="w-full max-w-sm rounded-3xl bg-white p-5 shadow-2xl outline-none dark:bg-vk-dark-card">
-            <h2 className="text-[17px] font-bold text-vk-text dark:text-vk-dark-text">
-              {confirmAction.title}
-            </h2>
-            <p className="mt-2 text-sm leading-6 text-vk-text-alt dark:text-vk-dark-muted">
-              {confirmAction.body}
-            </p>
-            {confirmError && (
-              <p role="alert" className="mt-3 rounded-[10px] border border-vk-error/30 bg-red-50 px-4 py-3 text-sm font-medium text-vk-error dark:bg-red-950/40 dark:text-vk-error-light">
-                {confirmError}
-              </p>
-            )}
-            <div className="mt-5 flex gap-2">
-              <button
-                type="button"
-                data-autofocus
-                disabled={confirmBusy}
-                onClick={() => {
-                  setConfirmError("");
-                  setConfirmAction(null);
-                }}
-                className="dx-btn min-h-11 flex-1 bg-vk-highlight font-semibold text-vk-text dark:bg-vk-dark-alt dark:text-vk-dark-text"
-              >
-                Cancel
-              </button>
-              <button
-                type="button"
-                disabled={confirmBusy}
-                onClick={() => {
-                  const action = confirmAction;
-                  setConfirmBusy(true);
-                  setConfirmError("");
-                  void Promise.resolve(action.run())
-                    .then(() => {
-                      setConfirmAction(null);
-                    })
-                    .catch((err: unknown) => {
-                      // Stay open with the real error visible.
-                      setConfirmError(
-                        err instanceof Error
-                          ? err.message
-                          : "That could not be done. Try again.",
-                      );
-                    })
-                    .finally(() => {
-                      setConfirmBusy(false);
-                    });
-                }}
-                className="min-h-11 flex-1 rounded-full bg-red-500 px-4 font-semibold text-white disabled:opacity-60"
-              >
-                {confirmBusy ? "Working…" : confirmAction.confirmLabel}
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      <EditProfile
-        open={editOpen}
-        onClose={() => setEditOpen(false)}
-        onSaved={(saved) => setRealProfile(saved)}
-      />
+      {confirmDialog}
+      {editProfileSheet}
     </div>
+  );
+}
+
+// useSearchParams needs a Suspense boundary so the static export
+// can prerender /settings/ and resolve ?section= on the client,
+// the same pattern as /search and /u.
+export default function SettingsPage() {
+  return (
+    <Suspense
+      fallback={
+        <p className="py-10 text-center text-sm text-vk-text-alt dark:text-vk-dark-muted">
+          Loading settings…
+        </p>
+      }
+    >
+      <SettingsInner />
+    </Suspense>
   );
 }
 

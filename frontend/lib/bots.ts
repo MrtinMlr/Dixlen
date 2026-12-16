@@ -18,6 +18,26 @@ export interface AiBot {
   /** Initial-letter disc colour when there is no asset. */
   disc?: string;
   initial?: string;
+  /**
+   * "ai" chats wait on a provider key; "tool" bots do real work on
+   * the device (Gif converts video to GIF in the browser, see
+   * lib/gif-bot.ts) and must never be labelled "not connected".
+   */
+  kind?: "ai" | "tool";
+  /** One-line job description for suggestion/search rows. */
+  tagline?: string;
+}
+
+/** The video-to-GIF tool bot (lib/gif-bot.ts owns its behaviour). */
+export const GIF_BOT_USERNAME = "gif";
+
+export function isGifBotUsername(
+  username: string | null | undefined,
+): boolean {
+  return (
+    typeof username === "string" &&
+    username.trim().toLowerCase().replace(/^@/, "") === GIF_BOT_USERNAME
+  );
 }
 
 export const AI_BOTS: AiBot[] = [
@@ -54,9 +74,37 @@ export const AI_BOTS: AiBot[] = [
     disc: "#17171c",
     initial: "G",
   },
+  {
+    // Tool bot, not an AI chat: send it a video in messages and it
+    // replies with a GIF made on your device (lib/gif-bot.ts).
+    username: GIF_BOT_USERNAME,
+    name: "Gif",
+    bio: "Send me a video and I will turn it into a GIF you can save and use in any chat. Conversion happens on your device.",
+    disc: "#9333ea",
+    initial: "GIF",
+    kind: "tool",
+    tagline: "Send a video, get a GIF",
+  },
 ];
 
 export function botForUsername(username: string): AiBot | null {
   const name = username.trim().toLowerCase().replace(/^@/, "");
   return AI_BOTS.find((b) => b.username === name) ?? null;
+}
+
+/**
+ * Known bots matching a people search, for surfaces whose server
+ * search filters bots out (or has not seeded one yet): searching
+ * "gif" or "video" must still find the Gif bot. Matched on
+ * username, name and tagline so the job is discoverable too.
+ */
+export function botMatchesQuery(query: string): AiBot[] {
+  const q = query.trim().toLowerCase().replace(/^@/, "");
+  if (!q) return [];
+  return AI_BOTS.filter(
+    (b) =>
+      b.username.includes(q) ||
+      b.name.toLowerCase().includes(q) ||
+      (b.tagline?.toLowerCase().includes(q) ?? false),
+  );
 }

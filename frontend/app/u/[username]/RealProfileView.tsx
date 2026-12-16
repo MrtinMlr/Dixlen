@@ -285,7 +285,7 @@ export default function RealProfileView({
       <div className="px-1 pt-4">
         <h1 className="flex min-w-0 items-center gap-2 text-[15px] font-bold text-vk-text dark:text-vk-dark-text">
           <span className="truncate">{displayName}</span>
-          {isBot && <AiBadge />}
+          {isBot && <AiBadge username={username} />}
           <FounderBadge username={username} />
           {profile.is_guest && (
             <span className="inline-flex shrink-0 items-center rounded-full bg-vk-highlight px-2 py-0.5 text-[11px] font-bold leading-4 text-vk-text-alt dark:bg-vk-dark-alt dark:text-vk-dark-muted">
@@ -295,7 +295,7 @@ export default function RealProfileView({
         </h1>
         <p className="text-sm text-vk-text-alt dark:text-vk-dark-muted">
           @{username}
-          {isBot ? " · AI chat" : ""}
+          {bot?.tagline ? ` · ${bot.tagline}` : isBot ? " · AI chat" : ""}
         </p>
         {bio ? (
           <p className="mt-1 whitespace-pre-wrap break-words text-sm leading-6 text-vk-text dark:text-vk-dark-text">

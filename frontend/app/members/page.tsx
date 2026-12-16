@@ -63,7 +63,7 @@ function PersonRow({ person, isOwn }: { person: SocialUser; isOwn: boolean }) {
           </Link>
           {(person.is_bot || botForUsername(person.username)) && (
             <span className="ml-2 align-middle">
-              <AiBadge />
+              <AiBadge username={person.username} />
             </span>
           )}
           {isOwn && (

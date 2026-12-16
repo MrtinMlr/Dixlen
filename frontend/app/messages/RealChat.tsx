@@ -57,6 +57,24 @@ import {
 import { botForUsername } from "../../lib/bots";
 import { gifLabel, resolveGifUrl } from "../../lib/chat-gifs";
 import {
+  GifBotBanner,
+  GifBotProgressCard,
+  GifBotResultActions,
+} from "../../components/GifBotPanel";
+import { BotAvatar } from "../../lib/bot-avatar";
+import {
+  GIF_BOT_USERNAME,
+  GifBotCancelled,
+  GifBotError,
+  convertVideoFileToGif,
+  isGifBotMediaName,
+  isGifBotUsername,
+  isVideoFile,
+  type GifBotProgress,
+  type GifBotResult,
+} from "../../lib/gif-bot";
+import { createDm } from "../../lib/social-api";
+import {
   MAX_VOICE_SECONDS,
   VoiceRecorder,
   formatVoiceDuration,
@@ -97,8 +115,6 @@ import {
   ForwardPicker,
   IconDownload,
   IconFileDoc,
-  IconLockOff,
-  IconLockSmall,
   LegacyPostShare,
   TelegramComposer,
   LinkifiedText,
@@ -191,7 +207,7 @@ function messagePreview(
 ): string {
   if (!m) return "";
   if (m.deleted_at) return "Message deleted";
-  const body = m.enc ? (decrypted?.[m.id] ?? "🔒 Encrypted message") : m.body;
+  const body = m.enc ? (decrypted?.[m.id] ?? "Message unavailable on this device") : m.body;
   switch (m.kind) {
     case "sticker":
       return stickerPreview(m.sticker_id);
@@ -217,7 +233,7 @@ function messagePreview(
 }
 
 function listPreview(c: RealConversation): string {
-  if (c.last_enc) return "🔒 Encrypted message";
+  if (c.last_enc) return "Message";
   switch (c.last_kind) {
     case "sticker":
       return "Sticker";
@@ -692,6 +708,40 @@ export function RealMessagesList() {
     );
   }, [conversations, query]);
 
+  // Gif bot entry: until a Gif DM exists it sits in the chat list
+  // as a starter row (like Saved Messages); once the DM exists the
+  // real conversation row above takes its place. Tapping creates /
+  // opens the DM through the normal path.
+  const [gifOpening, setGifOpening] = useState(false);
+  const hasGifChat = conversations.some((c) =>
+    isGifBotUsername(c.other_username),
+  );
+  const gifQuery = query.trim().toLowerCase();
+  const showGifEntry =
+    !loading &&
+    !hasGifChat &&
+    (!gifQuery ||
+      "gif".includes(gifQuery) ||
+      "send a video, get a gif".includes(gifQuery));
+  const openGifBotChat = async () => {
+    if (gifOpening) return;
+    setGifOpening(true);
+    setError("");
+    try {
+      const conversationId = await createDm(GIF_BOT_USERNAME);
+      router.push(
+        `/messages/thread?id=${encodeURIComponent(conversationId)}&u=${GIF_BOT_USERNAME}&n=Gif`,
+      );
+    } catch (err) {
+      setError(
+        err instanceof Error
+          ? err.message
+          : "Gif could not be opened. Try again.",
+      );
+      setGifOpening(false);
+    }
+  };
+
   return (
     <div className="min-w-0 lg:grid lg:grid-cols-[minmax(320px,400px)_minmax(0,1fr)] lg:items-start lg:gap-6">
       <div className="min-w-0">
@@ -760,6 +810,30 @@ export function RealMessagesList() {
             Try again
           </button>
         </div>
+      )}
+
+      {showGifEntry && (
+        <button
+          type="button"
+          onClick={() => void openGifBotChat()}
+          disabled={gifOpening}
+          className="dx-row-in mt-2 flex min-h-11 w-full min-w-0 items-center gap-3 rounded-2xl px-2 py-2.5 text-left transition-colors hover:bg-vk-highlight disabled:opacity-60 dark:hover:bg-vk-dark-alt"
+        >
+          <BotAvatar username={GIF_BOT_USERNAME} size={56} />
+          <span className="min-w-0 flex-1">
+            <span className="flex items-baseline gap-1.5">
+              <span className="truncate text-[15px] font-semibold text-vk-text dark:text-vk-dark-text">
+                Gif
+              </span>
+              <span className="shrink-0 rounded-full bg-vk-violet-soft px-1.5 py-0.5 text-[10px] font-bold text-vk-violet-ink dark:bg-vk-dark-alt dark:text-vk-cyan-light">
+                BOT
+              </span>
+            </span>
+            <span className="mt-0.5 block truncate text-sm text-vk-text-alt dark:text-vk-dark-muted">
+              {gifOpening ? "Opening…" : "Send a video, get a GIF"}
+            </span>
+          </span>
+        </button>
       )}
 
       {slowLoad || (error && conversations.length === 0 && !loading) ? (
@@ -903,6 +977,50 @@ const SENDER_COLORS = [
   "text-fuchsia-700 dark:text-fuchsia-400",
 ];
 
+/**
+ * Free client-side translation for the message menu: Google's
+ * public gtx endpoint first (auto-detects the source language),
+ * MyMemory as fallback. No key, no Dixlen server involved; the
+ * text goes to that service only when the user taps Translate.
+ * Persian text translates to English, everything else to Persian.
+ */
+async function translateText(text: string): Promise<string> {
+  const target = /[\u0600-\u06FF]/.test(text) ? "en" : "fa";
+  const q = encodeURIComponent(text.slice(0, 2000));
+  const fetchJson = async (url: string): Promise<unknown> => {
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => controller.abort(), 8000);
+    try {
+      const res = await fetch(url, { signal: controller.signal });
+      if (!res.ok) throw new Error(`translate ${res.status}`);
+      return await res.json();
+    } finally {
+      window.clearTimeout(timer);
+    }
+  };
+  try {
+    const data = await fetchJson(
+      `https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=${target}&dt=t&q=${q}`,
+    );
+    const segments = Array.isArray(data) ? data[0] : null;
+    const out = Array.isArray(segments)
+      ? segments
+          .map((seg) => (Array.isArray(seg) && typeof seg[0] === "string" ? seg[0] : ""))
+          .join("")
+      : "";
+    if (out) return out;
+    throw new Error("empty translation");
+  } catch {
+    const source = target === "fa" ? "en" : "fa";
+    const data = (await fetchJson(
+      `https://api.mymemory.translated.net/get?q=${q}&langpair=${source}|${target}`,
+    )) as { responseData?: { translatedText?: unknown } };
+    const out = data.responseData?.translatedText;
+    if (typeof out !== "string" || !out) throw new Error("empty translation");
+    return out;
+  }
+}
+
 function senderColor(username: string): string {
   let hash = 0;
   for (let i = 0; i < username.length; i++) hash = (hash * 31 + username.charCodeAt(i)) >>> 0;
@@ -955,6 +1073,7 @@ export function RealThread({
   const [searchIdx, setSearchIdx] = useState(0);
   const [flashId, setFlashId] = useState<string | null>(null);
   const [contextMenu, setContextMenu] = useState<{ msg: RealMessage; x: number; y: number } | null>(null);
+  const [translation, setTranslation] = useState<{ original: string; text: string | null } | null>(null);
   const [forwardMsg, setForwardMsg] = useState<RealMessage | null>(null);
   const [forwardTargets, setForwardTargets] = useState<ForwardTarget[]>([]);
   const [confirmKind, setConfirmKind] = useState<"clear" | "delete" | null>(null);
@@ -970,6 +1089,11 @@ export function RealThread({
   const lightboxRef = useOverlayFocus(
     lightbox !== null,
     () => setLightbox(null),
+    { initial: "first" },
+  );
+  const translationRef = useOverlayFocus(
+    translation !== null,
+    () => setTranslation(null),
     { initial: "first" },
   );
   // Emoji/sticker panel is inline (focus stays in the composer),
@@ -1002,6 +1126,12 @@ export function RealThread({
   const [unreadDividerId, setUnreadDividerId] = useState<string | null>(null);
   const prevMsgCountRef = useRef(0);
   const [voiceSending, setVoiceSending] = useState(false);
+  // Gif bot conversion in flight (progress card in the thread).
+  const [gifBotJob, setGifBotJob] = useState<{
+    fileName: string;
+    progress: GifBotProgress;
+  } | null>(null);
+  const gifBotAbortRef = useRef<AbortController | null>(null);
   const {
     wallpaperIndex,
     wallpaper,
@@ -1023,6 +1153,10 @@ export function RealThread({
   const firstScrollRef = useRef(true);
   const seenIdsRef = useRef<Set<string> | null>(null);
   const longPressRef = useRef<{ timer: number; x: number; y: number } | null>(null);
+  // Single-tap menu: a tap schedules the menu ~300ms out so a
+  // double-tap (heart) or long-press can still win.
+  const tapRef = useRef<{ id: string; x: number; y: number; t: number } | null>(null);
+  const tapMenuTimerRef = useRef(0);
   const noticeTimerRef = useRef(0);
   const dmKeyRef = useRef<DmKey | null>(null);
   const encCheckedAtRef = useRef(0);
@@ -1058,6 +1192,10 @@ export function RealThread({
     peerFromMessages?.sender?.username ??
     peerFromMessages?.sender_username ??
     null;
+  // Gif tool bot DM: video files convert on-device (lib/gif-bot.ts)
+  // instead of uploading; every other chat is untouched.
+  const isGifBot =
+    !isGroup && !isChannel && !isSaved && isGifBotUsername(peerUsername ?? username);
   const peerName =
     peerNickname ||
     other?.name ||
@@ -1070,6 +1208,16 @@ export function RealThread({
       ? info?.title || titleProp || (isChannel ? "Channel" : "Group")
       : peerName || "Conversation";
   peerNameRef.current = title;
+  // Mirror for socket/send callbacks that must not resubscribe.
+  const isGifBotRef = useRef(false);
+  isGifBotRef.current = isGifBot;
+  // Keep the Gif progress card in view when a conversion starts.
+  const gifBotBusy = gifBotJob !== null;
+  useEffect(() => {
+    if (!gifBotBusy) return;
+    const el = scrollRef.current;
+    if (el) el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
+  }, [gifBotBusy]);
   const memberCount = info?.member_count ?? null;
   // Header/profile avatar: conversation info first, then the peer's
   // own messages (their sender payload carries avatar_url), so the
@@ -1156,7 +1304,7 @@ export function RealThread({
         setDmKey(key);
         if (changed) {
           showNotice(
-            "Encryption key changed for this chat. Verify the safety number in chat details.",
+            "The safety number for this chat changed. Verify it in chat details.",
           );
         }
       } else {
@@ -1221,7 +1369,7 @@ export function RealThread({
     }
     if (dmKeyRef.current?.ownKeyMismatch && !isSaved) {
       throw new Error(
-        "This device is not your registered encryption device, so this message would be unreadable for them. Use the banner above the chat to fix it first.",
+        "This device can’t read older messages in this chat, so this message would be unreadable for them. Use the banner above the chat to fix it first.",
       );
     }
     if (
@@ -1239,7 +1387,7 @@ export function RealThread({
       setDmKey(key);
       if (key.ownKeyMismatch && !isSaved) {
         throw new Error(
-          "This device is not your registered encryption device, so this message would be unreadable for them. Use the banner above the chat to fix it first.",
+          "This device can’t read older messages in this chat, so this message would be unreadable for them. Use the banner above the chat to fix it first.",
         );
       }
       return key.key;
@@ -1318,6 +1466,10 @@ export function RealThread({
         }
         const seen = (page.conversation as { other_last_seen?: unknown }).other_last_seen;
         if (typeof seen === "number") setLastSeenAt(seen);
+        if (typeof page.conversation.other_last_read_at === "number") {
+          const at = page.conversation.other_last_read_at;
+          setOtherReadAt((prev) => Math.max(prev, at));
+        }
         const extra = page.conversation as {
           nicknames?: NicknameMap;
           disappearing_seconds?: unknown;
@@ -1501,6 +1653,15 @@ export function RealThread({
             break;
           case "message:edited":
             upsertMessage(event.message);
+            setPinned((prev) =>
+              prev?.id === event.message.id ? event.message : prev,
+            );
+            setDecrypted((prev) => {
+              if (!(event.message.id in prev)) return prev;
+              const next = { ...prev };
+              delete next[event.message.id];
+              return next;
+            });
             break;
           case "message:deleted":
             setMessages((prev) => prev.filter((m) => m.id !== event.message_id));
@@ -1522,7 +1683,10 @@ export function RealThread({
             }
             break;
           case "bot:offline":
-            if (event.system_note) setSystemNote(event.system_note);
+            // Gif is a tool bot that works on-device; the backend's
+            // AI-offline note must never label it "not connected".
+            if (event.system_note && !isGifBotRef.current)
+              setSystemNote(event.system_note);
             break;
           case "typing:start":
             if (event.user_id !== realUser?.id) {
@@ -1706,9 +1870,13 @@ export function RealThread({
 
   const handleSendResult = (res: Awaited<ReturnType<typeof realSend>>) => {
     upsertMessage(res.message);
-    if (res.system_note) setSystemNote(res.system_note);
-    else if (res.bot_offline) {
-      setSystemNote("AI replies are not connected yet, so this bot cannot answer.");
+    // Gif bot: conversion is on-device, so the backend AI-offline
+    // note is wrong here and stays hidden (see lib/gif-bot.ts).
+    if (!isGifBotRef.current) {
+      if (res.system_note) setSystemNote(res.system_note);
+      else if (res.bot_offline) {
+        setSystemNote("AI replies are not connected yet, so this bot cannot answer.");
+      }
     }
     nearBottomRef.current = true;
   };
@@ -1728,7 +1896,14 @@ export function RealThread({
     if (editing) {
       setSending(true);
       try {
-        const updated = await realEditMessage(id, editing.id, text);
+        // Edited text goes through the same body fields as a send,
+        // so a DM edit stays ciphertext on the server.
+        const fields =
+          editing.kind === "text" ? await bodyFields(text) : { body: text };
+        const updated = await realEditMessage(id, editing.id, fields);
+        if (updated.enc) {
+          setDecrypted((prev) => ({ ...prev, [updated.id]: text }));
+        }
         upsertMessage(updated);
         setEditing(null);
         updateBody("");
@@ -1789,6 +1964,9 @@ export function RealThread({
         setDecrypted((prev) => ({ ...prev, [res.message.id]: text }));
       }
       handleSendResult(res);
+      if (isGifBotRef.current) {
+        showNotice("Gif converts videos — tap “Send a video” above.");
+      }
     } catch (err) {
       setMessages((prev) => prev.filter((m) => m.id !== optimistic.id));
       updateBody(text);
@@ -1932,14 +2110,136 @@ export function RealThread({
   };
 
   const saveGifMessage = async (msg: RealMessage) => {
-    const url = msg.media_url || realMediaUrl(msg);
+    // Built-ins save as their dixlen-gif:<id> ref; uploaded GIFs
+    // (incl. Gif bot results) save by their absolute media URL.
+    const url = msg.media_url?.startsWith("dixlen-gif:")
+      ? msg.media_url
+      : realMediaUrl(msg) || msg.media_url;
     if (!url) return;
     try {
       await saveGif(url);
-      showNotice("GIF saved");
+      showNotice("GIF saved — find it in the GIF picker");
     } catch (err) {
       setError(errorText(err, "GIF could not be saved."));
     }
+  };
+
+  const copyGifLink = async (msg: RealMessage) => {
+    const url = realMediaUrl(msg) || resolveGifUrl(msg.media_url);
+    if (!url || url.startsWith("data:")) {
+      showNotice("This GIF has no shareable link; save it instead.");
+      return;
+    }
+    try {
+      await navigator.clipboard.writeText(url);
+      showNotice("GIF link copied");
+    } catch {
+      showNotice("Copy is not available here");
+    }
+  };
+
+  /**
+   * Gif bot reply delivery: upload the converted GIF through the
+   * normal media path and post it into this thread as a regular
+   * kind:"gif" message, so Save GIF / forward / the saved-GIF
+   * picker all work on it. The media_name marker
+   * (isGifBotMediaName) is what offers the result actions under
+   * the bubble. NOTE for backend coordination: the message is
+   * sent by the user because the API has no bot-insert endpoint
+   * yet; a future POST .../bot-reply could take media_key here
+   * and insert it as @gif without changing the conversion flow.
+   */
+  const deliverGifBotResult = async (result: GifBotResult) => {
+    const up = await realUploadMedia(result.file);
+    const res = await realSend(id, {
+      kind: "gif",
+      media_key: up.key,
+      media_name: up.name,
+      media_mime: "image/gif",
+      media_size: up.size,
+      client_id: newClientId(),
+    });
+    handleSendResult(res);
+    showNotice(
+      result.trimmed
+        ? `GIF ready — made from the first ${Math.round(result.convertedSeconds)} seconds. Save it or send it to a chat.`
+        : "GIF ready — save it or send it to a chat.",
+    );
+  };
+
+  /**
+   * Gif bot entry point: a video file sent in the Gif DM converts
+   * on this device (the video never uploads), with a progress card
+   * + Cancel in the thread, then deliverGifBotResult posts the
+   * GIF. One conversion at a time; other chats never call this.
+   */
+  const handleGifBotVideo = async (file: File) => {
+    if (gifBotAbortRef.current) {
+      showNotice("Gif is already making a GIF — wait for it to finish.");
+      return;
+    }
+    const controller = new AbortController();
+    gifBotAbortRef.current = controller;
+    setError("");
+    setAttachOpen(false);
+    nearBottomRef.current = true;
+    setGifBotJob({
+      fileName: file.name,
+      progress: { stage: "reading", ratio: 0, label: "Reading your video…" },
+    });
+    try {
+      const result = await convertVideoFileToGif(file, {
+        signal: controller.signal,
+        onProgress: (progress) =>
+          setGifBotJob({ fileName: file.name, progress }),
+      });
+      setGifBotJob({
+        fileName: file.name,
+        progress: {
+          stage: "optimizing",
+          ratio: 1,
+          label: "Uploading your GIF…",
+        },
+      });
+      await deliverGifBotResult(result);
+    } catch (err) {
+      if (err instanceof GifBotCancelled) {
+        showNotice("GIF conversion cancelled. Nothing was sent.");
+      } else if (err instanceof GifBotError) {
+        setError(err.message);
+      } else {
+        setError(errorText(err, "Gif could not make that GIF. Try another video."));
+      }
+    } finally {
+      gifBotAbortRef.current = null;
+      setGifBotJob(null);
+    }
+  };
+
+  const cancelGifBotJob = () => gifBotAbortRef.current?.abort();
+  // Leaving the thread stops a conversion instead of letting it
+  // upload into a chat nobody is looking at.
+  useEffect(() => () => gifBotAbortRef.current?.abort(), []);
+
+  /**
+   * Attach-sheet routing: in the Gif DM, video files convert
+   * instead of uploading as files; everything else (and every
+   * other chat) keeps the normal send paths.
+   */
+  const routeAttachFiles = async (files: File[]) => {
+    if (!isGifBot) return sendFiles(files);
+    const videos = files.filter(isVideoFile);
+    const rest = files.filter((f) => !isVideoFile(f));
+    for (const video of videos) await handleGifBotVideo(video);
+    if (rest.length > 0) await sendFiles(rest);
+  };
+  const routeAttachImages = async (files: File[], caption: string) => {
+    if (!isGifBot) return sendImages(files, caption);
+    const videos = files.filter(isVideoFile);
+    const rest = files.filter((f) => !isVideoFile(f));
+    for (const video of videos) await handleGifBotVideo(video);
+    if (rest.length > 0) await sendImages(rest, caption);
+    else setAttachOpen(false);
   };
 
   const finishVoice = async (cancel: boolean) => {
@@ -2157,7 +2457,9 @@ export function RealThread({
 
   const status = isSaved
     ? "private to you"
-    : typingName
+    : gifBotJob
+      ? "making your GIF…"
+      : typingName
       ? isGroup
         ? `${typingName} is typing…`
         : "typing…"
@@ -2165,16 +2467,56 @@ export function RealThread({
       ? `${memberCount ?? 0} subscribers`
       : isGroup
         ? `${memberCount ?? 0} members${!presenceHidden && onlineIds.length > 1 ? `, ${onlineIds.length} online` : ""}`
-        : isBot
-          ? "bot"
-          : presenceHidden
+        : isGifBot
+          ? "send a video, get a GIF"
+          : isBot
+            ? "bot"
+            : presenceHidden
             ? "online status hidden"
             : otherOnline
               ? "online"
               : lastSeenLabel(lastSeenAt);
 
-  const openContextMenu = (msg: RealMessage, x: number, y: number) =>
+  const openContextMenu = (msg: RealMessage, x: number, y: number) => {
+    window.clearTimeout(tapMenuTimerRef.current);
     setContextMenu({ msg, x, y });
+  };
+
+  /** Read-at (own DM message the peer has read) / sent-at line. */
+  const menuHeader = (msg: RealMessage): ReactNode => {
+    const when = (ts: number) =>
+      dayLabel(ts) === "Today" ? clockTime(ts) : `${dayLabel(ts)}, ${clockTime(ts)}`;
+    const created = tsOf(msg.created_at);
+    if (isMine(msg) && !isGroup && !isChannel && otherReadAt >= created && otherReadAt > 0) {
+      return (
+        <>
+          <Ticks read />
+          Read at {when(otherReadAt)}
+        </>
+      );
+    }
+    return (
+      <>
+        <Ticks read={false} />
+        Sent at {when(created)}
+        {msg.edited_at ? ` · edited ${when(tsOf(msg.edited_at))}` : ""}
+      </>
+    );
+  };
+
+  const translateMessage = (plain: string) => {
+    setTranslation({ original: plain, text: null });
+    void translateText(plain)
+      .then((text) =>
+        setTranslation((prev) =>
+          prev?.original === plain ? { ...prev, text } : prev,
+        ),
+      )
+      .catch(() => {
+        setTranslation(null);
+        showNotice("Translation isn't available right now.");
+      });
+  };
 
   const isMine = (msg: RealMessage): boolean =>
     Boolean(realUser) &&
@@ -2210,16 +2552,24 @@ export function RealThread({
       });
     }
     if (msg.kind === "gif" || msg.media_mime === "image/gif") {
-      actions.push({
-        key: "save-gif",
-        label: "Save GIF",
-        icon: menuIcons.pin,
-        onClick: () => void saveGifMessage(msg),
-      });
+      actions.push(
+        {
+          key: "save-gif",
+          label: "Save GIF",
+          icon: menuIcons.pin,
+          onClick: () => void saveGifMessage(msg),
+        },
+        {
+          key: "copy-gif-link",
+          label: "Copy GIF link",
+          icon: menuIcons.copy,
+          onClick: () => void copyGifLink(msg),
+        },
+      );
     }
     // Encrypted messages cannot be forwarded (the ciphertext is
-    // bound to this conversation's key) or edited (the edit
-    // endpoint has no enc/iv contract yet) — omit, don't fake.
+    // bound to this conversation's key) — omit, don't fake. Editing
+    // works: the edited text is re-encrypted on send (see send()).
     if (!msg.enc) {
       actions.push({
         key: "forward",
@@ -2236,7 +2586,15 @@ export function RealThread({
         onClick: () => void togglePin(msg),
       },
     );
-    if (mine && msg.kind === "text" && !msg.enc) {
+    if (plain && plain !== UNDECRYPTABLE) {
+      actions.push({
+        key: "translate",
+        label: "Translate",
+        icon: menuIcons.translate,
+        onClick: () => translateMessage(plain),
+      });
+    }
+    if (mine && msg.kind === "text" && !msg.deleted_at && !msg.id.startsWith("tmp-") && plain && plain !== UNDECRYPTABLE) {
       actions.push({
         key: "edit",
         label: "Edit",
@@ -2337,7 +2695,7 @@ export function RealThread({
     const animate = seenIdsRef.current !== null && !seenIdsRef.current.has(m.id);
     const timeRow = (
       <span
-        className={`inline-flex shrink-0 items-center gap-1 whitespace-nowrap pr-0.5 text-xs font-medium ${
+        className={`inline-flex shrink-0 items-center gap-1 whitespace-nowrap text-[11px] font-medium leading-4 ${
           mine ? "text-white" : "text-vk-text-alt2 dark:text-vk-dark-muted2"
         }`}
       >
@@ -2383,7 +2741,7 @@ export function RealThread({
         )}
         {isGroup && !mine && !groupedWithPrev && (
           <p
-            className={`text-[13px] font-bold ${standalone ? "mb-1 " : ""}${senderColor(m.sender?.username || senderName)}`}
+            className={`text-[13px] font-bold leading-[18px] ${standalone ? "mb-1 " : ""}${senderColor(m.sender?.username || senderName)}`}
           >
             {senderName}
           </p>
@@ -2392,7 +2750,7 @@ export function RealThread({
           <button
             type="button"
             onClick={() => jumpToMessage(m.reply_to!.id)}
-            className={`mb-1.5 block rounded-xl border-l-[3px] px-2.5 py-1.5 text-left text-[13px] leading-5 ${
+            className={`mb-1 block rounded-lg border-l-[3px] px-2 py-1 text-left text-[13px] leading-[18px] ${
               standalone
                 ? `w-52 max-w-full shadow-sm ${
                     mine
@@ -2431,8 +2789,8 @@ export function RealThread({
                           ? "Shared post"
                           : m.reply_to.enc
                             ? decrypted[m.reply_to.id] === UNDECRYPTABLE
-                              ? "🔒 Encrypted message — can’t decrypt on this device"
-                              : (decrypted[m.reply_to.id] ?? "🔒 Encrypted message")
+                              ? "Message unavailable on this device"
+                              : (decrypted[m.reply_to.id] ?? "Message unavailable on this device")
                             : m.reply_to.body}
             </span>
           </button>
@@ -2442,36 +2800,36 @@ export function RealThread({
 
     const textBubble = (includeMeta: boolean): ReactNode => (
       <div
-        className={`py-2 pl-3.5 pr-4 shadow-sm ${
+        className={`px-[11px] py-[6px] shadow-sm ${
           mine
-            ? `rounded-[18px] bg-vk-violet text-white ${lastOfGroup ? "dx-tail dx-tail-mine rounded-br-[6px]" : ""}`
-            : `rounded-[18px] bg-white text-vk-text dark:bg-vk-dark-alt dark:text-vk-dark-text ${lastOfGroup ? "dx-tail dx-tail-peer rounded-bl-[6px]" : ""}`
+            ? `rounded-[16px] bg-vk-violet text-white ${lastOfGroup ? "dx-tail dx-tail-mine rounded-br-[5px]" : ""}`
+            : `rounded-[16px] bg-white text-vk-text dark:bg-vk-dark-alt dark:text-vk-dark-text ${lastOfGroup ? "dx-tail dx-tail-peer rounded-bl-[5px]" : ""}`
         }`}
       >
         {includeMeta && messageMeta(false)}
         {m.enc && displayBody(m) === UNDECRYPTABLE ? (
           <div>
-            <p className="flex items-center gap-1.5 text-[15px] font-semibold leading-6">
-              <IconLockSmall className="h-4 w-4 shrink-0" aria-hidden="true" />
-              Can’t decrypt on this device
+            <p className="text-[15px] italic leading-5">
+              Message unavailable on this device
             </p>
-            <p className="mt-0.5 text-[13px] leading-5 opacity-80">
-              Encrypted for another device or an older key.
-              {mine ? "" : " Ask the sender to resend it."}
-            </p>
+            {!mine && (
+              <p className="mt-0.5 text-[13px] leading-[18px] opacity-80">
+                Ask the sender to resend it.
+              </p>
+            )}
           </div>
         ) : m.enc && !displayBody(m) ? (
-          <p className="text-[15px] italic leading-6">
-            🔒 Encrypted message
+          <p className="text-[15px] italic leading-5">
+            Message unavailable on this device
           </p>
         ) : (
-          <p dir="auto" className="whitespace-pre-wrap break-words text-[15px] leading-6">
+          <p dir="auto" className="whitespace-pre-wrap break-words text-[15px] leading-5">
             <LinkifiedText text={displayBody(m) ?? ""} mine={mine} />
-            <span className="float-right mb-0.5 ml-2.5 mt-2 translate-y-0.5 pr-0.5" dir="ltr">{timeRow}</span>
+            <span className="float-right ml-2 mt-1" dir="ltr">{timeRow}</span>
           </p>
         )}
         {(!displayBody(m) || displayBody(m) === UNDECRYPTABLE) && (
-          <p className="mt-1 flex justify-end">{timeRow}</p>
+          <p className="mt-0.5 flex justify-end">{timeRow}</p>
         )}
       </div>
     );
@@ -2479,8 +2837,8 @@ export function RealThread({
     let content: ReactNode;
     if (m.deleted_at) {
       content = (
-        <div className={`rounded-[20px] px-4 py-2.5 shadow-sm ${mine ? "bg-vk-violet text-white" : "bg-white text-vk-text dark:bg-vk-dark-alt dark:text-vk-dark-text"}`}>
-          <p className="text-[15px] italic leading-6">Message deleted</p>
+        <div className={`rounded-[16px] px-[11px] py-[6px] shadow-sm ${mine ? "bg-vk-violet text-white" : "bg-white text-vk-text dark:bg-vk-dark-alt dark:text-vk-dark-text"}`}>
+          <p className="text-[15px] italic leading-5">Message deleted</p>
         </div>
       );
     } else if (sticker) {
@@ -2550,7 +2908,7 @@ export function RealThread({
         <div>
           {messageMeta(true)}
           <div
-            className={`mb-1.5 max-w-72 rounded-2xl border px-3 py-2 shadow-sm ${
+            className={`mb-1 max-w-72 rounded-[16px] border px-[11px] py-[6px] shadow-sm ${
               mine
                 ? "border-vk-violet/30 bg-vk-violet-soft dark:border-vk-dark-border dark:bg-vk-dark-alt"
                 : "border-vk-border bg-white dark:border-vk-dark-border dark:bg-vk-dark-card"
@@ -2591,10 +2949,9 @@ export function RealThread({
             timeRow={timeRow}
           />
           {displayBody(m) === UNDECRYPTABLE && (
-            <p className="mt-1.5 max-w-72 text-xs leading-5 text-vk-text-alt dark:text-vk-dark-muted">
-              <span className="font-semibold">🔒 Can’t decrypt the caption on this device.</span>{" "}
-              It was encrypted for another device or an older key;
-              new messages in this chat still work.
+            <p className="mt-1 max-w-72 text-xs leading-5 text-vk-text-alt dark:text-vk-dark-muted">
+              <span className="font-semibold">Message unavailable on this device.</span>{" "}
+              New messages in this chat still work.
             </p>
           )}
         </div>
@@ -2624,25 +2981,39 @@ export function RealThread({
       );
     } else if (m.kind === "gif" && (resolveGifUrl(m.media_url) || mediaUrl)) {
       const gifSrc = (resolveGifUrl(m.media_url) || mediaUrl) as string;
+      // Gif bot results carry Save / Send to chat / Copy / Download
+      // under the bubble (media_name marker, lib/gif-bot.ts).
+      const gifBotResult = isGifBot && isGifBotMediaName(m.media_name);
       content = (
-        <div className="relative overflow-hidden rounded-[20px] shadow-sm">
-          <img
-            src={gifSrc}
-            alt={`${gifLabel(m.media_url)}, from ${mine ? "you" : senderName}`}
-            loading="lazy"
-            className="max-h-72 w-64 max-w-full object-cover"
-          />
-          <span className="absolute bottom-2 left-2 rounded-full bg-black/55 px-2 py-0.5 text-[11px] font-bold text-white">
-            GIF
-          </span>
-          <span className="absolute bottom-2 right-2 rounded-full bg-black/45 px-2 py-0.5 text-white [&_span]:text-white">
-            {timeRow}
-          </span>
+        <div>
+          <div className="relative overflow-hidden rounded-[16px] shadow-sm">
+            <img
+              src={gifSrc}
+              alt={`${gifLabel(m.media_url)}, from ${mine ? "you" : senderName}`}
+              loading="lazy"
+              className="max-h-72 w-64 max-w-full object-cover"
+            />
+            <span className="absolute bottom-2 left-2 rounded-full bg-black/55 px-2 py-0.5 text-[11px] font-bold text-white">
+              GIF
+            </span>
+            <span className="absolute bottom-2 right-2 rounded-full bg-black/45 px-2 py-0.5 text-white [&_span]:text-white">
+              {timeRow}
+            </span>
+          </div>
+          {gifBotResult && (
+            <GifBotResultActions
+              downloadUrl={mediaUrl}
+              downloadName={m.media_name || "dixlen.gif"}
+              onSave={() => void saveGifMessage(m)}
+              onSendToChat={() => void openForward(m)}
+              onCopy={() => void copyGifLink(m)}
+            />
+          )}
         </div>
       );
     } else if (m.kind === "image" && mediaUrl) {
       content = (
-        <div className={`overflow-hidden rounded-[20px] shadow-sm ${mine ? "rounded-br-md bg-vk-violet text-white" : "rounded-bl-md bg-white text-vk-text dark:bg-vk-dark-alt dark:text-vk-dark-text"}`}>
+        <div className={`overflow-hidden rounded-[16px] shadow-sm ${mine ? "rounded-br-[5px] bg-vk-violet text-white" : "rounded-bl-[5px] bg-white text-vk-text dark:bg-vk-dark-alt dark:text-vk-dark-text"}`}>
           <button
             type="button"
             onClick={() => setLightbox(mediaUrl)}
@@ -2657,31 +3028,31 @@ export function RealThread({
             )}
           </button>
           {displayBody(m) && (
-            <div className="px-3.5 py-2">
+            <div className="px-[11px] py-[6px]">
               {displayBody(m) === UNDECRYPTABLE ? (
-                <p className="max-w-72 text-[13px] leading-5">
-                  <span className="font-semibold">🔒 Can’t decrypt the caption on this device.</span>{" "}
-                  It was encrypted for another device or an older
-                  key; new messages in this chat still work.
+                <p className="max-w-72 text-[13px] leading-[18px]">
+                  <span className="font-semibold">Message unavailable on this device.</span>{" "}
+                  New messages in this chat still work.
+                  <span className="float-right ml-2 mt-0.5" dir="ltr">{timeRow}</span>
                 </p>
               ) : (
-                <p dir="auto" className="whitespace-pre-wrap break-words text-[15px] leading-6">
+                <p dir="auto" className="whitespace-pre-wrap break-words text-[15px] leading-5">
                   <LinkifiedText text={displayBody(m) ?? ""} mine={mine} />
+                  <span className="float-right ml-2 mt-1" dir="ltr">{timeRow}</span>
                 </p>
               )}
-              <p className="mt-0.5 flex justify-end">{timeRow}</p>
             </div>
           )}
         </div>
       );
     } else if (m.kind === "file") {
       content = (
-        <div className={`flex items-center gap-3 rounded-[20px] px-3.5 py-3 shadow-sm ${mine ? "rounded-br-md bg-vk-violet text-white" : "rounded-bl-md bg-white text-vk-text dark:bg-vk-dark-alt dark:text-vk-dark-text"}`}>
-          <span className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-full ${mine ? "bg-white/20 text-white" : "bg-vk-violet-soft text-vk-violet-ink dark:bg-vk-dark-card dark:text-vk-cyan-light"}`}>
+        <div className={`flex items-center gap-2.5 rounded-[16px] px-[11px] py-2 shadow-sm ${mine ? "rounded-br-[5px] bg-vk-violet text-white" : "rounded-bl-[5px] bg-white text-vk-text dark:bg-vk-dark-alt dark:text-vk-dark-text"}`}>
+          <span className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-full ${mine ? "bg-white/20 text-white" : "bg-vk-violet-soft text-vk-violet-ink dark:bg-vk-dark-card dark:text-vk-cyan-light"}`}>
             <IconFileDoc className="h-5 w-5" />
           </span>
           <span className="min-w-0 flex-1">
-            <span className="block max-w-52 truncate text-[15px] font-semibold">
+            <span className="block max-w-52 truncate text-[15px] font-semibold leading-5">
               {m.media_name || "File"}
             </span>
             <span className={`block text-xs ${mine ? "text-white" : "text-vk-text-alt dark:text-vk-dark-muted"}`}>
@@ -2727,7 +3098,7 @@ export function RealThread({
         >
           <div
             id={`msg-${m.id}`}
-            className={`relative flex items-end gap-2 ${mine ? "justify-end" : "justify-start"} ${groupedWithPrev ? "mt-[3px]" : "mt-2.5"} ${animate ? `dx-msg-in ${mine ? "" : "dx-msg-in-left"}` : ""}`}
+            className={`relative flex items-end gap-2 ${mine ? "justify-end" : "justify-start"} ${groupedWithPrev ? "mt-[2px]" : "mt-1.5"} ${animate ? `dx-msg-in ${mine ? "" : "dx-msg-in-left"}` : ""}`}
           >
             <div
               onContextMenu={(e) => {
@@ -2736,6 +3107,14 @@ export function RealThread({
               }}
               onPointerDown={(e) => {
                 doubleTap.onPointerDown(e);
+                // A fresh press cancels a pending single-tap menu
+                // (this press may be the second half of a
+                // double-tap heart).
+                window.clearTimeout(tapMenuTimerRef.current);
+                tapRef.current =
+                  e.button === 0
+                    ? { id: m.id, x: e.clientX, y: e.clientY, t: Date.now() }
+                    : null;
                 if (e.pointerType === "mouse") return;
                 const { clientX, clientY } = e;
                 longPressRef.current = {
@@ -2751,40 +3130,52 @@ export function RealThread({
                   window.clearTimeout(lp.timer);
                   longPressRef.current = null;
                 }
+                const tap = tapRef.current;
+                if (tap && Math.hypot(e.clientX - tap.x, e.clientY - tap.y) > 10) {
+                  tapRef.current = null;
+                }
               }}
               onPointerUp={(e) => {
                 if (longPressRef.current) window.clearTimeout(longPressRef.current.timer);
                 longPressRef.current = null;
                 doubleTap.onPointerUp(e, m.id, () => heartMessage(m));
+                // Single tap opens the reaction bar + menu. Inner
+                // controls (photo, reply quote, reaction chip,
+                // download, links) keep their own tap; a hold past
+                // the long-press threshold already opened the menu.
+                const tap = tapRef.current;
+                tapRef.current = null;
+                if (
+                  !tap ||
+                  tap.id !== m.id ||
+                  Date.now() - tap.t > 400 ||
+                  Math.hypot(e.clientX - tap.x, e.clientY - tap.y) > 10 ||
+                  (e.target as HTMLElement).closest("button, a, input, textarea") ||
+                  (window.getSelection()?.toString() ?? "") !== ""
+                ) {
+                  return;
+                }
+                const { clientX, clientY } = e;
+                window.clearTimeout(tapMenuTimerRef.current);
+                tapMenuTimerRef.current = window.setTimeout(
+                  () => openContextMenu(m, clientX, clientY),
+                  300,
+                );
               }}
-              onPointerLeave={() => {
+              onPointerCancel={() => {
                 if (longPressRef.current) window.clearTimeout(longPressRef.current.timer);
                 longPressRef.current = null;
+                tapRef.current = null;
               }}
-              className={`relative max-w-[80%] select-none sm:max-w-[70%] ${flashId === m.id ? "dx-flash rounded-[20px]" : ""}`}
+              onPointerLeave={(e) => {
+                if (longPressRef.current) window.clearTimeout(longPressRef.current.timer);
+                longPressRef.current = null;
+                if (e.pointerType === "mouse") tapRef.current = null;
+              }}
+              className={`relative max-w-[78%] select-none sm:max-w-[68%] ${flashId === m.id ? "dx-flash rounded-[16px]" : ""}`}
               style={{ WebkitTouchCallout: "none" }}
             >
               {content}
-              {isMine(m) && !m.deleted_at && !m.id.startsWith("tmp-") && (
-                <button
-                  type="button"
-                  aria-label="Message actions, including Delete"
-                  aria-haspopup="menu"
-                  title="Message actions"
-                  onPointerDown={(e) => e.stopPropagation()}
-                  onDoubleClick={(e) => e.stopPropagation()}
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    const r = e.currentTarget.getBoundingClientRect();
-                    openContextMenu(m, r.left, r.bottom);
-                  }}
-                  className={`dx-press absolute top-0 z-10 flex h-9 w-9 items-center justify-center rounded-full bg-black/25 text-white opacity-80 backdrop-blur-sm transition-opacity hover:opacity-100 focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-vk-violet dark:bg-white/20 ${
-                    mine ? "-left-10" : "-right-10"
-                  }`}
-                >
-                  <IconChevronDown className="h-5 w-5" />
-                </button>
-              )}
               {doubleTap.burstId === m.id && <HeartBurst key={doubleTap.burstKey} />}
               {reactions.length > 0 && (
                 <div className={`relative z-10 -mt-2.5 flex flex-wrap gap-1 px-2 ${mine ? "justify-end" : "justify-start"}`}>
@@ -2847,7 +3238,7 @@ export function RealThread({
       style={threadStyle}
     >
       <WallpaperLayer index={wallpaperIndex} />
-      {/* Telegram pill header: back + settings gear circles left,
+      {/* Telegram pill header: back circle left,
           identity pill CENTRED (tapping it opens the profile
           sheet), menu pill right. No dead call button. The pill always shows the peer: query params
           first, then conversation info, then the list fallback. */}
@@ -2860,14 +3251,6 @@ export function RealThread({
           >
             <IconChevronDown className="h-6 w-6 rotate-90" />
           </Link>
-          <Link
-            href="/settings"
-            aria-label="Settings"
-            title="Settings"
-            className="dx-press flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-vk-highlight text-vk-text dark:bg-vk-dark-alt dark:text-vk-dark-text"
-          >
-            <IconSettings className="h-5 w-5" />
-          </Link>
         </div>
         <button
           type="button"
@@ -2876,7 +3259,7 @@ export function RealThread({
           }}
           aria-label={isSaved ? "Saved Messages, private to you" : `${title} details`}
           aria-haspopup={isSaved ? undefined : "dialog"}
-          className="dx-press absolute left-1/2 flex max-w-[calc(100%-13.5rem)] -translate-x-1/2 items-center gap-2.5 rounded-full bg-vk-highlight py-1 pl-1 pr-4 text-left dark:bg-vk-dark-alt sm:max-w-md"
+          className="dx-press absolute left-1/2 flex max-w-[calc(100%-8rem)] -translate-x-1/2 items-center gap-2.5 rounded-full bg-vk-highlight py-1 pl-1 pr-4 text-left dark:bg-vk-dark-alt sm:max-w-md"
         >
           {isSaved ? (
             <SavedDisc className="h-11 w-11" />
@@ -2901,86 +3284,15 @@ export function RealThread({
           <span className="min-w-0 flex-1">
             <span className="flex max-w-[9rem] items-center gap-1.5 truncate text-[15px] font-semibold text-vk-text dark:text-vk-dark-text sm:max-w-[14rem]">
               <span className="min-w-0 truncate">{title}</span>
-              {dmKey?.ownKeyMismatch && !isSaved && !isGroup && !isChannel && (
-        <div role="alert" className="rounded-2xl shadow-lg bg-vk-violet-soft px-4 py-3 text-sm dark:bg-vk-dark-alt">
-          <p className="font-semibold text-vk-text dark:text-vk-dark-text">
-            This device can’t read these encrypted messages
-          </p>
-          <p className="mt-1 leading-5 text-vk-text-alt dark:text-vk-dark-muted">
-            Your encryption key is registered on another device or
-            browser, so messages are locked to that one. Restore
-            your key backup in Settings, or make this device the
-            registered one — new messages will work here, older
-            locked ones stay locked.
-          </p>
-          <button
-            type="button"
-            className="dx-press mt-2 min-h-11 rounded-full bg-vk-violet px-4 text-sm font-semibold text-white"
-            onClick={() => {
-              if (!realUser?.username) return;
-              void replacePublicKey(realUser.username)
-                .then(() => {
-                  dmKeyRef.current = null;
-                  encCheckedAtRef.current = 0;
-                  setDmKey(null);
-                  setEncChecked(false);
-                  setDecrypted((prev) =>
-                    Object.fromEntries(
-                      Object.entries(prev).filter(([, v]) => v !== UNDECRYPTABLE),
-                    ),
-                  );
-                  showNotice("This device is now your registered encryption device.");
-                  // Re-resolve with the peer key.
-                  const peerForKey = other?.username;
-                  if (peerForKey) {
-                    void dmKeyFor(realUser.username, peerForKey, id).then((key) => {
-                      if (key) {
-                        dmKeyRef.current = key;
-                        setDmKey(key);
-                      }
-                      setEncChecked(true);
-                    });
-                  }
-                })
-                .catch(() => showNotice("Could not register this device. Try again."));
-            }}
-          >
-            Use this device for encrypted messages
-          </button>
-        </div>
-      )}
-
       {isBot && (
                 <span className="shrink-0 rounded-full bg-vk-violet-soft px-1.5 py-0.5 text-[10px] font-bold text-vk-violet-ink dark:bg-vk-dark-card dark:text-vk-cyan-light">
                   BOT
                 </span>
               )}
               {muted && <IconMute className="h-4 w-4 shrink-0 text-vk-text-alt2" aria-label="Muted" />}
-              {encState === "on" && (
-                <IconLockSmall className="h-4 w-4 shrink-0 text-vk-violet-ink dark:text-vk-cyan-light" aria-label="End-to-end encrypted" />
-              )}
-              {!isSaved && (encState === "off" || encState === "bot") && (
-                <IconLockOff
-                  className="h-4 w-4 shrink-0 text-amber-700 dark:text-amber-400"
-                  aria-label={
-                    encState === "bot"
-                      ? "Not end-to-end encrypted"
-                      : "Not end-to-end encrypted yet"
-                  }
-                />
-              )}
             </span>
             <span className="block max-w-[9rem] truncate text-xs font-medium text-vk-text-alt dark:text-vk-dark-muted sm:max-w-[14rem]" role="status">
               {status}
-              {isSaved
-                ? encState === "on"
-                  ? " · end-to-end encrypted"
-                  : ""
-                : encState === "off"
-                  ? " · not end-to-end encrypted yet"
-                  : encState === "bot"
-                    ? " · not end-to-end encrypted"
-                    : ""}
               {!socketOnline && !loading ? " · reconnecting…" : ""}
             </span>
           </span>
@@ -3091,14 +3403,13 @@ export function RealThread({
       {dmKey?.ownKeyMismatch && !isSaved && !isGroup && !isChannel && (
         <div role="alert" className="rounded-2xl shadow-lg bg-vk-violet-soft px-4 py-3 text-sm dark:bg-vk-dark-alt">
           <p className="font-semibold text-vk-text dark:text-vk-dark-text">
-            This device can’t read these encrypted messages
+            This device can’t read older messages
           </p>
           <p className="mt-1 leading-5 text-vk-text-alt dark:text-vk-dark-muted">
-            Your encryption key is registered on another device or
-            browser, so messages are locked to that one. Restore
-            your key backup in Settings, or make this device the
-            registered one — new messages will work here, older
-            locked ones stay locked.
+            Older messages in this chat were sent to another device
+            or browser. Restore your backup in Settings, or set up
+            this device instead — new messages will work here, older
+            ones will stay unavailable.
           </p>
           <button
             type="button"
@@ -3116,7 +3427,7 @@ export function RealThread({
                       Object.entries(prev).filter(([, v]) => v !== UNDECRYPTABLE),
                     ),
                   );
-                  showNotice("This device is now your registered encryption device.");
+                  showNotice("This device is now set up for this chat.");
                   // Re-resolve with the peer key.
                   const peerForKey = other?.username;
                   if (peerForKey) {
@@ -3132,16 +3443,23 @@ export function RealThread({
                 .catch(() => showNotice("Could not register this device. Try again."));
             }}
           >
-            Use this device for encrypted messages
+            Use this device
           </button>
         </div>
       )}
 
-      {isBot && (
-        <p role="status" className="rounded-2xl shadow-lg bg-vk-violet-soft px-4 py-2.5 text-sm font-medium text-vk-violet-dark dark:bg-vk-dark-alt dark:text-vk-cyan-light">
-          {systemNote ||
-            "This is an AI bot account. AI replies are not connected yet, so it cannot answer for now."}
-        </p>
+      {isGifBot ? (
+        <GifBotBanner
+          busy={gifBotJob !== null}
+          onPickVideo={(file) => void handleGifBotVideo(file)}
+        />
+      ) : (
+        isBot && (
+          <p role="status" className="rounded-2xl shadow-lg bg-vk-violet-soft px-4 py-2.5 text-sm font-medium text-vk-violet-dark dark:bg-vk-dark-alt dark:text-vk-cyan-light">
+            {systemNote ||
+              "This is an AI bot account. AI replies are not connected yet, so it cannot answer for now."}
+          </p>
+        )
       )}
 
       {error && (
@@ -3169,7 +3487,7 @@ export function RealThread({
               setUnreadDividerId(null);
             }
           }}
-          className="relative h-full overflow-y-auto overscroll-contain px-3 pb-4 pt-3 sm:px-4"
+          className="relative h-full overflow-y-auto overscroll-contain px-2.5 pb-3 pt-2 sm:px-4"
           aria-label="Messages"
         >
           {loading && slowThread ? (
@@ -3191,11 +3509,11 @@ export function RealThread({
             </div>
           ) : loading ? (
             <div className="space-y-3" aria-label="Loading messages">
-              <span className="dx-skeleton block h-10 w-3/5 rounded-[20px]" />
-              <span className="dx-skeleton ml-auto block h-10 w-2/5 rounded-[20px]" />
-              <span className="dx-skeleton block h-10 w-1/2 rounded-[20px]" />
+              <span className="dx-skeleton block h-9 w-3/5 rounded-[16px]" />
+              <span className="dx-skeleton ml-auto block h-9 w-2/5 rounded-[16px]" />
+              <span className="dx-skeleton block h-9 w-1/2 rounded-[16px]" />
             </div>
-          ) : visibleMessages.length === 0 ? (
+          ) : visibleMessages.length === 0 && !gifBotJob ? (
             <div className="mx-auto flex max-w-sm flex-col items-center px-4 pb-2 pt-8 text-center">
               {isSaved ? (
                 <SavedDisc className="h-[100px] w-[100px]" />
@@ -3213,19 +3531,11 @@ export function RealThread({
               <h2 className="mt-3 text-lg font-bold text-vk-text dark:text-vk-dark-text">{title}</h2>
               <p className="text-sm text-vk-text-alt dark:text-vk-dark-muted">{status}</p>
               <p className="mt-2 text-sm leading-6 text-vk-text-alt dark:text-vk-dark-muted">
-{isSaved
-                  ? encState === "on"
-                    ? "Your private space. Save messages, links and media here; only you can see them, and text is end-to-end encrypted to your own key."
-                    : "Your private space. Save messages, links and media here; only you can see them."
-                  : encState === "on"
-                  ? "This is the beginning of your conversation. Messages here are end-to-end encrypted: only your two devices can read them."
-                  : encState === "group"
-                    ? isChannel
-                      ? "This is the beginning of your conversation. Channels are not end-to-end encrypted; messages are stored on the Dixlen server for all subscribers."
-                      : "This is the beginning of your conversation. Groups are not end-to-end encrypted; messages are stored on the Dixlen server for all members."
-                    : encState === "bot"
-                      ? "This is the beginning of your conversation. Chats with AI bots are not end-to-end encrypted: a bot has no device or encryption key, so messages are stored on the Dixlen server."
-                      : "This is the beginning of your conversation. It is not end-to-end encrypted yet, so messages are stored on the Dixlen server. Encryption turns on automatically once both of you have keys."}
+                {isSaved
+                  ? "Your private space. Save messages, links and media here; only you can see them."
+                  : isGifBot
+                    ? "Send Gif a video with the button above and it will reply with a GIF you can save and use in any chat."
+                    : "This is the beginning of your conversation."}
               </p>
             </div>
           ) : (
@@ -3263,6 +3573,13 @@ export function RealThread({
               })()}
               {typingName && !isChannel && !isSaved && (
                 <TypingBubble name={isGroup ? typingName : null} />
+              )}
+              {gifBotJob && (
+                <GifBotProgressCard
+                  fileName={gifBotJob.fileName}
+                  progress={gifBotJob.progress}
+                  onCancel={cancelGifBotJob}
+                />
               )}
             </>
           )}
@@ -3359,17 +3676,6 @@ export function RealThread({
             </div>
           )}
 
-          {!isGroup && !isChannel && (
-            <p
-              role="note"
-              className="mb-1.5 flex items-center gap-1.5 px-2 text-xs font-medium text-vk-text-alt dark:text-vk-dark-muted"
-            >
-              <IconLockOff className="h-3.5 w-3.5 shrink-0" />
-              {encState === "on" || isSaved
-                ? "Text and captions are end-to-end encrypted. Photos, files and voice messages are not."
-                : "Photos, files and voice messages are not end-to-end encrypted."}
-            </p>
-          )}
           {voiceSeconds !== null ? (
             <VoiceRecordingBar
               seconds={voiceSeconds}
@@ -3494,14 +3800,9 @@ export function RealThread({
       <AttachSheet
         open={attachOpen}
         busy={uploading}
-        mediaWarning={
-          isGroup || isChannel
-            ? "Groups and channels are not end-to-end encrypted. Attachments are stored on the Dixlen server."
-            : "Attachments are not end-to-end encrypted. Photos, files and voice messages are uploaded to the Dixlen server in readable form; only captions are encrypted in this chat."
-        }
         onClose={() => setAttachOpen(false)}
-        onSendImages={(files, caption) => void sendImages(files, caption)}
-        onSendFiles={(files) => void sendFiles(files)}
+        onSendImages={(files, caption) => void routeAttachImages(files, caption)}
+        onSendFiles={(files) => void routeAttachFiles(files)}
       />
 
       <ForwardPicker
@@ -3518,10 +3819,71 @@ export function RealThread({
           myReactions={
             new Set((contextMenu.msg.reactions ?? []).filter((r) => r.mine).map((r) => r.emoji))
           }
+          header={menuHeader(contextMenu.msg)}
           actions={contextActions(contextMenu.msg)}
           onReact={(emoji) => void react(contextMenu.msg, emoji)}
           onClose={() => setContextMenu(null)}
         />
+      )}
+
+      {translation && (
+        <div className="fixed inset-0 z-[96] flex items-end justify-center bg-black/45 p-3 sm:items-center" role="dialog" aria-modal="true" aria-label="Translation">
+          <button
+            type="button"
+            aria-hidden="true"
+            tabIndex={-1}
+            onClick={() => setTranslation(null)}
+            className="dx-fade-in absolute inset-0 cursor-default"
+          />
+          <div
+            ref={translationRef}
+            className="dx-pop relative max-h-[80dvh] w-full max-w-sm overflow-y-auto rounded-[24px] bg-white p-5 shadow-vk-over dark:bg-vk-dark-card"
+          >
+            <div className="flex items-center justify-between gap-3">
+              <h2 className="text-base font-bold text-vk-text dark:text-vk-dark-text">
+                Translation
+              </h2>
+              <button
+                type="button"
+                onClick={() => setTranslation(null)}
+                aria-label="Close translation"
+                className="dx-press flex h-11 w-11 items-center justify-center rounded-full text-vk-text-alt hover:bg-vk-highlight dark:text-vk-dark-muted dark:hover:bg-vk-dark-alt"
+              >
+                <IconX className="h-5 w-5" />
+              </button>
+            </div>
+            <p dir="auto" className="mt-1 whitespace-pre-wrap break-words text-sm leading-6 text-vk-text-alt dark:text-vk-dark-muted">
+              {translation.original}
+            </p>
+            <div className="my-3 border-t border-vk-divider dark:border-vk-dark-border" aria-hidden="true" />
+            {translation.text === null ? (
+              <p role="status" className="text-[15px] leading-6 text-vk-text-alt dark:text-vk-dark-muted">
+                Translating…
+              </p>
+            ) : (
+              <p dir="auto" className="whitespace-pre-wrap break-words text-[15px] leading-6 text-vk-text dark:text-vk-dark-text">
+                {translation.text}
+              </p>
+            )}
+            <p className="mt-3 text-xs text-vk-text-alt2 dark:text-vk-dark-muted2">
+              Translated with an online service.
+            </p>
+            {translation.text !== null && (
+              <button
+                type="button"
+                onClick={() => {
+                  void navigator.clipboard
+                    ?.writeText(translation.text ?? "")
+                    .then(() => showNotice("Translation copied"))
+                    .catch(() => showNotice("Copy is not available here"));
+                }}
+                className="dx-btn dx-btn-secondary mt-3 min-h-11 w-full"
+              >
+                Copy translation
+              </button>
+            )}
+          </div>
+        </div>
       )}
 
       {(confirmKind || deleteTarget) && (

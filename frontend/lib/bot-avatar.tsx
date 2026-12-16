@@ -38,17 +38,28 @@ export function BotAvatar({
       className="flex shrink-0 items-center justify-center rounded-full font-bold text-white ring-1 ring-black/10 dark:ring-white/15"
       aria-hidden="true"
     >
-      <span style={{ fontSize: Math.round(size * 0.42) }}>
+      <span
+        style={{
+          // Multi-letter marks (Gif's "GIF") shrink to fit the disc.
+          fontSize: Math.round(
+            size * ((bot?.initial?.length ?? 1) > 1 ? 0.3 : 0.42),
+          ),
+          letterSpacing: (bot?.initial?.length ?? 1) > 1 ? "0.04em" : undefined,
+        }}
+      >
         {bot?.initial ?? username.charAt(0).toUpperCase()}
       </span>
     </span>
   );
 }
 
-export function AiBadge() {
+export function AiBadge({ username }: { username?: string } = {}) {
+  // Tool bots (Gif) are not AI; label them honestly when the caller
+  // knows who the badge is for.
+  const tool = username ? botForUsername(username)?.kind === "tool" : false;
   return (
     <span className="inline-flex shrink-0 items-center rounded-full bg-vk-violet px-2 py-0.5 text-[11px] font-bold uppercase tracking-wide text-white">
-      AI
+      {tool ? "BOT" : "AI"}
     </span>
   );
 }

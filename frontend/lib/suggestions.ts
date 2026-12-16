@@ -64,7 +64,8 @@ export function botSuggestions(exclude: Set<string>): SuggestedPerson[] {
     displayName: b.name,
     avatarUrl: null,
     isBot: true,
-    reason: "AI chat",
+    // Tool bots (Gif) say what they do, not "AI chat".
+    reason: b.tagline ?? "AI chat",
     followState: "unknown" as const,
   }));
 }
