@@ -98,7 +98,7 @@ export function Shell({ children }: { children: React.ReactNode }) {
       blocked = false;
       let el = e.target as HTMLElement | null;
       while (el && el !== document.body) {
-        if (el.matches("input,textarea,select,[contenteditable],video,[data-no-swipe]")) { blocked = true; break; }
+        if (el.matches(immersive ? "input,textarea,select,[contenteditable],[data-no-swipe]" : "input,textarea,select,[contenteditable],video,[data-no-swipe]")) { blocked = true; break; }
         const style = window.getComputedStyle(el);
         if ((style.overflowX === "auto" || style.overflowX === "scroll") && el.scrollWidth > el.clientWidth + 4) { blocked = true; break; }
         el = el.parentElement;

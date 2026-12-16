@@ -18,6 +18,7 @@ import {
 } from "../../components/ProfileTabs";
 import { useAuth } from "../../lib/auth";
 import {
+  getCachedProfileBundle,
   getProfileBundle,
   getStoredRealProfile,
   type RealProfile,
@@ -40,6 +41,7 @@ export default function OwnProfilePage() {
 function RealProfile() {
   const { realUser } = useAuth();
   const [tab, setTab] = useState<ProfileTabKey>("posts");
+  const [visited, setVisited] = useState<Set<ProfileTabKey>>(new Set(["posts"]));
   const [notice, setNotice] = useState("");
   const [editOpen, setEditOpen] = useState(false);
   const [profile, setProfile] = useState<RealProfile | null>(() =>
@@ -47,8 +49,8 @@ function RealProfile() {
   );
   const [postsCount, setPostsCount] = useState<number | null>(null);
   const [reelsCount, setReelsCount] = useState<number | null>(null);
-  const [bundlePosts, setBundlePosts] = useState<RealPost[] | undefined>(undefined);
-  const [bundleReels, setBundleReels] = useState<RealPost[] | undefined>(undefined);
+  const [bundlePosts, setBundlePosts] = useState<RealPost[] | undefined>(() => getCachedProfileBundle(realUser?.username ?? "")?.posts);
+  const [bundleReels, setBundleReels] = useState<RealPost[] | undefined>(() => getCachedProfileBundle(realUser?.username ?? "")?.reels);
   // Backend total (posts + reels); the grid is capped, so this wins
   // when known. Refreshed on publish/delete below.
   const [backendTotal, setBackendTotal] = useState<number | null>(null);
@@ -264,7 +266,7 @@ function RealProfile() {
       <div className="mt-6">
         <ProfileTabBar
           tab={tab}
-          onChange={setTab}
+          onChange={(t) => { setTab(t); setVisited((v) => new Set(v).add(t)); }}
           counts={{
             posts: postsCount ?? bundlePosts?.length,
             reels: reelsCount ?? bundleReels?.length,
@@ -285,7 +287,7 @@ function RealProfile() {
           onCount={onPostsCount}
         />
       </div>
-      <div className={tab === "reels" ? "" : "hidden"}>
+      {visited.has("reels") && (<div className={tab === "reels" ? "" : "hidden"}>
         <RealPostsPanel
           username={realUser.username}
           kind="reel"
@@ -294,7 +296,7 @@ function RealProfile() {
           emptyBody="Reels you publish with the + button will show up here."
           onCount={onReelsCount}
         />
-      </div>
+      </div>)}
       {tab === "reposts" && (
         <RepostsPanel username={realUser.username} real posts={reposts} />
       )}

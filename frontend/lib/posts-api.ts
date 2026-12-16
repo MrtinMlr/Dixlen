@@ -1465,6 +1465,14 @@ export interface ProfileBundle {
   note: RealNote | null;
 }
 
+const bundleCacheKey = (u: string) => `dixlen:profile-bundle:${u.toLowerCase()}`;
+export function getCachedProfileBundle(username: string): ProfileBundle | null {
+  try {
+    const raw = sessionStorage.getItem(bundleCacheKey(username));
+    return raw ? (JSON.parse(raw) as ProfileBundle) : null;
+  } catch { return null; }
+}
+
 export async function getProfileBundle(
   username: string,
 ): Promise<ProfileBundle> {
@@ -1479,7 +1487,7 @@ export async function getProfileBundle(
   }>(`/users/${encodeURIComponent(username.trim().toLowerCase())}`);
   const posts = Array.isArray(res.posts) ? res.posts : [];
   const reels = Array.isArray(res.reels) ? res.reels : [];
-  return {
+  const bundle: ProfileBundle = {
     user: normalizeRealProfile(res.user),
     // Profile grids are posts/reels only; stories go to the ring.
     posts: dedupePosts(posts).filter((post) => post.kind === "post"),
@@ -1495,6 +1503,8 @@ export async function getProfileBundle(
     ),
     note: res.note ?? res.user.note ?? null,
   };
+  try { sessionStorage.setItem(bundleCacheKey(username), JSON.stringify(bundle)); } catch {}
+  return bundle;
 }
 
 export function isVideoPost(post: RealPost): boolean {

@@ -247,7 +247,7 @@ export function RepostsPanel({
   }
   return (
     <div className="grid grid-cols-3 gap-[2px]">
-      {reposts.map((post) => (
+      {reposts.slice(0, 24).map((post) => (
         <RealPostTile
           key={post.id}
           post={post}
@@ -408,7 +408,8 @@ export function RealPostTile({
           label={`${post.kind} by @${post.author.username}${post.caption ? `: ${post.caption}` : ""}`}
           caption={post.caption}
           compact
-          preload="auto"
+          preload="metadata"
+          poster={post.poster_url ?? undefined}
           loop
           className="absolute inset-0 h-full w-full object-cover"
         />
@@ -608,7 +609,7 @@ export function RealPostsPanel({
 
   return (
     <div className="grid grid-cols-3 gap-[2px]">
-      {posts.map((post) => (
+      {posts.slice(0, 24).map((post) => (
         <RealPostTile
           key={post.id}
           post={post}
