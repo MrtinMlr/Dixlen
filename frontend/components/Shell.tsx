@@ -64,6 +64,65 @@ export function Shell({ children }: { children: React.ReactNode }) {
     pathname === "/u" || pathname.startsWith("/u/");
   const bare = isPublic || pathname === "/onboarding";
   const immersive = pathname === "/reels";
+  const [slideDir, setSlideDir] = useState<"next" | "prev" | null>(null);
+
+  // Swipe between the five bottom-nav pages (Martin, 2026-12-16):
+  // Home -> Reels -> Messages -> Search -> Profile, in nav order.
+  // Horizontal scrollers (stories, chips, carousels), inputs and
+  // videos keep their gesture; vertical scrolling (incl. Reels)
+  // is never hijacked — only a clear horizontal swipe navigates.
+  useEffect(() => {
+    try {
+      const dir = window.sessionStorage.getItem("dixlen:swipe-dir");
+      if (dir === "next" || dir === "prev") {
+        setSlideDir(dir);
+        window.sessionStorage.removeItem("dixlen:swipe-dir");
+      } else setSlideDir(null);
+    } catch { setSlideDir(null); }
+  }, [pathname]);
+
+  useEffect(() => {
+    if (!user || window.innerWidth >= 1024) return;
+    const pages = ["/", "/reels", "/messages", "/search", `/@${user.username}`];
+    const current = pathname === "/" || pathname === "/feed" ? 0
+      : pathname === "/reels" ? 1
+      : pathname === "/messages" ? 2
+      : pathname === "/search" ? 3
+      : pathname === "/profile" || pathname === `/@${user.username}`.toLowerCase() || pathname === "/u" ? 4
+      : -1;
+    if (current < 0) return;
+    let startX = 0, startY = 0, startT = 0, blocked = false;
+    const onStart = (e: TouchEvent) => {
+      const t = e.touches[0];
+      startX = t.clientX; startY = t.clientY; startT = Date.now();
+      blocked = false;
+      let el = e.target as HTMLElement | null;
+      while (el && el !== document.body) {
+        if (el.matches("input,textarea,select,[contenteditable],video,[data-no-swipe]")) { blocked = true; break; }
+        const style = window.getComputedStyle(el);
+        if ((style.overflowX === "auto" || style.overflowX === "scroll") && el.scrollWidth > el.clientWidth + 4) { blocked = true; break; }
+        el = el.parentElement;
+      }
+      // Edge swipes belong to the browser/OS back gesture.
+      if (startX < 24 || startX > window.innerWidth - 24) blocked = true;
+    };
+    const onEnd = (e: TouchEvent) => {
+      if (blocked) return;
+      const t = e.changedTouches[0];
+      const dx = t.clientX - startX, dy = t.clientY - startY;
+      if (Date.now() - startT > 600 || Math.abs(dx) < 72 || Math.abs(dx) < Math.abs(dy) * 1.8) return;
+      const next = dx < 0 ? current + 1 : current - 1;
+      if (next < 0 || next >= pages.length) return;
+      try { window.sessionStorage.setItem("dixlen:swipe-dir", dx < 0 ? "next" : "prev"); } catch {}
+      router.push(pages[next]);
+    };
+    document.addEventListener("touchstart", onStart, { passive: true });
+    document.addEventListener("touchend", onEnd, { passive: true });
+    return () => {
+      document.removeEventListener("touchstart", onStart);
+      document.removeEventListener("touchend", onEnd);
+    };
+  }, [pathname, router, user]);
 
   // Random-logout guard: a user who WAS signed in this session (or
   // whose real token is still stored) must not be bounced to
@@ -284,7 +343,7 @@ export function Shell({ children }: { children: React.ReactNode }) {
           <SideRail />
         </div>
         <main id="main-content" tabIndex={-1} className="outline-none lg:pl-20 xl:pl-60">
-          <div key={pathname} className="dx-fade-in">{children}</div>
+          <div key={pathname} className={slideDir ? `dx-slide-${slideDir}` : "dx-fade-in"}>{children}</div>
         </main>
       </div>
     );
@@ -331,7 +390,7 @@ export function Shell({ children }: { children: React.ReactNode }) {
           {/* Not inside a chat thread: it is full-height and its
               composer owns the bottom edge. */}
           {!isThread && <GuestBanner className="mb-4" />}
-          <div key={pathname} className="dx-page-in min-w-0 max-w-full">
+          <div key={pathname} className={`${slideDir ? `dx-slide-${slideDir}` : "dx-page-in"} min-w-0 max-w-full`}>
             {children}
           </div>
         </div>

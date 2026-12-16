@@ -169,7 +169,7 @@ export function MobileHeader() {
         <Link href="/settings" aria-label="Settings" className={iconBtn}>
           <IconSettings className="h-6 w-6" />
         </Link>
-        <span className="flex min-w-0 flex-1 justify-center">{usernameButton}</span>
+        <span className="min-w-0 flex-1 truncate text-[17px] font-bold tracking-tight text-vk-text dark:text-vk-dark-text">Messages</span>
         <button
           type="button"
           onClick={() => window.dispatchEvent(new Event("dixlen:compose-message"))}
@@ -234,9 +234,13 @@ export function MobileHeader() {
         <span className="min-w-0 flex-1 truncate text-[17px] font-bold tracking-tight text-vk-text dark:text-vk-dark-text">
           {title}
         </span>
-        <button type="button" onClick={create} aria-label="Create" className={iconBtn}>
-          <span aria-hidden="true" className="flex h-9 w-9 items-center justify-center rounded-full bg-vk-violet-soft text-[26px] font-light leading-none text-vk-violet-ink dark:bg-vk-violet/20 dark:text-vk-violet-light">+</span>
-        </button>
+        {pathname === "/settings" ? (
+          <span className="h-11 w-11 shrink-0" aria-hidden="true" />
+        ) : (
+          <button type="button" onClick={create} aria-label="Create" className={iconBtn}>
+            <span aria-hidden="true" className="flex h-9 w-9 items-center justify-center rounded-full bg-vk-violet-soft text-[26px] font-light leading-none text-vk-violet-ink dark:bg-vk-violet/20 dark:text-vk-violet-light">+</span>
+          </button>
+        )}
       </>
     );
   }

@@ -8,6 +8,7 @@
 // signing the current account out.
 
 import { useEffect, useState } from "react";
+import { createPortal } from "react-dom";
 import { Avatar } from "./Avatar";
 import { useOverlayFocus } from "../lib/use-overlay-focus";
 import {
@@ -122,7 +123,10 @@ export function AccountSwitcher({ open, onClose }: { open: boolean; onClose: () 
   const inputCls =
     "min-h-11 w-full rounded-xl border border-vk-divider bg-vk-highlight px-3.5 text-[15px] text-vk-text outline-none focus:border-vk-violet dark:border-vk-dark-border dark:bg-vk-dark-alt dark:text-vk-dark-text";
 
-  return (
+  // Portal: the mobile header uses backdrop-filter, which makes it
+  // the containing block for fixed descendants and flung this sheet
+  // to the top of the screen (Martin, 2026-12-16).
+  return createPortal(
     <div className="fixed inset-0 z-[95] flex items-end justify-center sm:items-center sm:p-6" role="dialog" aria-modal="true" aria-label="Switch account">
       <button type="button" aria-label="Close" onClick={onClose} className="absolute inset-0 bg-black/50 backdrop-blur-[2px]" />
       <div ref={panelRef} tabIndex={-1} className="dx-sheet-up relative max-h-[88dvh] w-full overflow-y-auto rounded-t-3xl bg-vk-bg p-4 pb-[calc(1rem+env(safe-area-inset-bottom))] outline-none dark:bg-vk-dark-bg sm:max-w-[440px] sm:rounded-3xl">
@@ -225,6 +229,7 @@ export function AccountSwitcher({ open, onClose }: { open: boolean; onClose: () 
           </form>
         )}
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 }

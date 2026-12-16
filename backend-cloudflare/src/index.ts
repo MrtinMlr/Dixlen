@@ -177,6 +177,7 @@ interface UserRow {
   // optional because not every select fetches it.
   public_key?: string | null;
   created_at: number;
+  username_changed_at?: number | null;
 }
 
 interface ConversationRow {
@@ -563,6 +564,7 @@ function publicUser(row: UserRow, origin: string) {
     cover_key: row.cover_key ?? null,
     cover_url: mediaUrl(origin, row.cover_key ?? null),
     is_founder: row.username === 'mart1n',
+    ...(row.username_changed_at !== undefined ? { username_changed_at: row.username_changed_at, next_username_change_at: row.username_changed_at ? row.username_changed_at + 15*24*60*60*1000 : null } : {}),
     public_key: parsePublicKey(row.public_key),
     created_at: row.created_at,
     joined_at: row.created_at,
@@ -2260,6 +2262,10 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
       }
       // guest_* is the guest-login namespace (0026); a registered
       // account must never squat or impersonate a guest identity.
+      if (username.length < 5) {
+        return error(request, env, 403, "username_premium",
+          "Usernames under 5 characters are premium and will be available to buy later.");
+      }
       if (isReservedGuestUsername(username)) {
         return error(request, env, 400, "reserved_username",
           "Usernames starting with guest_ are reserved.");
@@ -2971,7 +2977,7 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
     }
 
     const myRow = async (): Promise<UserRow | null> => env.DB.prepare(
-      "SELECT id, username, display_name, bio, avatar_key, is_bot, is_guest, guest_expires_at, is_private, public_key, created_at FROM users WHERE id = ?",
+      "SELECT id, username, display_name, bio, avatar_key, is_bot, is_guest, guest_expires_at, is_private, public_key, created_at, username_changed_at FROM users WHERE id = ?",
     ).bind(me).first<UserRow>();
 
     // Rotate the recovery code while logged in: issues a fresh
@@ -3491,6 +3497,26 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
       if (!body) return error(request, env, 400, "bad_json", "Invalid JSON body.");
       const sets: string[] = [];
       const binds: unknown[] = [];
+      if (body.username !== undefined) {
+        const next = typeof body.username === "string" ? body.username.trim().toLowerCase().replace(/^@/, "") : "";
+        const current = await myRow();
+        if (!current) return error(request, env, 404, "not_found", "User not found.");
+        if (next !== current.username) {
+          if (current.is_guest === 1 || current.is_bot === 1) return error(request, env, 403, "username_locked", "Guest accounts cannot change username. Upgrade to a real account first.");
+          if (!validUsername(next)) return error(request, env, 400, "bad_username", "Username must be 5-24 chars: a-z, 0-9, underscore.");
+          if (next.length < 5) return error(request, env, 403, "username_premium", "Usernames under 5 characters are premium and will be available to buy later.");
+          if (isReservedGuestUsername(next)) return error(request, env, 400, "reserved_username", "Usernames starting with guest_ are reserved.");
+          const last = (current as any).username_changed_at as number | null;
+          const COOLDOWN = 15 * 24 * 60 * 60 * 1000;
+          if (last && Date.now() - last < COOLDOWN) {
+            return json(request, env, { error: "username_cooldown", message: "You can change your username once every 15 days.", next_username_change_at: last + COOLDOWN }, 429);
+          }
+          const taken = await env.DB.prepare("SELECT id FROM users WHERE username = ? AND id != ?").bind(next, me).first();
+          if (taken) return error(request, env, 409, "username_taken", "That username is taken.");
+          sets.push("username = ?", "username_changed_at = ?");
+          binds.push(next, Date.now());
+        }
+      }
       if (body.display_name !== undefined) {
         if (!validDisplayName(body.display_name)) {
           return error(request, env, 400, "bad_display_name", "Display name must be 1-50 characters.");

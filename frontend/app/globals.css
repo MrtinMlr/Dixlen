@@ -968,7 +968,7 @@ summary:focus-visible,
 .dx-row-in { animation: dx-row-in 0.4s var(--dx-ease-out) both; }
 .dx-msg-in { animation: dx-msg-in 0.34s var(--dx-spring-soft) both; }
 .dx-pop { animation: dx-pop 0.26s var(--dx-spring-soft) both; }
-.dx-sheet-up { animation: dx-sheet-up 0.42s var(--dx-spring-soft) both; }
+.dx-sheet-up { animation: dx-sheet-up 0.38s cubic-bezier(0.32,0.72,0,1) both; will-change: transform; }
 .dx-reaction-pop { animation: dx-reaction-pop 0.36s var(--dx-spring) both; }
 .dx-fab-in, .dx-fab-pop { animation-timing-function: var(--dx-spring-soft); }
 
@@ -1426,3 +1426,10 @@ html.dx-reduce-motion .dx-btn[aria-busy="true"]::before {
 }
 
 .dx-large-text{font-size:112.5%}.dx-high-contrast{--dx-text:#000}.dark.dx-high-contrast{--dx-text:#fff}.dx-reduced-motion *{animation-duration:.01ms!important;transition-duration:.01ms!important;scroll-behavior:auto!important}
+
+/* Bottom-nav swipe slide (Martin, 2026-12-16) */
+@keyframes dx-slide-next { from { opacity: .4; transform: translateX(56px); } to { opacity: 1; transform: none; } }
+@keyframes dx-slide-prev { from { opacity: .4; transform: translateX(-56px); } to { opacity: 1; transform: none; } }
+.dx-slide-next { animation: dx-slide-next .34s cubic-bezier(.32,.72,0,1) both; }
+.dx-slide-prev { animation: dx-slide-prev .34s cubic-bezier(.32,.72,0,1) both; }
+@media (prefers-reduced-motion: reduce) { .dx-slide-next, .dx-slide-prev { animation: none; } }

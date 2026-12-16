@@ -33,6 +33,7 @@ export function EditProfile({
 }) {
   const { realUser } = useAuth();
   const [displayName, setDisplayName] = useState("");
+  const [username, setUsername] = useState("");
   const [bio, setBio] = useState("");
   const [avatarUrl, setAvatarUrl] = useState<string | null>(null);
   const [avatarFile, setAvatarFile] = useState<File | null>(null);
@@ -48,6 +49,7 @@ export function EditProfile({
     if (!open) return;
     const stored = getStoredRealProfile();
     setDisplayName(stored?.display_name ?? realUser?.display_name ?? "");
+    setUsername(realUser?.username ?? "");
     setBio(stored?.bio ?? "");
     setAvatarUrl(stored?.avatar_url ?? null);
     setAvatarFile(null);
@@ -141,12 +143,19 @@ export function EditProfile({
         setPreviewUrl(null);
       }
       const stored = getStoredRealProfile();
+      const nextUsername = username.trim().toLowerCase().replace(/^@/, "");
+      if (nextUsername.length < 5 && nextUsername !== realUser.username) {
+        setError("Usernames under 5 characters are premium and will be available to buy later.");
+        setSaving(false);
+        return;
+      }
       if (
         !profile ||
         stored?.display_name !== name ||
-        (stored?.bio ?? "") !== bio.trim()
+        (stored?.bio ?? "") !== bio.trim() ||
+        nextUsername !== realUser.username
       ) {
-        profile = await patchMe({ display_name: name, bio: bio.trim() });
+        profile = await patchMe({ display_name: name, bio: bio.trim(), username: nextUsername });
       }
       onSaved?.(profile);
       onClose();
@@ -296,16 +305,22 @@ export function EditProfile({
             <input
               id="edit-username"
               type="text"
-              value={`@${realUser.username}`}
-              disabled
+              value={username}
+              disabled={saving}
+              autoCapitalize="none"
+              autoComplete="username"
+              onChange={(e) => setUsername(e.target.value)}
               aria-describedby="edit-username-hint"
-              className="dx-input opacity-60"
+              className="dx-input"
             />
             <p
               id="edit-username-hint"
               className="mt-1.5 text-[13px] text-vk-text-alt dark:text-vk-dark-muted"
             >
-              Usernames cannot be changed yet.
+              You can change your username once every 15 days. Usernames under 5 characters are premium and will be available to buy later.
+              {(realUser as any).next_username_change_at && (realUser as any).next_username_change_at > Date.now()
+                ? ` Next change: ${new Date((realUser as any).next_username_change_at).toLocaleDateString()}.`
+                : ""}
             </p>
 
             <label htmlFor="edit-bio" className="dx-label mt-4">

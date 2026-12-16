@@ -1176,12 +1176,14 @@ export async function getPublicProfile(username: string): Promise<RealProfile> {
 export async function patchMe(input: {
   display_name?: string;
   bio?: string;
+  username?: string;
 }): Promise<RealProfile> {
   const res = await request<{ user: RealProfile }>("/me", {
     method: "PATCH",
     body: input,
   });
   updateStoredRealUser({
+    username: res.user.username,
     display_name: res.user.display_name,
     bio: res.user.bio ?? "",
     avatar_url: res.user.avatar_url ?? null,
@@ -1200,6 +1202,7 @@ export async function uploadAvatar(
     800,
   );
   updateStoredRealUser({
+    username: res.user.username,
     display_name: res.user.display_name,
     bio: res.user.bio ?? "",
     avatar_url: res.avatar_url,
