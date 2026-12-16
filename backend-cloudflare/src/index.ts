@@ -190,6 +190,8 @@ interface ConversationRow {
   // and groups/channels that never set one.
   avatar_key: string | null;
   disappearing_seconds: number;
+  theme_index?: number | null;
+  wallpaper_key?: string | null;
   created_at: number;
 }
 
@@ -6503,6 +6505,9 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
           pinned_message_id: conv.pinned_message_id,
           pinned_message: await pinnedPreview(),
           disappearing_seconds: conv.disappearing_seconds ?? 0,
+          theme_index: conv.theme_index ?? null,
+          wallpaper_key: conv.wallpaper_key ?? null,
+          wallpaper_url: mediaUrl(origin, conv.wallpaper_key ?? null),
           nicknames: await myNicknames(),
           muted: pref?.muted === 1,
           other_last_read_at: otherRead?.at ?? null,
@@ -7334,6 +7339,27 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
           ok: true, conversation_id: conversationId,
           disappearing_seconds: seconds, conversation: await conversationMeta(),
         });
+      }
+
+      if (sub === "/theme" && method === "PUT") {
+        const body = await readJson(request);
+        const themeIndex = body?.theme_index ?? null;
+        const wallpaperKey = body?.wallpaper_key ?? null;
+        if (themeIndex !== null && (!Number.isInteger(themeIndex) || themeIndex < 0 || themeIndex > 7)) {
+          return error(request, env, 400, "bad_theme", "theme_index must be 0-7 or null.");
+        }
+        if (wallpaperKey !== null && typeof wallpaperKey !== "string") {
+          return error(request, env, 400, "bad_wallpaper", "wallpaper_key must be a string or null.");
+        }
+        if (wallpaperKey) {
+          const media = await env.DB.prepare("SELECT content_type FROM media_objects WHERE key = ?").bind(wallpaperKey).first<{content_type:string}>();
+          if (!media || !media.content_type.startsWith("image/")) return error(request, env, 400, "bad_wallpaper", "Wallpaper must be an uploaded image.");
+        }
+        await env.DB.prepare("UPDATE conversations SET theme_index = ?, wallpaper_key = ? WHERE id = ?").bind(themeIndex, wallpaperKey, conversationId).run();
+        conv.theme_index = themeIndex; conv.wallpaper_key = wallpaperKey;
+        const theme = { theme_index: themeIndex, wallpaper_key: wallpaperKey, wallpaper_url: mediaUrl(origin, wallpaperKey) };
+        await broadcast(env, conversationId, { type: "theme:update", conversation_id: conversationId, ...theme, actor_id: me });
+        return json(request, env, { ok: true, ...theme, conversation: await conversationMeta() });
       }
 
       if (sub === "/pin" && method === "POST") {

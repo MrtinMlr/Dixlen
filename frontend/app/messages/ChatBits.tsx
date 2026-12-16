@@ -188,40 +188,18 @@ export function Ticks({ read, className = "" }: { read: boolean; className?: str
  * the thread. Tapping the row jumps to the pinned message.
  */
 export function PinnedBar({
-  preview,
-  onJump,
-  onUnpin,
-}: {
-  preview: string;
-  onJump: () => void;
-  onUnpin: () => void;
-}) {
+  preview, onJump, onUnpin,
+}: { preview: string; onJump: () => void; onUnpin: () => void }) {
   return (
-    <div className="dx-pop flex h-10 items-center gap-1 rounded-xl bg-vk-highlight pl-3 pr-1 shadow-lg dark:bg-vk-dark-alt">
-      <button
-        type="button"
-        onClick={onJump}
-        aria-label={`Jump to pinned message: ${preview}`}
-        title="Jump to pinned message"
-        className="flex h-full min-w-0 flex-1 items-center gap-2 text-left"
-      >
-        <span className="h-5 w-[3px] shrink-0 rounded-full bg-vk-violet" aria-hidden="true" />
-        <IconThumbtack className="h-3.5 w-3.5 shrink-0 text-vk-violet-ink dark:text-vk-cyan-light" />
-        <span className="shrink-0 text-[13px] font-bold leading-none text-vk-violet-ink dark:text-vk-cyan-light">
-          Pinned message
-        </span>
-        <span className="min-w-0 flex-1 truncate text-[13px] leading-none text-vk-text-alt dark:text-vk-dark-muted">
-          {preview}
+    <div className="dx-pinned flex min-h-[52px] items-stretch bg-white/95 shadow-sm backdrop-blur dark:bg-vk-dark-card/95">
+      <button type="button" onClick={onJump} aria-label={`Jump to pinned message: ${preview}`} className="flex min-w-0 flex-1 items-center gap-2.5 py-1.5 pl-3 text-left">
+        <span className="w-[3px] shrink-0 self-stretch rounded-full bg-vk-violet" aria-hidden="true" />
+        <span className="min-w-0 flex-1">
+          <span className="flex items-center gap-1 text-[13px] font-bold leading-4 text-vk-violet-ink dark:text-vk-cyan-light"><IconThumbtack className="h-3.5 w-3.5" />Pinned message</span>
+          <span className="block truncate text-[13px] leading-[18px] text-vk-text-alt dark:text-vk-dark-muted">{preview}</span>
         </span>
       </button>
-      <button
-        type="button"
-        onClick={onUnpin}
-        aria-label="Unpin message"
-        className="dx-press flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-vk-text-alt hover:bg-vk-hover dark:text-vk-dark-muted dark:hover:bg-vk-dark-border"
-      >
-        <IconX className="h-4 w-4" />
-      </button>
+      <button type="button" onClick={onUnpin} aria-label="Unpin message" className="flex w-11 shrink-0 items-center justify-center text-vk-text-alt hover:bg-vk-hover dark:text-vk-dark-muted dark:hover:bg-vk-dark-border"><IconX className="h-4 w-4" /></button>
     </div>
   );
 }
@@ -292,6 +270,10 @@ export const WALLPAPERS: {
         "repeating-linear-gradient(45deg, rgba(230,150,60,.10) 0 10px, transparent 10px 22px)",
     },
   },
+  { name: "Rose", className: "bg-[#fdeef2] dark:bg-[#1c1016]", style:{backgroundImage:"radial-gradient(rgba(230,80,120,.14) 1.5px, transparent 1.6px)",backgroundSize:"24px 24px"} },
+  { name: "Ocean", className: "bg-[#e8f4fb] dark:bg-[#0b1620]", style:{backgroundImage:"repeating-linear-gradient(0deg, rgba(50,140,220,.09) 0 1px, transparent 1px 26px)"} },
+  { name: "Amber", className: "bg-[#fdf6e3] dark:bg-[#1a160b]", style:{backgroundImage:"radial-gradient(rgba(220,160,40,.15) 1.5px, transparent 1.6px)",backgroundSize:"20px 20px"} },
+  { name: "Graphite", className: "bg-[#eef0f2] dark:bg-[#101214]", style:{backgroundImage:"linear-gradient(rgba(120,130,140,.10) 1px, transparent 1px), linear-gradient(90deg, rgba(120,130,140,.10) 1px, transparent 1px)",backgroundSize:"30px 30px"} },
   {
     name: "Violet grid",
     className: "bg-[#eef0ff] dark:bg-[#11121f]",
@@ -330,15 +312,36 @@ export function useWallpaper() {
   return { wallpaperIndex: index, wallpaper: WALLPAPERS[index], cycle, setWallpaper };
 }
 
-export function WallpaperLayer({ index }: { index: number }) {
+export function WallpaperLayer({ index, customUrl }: { index: number; customUrl?: string | null }) {
   const wp = WALLPAPERS[index] ?? WALLPAPERS[0];
+  if (customUrl) return <div key={customUrl} aria-hidden="true" className="pointer-events-none absolute inset-0 bg-cover bg-center" style={{backgroundImage:`url(${customUrl})`}} />;
+  return <div key={index} aria-hidden="true" className={`pointer-events-none absolute inset-0 ${wp.className}`} style={wp.style} />;
+}
+
+export function ThemePickerSheet({ open, index, customUrl, busy, onClose, onPick, onUpload, onRemove }: {
+  open: boolean; index: number | null; customUrl?: string | null; busy?: boolean;
+  onClose: () => void; onPick: (i: number | null) => void; onUpload: (f: File) => void; onRemove: () => void;
+}) {
+  const input = useRef<HTMLInputElement>(null);
+  if (!open) return null;
   return (
-    <div
-      key={index}
-      aria-hidden="true"
-      className={`dx-fade-in pointer-events-none absolute inset-0 ${wp.className}`}
-      style={wp.style}
-    />
+    <Sheet label="Select theme" onClose={onClose}>
+      <div className="flex items-center justify-between"><h2 className="text-lg font-bold text-vk-text dark:text-vk-dark-text">Select theme</h2>
+      <button type="button" onClick={onClose} aria-label="Close theme picker" className="dx-icon-btn -mr-2"><IconX className="h-5 w-5" /></button></div>
+      <p className="mt-1 text-[13px] text-vk-text-alt dark:text-vk-dark-muted">Shared with everyone in this chat.</p>
+      <div className="mt-4 flex gap-2 overflow-x-auto pb-2">
+        <button type="button" disabled={busy} onClick={() => onPick(null)} className={`flex h-28 w-20 shrink-0 flex-col items-center justify-center gap-2 rounded-2xl bg-vk-highlight text-[13px] font-semibold text-vk-text dark:bg-vk-dark-alt dark:text-vk-dark-text ${index===null&&!customUrl?"ring-2 ring-vk-violet":""}`}>No Theme<span className="text-xl text-vk-red">✕</span></button>
+        {WALLPAPERS.map((wp,i)=>(
+          <button key={wp.name} type="button" disabled={busy} onClick={()=>onPick(i)} aria-label={wp.name} className={`relative h-28 w-20 shrink-0 overflow-hidden rounded-2xl ${wp.className} ${index===i&&!customUrl?"ring-2 ring-vk-violet":"ring-1 ring-black/10"}`} style={wp.style}>
+            <span className="absolute left-2 top-3 h-4 w-10 rounded-full bg-vk-violet/70" /><span className="absolute left-2 top-9 h-4 w-8 rounded-full bg-black/25 dark:bg-white/25" />
+            <span className="absolute inset-x-1 bottom-1 truncate text-[11px] font-semibold text-vk-text dark:text-vk-dark-text">{wp.name}</span>
+          </button>))}
+        {customUrl && <span className="relative h-28 w-20 shrink-0 overflow-hidden rounded-2xl bg-cover bg-center ring-2 ring-vk-violet" style={{backgroundImage:`url(${customUrl})`}}><span className="absolute inset-x-1 bottom-1 text-[11px] font-bold text-white drop-shadow">Custom</span></span>}
+      </div>
+      <button type="button" disabled={busy} onClick={()=>input.current?.click()} className="mt-2 flex min-h-11 w-full items-center justify-center text-[15px] font-semibold text-vk-violet-ink disabled:opacity-50 dark:text-cyan-300">{busy?"Applying…":"Choose a New Wallpaper"}</button>
+      {(customUrl || index!==null) && <button type="button" disabled={busy} onClick={onRemove} className="flex min-h-11 w-full items-center justify-center text-[15px] font-semibold text-vk-red disabled:opacity-50">Remove Wallpaper</button>}
+      <input ref={input} type="file" accept="image/*" hidden aria-label="Upload chat wallpaper" onChange={(e)=>{const f=e.target.files?.[0]; e.target.value=""; if(f) onUpload(f);}} />
+    </Sheet>
   );
 }
 
@@ -514,41 +517,22 @@ export function Sheet({
   );
 }
 
-export function ConfirmDialog({
-  title,
-  body,
-  confirmLabel,
-  danger = false,
-  busy = false,
-  onConfirm,
-  onClose,
-}: {
-  title: string;
-  body: string;
-  confirmLabel: string;
-  danger?: boolean;
-  busy?: boolean;
-  onConfirm: () => void;
-  onClose: () => void;
+export function ConfirmDialog({ title, body, confirmLabel, danger=false, busy=false, onConfirm, onClose }: {
+  title: string; body: string; confirmLabel: string; danger?: boolean; busy?: boolean; onConfirm: () => void; onClose: () => void;
 }) {
+  const panelRef = useOverlayFocus(true, onClose);
   return (
-    <Sheet label={title} onClose={onClose}>
-      <h2 className="text-lg font-bold text-vk-text dark:text-vk-dark-text">{title}</h2>
-      <p className="mt-1.5 text-sm leading-6 text-vk-text-alt dark:text-vk-dark-muted">{body}</p>
-      <div className="mt-5 flex gap-2">
-        <button type="button" data-autofocus onClick={onClose} className="dx-btn dx-btn-secondary flex-1">
-          Cancel
-        </button>
-        <button
-          type="button"
-          onClick={onConfirm}
-          disabled={busy}
-          className={`dx-btn flex-1 ${danger ? "dx-btn-danger" : "dx-btn-primary"}`}
-        >
-          {busy ? "Working…" : confirmLabel}
-        </button>
+    <div className="fixed inset-0 z-[90] flex items-center justify-center p-6" role="alertdialog" aria-modal="true" aria-label={title}>
+      <button type="button" aria-hidden="true" tabIndex={-1} onClick={onClose} className="absolute inset-0 cursor-default bg-black/55" />
+      <div ref={panelRef} tabIndex={-1} className="relative w-full max-w-[340px] rounded-[24px] bg-white p-5 outline-none shadow-vk-over dark:bg-vk-dark-card">
+        <h2 className="text-[17px] font-bold text-vk-text dark:text-vk-dark-text">{title}</h2>
+        <p className="mt-2 text-[15px] leading-6 text-vk-text-alt dark:text-vk-dark-muted">{body}</p>
+        <div className="mt-5 flex items-center justify-end gap-1">
+          <button type="button" data-autofocus onClick={onClose} className="min-h-11 rounded-full px-4 text-[15px] font-semibold text-vk-violet-ink hover:bg-vk-highlight dark:text-cyan-300 dark:hover:bg-vk-dark-alt">Cancel</button>
+          <button type="button" onClick={onConfirm} disabled={busy} className={`min-h-11 rounded-full px-4 text-[15px] font-semibold hover:bg-vk-highlight disabled:opacity-50 dark:hover:bg-vk-dark-alt ${danger?"text-vk-red":"text-vk-violet-ink dark:text-cyan-300"}`}>{busy?"Working…":confirmLabel}</button>
+        </div>
       </div>
-    </Sheet>
+    </div>
   );
 }
 

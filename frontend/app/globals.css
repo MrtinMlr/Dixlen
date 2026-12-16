@@ -577,7 +577,7 @@ html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
 @keyframes dx-page-in { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
 .dx-page-in { animation: dx-page-in .28s var(--dx-ease) backwards; }
 
-@keyframes dx-msg-in { from { opacity: 0; transform: translateY(10px) scale(.96); } to { opacity: 1; transform: none; } }
+@keyframes dx-msg-in { from { opacity: 0; } to { opacity: 1; } }
 .dx-msg-in { animation: dx-msg-in .26s var(--dx-ease) both; transform-origin: bottom right; }
 .dx-msg-in-left { transform-origin: bottom left; }
 
@@ -966,7 +966,7 @@ summary:focus-visible,
 .dx-stagger > *:nth-child(7) { animation-delay: 240ms; }
 .dx-stagger > *:nth-child(8) { animation-delay: 280ms; }
 .dx-row-in { animation: dx-row-in 0.4s var(--dx-ease-out) both; }
-.dx-msg-in { animation: dx-msg-in 0.34s var(--dx-spring-soft) both; }
+.dx-msg-in { animation: dx-msg-in 0.18s ease-out both; }
 .dx-pop { animation: dx-pop 0.26s var(--dx-spring-soft) both; }
 .dx-sheet-up { animation: dx-sheet-up 0.38s cubic-bezier(0.32,0.72,0,1) both; will-change: transform; }
 .dx-reaction-pop { animation: dx-reaction-pop 0.36s var(--dx-spring) both; }

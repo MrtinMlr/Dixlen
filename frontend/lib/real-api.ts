@@ -198,6 +198,9 @@ export interface RealConversationInfo {
   other_avatar_url?: string | null;
   other_is_bot?: boolean;
   other_last_read_at?: number | null;
+  theme_index?: number | null;
+  wallpaper_key?: string | null;
+  wallpaper_url?: string | null;
 }
 
 export type RealEvent =
@@ -211,6 +214,7 @@ export type RealEvent =
       reactions: RealReaction[];
     }
   | { type: "pin:update"; pinned_message: RealMessage | null }
+  | { type: "theme:update"; theme_index: number | null; wallpaper_key: string | null; wallpaper_url: string | null }
   | { type: "participants:update"; member_count?: number }
   | { type: "bot:offline"; system_note?: string }
   | { type: "typing:start" | "typing:stop"; user_id: string; username: string }
@@ -969,6 +973,7 @@ export async function realHistoryPage(
         ? {
             ...res.conversation,
             avatar_url: realAvatarUrl(res.conversation.avatar_url),
+            wallpaper_url: realAvatarUrl(res.conversation.wallpaper_url),
             other_avatar_url: realAvatarUrl(res.conversation.other_avatar_url),
           }
         : null,
@@ -1096,6 +1101,11 @@ export async function realPinMessage(
     { method: "POST", body: { message_id: messageId } },
   );
   return res.pinned_message ?? null;
+}
+
+export async function realSetConversationTheme(conversationId: string, themeIndex: number | null, wallpaperKey: string | null) {
+  const res = await request<{ theme_index: number | null; wallpaper_key: string | null; wallpaper_url: string | null }>(`/conversations/${encodeURIComponent(conversationId)}/theme`, { method: "PUT", body: { theme_index: themeIndex, wallpaper_key: wallpaperKey } });
+  return { ...res, wallpaper_url: realAvatarUrl(res.wallpaper_url) };
 }
 
 export async function realMuteConversation(

@@ -29,6 +29,8 @@ import {
   IconCompose,
   IconDots,
   IconIgBookmark,
+  IconDelete,
+  IconImage,
   IconMute,
   IconSettings,
   IconSearch,
@@ -88,7 +90,6 @@ import {
   newClientId,
   realClearHistory,
   realDeleteChat,
-  realDeleteMessage,
   realEditMessage,
   realForwardMessage,
   realHistoryPage,
@@ -99,6 +100,7 @@ import {
   peekStaleCache,
   realMuteConversation,
   realPinMessage,
+  realSetConversationTheme,
   saveGif,
   realSend,
   realToggleReaction,
@@ -125,6 +127,7 @@ import {
   StoryReplyCard,
   StickyDateDivider,
   SwipeToReply,
+  ThemePickerSheet,
   Ticks,
   TypingBubble,
   VoiceBubble,
@@ -1068,6 +1071,8 @@ export function RealThread({
   const [panel, setPanel] = useState<"none" | "picker">("none");
   const [attachOpen, setAttachOpen] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
+  const [themeOpen, setThemeOpen] = useState(false);
+  const [themeBusy, setThemeBusy] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
   const [searchIdx, setSearchIdx] = useState(0);
@@ -1132,12 +1137,24 @@ export function RealThread({
     progress: GifBotProgress;
   } | null>(null);
   const gifBotAbortRef = useRef<AbortController | null>(null);
-  const {
-    wallpaperIndex,
-    wallpaper,
-    cycle: cycleWallpaper,
-    setWallpaper,
-  } = useWallpaper();
+  const { wallpaperIndex: localWallpaperIndex, setWallpaper } = useWallpaper();
+  const sharedTheme = info && ("theme_index" in info || "wallpaper_url" in info);
+  const wallpaperIndex = sharedTheme ? (info?.theme_index ?? 0) : localWallpaperIndex;
+  const customWallpaperUrl = sharedTheme ? (info?.wallpaper_url ?? null) : null;
+  const applyTheme = async (themeIndex: number | null, wallpaperKey: string | null) => {
+    setThemeBusy(true);
+    try {
+      const res = await realSetConversationTheme(id, themeIndex, wallpaperKey);
+      setInfo((prev) => ({ ...prev, theme_index: res.theme_index, wallpaper_key: res.wallpaper_key, wallpaper_url: res.wallpaper_url }));
+      if (themeIndex !== null) setWallpaper(themeIndex);
+    } catch (err) { setError(errorText(err, "Could not change the chat theme.")); }
+    finally { setThemeBusy(false); }
+  };
+  const uploadWallpaper = async (file: File) => {
+    setThemeBusy(true);
+    try { const up = await realUploadMedia(file); await applyTheme(null, up.key); }
+    catch (err) { setError(errorText(err, "Could not upload that wallpaper.")); setThemeBusy(false); }
+  };
   const threadStyle = useThreadViewportStyle();
   const doubleTap = useDoubleTapHeart();
   // Latest peer name for WS notifications without resubscribing.
@@ -1676,6 +1693,9 @@ export function RealThread({
             break;
           case "pin:update":
             setPinned(event.pinned_message);
+            break;
+          case "theme:update":
+            setInfo((prev) => ({ ...prev, theme_index: event.theme_index, wallpaper_key: event.wallpaper_key, wallpaper_url: realAvatarUrl(event.wallpaper_url) }));
             break;
           case "participants:update":
             if (typeof event.member_count === "number") {
@@ -2420,9 +2440,8 @@ export function RealThread({
     setConfirmBusy(true);
     try {
       if (deleteTarget) {
-        await realDeleteMessage(id, deleteTarget.id);
-        setMessages((prev) => prev.filter((m) => m.id !== deleteTarget.id));
-        if (pinned?.id === deleteTarget.id) setPinned(null);
+        await hideMessageForMe(id, deleteTarget.id);
+        setHiddenIds((prev) => (prev.includes(deleteTarget.id) ? prev : [...prev, deleteTarget.id]));
         setDeleteTarget(null);
       } else if (confirmKind === "clear") {
         await realClearHistory(id);
@@ -2607,22 +2626,8 @@ export function RealThread({
         },
       });
     }
-    if (mine && !msg.id.startsWith("tmp-")) {
-      actions.push({
-        key: "delete",
-        label: "Delete",
-        icon: menuIcons.delete,
-        danger: true,
-        onClick: () => setDeleteTarget(msg),
-      });
-    } else {
-      actions.push({
-        key: "hide",
-        label: "Hide for me",
-        icon: menuIcons.delete,
-        danger: true,
-        onClick: () => void hideForMe(msg),
-      });
+    if (!msg.id.startsWith("tmp-")) {
+      actions.push({ key: "delete", label: "Delete", icon: menuIcons.delete, danger: true, onClick: () => setDeleteTarget(msg) });
     }
     return actions;
   };
@@ -2825,7 +2830,7 @@ export function RealThread({
         ) : (
           <p dir="auto" className="whitespace-pre-wrap break-words text-[15px] leading-5">
             <LinkifiedText text={displayBody(m) ?? ""} mine={mine} />
-            <span className="float-right ml-2 mt-1" dir="ltr">{timeRow}</span>
+            <span className="mt-0.5 flex justify-end" dir="ltr">{timeRow}</span>
           </p>
         )}
         {(!displayBody(m) || displayBody(m) === UNDECRYPTABLE) && (
@@ -3033,12 +3038,12 @@ export function RealThread({
                 <p className="max-w-72 text-[13px] leading-[18px]">
                   <span className="font-semibold">Message unavailable on this device.</span>{" "}
                   New messages in this chat still work.
-                  <span className="float-right ml-2 mt-0.5" dir="ltr">{timeRow}</span>
+                  <span className="mt-0.5 flex justify-end" dir="ltr">{timeRow}</span>
                 </p>
               ) : (
                 <p dir="auto" className="whitespace-pre-wrap break-words text-[15px] leading-5">
                   <LinkifiedText text={displayBody(m) ?? ""} mine={mine} />
-                  <span className="float-right ml-2 mt-1" dir="ltr">{timeRow}</span>
+                  <span className="mt-0.5 flex justify-end" dir="ltr">{timeRow}</span>
                 </p>
               )}
             </div>
@@ -3205,25 +3210,10 @@ export function RealThread({
     );
   };
 
-  const menuItem = (
-    label: string,
-    onClick: () => void,
-    opts?: { danger?: boolean; hint?: string },
-  ) => (
-    <button
-      key={label}
-      type="button"
-      role="menuitem"
-      onClick={() => {
-        onClick();
-        setMenuOpen(false);
-      }}
-      className={`dx-menu-item justify-between ${opts?.danger ? "text-vk-red dark:text-vk-error-light" : ""}`}
-    >
-      <span>{label}</span>
-      {opts?.hint && (
-        <span className="text-xs font-medium text-vk-text-alt2 dark:text-vk-dark-muted2">{opts.hint}</span>
-      )}
+  const menuItem = (label: string, icon: ReactNode, onClick: () => void, opts?: { danger?: boolean }) => (
+    <button key={label} type="button" role="menuitem" onClick={() => { onClick(); setMenuOpen(false); }}
+      className={`flex min-h-11 w-full items-center gap-3 rounded-[14px] px-3 text-left text-[15px] font-medium hover:bg-vk-highlight dark:hover:bg-vk-dark-alt ${opts?.danger ? "text-vk-red dark:text-vk-error-light" : "text-vk-text dark:text-vk-dark-text"}`}>
+      <span className={opts?.danger ? "" : "text-vk-text-alt dark:text-vk-dark-muted"}>{icon}</span>{label}
     </button>
   );
 
@@ -3237,12 +3227,12 @@ export function RealThread({
       className="relative -mx-4 -mt-4 flex h-[100dvh] min-w-0 max-w-none flex-col overflow-hidden sm:-mx-6 lg:mx-0 lg:-mb-12 lg:mt-0 lg:h-[calc(100dvh-5rem)] lg:rounded-[24px]"
       style={threadStyle}
     >
-      <WallpaperLayer index={wallpaperIndex} />
+      <WallpaperLayer index={wallpaperIndex} customUrl={customWallpaperUrl} />
       {/* Telegram pill header: back circle left,
           identity pill CENTRED (tapping it opens the profile
           sheet), menu pill right. No dead call button. The pill always shows the peer: query params
           first, then conversation info, then the list fallback. */}
-      <div className="relative z-40 flex shrink-0 items-center justify-between gap-2 px-3 pb-1 pt-[max(0.5rem,env(safe-area-inset-top))]">
+      <div className="relative z-40 flex h-[60px] shrink-0 items-center gap-2 px-3 pt-[env(safe-area-inset-top)]">
         <div className="flex shrink-0 items-center gap-2">
           <Link
             href="/messages"
@@ -3259,7 +3249,7 @@ export function RealThread({
           }}
           aria-label={isSaved ? "Saved Messages, private to you" : `${title} details`}
           aria-haspopup={isSaved ? undefined : "dialog"}
-          className="dx-press absolute left-1/2 flex max-w-[calc(100%-8rem)] -translate-x-1/2 items-center gap-2.5 rounded-full bg-vk-highlight py-1 pl-1 pr-4 text-left dark:bg-vk-dark-alt sm:max-w-md"
+          className="flex h-11 min-w-0 flex-1 items-center gap-2.5 rounded-full bg-vk-highlight py-0.5 pl-0.5 pr-3 text-left dark:bg-vk-dark-alt"
         >
           {isSaved ? (
             <SavedDisc className="h-11 w-11" />
@@ -3282,7 +3272,7 @@ export function RealThread({
             />
           )}
           <span className="min-w-0 flex-1">
-            <span className="flex max-w-[9rem] items-center gap-1.5 truncate text-[15px] font-semibold text-vk-text dark:text-vk-dark-text sm:max-w-[14rem]">
+            <span className="flex items-center gap-1.5 truncate text-[15px] font-semibold leading-5 text-vk-text dark:text-vk-dark-text ">
               <span className="min-w-0 truncate">{title}</span>
       {isBot && (
                 <span className="shrink-0 rounded-full bg-vk-violet-soft px-1.5 py-0.5 text-[10px] font-bold text-vk-violet-ink dark:bg-vk-dark-card dark:text-vk-cyan-light">
@@ -3291,7 +3281,7 @@ export function RealThread({
               )}
               {muted && <IconMute className="h-4 w-4 shrink-0 text-vk-text-alt2" aria-label="Muted" />}
             </span>
-            <span className="block max-w-[9rem] truncate text-xs font-medium text-vk-text-alt dark:text-vk-dark-muted sm:max-w-[14rem]" role="status">
+            <span className="block truncate text-xs font-medium leading-4 text-vk-text-alt dark:text-vk-dark-muted " role="status">
               {status}
               {!socketOnline && !loading ? " · reconnecting…" : ""}
             </span>
@@ -3318,17 +3308,13 @@ export function RealThread({
                 onClick={() => setMenuOpen(false)}
               />
               <div ref={headerMenuRef} role="menu" aria-label="Conversation options" className="dx-menu absolute right-0 top-12 z-50 w-64">
-                {!isSaved && menuItem("Chat details", () => setProfileOpen(true))}
-                {!isSaved && menuItem(muted ? "Unmute" : "Mute", () => void toggleMute())}
-                {menuItem("Search", () => setSearchOpen(true))}
-                {menuItem("Change Wallpaper", cycleWallpaper, { hint: wallpaper.name })}
-                {!isSaved && (
-                  <>
-                    <div className="my-1 border-t border-vk-divider dark:border-vk-dark-border" />
-                    {menuItem("Clear History", () => setConfirmKind("clear"))}
-                    {menuItem("Delete Chat", () => setConfirmKind("delete"), { danger: true })}
-                  </>
-                )}
+                {!isSaved && menuItem(muted ? "Unmute" : "Mute", muted ? <IconVolume className="h-5 w-5" /> : <IconMute className="h-5 w-5" />, () => void toggleMute())}
+                {menuItem("Search", <IconSearch className="h-5 w-5" />, () => setSearchOpen(true))}
+                {menuItem("Change Wallpaper", <IconImage className="h-5 w-5" />, () => setThemeOpen(true))}
+                {!isSaved && (<>
+                  {menuItem("Clear History", <IconArchive className="h-5 w-5" />, () => setConfirmKind("clear"))}
+                  {menuItem("Delete Chat", <IconDelete className="h-5 w-5" />, () => setConfirmKind("delete"), { danger: true })}
+                </>)}
               </div>
             </>
           )}
@@ -3340,7 +3326,7 @@ export function RealThread({
           they can never cover each other or the first messages
           (the notify banner used to overlay both). The stack
           collapses entirely when no bar is showing. */}
-      <div className="relative z-20 flex shrink-0 flex-col gap-2 px-3 pt-2 [&:not(:has(>*))]:hidden">
+      <div className="relative z-20 flex shrink-0 flex-col gap-2 pt-1 [&:not(:has(>*))]:hidden [&>*]:mx-3 [&>.dx-pinned]:mx-0">
         <NotifyPrompt enabled={Boolean(realUser)} className="" />
       {pinned && (
         <PinnedBar
@@ -3629,7 +3615,7 @@ export function RealThread({
           }}
         >
           {(replyTo || editing) && (
-            <div className="dx-pop absolute inset-x-3 bottom-full z-20 mb-2 flex items-center gap-3 rounded-2xl bg-vk-highlight px-4 py-2.5 shadow-lg dark:bg-vk-dark-alt">
+            <div className="mb-2 flex items-center gap-3 rounded-2xl bg-vk-highlight px-4 py-2.5 dark:bg-vk-dark-alt">
               <span className="h-9 w-1 shrink-0 rounded-full bg-vk-violet" aria-hidden="true" />
               <span className="min-w-0 flex-1">
                 <span className="block text-[13px] font-bold text-vk-violet-ink dark:text-vk-cyan-light">
@@ -3742,7 +3728,7 @@ export function RealThread({
           !isGroup && !isChannel && other ? `/u/${other.username}` : null
         }
         wallpaperIndex={wallpaperIndex}
-        onPickWallpaper={setWallpaper}
+        onPickWallpaper={(i) => void applyTheme(i, null)}
         disappearingSeconds={disappearingSeconds}
         onSetDisappearing={async (seconds) => {
           const res = await setDisappearing(id, seconds);
@@ -3886,18 +3872,20 @@ export function RealThread({
         </div>
       )}
 
+      <ThemePickerSheet open={themeOpen} index={sharedTheme ? (info?.theme_index ?? null) : wallpaperIndex} customUrl={customWallpaperUrl} busy={themeBusy}
+        onClose={() => setThemeOpen(false)} onPick={(i) => void applyTheme(i, null)} onUpload={(f) => void uploadWallpaper(f)} onRemove={() => void applyTheme(null, null)} />
       {(confirmKind || deleteTarget) && (
         <ConfirmDialog
           title={
             deleteTarget
-              ? "Delete message?"
+              ? "Delete message"
               : confirmKind === "clear"
                 ? "Clear history?"
                 : "Delete chat?"
           }
           body={
             deleteTarget
-              ? "This message will be deleted for everyone. This cannot be undone."
+              ? "This message will be deleted only for you. The other person will still see it."
               : confirmKind === "clear"
                 ? "All messages in this chat will be cleared for you. This cannot be undone."
                 : `“${title}” and its history will be deleted for you. This cannot be undone.`
