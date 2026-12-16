@@ -105,10 +105,22 @@ export function parseProfileRedirect(
   }`;
 }
 
+/** Absolute share URL for a post, basePath applied exactly once. */
+export function sharePostUrl(
+  postId: string,
+  loc: { origin: string; pathname: string } = window.location,
+): string {
+  const base =
+    loc.pathname === "/Dixlen" || loc.pathname.startsWith("/Dixlen/")
+      ? "/Dixlen"
+      : "";
+  return `${loc.origin}${base}/posts/${encodeURIComponent(postId)}`;
+}
+
 /**
- * Absolute share URL for a post/reel deep link (/reels?id=<postId>),
- * basePath-aware like shareProfileUrl: a bare origin + /posts/<id>
- * or /reels?id= is a dead link on GitHub Pages (/Dixlen/...).
+ * Absolute share URL for a reel deep link (/reels?id=<postId>),
+ * basePath-aware like shareProfileUrl: a bare origin + /reels?id=
+ * is a dead link on GitHub Pages (/Dixlen/...).
  */
 export function shareReelUrl(
   postId: string,

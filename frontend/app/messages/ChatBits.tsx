@@ -21,6 +21,8 @@ import {
 import {
   IconAttach,
   IconCamera,
+  IconGIF,
+  IconSticker,
   IconCheck,
   IconChevronDown,
   IconDelete,
@@ -38,16 +40,27 @@ import {
   IconX,
 } from "../../components/icons";
 import { EMOJI_LIST, REACTION_EMOJIS } from "../../components/StickerPanel";
+import { EMOJI_CATEGORIES } from "./emoji-data";
+import { assetUrl } from "../../lib/asset";
+import {
+  BUILTIN_GIFS,
+  builtinGifArt,
+  builtinGifUrl,
+  resolveGifUrl,
+} from "../../lib/chat-gifs";
 import { SafeImage, SafeVideo } from "../../components/SafeMedia";
 import { formatVoiceDuration } from "../../lib/chat-voice";
 import { useOverlayFocus } from "../../lib/use-overlay-focus";
 import { listRealPosts } from "../../lib/posts-api";
 import {
   REAL_API_URL,
+  deleteSavedGif,
   fetchWithRealAuth,
   getRealToken,
+  listSavedGifs,
   realAvatarUrl,
   type RealPostSummary,
+  type SavedGif,
 } from "../../lib/real-api";
 
 // --- Inline icons not in components/icons.tsx (24px, stroke 1.8) -----
@@ -212,7 +225,7 @@ export function PinnedBar({
  */
 export function StickyDateDivider({ label }: { label: string }) {
   return (
-    <div className="pointer-events-none sticky top-2 z-10 flex justify-center py-2" role="separator" aria-label={label}>
+    <div className="pointer-events-none sticky top-1 z-10 flex justify-center py-1.5" role="separator" aria-label={label}>
       <span className="rounded-full bg-black/55 px-3 py-1 text-xs font-semibold text-white shadow dark:bg-white/20">
         {label}
       </span>
@@ -312,10 +325,33 @@ export function useWallpaper() {
   return { wallpaperIndex: index, wallpaper: WALLPAPERS[index], cycle, setWallpaper };
 }
 
-export function WallpaperLayer({ index, customUrl }: { index: number; customUrl?: string | null }) {
+export function WallpaperLayer({ index, customUrl, fixed = false }: { index: number; customUrl?: string | null; fixed?: boolean }) {
   const wp = WALLPAPERS[index] ?? WALLPAPERS[0];
-  if (customUrl) return <div key={customUrl} aria-hidden="true" className="pointer-events-none absolute inset-0 bg-cover bg-center" style={{backgroundImage:`url(${customUrl})`}} />;
-  return <div key={index} aria-hidden="true" className={`pointer-events-none absolute inset-0 ${wp.className}`} style={wp.style} />;
+  // Thread use (`fixed`): the layer is pinned to the LARGE viewport
+  // (100lvh = keyboard-closed height) instead of the thread box, so
+  // opening the keyboard - which shrinks the thread to the visual
+  // viewport - never moves, rescales or re-crops the background.
+  // Desktop (lg) keeps the absolute, rounded-column behaviour; the
+  // small preview tiles in ChatProfile stay absolute too.
+  const pos = fixed
+    ? "fixed inset-x-0 top-0 h-[100lvh] lg:absolute lg:inset-0 lg:h-auto"
+    : "absolute inset-0";
+  // Contrast scrim over the artwork (stronger over a custom photo)
+  // so date pills / system text stay readable on any wallpaper;
+  // bubbles are solid and unaffected.
+  const scrim = customUrl
+    ? "bg-gradient-to-b from-black/25 via-black/10 to-black/25 dark:from-black/45 dark:via-black/25 dark:to-black/45"
+    : "bg-gradient-to-b from-white/25 via-transparent to-white/25 dark:from-black/25 dark:via-transparent dark:to-black/25";
+  return (
+    <div
+      key={customUrl ?? index}
+      aria-hidden="true"
+      className={`pointer-events-none ${pos} ${customUrl ? "bg-cover bg-center" : wp.className}`}
+      style={customUrl ? { backgroundImage: `url(${customUrl})` } : wp.style}
+    >
+      <div className={`absolute inset-0 ${scrim}`} />
+    </div>
+  );
 }
 
 export function ThemePickerSheet({ open, index, customUrl, busy, onClose, onPick, onUpload, onRemove }: {
@@ -354,31 +390,51 @@ export function ThemePickerSheet({ open, index, customUrl, busy, onClose, onPick
  * Desktop keeps its class-based height (no inline style).
  */
 export function useThreadViewportStyle(): CSSProperties | undefined {
-  const [height, setHeight] = useState<number | null>(null);
+  const [style, setStyle] = useState<CSSProperties | undefined>(undefined);
   useEffect(() => {
     const vv = window.visualViewport;
     if (!vv) return;
     const update = () => {
-      setHeight(window.innerWidth < 1024 ? Math.max(320, vv.height) : null);
+      if (window.innerWidth >= 1024) {
+        setStyle(undefined);
+        return;
+      }
+      // Height tracks the visual viewport so the composer rides
+      // above the keyboard; the wallpaper layer does NOT (it is
+      // fixed at 100lvh, see WallpaperLayer), so the background
+      // stays put while this box shrinks. No transform here: a
+      // transform would become the containing block for the fixed
+      // wallpaper and re-couple it to this resizing box. iOS
+      // visual-viewport offset (page scrolled up by the keyboard)
+      // is absorbed by pinning the document scroll instead.
+      if (vv.offsetTop > 0 && window.scrollY > 0) window.scrollTo(0, 0);
+      setStyle({ height: `${Math.max(320, vv.height)}px` });
     };
     update();
     vv.addEventListener("resize", update);
+    vv.addEventListener("scroll", update);
     window.addEventListener("resize", update);
+    window.addEventListener("orientationchange", update);
     return () => {
       vv.removeEventListener("resize", update);
+      vv.removeEventListener("scroll", update);
       window.removeEventListener("resize", update);
+      window.removeEventListener("orientationchange", update);
     };
   }, []);
-  return height === null ? undefined : { height: `${height}px` };
+  return style;
 }
 
 // --- Telegram composer -------------------------------------------------
 // One pill (emoji/sticker left, Message input, attach clip right) and
 // a separate round violet button that morphs mic -> send when text
 // appears, Telegram-style. Camera/gallery live in the attach sheet.
-// Keyboard: emoji / mic / send cancel pointerdown+mousedown so the
-// textarea never blurs (touchstart is NOT cancelled: cancelling it
-// suppresses the click itself on mobile browsers).
+// Keyboard: mic / send cancel pointerdown+mousedown so the textarea
+// never blurs (touchstart is NOT cancelled: cancelling it suppresses
+// the click itself on mobile browsers). The emoji button deliberately
+// does NOT: tapping it blurs the textarea so the emoji/GIF/sticker
+// panel replaces the keyboard below the composer (Telegram), and
+// tapping it again refocuses. Focusing the textarea closes the panel.
 
 const keepFocus = {
   onPointerDown: (e: ReactPointerEvent) => e.preventDefault(),
@@ -395,6 +451,7 @@ export function TelegramComposer({
   onEnterSend,
   onToggleStickers,
   stickersOpen = false,
+  onComposerFocus,
   onAttach,
   onMic,
   micLabel,
@@ -408,6 +465,8 @@ export function TelegramComposer({
   onEnterSend: () => void;
   onToggleStickers: () => void;
   stickersOpen?: boolean;
+  /** Textarea focused (keyboard opening) - closes the emoji panel. */
+  onComposerFocus?: () => void;
   onAttach: () => void;
   onMic: () => void;
   micLabel: string;
@@ -421,8 +480,7 @@ export function TelegramComposer({
         <button
           type="button"
           onClick={onToggleStickers}
-          {...keepFocus}
-          aria-label="Emoji and stickers"
+          aria-label={stickersOpen ? "Show keyboard" : "Emoji, GIFs and stickers"}
           aria-expanded={stickersOpen}
           className={`${iconBtn} ${stickersOpen ? "text-vk-violet-ink dark:text-vk-cyan-light" : ""}`}
         >
@@ -451,11 +509,12 @@ export function TelegramComposer({
             }
           }}
           rows={1}
+          onFocus={onComposerFocus}
           maxLength={maxLength}
           placeholder="Message"
           aria-label="Write a message"
           dir="auto"
-          className="max-h-32 min-h-10 min-w-0 flex-1 resize-none overflow-y-auto bg-transparent py-2 text-base leading-6 text-vk-text outline-none placeholder:text-center placeholder:text-vk-text-alt2 dark:text-vk-dark-text dark:placeholder:text-vk-dark-muted2"
+          className="max-h-32 min-h-10 min-w-0 flex-1 resize-none overflow-y-auto bg-transparent py-2 text-base leading-6 text-vk-text outline-none placeholder:text-vk-text-alt2 dark:text-vk-dark-text dark:placeholder:text-vk-dark-muted2"
         />
         <button type="button" onClick={onAttach} aria-label="Attach" className={iconBtn}>
           <IconAttach className="h-6 w-6" />
@@ -482,6 +541,391 @@ export function TelegramComposer({
           {editing ? <IconCheck className="h-6 w-6" /> : <IconSend className="h-6 w-6" />}
         </span>
       </button>
+    </div>
+  );
+}
+
+// --- Emoji / GIF / sticker panel ---------------------------------------
+// Telegram pattern: the panel replaces the keyboard below the composer
+// (the thread blurs the textarea when it opens), content scrolls, and
+// a small pill bar pinned at the BOTTOM switches Emoji / GIFs /
+// Stickers. There is no Saved tab: saved GIFs live at the top of the
+// GIFs tab, above the built-ins. Emoji are the full categorized
+// native-glyph set from emoji-data.ts, with search and recents.
+// Sticker ids reuse StickerPanel's scheme ("emoji:<glyph>" /
+// "art:<path>") so rendering/sending are unchanged.
+
+const EMOJI_RECENTS_KEY = "dixlen-emoji-recents";
+const CATEGORY_ICONS: Record<string, string> = {
+  Smileys: "😀",
+  People: "👋",
+  Animals: "🐶",
+  Food: "🍕",
+  Travel: "✈️",
+  Activities: "⚽",
+  Objects: "💡",
+  Symbols: "❤️",
+  Flags: "🏳️",
+};
+const PANEL_EMOJI_STICKERS = [
+  "🔥", "❤️", "😂", "👍", "🎉", "😍",
+  "🤯", "🥳", "💯", "👀", "🙏", "😎",
+  "🚀", "⭐", "🌈", "🦄", "🍕", "🎮",
+];
+const PANEL_ART_STICKERS = Array.from(
+  { length: 15 },
+  (_, i) => `/vk/avatars/${String(i + 1).padStart(2, "0")}.jpg`,
+);
+
+export type ChatPanelTab = "emoji" | "gifs" | "stickers";
+
+export function ChatEmojiPanel({
+  onPickEmoji,
+  onPickSticker,
+  onPickGif,
+}: {
+  onPickEmoji: (emoji: string) => void;
+  onPickSticker: (stickerId: string) => void | Promise<void>;
+  onPickGif: (url: string) => void | Promise<void>;
+}) {
+  const [tab, setTab] = useState<ChatPanelTab>("emoji");
+  const [query, setQuery] = useState("");
+  const [recents, setRecents] = useState<string[]>([]);
+  // Loaded after mount (localStorage is client-only; reading it in
+  // the initializer would hydration-mismatch the prerendered HTML).
+  useEffect(() => {
+    try {
+      const raw = JSON.parse(window.localStorage.getItem(EMOJI_RECENTS_KEY) ?? "[]");
+      if (Array.isArray(raw)) {
+        setRecents(raw.filter((x) => typeof x === "string").slice(0, 32));
+      }
+    } catch {
+      /* no recents */
+    }
+  }, []);
+  const [pending, setPending] = useState<string | null>(null);
+  const [saved, setSaved] = useState<SavedGif[] | null>(null);
+  const [savedError, setSavedError] = useState("");
+  const scrollRef = useRef<HTMLDivElement>(null);
+
+  // Saved GIFs load lazily on first opening the GIFs tab.
+  useEffect(() => {
+    if (tab !== "gifs" || saved !== null) return;
+    if (!getRealToken()) {
+      setSaved([]);
+      setSavedError("Saved GIFs need a real account.");
+      return;
+    }
+    let cancelled = false;
+    listSavedGifs()
+      .then((gifs) => {
+        if (!cancelled) setSaved(gifs);
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setSaved([]);
+          setSavedError("Saved GIFs could not be loaded.");
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [tab, saved]);
+
+  const send = (key: string, run: () => void | Promise<void>) => {
+    if (pending) return;
+    setPending(key);
+    void Promise.resolve()
+      .then(run)
+      .catch(() => {
+        /* the thread surfaces the error; just re-enable here */
+      })
+      .finally(() => setPending(null));
+  };
+
+  const pickEmoji = (emoji: string) => {
+    onPickEmoji(emoji);
+    setRecents((prev) => {
+      const next = [emoji, ...prev.filter((e) => e !== emoji)].slice(0, 32);
+      try {
+        window.localStorage.setItem(EMOJI_RECENTS_KEY, JSON.stringify(next));
+      } catch {
+        /* recents stay in memory */
+      }
+      return next;
+    });
+  };
+
+  const removeSaved = async (url: string) => {
+    setSaved((prev) => (prev ?? []).filter((g) => g.url !== url));
+    try {
+      await deleteSavedGif(url);
+    } catch {
+      setSavedError("That GIF could not be removed.");
+      setSaved(null);
+    }
+  };
+
+  const q = query.trim().toLowerCase();
+  const searchHits = q
+    ? EMOJI_CATEGORIES.flatMap((cat) =>
+        cat.emoji.filter(([, name]) => q.split(/\s+/).every((w) => name.includes(w))),
+      ).slice(0, 240)
+    : null;
+
+  const emojiBtn = (glyph: string, name: string) => (
+    <button
+      key={`${glyph}-${name}`}
+      type="button"
+      aria-label={`Insert ${name}`}
+      title={name}
+      onClick={() => pickEmoji(glyph)}
+      className="dx-press flex h-11 items-center justify-center rounded-full text-[24px] leading-none hover:bg-vk-highlight dark:hover:bg-vk-dark-alt"
+    >
+      {glyph}
+    </button>
+  );
+  const sectionHead =
+    "sticky top-0 z-10 bg-white/95 px-3 pb-1 pt-2.5 text-[13px] font-bold text-vk-text-alt backdrop-blur dark:bg-vk-dark-card/95 dark:text-vk-dark-muted";
+  const gifGrid = "grid grid-cols-3 gap-1.5 px-2 pb-2 sm:grid-cols-4";
+
+  const pillBtn = (active: boolean) =>
+    `dx-press flex h-9 items-center justify-center gap-1.5 rounded-full px-4 text-sm font-semibold ${
+      active
+        ? "bg-vk-violet text-white shadow-sm"
+        : "text-vk-text-alt hover:bg-white dark:text-vk-dark-muted dark:hover:bg-vk-dark-card"
+    }`;
+
+  return (
+    <div
+      className="dx-pop mt-2 flex h-[min(348px,48dvh)] flex-col overflow-hidden rounded-[24px] bg-white shadow-vk-over ring-1 ring-black/5 dark:bg-vk-dark-card"
+      aria-label="Emoji, GIF and sticker panel"
+    >
+      {tab === "emoji" && (
+        <div className="flex shrink-0 items-center gap-2 px-3 pt-3">
+          <div className="flex h-10 min-w-0 flex-1 items-center gap-2 rounded-full bg-vk-highlight pl-3.5 pr-1.5 focus-within:bg-white focus-within:ring-1 focus-within:ring-vk-violet/40 dark:bg-vk-dark-alt dark:focus-within:bg-vk-dark-card">
+            <IconSearch className="h-[18px] w-[18px] shrink-0 text-vk-text-alt2 dark:text-vk-dark-muted" />
+            <input
+              type="search"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              placeholder="Search emoji"
+              aria-label="Search emoji"
+              className="min-w-0 flex-1 bg-transparent text-base text-vk-text outline-none placeholder:text-vk-text-alt2 dark:text-vk-dark-text dark:placeholder:text-vk-dark-muted2 [&::-webkit-search-cancel-button]:hidden"
+            />
+            {query && (
+              <button
+                type="button"
+                onClick={() => setQuery("")}
+                aria-label="Clear emoji search"
+                className="dx-press flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-vk-text-alt hover:bg-vk-hover dark:text-vk-dark-muted dark:hover:bg-vk-dark-border"
+              >
+                <IconX className="h-4 w-4" />
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+
+      <div ref={scrollRef} className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
+        {tab === "emoji" ? (
+          searchHits ? (
+            searchHits.length === 0 ? (
+              <p className="px-4 py-10 text-center text-sm text-vk-text-alt dark:text-vk-dark-muted">
+                No emoji match “{query.trim()}”.
+              </p>
+            ) : (
+              <div className="grid grid-cols-8 px-1.5 py-2 sm:grid-cols-10" aria-label="Emoji search results">
+                {searchHits.map(([glyph, name]) => emojiBtn(glyph, name))}
+              </div>
+            )
+          ) : (
+            <>
+              {recents.length > 0 && (
+                <section aria-label="Recent emoji" data-emoji-cat="Recents">
+                  <h3 className={sectionHead}>Recents</h3>
+                  <div className="grid grid-cols-8 px-1.5 sm:grid-cols-10">
+                    {recents.map((glyph) => emojiBtn(glyph, glyph))}
+                  </div>
+                </section>
+              )}
+              {EMOJI_CATEGORIES.map((cat) => (
+                <section
+                  key={cat.name}
+                  aria-label={`${cat.name} emoji`}
+                  data-emoji-cat={cat.name}
+                  className="[content-visibility:auto] [contain-intrinsic-size:auto_320px]"
+                >
+                  <h3 className={sectionHead}>{cat.name}</h3>
+                  <div className="grid grid-cols-8 px-1.5 sm:grid-cols-10">
+                    {cat.emoji.map(([glyph, name]) => emojiBtn(glyph, name))}
+                  </div>
+                </section>
+              ))}
+            </>
+          )
+        ) : tab === "gifs" ? (
+          <div className="pb-1">
+            <h3 className={sectionHead}>Saved GIFs</h3>
+            {savedError && (
+              <p role="alert" className="px-3 py-1.5 text-sm text-vk-error dark:text-vk-error-light">
+                {savedError}
+              </p>
+            )}
+            {saved === null ? (
+              <p className="px-3 py-4 text-sm text-vk-text-alt dark:text-vk-dark-muted">
+                Loading saved GIFs…
+              </p>
+            ) : saved.length === 0 ? (
+              !savedError && (
+                <p className="px-3 pb-2 text-sm text-vk-text-alt dark:text-vk-dark-muted">
+                  None yet. Long-press a GIF in chat and choose Save GIF.
+                </p>
+              )
+            ) : (
+              <div className={gifGrid}>
+                {saved.map((gif) => {
+                  const src = resolveGifUrl(gif.url);
+                  if (!src) return null;
+                  return (
+                    <span key={gif.url} className="relative block">
+                      <button
+                        type="button"
+                        disabled={pending !== null}
+                        aria-label="Send saved GIF"
+                        onClick={() => send(`saved:${gif.url}`, () => onPickGif(gif.url))}
+                        className={`dx-press block w-full overflow-hidden rounded-2xl hover:opacity-85 disabled:opacity-50 ${pending === `saved:${gif.url}` ? "animate-pulse ring-2 ring-vk-violet" : ""}`}
+                      >
+                        <img src={src} alt="" aria-hidden="true" loading="lazy" className="aspect-[4/3] w-full object-cover" />
+                      </button>
+                      <button
+                        type="button"
+                        aria-label="Remove saved GIF"
+                        onClick={() => void removeSaved(gif.url)}
+                        className="dx-press dx-hit absolute right-1 top-1 flex h-7 w-7 items-center justify-center rounded-full bg-black/55 text-white"
+                      >
+                        <IconX className="h-4 w-4" />
+                      </button>
+                    </span>
+                  );
+                })}
+              </div>
+            )}
+            <h3 className={sectionHead}>Built-in GIFs</h3>
+            <div className={gifGrid}>
+              {BUILTIN_GIFS.map((gif) => (
+                <button
+                  key={gif.id}
+                  type="button"
+                  disabled={pending !== null}
+                  aria-label={`Send ${gif.label} GIF`}
+                  onClick={() => send(`gif:${gif.id}`, () => onPickGif(builtinGifUrl(gif.id)))}
+                  className={`dx-press overflow-hidden rounded-2xl hover:opacity-85 disabled:opacity-50 ${pending === `gif:${gif.id}` ? "animate-pulse ring-2 ring-vk-violet" : ""}`}
+                >
+                  <img src={builtinGifArt(gif)} alt="" aria-hidden="true" loading="lazy" className="aspect-[4/3] w-full object-cover" />
+                </button>
+              ))}
+            </div>
+          </div>
+        ) : (
+          <div className="pb-2" aria-busy={pending !== null}>
+            <div className="mt-1 grid grid-cols-6 gap-0.5 px-1.5">
+              {PANEL_EMOJI_STICKERS.map((emoji) => {
+                const key = `emoji:${emoji}`;
+                return (
+                  <button
+                    key={emoji}
+                    type="button"
+                    disabled={pending !== null}
+                    aria-label={`Send ${emoji} sticker`}
+                    onClick={() => send(key, () => onPickSticker(key))}
+                    className={`dx-press flex h-14 items-center justify-center rounded-2xl text-[34px] leading-none hover:bg-vk-highlight disabled:opacity-50 dark:hover:bg-vk-dark-alt ${pending === key ? "animate-pulse bg-vk-violet-soft dark:bg-vk-dark-alt" : ""}`}
+                  >
+                    {emoji}
+                  </button>
+                );
+              })}
+            </div>
+            <div className="mt-1 grid grid-cols-5 gap-1.5 px-2">
+              {PANEL_ART_STICKERS.map((path) => {
+                const key = `art:${path}`;
+                return (
+                  <button
+                    key={path}
+                    type="button"
+                    disabled={pending !== null}
+                    aria-label="Send artwork sticker"
+                    onClick={() => send(key, () => onPickSticker(key))}
+                    className={`dx-press overflow-hidden rounded-2xl hover:opacity-85 disabled:opacity-50 ${pending === key ? "animate-pulse ring-2 ring-vk-violet" : ""}`}
+                  >
+                    <img src={assetUrl(path)} alt="" aria-hidden="true" loading="lazy" className="aspect-square w-full object-cover" />
+                  </button>
+                );
+              })}
+            </div>
+            {pending && (
+              <p role="status" className="px-1 pb-1 pt-2 text-center text-xs font-medium text-vk-text-alt dark:text-vk-dark-muted">
+                Sending sticker…
+              </p>
+            )}
+          </div>
+        )}
+      </div>
+
+      {/* Category jump row (emoji tab only), above the pill bar. */}
+      {tab === "emoji" && !searchHits && (
+        <div className="flex shrink-0 items-center justify-between gap-0.5 overflow-x-auto px-2 pb-1 pt-1" aria-label="Emoji categories">
+          {recents.length > 0 && (
+            <button
+              type="button"
+              aria-label="Jump to recent emoji"
+              onClick={() =>
+                scrollRef.current
+                  ?.querySelector('[data-emoji-cat="Recents"]')
+                  ?.scrollIntoView({ block: "start" })
+              }
+              className="dx-press flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-[17px] hover:bg-vk-highlight dark:hover:bg-vk-dark-alt"
+            >
+              🕘
+            </button>
+          )}
+          {EMOJI_CATEGORIES.map((cat) => (
+            <button
+              key={cat.name}
+              type="button"
+              aria-label={`Jump to ${cat.name} emoji`}
+              title={cat.name}
+              onClick={() =>
+                scrollRef.current
+                  ?.querySelector(`[data-emoji-cat="${cat.name}"]`)
+                  ?.scrollIntoView({ block: "start" })
+              }
+              className="dx-press flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-[17px] hover:bg-vk-highlight dark:hover:bg-vk-dark-alt"
+            >
+              {CATEGORY_ICONS[cat.name] ?? "😀"}
+            </button>
+          ))}
+        </div>
+      )}
+
+      {/* Bottom pill bar: Emoji / GIFs / Stickers (Telegram). */}
+      <div className="flex shrink-0 justify-center px-3 pb-2.5 pt-1">
+        <div
+          className="flex gap-1 rounded-full bg-vk-highlight p-1 dark:bg-vk-dark-alt"
+          role="tablist"
+          aria-label="Emoji, GIFs and stickers"
+        >
+          <button type="button" role="tab" aria-selected={tab === "emoji"} onClick={() => setTab("emoji")} className={pillBtn(tab === "emoji")}>
+            <IconSmile className="h-4 w-4" /> Emoji
+          </button>
+          <button type="button" role="tab" aria-selected={tab === "gifs"} onClick={() => setTab("gifs")} className={pillBtn(tab === "gifs")}>
+            <IconGIF className="h-4 w-4" /> GIFs
+          </button>
+          <button type="button" role="tab" aria-selected={tab === "stickers"} onClick={() => setTab("stickers")} className={pillBtn(tab === "stickers")}>
+            <IconSticker className="h-4 w-4" /> Stickers
+          </button>
+        </div>
+      </div>
     </div>
   );
 }

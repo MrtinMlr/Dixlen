@@ -31,6 +31,7 @@ const SECONDARY = [
 ];
 
 export function LandingShell({
+  active,
   children,
 }: {
   active: "login" | "register";
@@ -112,7 +113,11 @@ export function LandingShell({
             </li>
           </ul>
         </section>
-        <div className="w-full lg:rounded-[18px] lg:border lg:border-vk-border lg:bg-white lg:p-10 lg:shadow-vk-card dark:lg:border-vk-dark-border dark:lg:bg-vk-dark-card">
+        <div
+          role="region"
+          aria-label={active === "register" ? "Create account" : "Log in"}
+          className="w-full lg:rounded-[18px] lg:border lg:border-vk-border lg:bg-white lg:p-10 lg:shadow-vk-card dark:lg:border-vk-dark-border dark:lg:bg-vk-dark-card"
+        >
           {children}
         </div>
       </main>

@@ -53,6 +53,13 @@ export function isReservedGuestUsername(username: string): boolean {
 // settings can render {enabled:false} honestly.
 export function isGuestRestrictedRoute(method: string, path: string): boolean {
   if (method === "DELETE" && path === "/me") return true;
+  // Key material needs password re-auth (verifySensitiveAuth),
+  // which a passwordless guest can never pass: 403 here instead
+  // of a misleading 401 reauth prompt. GET key-backup/public-key
+  // reads stay allowed.
+  if (method === "PUT" && path === "/me/public-key") return true;
+  if ((method === "PUT" || method === "DELETE") &&
+      path === "/me/key-backup") return true;
   if (method !== "POST") return false;
   return path === "/auth/change-password" ||
     path === "/auth/recovery-code" ||

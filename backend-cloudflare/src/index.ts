@@ -560,8 +560,10 @@ async function verifyOwnPassword(
 // must not silently swap the key future DMs encrypt to or destroy
 // the backup. Password required, plus a fresh TOTP code when 2FA
 // is on (counter claimed atomically, so it cannot replay).
-// Accounts with no password (guests) cannot re-authenticate; they
-// are ephemeral and the change is still audit-logged by callers.
+// Accounts with no password (guests) cannot re-authenticate, so
+// they cannot change key material at all: guest routes also 403
+// earlier (isGuestRestrictedRoute), and any other passwordless
+// account fails closed here instead of passing on a bare token.
 async function verifySensitiveAuth(
   env: Env, userId: string, body: Record<string, unknown> | null,
 ): Promise<boolean> {
@@ -576,7 +578,7 @@ async function verifySensitiveAuth(
   }>();
   if (!row) return false;
   if (!row.password_hash || !row.password_salt || !row.password_iterations) {
-    return true;
+    return false;
   }
   if (!validPassword(body?.password)) return false;
   const ok = await verifyPassword(
@@ -1650,7 +1652,11 @@ async function notifyDmMessage(
 
 async function unreadNotificationCount(env: Env, userId: string): Promise<number> {
   const row = await env.DB.prepare(
-    "SELECT COUNT(*) AS n FROM notifications WHERE user_id = ? AND read_at IS NULL",
+    `SELECT COUNT(*) AS n FROM notifications n
+     WHERE n.user_id = ? AND n.read_at IS NULL
+       AND NOT EXISTS (SELECT 1 FROM blocks b
+                        WHERE (b.blocker_id = n.user_id AND b.blocked_id = n.actor_id)
+                           OR (b.blocker_id = n.actor_id AND b.blocked_id = n.user_id))`,
   ).bind(userId).first<{ n: number }>();
   return row?.n ?? 0;
 }
@@ -3590,6 +3596,9 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
          LEFT JOIN posts p ON p.id = n.post_id AND ${publishedSql("p")}
          LEFT JOIN post_comments cm ON cm.id = n.comment_id
          WHERE n.user_id = ?
+           AND NOT EXISTS (SELECT 1 FROM blocks b
+                            WHERE (b.blocker_id = n.user_id AND b.blocked_id = n.actor_id)
+                               OR (b.blocker_id = n.actor_id AND b.blocked_id = n.user_id))
          ORDER BY n.created_at DESC, n.id DESC
          LIMIT ? OFFSET ?`,
       ).bind(me, limit, offset).all<{
@@ -3665,8 +3674,12 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
       const row = await env.DB.prepare(
         `SELECT
            (SELECT COUNT(*) FROM (
-              SELECT 1 FROM notifications
-              WHERE user_id = ? AND read_at IS NULL LIMIT 1000
+              SELECT 1 FROM notifications n
+              WHERE n.user_id = ? AND n.read_at IS NULL
+                AND NOT EXISTS (SELECT 1 FROM blocks b
+                                 WHERE (b.blocker_id = n.user_id AND b.blocked_id = n.actor_id)
+                                    OR (b.blocker_id = n.actor_id AND b.blocked_id = n.user_id))
+              LIMIT 1000
             )) AS notifications,
            (SELECT COUNT(*) FROM (
               SELECT 1 FROM participants p
@@ -3730,12 +3743,18 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
       let updated = 0;
       if (path === "/notifications/read-all") {
         const res = await env.DB.prepare(
-          "UPDATE notifications SET read_at = ? WHERE user_id = ? AND read_at IS NULL",
+          `UPDATE notifications SET read_at = ? WHERE user_id = ? AND read_at IS NULL
+             AND NOT EXISTS (SELECT 1 FROM blocks b
+                              WHERE (b.blocker_id = notifications.user_id AND b.blocked_id = notifications.actor_id)
+                                 OR (b.blocker_id = notifications.actor_id AND b.blocked_id = notifications.user_id))`,
         ).bind(now, me).run();
         updated = res.meta.changes;
       } else if (notifReadMatch) {
         const res = await env.DB.prepare(
-          "UPDATE notifications SET read_at = ? WHERE user_id = ? AND id = ? AND read_at IS NULL",
+          `UPDATE notifications SET read_at = ? WHERE user_id = ? AND id = ? AND read_at IS NULL
+             AND NOT EXISTS (SELECT 1 FROM blocks b
+                              WHERE (b.blocker_id = notifications.user_id AND b.blocked_id = notifications.actor_id)
+                                 OR (b.blocker_id = notifications.actor_id AND b.blocked_id = notifications.user_id))`,
         ).bind(now, me, decodeURIComponent(notifReadMatch[1])).run();
         updated = res.meta.changes;
       } else {
@@ -3749,14 +3768,20 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
             : null;
         if (ids === null) {
           const res = await env.DB.prepare(
-            "UPDATE notifications SET read_at = ? WHERE user_id = ? AND read_at IS NULL",
+            `UPDATE notifications SET read_at = ? WHERE user_id = ? AND read_at IS NULL
+             AND NOT EXISTS (SELECT 1 FROM blocks b
+                              WHERE (b.blocker_id = notifications.user_id AND b.blocked_id = notifications.actor_id)
+                                 OR (b.blocker_id = notifications.actor_id AND b.blocked_id = notifications.user_id))`,
           ).bind(now, me).run();
           updated = res.meta.changes;
         } else if (ids.length > 0) {
           const placeholders = ids.map(() => "?").join(",");
           const res = await env.DB.prepare(
             `UPDATE notifications SET read_at = ?
-             WHERE user_id = ? AND read_at IS NULL AND id IN (${placeholders})`,
+             WHERE user_id = ? AND read_at IS NULL AND id IN (${placeholders})
+               AND NOT EXISTS (SELECT 1 FROM blocks b
+                                WHERE (b.blocker_id = notifications.user_id AND b.blocked_id = notifications.actor_id)
+                                   OR (b.blocker_id = notifications.actor_id AND b.blocked_id = notifications.user_id))`,
           ).bind(now, me, ...ids).run();
           updated = res.meta.changes;
         }
@@ -8000,6 +8025,17 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
           const existing = await env.DB.prepare(
             "SELECT 1 AS ok FROM message_reactions WHERE message_id = ? AND user_id = ? AND emoji = ?",
           ).bind(messageId, me, emoji).first();
+          if (method === "POST" && !existing && row.sender_id !== me) {
+            const blocked = await env.DB.prepare(
+              `SELECT 1 AS ok FROM blocks
+               WHERE (blocker_id = ? AND blocked_id = ?)
+                  OR (blocker_id = ? AND blocked_id = ?)`,
+            ).bind(me, row.sender_id, row.sender_id, me).first();
+            if (blocked) {
+              return error(request, env, 403, "blocked",
+                "You cannot react to this user's messages.");
+            }
+          }
           let active: boolean;
           if (method === "POST" && !existing) {
             await env.DB.prepare(

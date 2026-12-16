@@ -42,7 +42,6 @@ import {
 import { NewMessageSheet } from "@/components/NewMessageSheet";
 import { NotesRow } from "../../components/Notes";
 import {
-  StickerPanel,
   parseSticker,
   stickerPreview,
 } from "../../components/StickerPanel";
@@ -118,6 +117,7 @@ import {
 import { hideMessageForMe } from "../../lib/group-api";
 import {
   AttachSheet,
+  ChatEmojiPanel,
   ConfirmDialog,
   ForwardPicker,
   IconDownload,
@@ -778,10 +778,11 @@ export function RealMessagesList() {
   return (
     <div className="min-w-0 lg:grid lg:grid-cols-[minmax(320px,400px)_minmax(0,1fr)] lg:items-start lg:gap-6">
       <div className="min-w-0">
-      <div className="hidden items-center gap-2 pb-3 lg:flex">
-        <h1 className="min-w-0 flex-1 truncate text-[28px] font-bold leading-9 text-vk-text dark:text-vk-dark-text">
+      <div className="relative hidden items-center gap-2 pb-3 lg:flex">
+        <h1 className="min-w-0 flex-1 truncate text-center text-[28px] font-bold leading-9 text-vk-text dark:text-vk-dark-text">
           Messages
         </h1>
+        <div className="absolute right-0 flex items-center gap-2">
         <Link
           href="/settings"
           aria-label="Settings"
@@ -798,6 +799,7 @@ export function RealMessagesList() {
         >
           <IconCompose className="h-5 w-5" />
         </button>
+        </div>
       </div>
       <p className="hidden pb-3 text-sm text-vk-text-alt dark:text-vk-dark-muted lg:block">
         Signed in as @{realUser?.username}. These are your real conversations.
@@ -1099,6 +1101,8 @@ export function RealThread({
   const [replyTo, setReplyTo] = useState<RealMessage | null>(null);
   const [editing, setEditing] = useState<RealMessage | null>(null);
   const [panel, setPanel] = useState<"none" | "picker">("none");
+  const panelRef = useRef(panel);
+  panelRef.current = panel;
   const [attachOpen, setAttachOpen] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
   const [themeOpen, setThemeOpen] = useState(false);
@@ -1131,8 +1135,8 @@ export function RealThread({
     () => setTranslation(null),
     { initial: "first" },
   );
-  // Emoji/sticker panel is inline (focus stays in the composer),
-  // but Escape still closes it. Bubble phase: an overlay on top
+  // Emoji/GIF/sticker panel replaces the keyboard below the
+  // composer (opening it blurs the textarea); Escape closes it. Bubble phase: an overlay on top
   // (context menu, sheet) consumes Escape first via the hook.
   useEffect(() => {
     if (panel === "none") return;
@@ -2095,8 +2099,11 @@ export function RealThread({
       setError(errorText(err, "Sticker could not be sent."));
     } finally {
       stickerSendingRef.current = false;
-      // Sticker insert keeps the keyboard up too.
-      composerRef.current?.focus({ preventScroll: true });
+      // Panel open = keyboard stays down (panel replaces it);
+      // only refocus when sending from the keyboard state.
+      if (panelRef.current === "none") {
+        composerRef.current?.focus({ preventScroll: true });
+      }
     }
   };
 
@@ -2179,7 +2186,9 @@ export function RealThread({
       setError(errorText(err, "GIF could not be sent."));
     } finally {
       gifSendingRef.current = false;
-      composerRef.current?.focus({ preventScroll: true });
+      if (panelRef.current === "none") {
+        composerRef.current?.focus({ preventScroll: true });
+      }
     }
   };
 
@@ -2566,7 +2575,13 @@ export function RealThread({
               ? "online"
               : lastSeenLabel(lastSeenAt);
 
+  const menuOpenedAtRef = useRef(0);
   const openContextMenu = (msg: RealMessage, x: number, y: number) => {
+    // Long-press and the browser's own contextmenu can both fire
+    // for one hold (Android); the second open is a no-op.
+    const now = Date.now();
+    if (now - menuOpenedAtRef.current < 500) return;
+    menuOpenedAtRef.current = now;
     setContextMenu({ msg, x, y });
   };
 
@@ -2979,10 +2994,10 @@ export function RealThread({
       // The note being replied to, quoted above the reply text --
       // the snapshot keeps it readable after the note expires.
       content = (
-        <div>
+        <div className="w-[min(18rem,100%)] min-w-[min(13.5rem,100%)]">
           {messageMeta(true)}
           <div
-            className={`mb-1 max-w-72 rounded-[16px] border px-[11px] py-[6px] shadow-sm ${
+            className={`mb-1 w-full rounded-[16px] border px-[11px] py-[6px] shadow-sm ${
               mine
                 ? "border-vk-violet/30 bg-vk-violet-soft dark:border-vk-dark-border dark:bg-vk-dark-alt"
                 : "border-vk-border bg-white dark:border-vk-dark-border dark:bg-vk-dark-card"
@@ -2993,7 +3008,7 @@ export function RealThread({
                 ? `Note by @${m.context_username || "them"}`
                 : "Your note"}
             </p>
-            <p dir="auto" className="mt-0.5 break-words text-sm font-medium leading-5 text-vk-text dark:text-vk-dark-text">
+            <p dir="auto" className="mt-0.5 whitespace-pre-wrap break-words text-sm font-medium leading-5 text-vk-text dark:text-vk-dark-text">
               {m.context_text || "Note"}
             </p>
           </div>
@@ -3185,7 +3200,10 @@ export function RealThread({
                   e.button === 0
                     ? { id: m.id, x: e.clientX, y: e.clientY, t: Date.now() }
                     : null;
-                if (e.pointerType === "mouse") return;
+                // Long-press works for touch AND mouse hold;
+                // right-click arrives via onContextMenu above,
+                // single tap/click via onPointerUp below.
+                if (e.button !== 0) return;
                 const { clientX, clientY } = e;
                 longPressRef.current = {
                   x: clientX,
@@ -3288,7 +3306,7 @@ export function RealThread({
       className="relative -mx-4 -mt-4 flex h-[100dvh] min-w-0 max-w-none flex-col overflow-hidden sm:-mx-6 lg:mx-0 lg:-mb-12 lg:mt-0 lg:h-[calc(100dvh-5rem)] lg:rounded-[24px]"
       style={threadStyle}
     >
-      <WallpaperLayer index={wallpaperIndex} customUrl={customWallpaperUrl} />
+      <WallpaperLayer index={wallpaperIndex} customUrl={customWallpaperUrl} fixed />
       {/* Telegram pill header: back circle left,
           identity pill CENTRED (tapping it opens the profile
           sheet), menu pill right. No dead call button. The pill always shows the peer: query params
@@ -3397,7 +3415,7 @@ export function RealThread({
           they can never cover each other or the first messages
           (the notify banner used to overlay both). The stack
           collapses entirely when no bar is showing. */}
-      <div className="relative z-20 flex max-h-[45dvh] shrink-0 flex-col gap-2 overflow-y-auto overscroll-contain pb-1 pt-1 [&:not(:has(>*))]:hidden [&>*]:mx-3 [&>.dx-pinned]:mx-0">
+      <div className="relative z-20 flex shrink-0 flex-col gap-2 pb-1 pt-1 [&:not(:has(>*))]:hidden [&>*]:mx-3 [&>.dx-pinned]:mx-0">
         <NotifyPrompt enabled={Boolean(realUser)} className="" />
       {pinned && (
         <PinnedBar
@@ -3646,7 +3664,7 @@ export function RealThread({
               setUnreadDividerId(null);
             }
           }}
-          className="relative h-full overflow-y-auto overscroll-contain px-2.5 pb-20 pt-2 sm:px-4"
+          className="relative h-full scroll-pb-24 scroll-pt-14 overflow-y-auto overscroll-contain px-2.5 pb-24 pt-3 sm:px-4"
           aria-label="Messages"
         >
           {loading && slowThread ? (
@@ -3753,7 +3771,7 @@ export function RealThread({
               setUnreadBelow(0);
               setUnreadDividerId(null);
             }}
-            className="dx-fab-pop dx-press absolute bottom-4 right-4 z-30 flex h-11 w-11 items-center justify-center rounded-full bg-white text-vk-text shadow-lg ring-1 ring-black/10 dark:bg-vk-dark-alt dark:text-vk-dark-text"
+            className="dx-fab-pop dx-press absolute bottom-3 right-2.5 z-30 flex h-11 w-11 items-center justify-center rounded-full bg-white/95 text-vk-text shadow-lg ring-1 ring-black/10 backdrop-blur dark:bg-vk-dark-alt/95 dark:text-vk-dark-text sm:right-3"
           >
             <IconChevronDown className="h-6 w-6" />
             {unreadBelow > 0 && (
@@ -3817,24 +3835,6 @@ export function RealThread({
             </div>
           )}
 
-          {panel !== "none" && (
-            // mousedown cancelled so picking emoji/stickers never
-            // blurs the composer (keyboard stays up); clicks still fire.
-            // One picker, one tab row (Emoji / Stickers / GIFs /
-            // Saved inside StickerPanel), opening on Emoji.
-            <div onMouseDown={(e) => e.preventDefault()}>
-              <StickerPanel
-                initialTab="emoji"
-                onPickEmoji={(emoji) => {
-                  updateBody(body + emoji);
-                  composerRef.current?.focus();
-                }}
-                onPick={(stickerId) => sendSticker(stickerId)}
-                onPickGif={(url) => sendGif(url)}
-              />
-            </div>
-          )}
-
           {voiceSeconds !== null ? (
             <VoiceRecordingBar
               seconds={voiceSeconds}
@@ -3851,18 +3851,48 @@ export function RealThread({
             sending={sending}
             maxLength={4000}
             onEnterSend={() => void send()}
-            onToggleStickers={() =>
-              setPanel((p) => (p === "none" ? "picker" : "none"))
-            }
+            onToggleStickers={() => {
+              // Telegram toggle: opening the panel closes the
+              // keyboard (blur), tapping again brings it back.
+              if (panel === "none") {
+                composerRef.current?.blur();
+                setPanel("picker");
+              } else {
+                setPanel("none");
+                composerRef.current?.focus({ preventScroll: true });
+              }
+            }}
             stickersOpen={panel !== "none"}
+            onComposerFocus={() => setPanel("none")}
             onAttach={() => setAttachOpen(true)}
             onMic={() => void startVoice()}
             micLabel="Record a voice message"
           />
           )}
-          <p className="mt-1.5 hidden px-2 text-xs text-vk-text-alt2 dark:text-vk-dark-muted2 sm:block">
-            Enter to send. Shift+Enter for a new line.
-          </p>
+
+          {panel !== "none" && voiceSeconds === null && (
+            // Below the composer, where the keyboard was. Emoji
+            // insert at the cursor without refocusing, so the
+            // keyboard stays down and the panel stays open.
+            <ChatEmojiPanel
+              onPickEmoji={(emoji) => {
+                const el = composerRef.current;
+                const start = el?.selectionStart ?? body.length;
+                const end = el?.selectionEnd ?? body.length;
+                updateBody(body.slice(0, start) + emoji + body.slice(end));
+                requestAnimationFrame(() => {
+                  el?.setSelectionRange(start + emoji.length, start + emoji.length);
+                });
+              }}
+              onPickSticker={(stickerId) => sendSticker(stickerId)}
+              onPickGif={(url) => sendGif(url)}
+            />
+          )}
+          {panel === "none" && (
+            <p className="mt-1.5 hidden px-2 text-xs text-vk-text-alt2 dark:text-vk-dark-muted2 sm:block">
+              Enter to send. Shift+Enter for a new line.
+            </p>
+          )}
         </form>
       )}
 

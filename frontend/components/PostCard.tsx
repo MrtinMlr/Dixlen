@@ -34,7 +34,7 @@ import {
   type ReactionKey,
   type RealPost,
 } from "../lib/posts-api";
-import { profileHref, shareReelUrl, postHref } from "../lib/profile-link";
+import { profileHref, sharePostUrl, shareReelUrl, postHref } from "../lib/profile-link";
 import { RealApiError, sendPostShare } from "../lib/real-api";
 import {
   createDm,
@@ -1282,10 +1282,7 @@ export function PostCard({
 
   const shareUrl = isVideoMedia
     ? shareReelUrl(effectivePostId)
-    : shareReelUrl(effectivePostId).replace(
-        `/reels?id=${encodeURIComponent(effectivePostId)}`,
-        `/posts/${encodeURIComponent(effectivePostId)}`,
-      );
+    : sharePostUrl(effectivePostId);
 
   const sharePost = () =>
     void copyText(shareUrl, () => {

@@ -1969,14 +1969,38 @@ function ReelVideo(props: {
   // with a retry that cache-busts and remounts the element.
   const [failed, setFailed] = useState(false);
   const [attempt, setAttempt] = useState(0);
-  useEffect(() => {
-    setFailed(false);
-    setAttempt(0);
-  }, [props.src]);
+  const [buffering, setBuffering] = useState(false);
   // Latest intent for event handlers (canplay etc.), which fire
   // outside the effect below.
   const intentRef = useRef(props);
   intentRef.current = props;
+  const setWaiting = useCallback((waiting: boolean) => {
+    setBuffering(waiting);
+    intentRef.current.onWaitingChange(waiting);
+  }, []);
+  useEffect(() => {
+    setFailed(false);
+    setAttempt(0);
+  }, [props.src]);
+  // Buffering timeout: a stall that never errors (dead Range
+  // fetch, dropped connection) used to spin forever over black.
+  // If playback has not advanced within 15s of becoming
+  // active+playing (or of a retry), fall to the error tile with
+  // its Retry instead. Pausing/inactivating cancels the timer.
+  useEffect(() => {
+    if (!props.isActive || !props.playing || failed) return;
+    const startAt = ref.current?.currentTime ?? 0;
+    const timer = window.setTimeout(() => {
+      const video = ref.current;
+      if (!video) return;
+      const advanced = Math.abs(video.currentTime - startAt) > 0.25;
+      if (!advanced && video.readyState < 3) {
+        intentRef.current.onWaitingChange(false);
+        setFailed(true);
+      }
+    }, 15_000);
+    return () => window.clearTimeout(timer);
+  }, [props.isActive, props.playing, props.src, attempt, failed, buffering]);
 
   const attemptPlay = useCallback(() => {
     const video = ref.current;
@@ -2083,7 +2107,10 @@ function ReelVideo(props: {
         if (Number.isFinite(d) && d > 0) props.onDuration(d);
       }}
       onLoadedData={attemptPlay}
-      onCanPlay={attemptPlay}
+      onCanPlay={() => {
+        setWaiting(false);
+        attemptPlay();
+      }}
       onProgress={(e) => {
         const v = e.currentTarget;
         if (v.duration > 0 && v.buffered.length > 0) {
@@ -2092,9 +2119,11 @@ function ReelVideo(props: {
           );
         }
       }}
-      onWaiting={() => props.onWaitingChange(true)}
-      onPlaying={() => props.onWaitingChange(false)}
-      onCanPlayThrough={() => props.onWaitingChange(false)}
+      onWaiting={() => setWaiting(true)}
+      onStalled={() => setWaiting(true)}
+      onPlaying={() => setWaiting(false)}
+      onPause={() => setWaiting(false)}
+      onCanPlayThrough={() => setWaiting(false)}
       onTimeUpdate={(e) => {
         if (props.isActive) props.onTime(e.currentTarget.currentTime);
       }}
@@ -2102,9 +2131,12 @@ function ReelVideo(props: {
       onError={(e) => {
         // MEDIA_ERR_ABORTED (1) is a pause/seek interrupting a
         // load, not a dead file; everything else is a real error.
-        if (e.currentTarget.error?.code !== 1) setFailed(true);
+        if (e.currentTarget.error?.code !== 1) {
+          setWaiting(false);
+          setFailed(true);
+        }
       }}
-      className="h-full w-full select-none bg-neutral-900 object-cover [-webkit-touch-callout:none]"
+      className="h-full w-full select-none bg-gradient-to-br from-vk-violet to-neutral-900 object-cover [-webkit-touch-callout:none]"
     />
   );
 }
@@ -2206,6 +2238,10 @@ const ReelStage = memo(function ReelStage(props: {
   const videoElRef = useRef<HTMLVideoElement | null>(null);
   const [bufferedRatio, setBufferedRatio] = useState(0);
   const [waiting, setWaiting] = useState(false);
+  const [posterFailed, setPosterFailed] = useState(false);
+  useEffect(() => {
+    setPosterFailed(false);
+  }, [reel.id, reel.posterUrl, reel.image]);
   const [duration, setDuration] = useState(0);
   // Local progress: timeupdate updates only this stage.
   const [elapsed, setElapsed] = useState(0);
@@ -2409,17 +2445,34 @@ const ReelStage = memo(function ReelStage(props: {
             // Far from the active reel: poster/placeholder only, no
             // mounted <video> (unbounded videos in the DOM was the
             // old behaviour). The stage height is unchanged.
-            reel.posterUrl || (reel.image && reel.image !== reel.mediaUrl) ? (
+            (reel.posterUrl || (reel.image && reel.image !== reel.mediaUrl)) &&
+            !posterFailed ? (
               // eslint-disable-next-line @next/next/no-img-element
               <img
                 src={assetUrl(reel.posterUrl ?? reel.image)}
                 alt=""
                 aria-hidden="true"
                 loading="lazy"
-                className="h-full w-full object-cover"
+                onError={() => setPosterFailed(true)}
+                className="h-full w-full bg-gradient-to-br from-vk-violet to-neutral-900 object-cover"
               />
             ) : (
-              <span className="block h-full w-full bg-neutral-900" aria-hidden="true" />
+              // No poster (or it 404s): caption tile, never a
+              // silent black thumb.
+              <span
+                className="flex h-full w-full flex-col items-center justify-center gap-3 bg-gradient-to-br from-vk-violet to-neutral-900 px-8 text-center text-white"
+                aria-hidden="true"
+              >
+                <IconPlayCircle className="h-14 w-14 opacity-90" />
+                {reel.caption && (
+                  <span className="line-clamp-3 max-w-xs break-words text-sm font-semibold leading-6">
+                    {reel.caption}
+                  </span>
+                )}
+                <span className="text-xs font-medium text-white/75">
+                  @{reel.author.username}
+                </span>
+              </span>
             )
           ) : reel.mediaType?.startsWith("video/") && reel.mediaUrl ? (
             <ReelVideo

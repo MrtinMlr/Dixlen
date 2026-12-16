@@ -25,6 +25,7 @@ import {
   TotpChallengeError,
   realResetPassword,
 } from "../lib/real-api";
+import { stripBasePath } from "../lib/profile-link";
 import { FloatField } from "./FloatField";
 import { DixlenLogo } from "./DixlenLogo";
 
@@ -80,9 +81,14 @@ function safeNextPath(raw: string | null | undefined, fallback = "/"): string {
   } catch {
     return fallback;
   }
-  const path = url.pathname.length > 1 && url.pathname.endsWith("/")
-    ? url.pathname.slice(0, -1)
-    : url.pathname;
+  // A copied canonical link carries the /Dixlen basePath (twice
+  // when an old doubled link is pasted back): strip it before
+  // matching, or /Dixlen/posts/<id> falls through to the raw
+  // return and the router re-adds the base -> /Dixlen/Dixlen/...
+  const stripped = stripBasePath(url.pathname);
+  const path = stripped.length > 1 && stripped.endsWith("/")
+    ? stripped.slice(0, -1)
+    : stripped;
   if (path === "/login" || path === "/register") return fallback;
   const profile = path.match(/^\/@([A-Za-z0-9_]{1,30})$/) ?? path.match(/^\/u\/([A-Za-z0-9_]{1,30})$/);
   if (profile) return `/u/?username=${encodeURIComponent(profile[1].toLowerCase())}`;
@@ -114,7 +120,7 @@ function safeNextPath(raw: string | null | undefined, fallback = "/"): string {
     } catch { /* storage unavailable */ }
     return fallback;
   }
-  return raw;
+  return `${path}${url.search}${url.hash}`;
 }
 
 /** After signup (and after the recovery code is saved) new accounts
@@ -131,10 +137,13 @@ function onboardingHref(destination: string): string {
 // availability is only decided by the register request itself, and
 // its failure message stays generic (see authErrorMessage).
 
-export function usernameFieldError(value: string, max = 24): string {
+export function usernameFieldError(value: string, max = 24, min = 3): string {
   const v = value.trim().replace(/^@/, "");
   if (!v) return "Enter a username.";
-  if (v.length < 3) return `Username needs at least 3 characters (you have ${v.length}).`;
+  if (v.length < min)
+    return min > 3
+      ? `Username needs at least ${min} characters (you have ${v.length}). Usernames under 5 characters are premium and will be available to buy later.`
+      : `Username needs at least ${min} characters (you have ${v.length}).`;
   if (v.length > max) return `Username can be at most ${max} characters.`;
   if (!/^[a-zA-Z0-9_]+$/.test(v))
     return "Use only letters, numbers and underscores, with no spaces.";
@@ -264,7 +273,7 @@ export function authErrorMessage(err: unknown, mode: "login" | "register"): stri
     return "Too many attempts. Wait a few minutes, then try again.";
   if (mode === "login" && (status === 400 || status === 401 || status === 403 || status === 404))
     return "That username and password do not match. Check for typos and Caps Lock, or use Forgot password with your recovery code.";
-  if (mode === "register" && (status === 400 || status === 409 || status === 422))
+  if (mode === "register" && (status === 400 || status === 403 || status === 409 || status === 422))
     return "We could not create an account with those details. If you already have an account, log in instead. Otherwise check the fields above and try a different username.";
   if (status >= 500)
     return "Dixlen had a problem on our side. Wait a moment and try again.";
@@ -711,7 +720,7 @@ export function RealAccountForm({
   const fieldError = (key: "username" | "password"): string => {
     if (!touched[key]) return "";
     return key === "username"
-      ? usernameFieldError(values.username)
+      ? usernameFieldError(values.username, 24, mode === "register" ? 5 : 3)
       : passwordFieldError(values.password);
   };
   const track = (key: keyof typeof values) => ({
@@ -730,8 +739,10 @@ export function RealAccountForm({
     const password = String(fd.get("real-password") ?? "");
     setError("");
     setTouched({ username: true, password: true });
-    if (usernameFieldError(username)) {
-      setError(usernameFieldError(username));
+    const usernameError = usernameFieldError(
+      username, 24, mode === "register" ? 5 : 3);
+    if (usernameError) {
+      setError(usernameError);
       return;
     }
     if (passwordFieldError(password)) {
@@ -831,12 +842,12 @@ export function RealAccountForm({
         autoComplete="username"
         required
         maxLength={24}
-        minLength={3}
+        minLength={mode === "register" ? 5 : 3}
         placeholder="your_handle"
         autoCapitalize="none"
         spellCheck={false}
         error={fieldError("username")}
-        hint={mode === "register" ? "3 to 24 characters. Letters, numbers and underscores. This is your @handle." : undefined}
+        hint={mode === "register" ? "5 to 24 characters. Letters, numbers and underscores. This is your @handle." : undefined}
         {...track("username")}
       />
       <div>
@@ -947,7 +958,10 @@ export function RealAccountForm({
         {mode === "login" ? (
           <>
             New to Dixlen?{" "}
-            <Link href="/register" className="font-semibold text-vk-violet-ink hover:underline dark:text-vk-violet-light">
+            <Link
+              href={destination === "/" ? "/register" : `/register?next=${encodeURIComponent(destination)}`}
+              className="font-semibold text-vk-violet-ink hover:underline dark:text-vk-violet-light"
+            >
               Create account
             </Link>
           </>
@@ -996,7 +1010,7 @@ export function DemoSignInForm({ next }: { next?: string }) {
           Log in
         </button>
         <Link
-          href="/register"
+          href={destination === "/" ? "/register" : `/register?next=${encodeURIComponent(destination)}`}
           className="mt-3 flex min-h-12 w-full items-center justify-center rounded-full text-[15px] font-semibold text-vk-violet-ink transition-colors hover:bg-vk-violet-soft dark:text-vk-violet-light dark:hover:bg-vk-dark-alt"
         >
           Create account
@@ -1020,6 +1034,8 @@ export function DemoSignInForm({ next }: { next?: string }) {
 export function DemoRegisterForm() {
   const { user, loading } = useAuth();
   const router = useRouter();
+  const searchParams = useSearchParams();
+  const destination = safeNextPath(searchParams.get("next"));
   const [registering, setRegistering] = useState(false);
 
   useEffect(() => {
@@ -1033,7 +1049,7 @@ export function DemoRegisterForm() {
         Create your account and claim your @handle.
       </p>
       <div className="mt-8">
-        <RealAccountForm initialMode="register" next="/" onRegistering={() => setRegistering(true)} />
+        <RealAccountForm initialMode="register" next={destination} onRegistering={() => setRegistering(true)} />
       </div>
     </div>
   );
@@ -1118,13 +1134,13 @@ function RegisterFields({
         type="text"
         autoComplete="username"
         required
-        maxLength={30}
-        minLength={3}
+        maxLength={24}
+        minLength={5}
         placeholder="your_handle"
         autoCapitalize="none"
         spellCheck={false}
         error={errors.username}
-        hint="3 to 30 characters, starting with a letter. Letters, numbers and underscores."
+        hint="5 to 24 characters. Letters, numbers and underscores."
         {...track("username")}
       />
       <div>
@@ -1378,7 +1394,7 @@ export function RegisterForm({ action }: { action: AuthAction }) {
   });
   const fieldErrors: Record<string, string> = {
     email: touched.email ? emailFieldError(values.email ?? "") : "",
-    username: touched.username ? usernameFieldError(values.username ?? "", 30) : "",
+    username: touched.username ? usernameFieldError(values.username ?? "", 24, 5) : "",
     password: touched.password ? passwordFieldError(values.password ?? "") : "",
     repeat:
       touched.repeat && values.repeat && values.repeat !== values.password
@@ -1404,8 +1420,8 @@ export function RegisterForm({ action }: { action: AuthAction }) {
       setError(emailFieldError(email));
       return;
     }
-    if (usernameFieldError(username, 30)) {
-      setError(usernameFieldError(username, 30));
+    if (usernameFieldError(username, 24, 5)) {
+      setError(usernameFieldError(username, 24, 5));
       return;
     }
     if (passwordFieldError(password)) {
