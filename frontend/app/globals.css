@@ -585,8 +585,11 @@ html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
 .dx-row-in { animation: dx-row-in .34s var(--dx-ease) both; }
 
 @keyframes dx-pop { from { opacity: 0; transform: translateY(6px) scale(.96); } to { opacity: 1; transform: none; } }
-.dx-pop { animation: dx-pop .2s var(--dx-ease) both; transform-origin: top right; }
-.dx-menu { animation: dx-pop .18s var(--dx-ease) both; transform-origin: top right; }
+.dx-pop { animation: dx-pop .2s var(--dx-ease) both; transform-origin: top center; }
+.dx-menu { animation: dx-pop .18s var(--dx-ease) both; transform-origin: top center; }
+/* Invisible 44px touch target around a smaller visual control. */
+.dx-hit { position: relative; }
+.dx-hit::after { content: ""; position: absolute; inset: -8px; }
 
 @keyframes dx-reaction-pop { 0% { transform: scale(.4); } 60% { transform: scale(1.25); } 100% { transform: scale(1); } }
 .dx-reaction-pop { animation: dx-reaction-pop .28s var(--dx-ease) both; }

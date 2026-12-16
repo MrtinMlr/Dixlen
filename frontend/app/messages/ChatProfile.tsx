@@ -2,8 +2,8 @@
 
 // Shared chat extras (2026-12-12 orders): the IG-DM-style profile
 // sheet opened from the centred thread header pill, the one-time
-// notification-permission prompt, double-tap heart handling, the
-// visualViewport thread height, and the small fetch helpers for the
+// notification-permission prompt, double-tap heart handling, and
+// the small fetch helpers for the
 // nickname / disappearing / block / report endpoints (lib/real-api
 // is read-only for this workstream, so these live here). Everything
 // backend-shaped is defensive: fields may be absent until the
@@ -16,7 +16,6 @@ import {
   useEffect,
   useRef,
   useState,
-  type CSSProperties,
   type PointerEvent as ReactPointerEvent,
   type ReactNode,
 } from "react";
@@ -235,18 +234,18 @@ export function NotifyPrompt({
   return (
     <div
       role="status"
-      className={`dx-pop flex items-center gap-3 rounded-[20px] bg-vk-highlight px-4 py-3 dark:bg-vk-dark-alt ${className}`}
+      className={`dx-pop flex flex-wrap items-center gap-3 rounded-[20px] bg-vk-highlight px-4 py-3 dark:bg-vk-dark-alt ${className}`}
     >
       <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-vk-violet text-white">
         <IconBell className="h-5 w-5" />
       </span>
-      <p className="min-w-0 flex-1 text-sm leading-5 text-vk-text dark:text-vk-dark-text">
+      <p className="min-w-[180px] flex-1 text-sm leading-5 text-vk-text dark:text-vk-dark-text">
         <span className="font-semibold">Get notified about new messages?</span>{" "}
         <span className="text-vk-text-alt dark:text-vk-dark-muted">
           Dixlen can show a notification while this tab is in the background.
         </span>
       </p>
-      <span className="flex shrink-0 items-center gap-1.5">
+      <span className="ml-auto flex shrink-0 items-center gap-1.5">
         <button
           type="button"
           onClick={dismiss}
@@ -280,31 +279,10 @@ export function notifyIncoming(title: string, body: string) {
 }
 
 // --- visualViewport thread height -------------------------------------------
-// On mobile the thread fills the visual viewport (minus the shell's
-// 1rem top padding) so the composer sits above the on-screen
-// keyboard on iOS too, where 100dvh does not shrink. Desktop keeps
-// its class-based height (no inline style).
-
-export function useThreadViewportStyle(): CSSProperties | undefined {
-  const [height, setHeight] = useState<number | null>(null);
-
-  useEffect(() => {
-    const vv = window.visualViewport;
-    if (!vv) return;
-    const update = () => {
-      setHeight(window.innerWidth < 1024 ? Math.max(320, vv.height - 16) : null);
-    };
-    update();
-    vv.addEventListener("resize", update);
-    window.addEventListener("resize", update);
-    return () => {
-      vv.removeEventListener("resize", update);
-      window.removeEventListener("resize", update);
-    };
-  }, []);
-
-  return height === null ? undefined : { height: `${height}px` };
-}
+// Canonical implementation lives in ChatBits.tsx (full visual
+// viewport, no shell-padding subtraction); re-exported here so any
+// existing import from ChatProfile keeps working.
+export { useThreadViewportStyle } from "./ChatBits";
 
 // --- Double-tap heart --------------------------------------------------------
 // Touch: two short taps on the same bubble within 320ms. Mouse:
@@ -908,7 +886,7 @@ export function ChatProfileSheet(props: ChatProfileSheetProps) {
   };
 
   const actionBtn =
-    "dx-press flex min-w-0 flex-1 flex-col items-center gap-1.5 rounded-[18px] bg-vk-highlight px-2 py-3 text-[13px] font-semibold text-vk-text dark:bg-vk-dark-alt dark:text-vk-dark-text";
+    "dx-press flex min-w-0 flex-1 flex-col items-center gap-1.5 whitespace-nowrap rounded-[18px] bg-vk-highlight px-1 py-3 text-xs font-semibold text-vk-text dark:bg-vk-dark-alt dark:text-vk-dark-text";
   const rowBtn =
     "dx-press flex min-h-14 w-full items-center gap-3 rounded-[16px] px-3 text-left hover:bg-vk-highlight dark:hover:bg-vk-dark-alt";
   const rowIcon =
@@ -1234,7 +1212,7 @@ export function ChatProfileSheet(props: ChatProfileSheetProps) {
                   <span className="block text-[15px] font-medium text-vk-text dark:text-vk-dark-text">
                     Members
                   </span>
-                  <span className="block truncate text-[13px] text-vk-text-alt dark:text-vk-dark-muted">
+                  <span className="block text-[13px] leading-snug text-vk-text-alt dark:text-vk-dark-muted">
                     Search, add or remove members
                     {effectiveRole ? ` · you are ${effectiveRole}` : ""}
                   </span>

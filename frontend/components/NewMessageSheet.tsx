@@ -65,7 +65,7 @@ const AI_SUGGESTIONS: AiSuggestion[] = [
   { username: "chatgpt", name: "ChatGPT", logo: "/ai/chatgpt.svg" },
   { username: "deepseek", name: "DeepSeek", disc: "#4d6bfe", initial: "D" },
   { username: "gemini", name: "Gemini", disc: "#1b7fdb", initial: "G" },
-  { username: "grok", name: "Grok", disc: "#17171c", initial: "G" },
+  { username: "grok", name: "Grok", disc: "#3f3f46", initial: "G" },
 ];
 
 /**
@@ -193,8 +193,8 @@ function AiAvatar({ ai }: { ai: AiSuggestion }) {
     <span
       aria-hidden="true"
       className={`flex h-12 w-12 shrink-0 items-center justify-center rounded-full font-bold text-white ${
-        (ai.initial?.length ?? 1) > 1 ? "text-[13px] tracking-wide" : "text-lg"
-      }`}
+        ai.username === "grok" ? "ring-1 ring-black/10 dark:ring-white/25" : ""
+      } ${(ai.initial?.length ?? 1) > 1 ? "text-[13px] tracking-wide" : "text-lg"}`}
       style={{ backgroundColor: ai.disc }}
     >
       {ai.initial}
@@ -397,7 +397,7 @@ function CreateFlow({
           type="button"
           onClick={onBack}
           aria-label="Back"
-          className="dx-icon-btn flex h-10 w-10 items-center justify-center rounded-full bg-vk-card text-vk-text shadow-vk-card dark:bg-vk-dark-card dark:text-vk-dark-text"
+          className="dx-icon-btn dx-hit flex h-10 w-10 items-center justify-center rounded-full bg-vk-card text-vk-text shadow-vk-card dark:bg-vk-dark-card dark:text-vk-dark-text"
         >
           <IconArrowLeft />
         </button>
@@ -832,7 +832,7 @@ export function NewMessageSheet({
                 type="button"
                 onClick={onClose}
                 aria-label="Back"
-                className="dx-icon-btn flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-vk-card text-vk-text shadow-vk-card dark:bg-vk-dark-card dark:text-vk-dark-text"
+                className="dx-icon-btn dx-hit flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-vk-card text-vk-text shadow-vk-card dark:bg-vk-dark-card dark:text-vk-dark-text"
               >
                 <IconArrowLeft />
               </button>
@@ -847,7 +847,7 @@ export function NewMessageSheet({
                 }}
                 aria-label={searchOpen ? "Close search" : "Search"}
                 aria-expanded={searchOpen}
-                className="dx-icon-btn flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-vk-card text-vk-text shadow-vk-card dark:bg-vk-dark-card dark:text-vk-dark-text"
+                className="dx-icon-btn dx-hit flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-vk-card text-vk-text shadow-vk-card dark:bg-vk-dark-card dark:text-vk-dark-text"
               >
                 {searchOpen ? <IconX /> : <IconSearch />}
               </button>
@@ -875,7 +875,7 @@ export function NewMessageSheet({
               </div>
             )}
 
-            <div className="min-h-0 flex-1 overflow-y-auto px-4 pb-6">
+            <div className="min-h-0 flex-1 overflow-y-auto px-4 pb-[calc(1.5rem+env(safe-area-inset-bottom))]">
               {!real && (
                 <p className="mt-3 rounded-2xl bg-vk-violet-soft px-4 py-3 text-sm leading-relaxed text-vk-text dark:bg-vk-dark-alt dark:text-vk-dark-text">
                   Groups, channels and AI chats need an account —

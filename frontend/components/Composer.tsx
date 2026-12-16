@@ -660,7 +660,7 @@ export function Composer({
                 ref={audienceMenuRef}
                 role="menu"
                 aria-label="Who can see this post"
-                className="dx-menu absolute left-0 top-full z-50 mt-1 w-64 max-w-[calc(100vw-3rem)]"
+                className="dx-menu absolute left-0 top-full z-50 mt-1 w-60 max-w-[calc(100vw-6rem)]"
               >
                 <p className="px-3 pb-1 pt-2 text-sm font-bold text-vk-text dark:text-vk-dark-text">
                   Who can see this post?
@@ -1044,7 +1044,7 @@ export function Composer({
               ref={moreMenuRef}
               role="menu"
               aria-label="More post formats"
-              className="dx-menu absolute bottom-full left-1/2 z-50 mb-1 w-64 max-w-[calc(100vw-3rem)] -translate-x-1/2"
+              className="dx-menu absolute bottom-full left-1/2 z-50 mb-1 max-h-[70dvh] w-64 max-w-[calc(100vw-3rem)] -translate-x-1/2 overflow-y-auto"
             >
               {MORE_FORMATS.map((f) => (
                 <button

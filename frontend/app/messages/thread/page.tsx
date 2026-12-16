@@ -17,13 +17,13 @@ function RealThreadPageInner() {
   const id = params.get("id") ?? "";
 
   if (loading) {
-    return <p className="py-10 text-center text-sm">Loading…</p>;
+    return <p className="py-10 text-center text-sm text-vk-text-alt dark:text-vk-dark-muted">Loading…</p>;
   }
   if (!realUser) {
     return (
       <div className="dx-card mx-auto max-w-md px-5 py-6 text-center">
-        <h1 className="text-base font-bold">Sign in with a real account</h1>
-        <p className="mt-1 text-sm leading-6">
+        <h1 className="text-base font-bold text-vk-text dark:text-vk-dark-text">Sign in with a real account</h1>
+        <p className="mt-1 text-sm leading-6 text-vk-text-alt dark:text-vk-dark-muted">
           This is a real conversation. Sign in with your real account to
           open it.
         </p>
@@ -35,7 +35,7 @@ function RealThreadPageInner() {
   }
   if (!id) {
     return (
-      <p className="py-10 text-center text-sm">
+      <p className="py-10 text-center text-sm text-vk-text-alt dark:text-vk-dark-muted">
         No conversation selected.{" "}
         <Link href="/messages" className="font-semibold text-vk-violet-ink dark:text-vk-violet-light hover:underline">
           Back to messages

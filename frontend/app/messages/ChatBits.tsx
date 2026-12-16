@@ -212,8 +212,8 @@ export function PinnedBar({
  */
 export function StickyDateDivider({ label }: { label: string }) {
   return (
-    <div className="pointer-events-none sticky top-2 z-10 flex justify-center py-2" aria-label={label}>
-      <span className="rounded-full bg-black/25 px-3 py-1 text-xs font-semibold text-white backdrop-blur-sm dark:bg-white/15">
+    <div className="pointer-events-none sticky top-2 z-10 flex justify-center py-2" role="separator" aria-label={label}>
+      <span className="rounded-full bg-black/55 px-3 py-1 text-xs font-semibold text-white shadow dark:bg-white/20">
         {label}
       </span>
     </div>
@@ -334,9 +334,9 @@ export function ThemePickerSheet({ open, index, customUrl, busy, onClose, onPick
         {WALLPAPERS.map((wp,i)=>(
           <button key={wp.name} type="button" disabled={busy} onClick={()=>onPick(i)} aria-label={wp.name} className={`relative h-28 w-20 shrink-0 overflow-hidden rounded-2xl ${wp.className} ${index===i&&!customUrl?"ring-2 ring-vk-violet":"ring-1 ring-black/10"}`} style={wp.style}>
             <span className="absolute left-2 top-3 h-4 w-10 rounded-full bg-vk-violet/70" /><span className="absolute left-2 top-9 h-4 w-8 rounded-full bg-black/25 dark:bg-white/25" />
-            <span className="absolute inset-x-1 bottom-1 truncate text-[11px] font-semibold text-vk-text dark:text-vk-dark-text">{wp.name}</span>
+            <span className="absolute inset-x-1 bottom-1 truncate rounded-full bg-black/55 px-2 py-0.5 text-center text-xs font-semibold text-white">{wp.name}</span>
           </button>))}
-        {customUrl && <span className="relative h-28 w-20 shrink-0 overflow-hidden rounded-2xl bg-cover bg-center ring-2 ring-vk-violet" style={{backgroundImage:`url(${customUrl})`}}><span className="absolute inset-x-1 bottom-1 text-[11px] font-bold text-white drop-shadow">Custom</span></span>}
+        {customUrl && <span className="relative h-28 w-20 shrink-0 overflow-hidden rounded-2xl bg-cover bg-center ring-2 ring-vk-violet" style={{backgroundImage:`url(${customUrl})`}}><span className="absolute inset-x-1 bottom-1 truncate rounded-full bg-black/55 px-2 py-0.5 text-center text-xs font-bold text-white">Custom</span></span>}
       </div>
       <button type="button" disabled={busy} onClick={()=>input.current?.click()} className="mt-2 flex min-h-11 w-full items-center justify-center text-[15px] font-semibold text-vk-violet-ink disabled:opacity-50 dark:text-cyan-300">{busy?"Applying…":"Choose a New Wallpaper"}</button>
       {(customUrl || index!==null) && <button type="button" disabled={busy} onClick={onRemove} className="flex min-h-11 w-full items-center justify-center text-[15px] font-semibold text-vk-red disabled:opacity-50">Remove Wallpaper</button>}
@@ -347,9 +347,10 @@ export function ThemePickerSheet({ open, index, customUrl, busy, onClose, onPick
 
 /**
  * Mobile thread height = the FULL visual viewport. The thread bleeds
- * edge-to-edge (negative margins cancel the shell padding), so unlike
- * the old ChatProfile copy there is no 1rem subtraction: the wallpaper
- * runs from the very top of the screen to above the keyboard.
+ * edge-to-edge (negative margins cancel the shell padding), so there
+ * is no 1rem subtraction: the wallpaper runs from the very top of
+ * the screen to above the keyboard. Canonical copy; ChatProfile
+ * re-exports it.
  * Desktop keeps its class-based height (no inline style).
  */
 export function useThreadViewportStyle(): CSSProperties | undefined {
@@ -413,7 +414,7 @@ export function TelegramComposer({
 }) {
   const hasText = value.trim().length > 0;
   const iconBtn =
-    "dx-press mb-0.5 flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-vk-text-alt hover:bg-vk-highlight dark:text-vk-dark-muted dark:hover:bg-vk-dark-alt";
+    "dx-hit dx-press mb-0.5 flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-vk-text-alt hover:bg-vk-highlight dark:text-vk-dark-muted dark:hover:bg-vk-dark-alt";
   return (
     <div className="flex min-w-0 items-end gap-2">
       <div className="flex min-w-0 flex-1 items-end gap-0.5 rounded-[26px] bg-white py-1 pl-1 pr-1 shadow-sm ring-1 ring-black/5 dark:bg-vk-dark-card dark:ring-white/10">
@@ -578,10 +579,18 @@ export function MessageContextMenu({
   // expanded emoji grid + actions) so long-pressing a bubble near
   // the bottom never pushes Delete off-screen.
   const estHeight = 52 + (expanded ? 196 : 0) + 8 + (header ? 34 : 0) + actions.length * 44 + 12;
-  const top = Math.max(
-    8,
-    Math.min(y - 24, window.innerHeight - Math.min(estHeight, window.innerHeight - 16) - 8),
-  );
+  // Below the tap when the whole menu fits there; otherwise above
+  // the tap, clamped so it never leaves the viewport.
+  const top =
+    y + 36 + estHeight <= window.innerHeight - 8
+      ? y + 36
+      : Math.max(
+          8,
+          Math.min(
+            y - estHeight - 12,
+            window.innerHeight - Math.min(estHeight, window.innerHeight - 16) - 8,
+          ),
+        );
 
   return (
     <div className="fixed inset-0 z-[95]" role="menu" aria-label="Message actions">
@@ -609,7 +618,7 @@ export function MessageContextMenu({
               aria-label={`React ${emoji}`}
               aria-pressed={myReactions.has(emoji)}
               onClick={() => onReact(emoji)}
-              className={`dx-press flex h-9 w-9 items-center justify-center rounded-full text-[20px] leading-none hover:bg-vk-highlight dark:hover:bg-vk-dark-alt ${
+              className={`dx-hit dx-press flex h-9 w-9 items-center justify-center rounded-full text-[20px] leading-none hover:bg-vk-highlight dark:hover:bg-vk-dark-alt ${
                 myReactions.has(emoji) ? "bg-vk-violet-soft dark:bg-vk-dark-alt" : ""
               }`}
             >
@@ -621,7 +630,7 @@ export function MessageContextMenu({
             aria-label={expanded ? "Fewer reactions" : "More reactions"}
             aria-expanded={expanded}
             onClick={() => setExpanded((v) => !v)}
-            className="dx-press flex h-9 w-9 items-center justify-center rounded-full text-vk-text-alt hover:bg-vk-highlight dark:text-vk-dark-muted dark:hover:bg-vk-dark-alt"
+            className="dx-hit dx-press flex h-9 w-9 items-center justify-center rounded-full text-vk-text-alt hover:bg-vk-highlight dark:text-vk-dark-muted dark:hover:bg-vk-dark-alt"
           >
             <IconChevronDown className={`h-5 w-5 transition-transform duration-200 ${expanded ? "rotate-180" : "-rotate-90"}`} />
           </button>
@@ -635,7 +644,7 @@ export function MessageContextMenu({
                 aria-label={`React ${emoji}`}
                 aria-pressed={myReactions.has(emoji)}
                 onClick={() => onReact(emoji)}
-                className={`dx-press flex h-9 items-center justify-center rounded-full text-[19px] leading-none hover:bg-vk-highlight dark:hover:bg-vk-dark-alt ${
+                className={`dx-hit dx-press flex h-9 items-center justify-center rounded-full text-[19px] leading-none hover:bg-vk-highlight dark:hover:bg-vk-dark-alt ${
                   myReactions.has(emoji) ? "bg-vk-violet-soft dark:bg-vk-dark-alt" : ""
                 }`}
               >
@@ -821,10 +830,10 @@ export function AttachSheet({
   };
 
   const tabs: { key: AttachTab; label: string; icon: ReactNode }[] = [
-    { key: "gallery", label: "Gallery", icon: <IconGallery className="h-5 w-5" /> },
-    { key: "file", label: "File", icon: <IconAttach className="h-5 w-5" /> },
-    { key: "location", label: "Location", icon: <IconLocationPin className="h-5 w-5" /> },
-    { key: "contact", label: "Contact", icon: <IconUser className="h-5 w-5" /> },
+    { key: "gallery", label: "Gallery", icon: <IconGallery className="h-5 w-5 shrink-0" /> },
+    { key: "file", label: "File", icon: <IconAttach className="h-5 w-5 shrink-0" /> },
+    { key: "location", label: "Location", icon: <IconLocationPin className="h-5 w-5 shrink-0" /> },
+    { key: "contact", label: "Contact", icon: <IconUser className="h-5 w-5 shrink-0" /> },
   ];
 
   return (
@@ -880,7 +889,7 @@ export function AttachSheet({
                         URL.revokeObjectURL(img.url);
                         setImages((prev) => prev.filter((_, j) => j !== i));
                       }}
-                      className="dx-press absolute right-1.5 top-1.5 flex h-8 w-8 items-center justify-center rounded-full bg-black/60 text-white"
+                      className="dx-hit dx-press absolute right-1.5 top-1.5 flex h-8 w-8 items-center justify-center rounded-full bg-black/60 text-white"
                     >
                       <IconX className="h-4 w-4" />
                     </button>
@@ -1021,7 +1030,7 @@ export function AttachSheet({
             role="tab"
             aria-selected={tab === t.key}
             onClick={() => setTab(t.key)}
-            className={`dx-press flex h-11 flex-1 items-center justify-center gap-1.5 rounded-full text-[13px] font-semibold ${
+            className={`dx-press flex h-11 min-w-0 flex-1 items-center justify-center gap-1 whitespace-nowrap rounded-full px-1 text-xs font-semibold sm:text-[13px] ${
               tab === t.key
                 ? "bg-vk-violet text-white"
                 : "text-vk-text-alt hover:bg-vk-hover dark:text-vk-dark-muted dark:hover:bg-vk-dark-border"
@@ -1337,7 +1346,7 @@ export function VoiceBubble({
             mine ? "text-white" : "text-vk-text-alt dark:text-vk-dark-muted"
           }`}
         >
-          <span>{formatVoiceDuration(shown)}</span><button type="button" aria-label="Voice playback speed" className="min-h-8 rounded-full px-2 font-bold" onClick={() => { const next = speed === 1 ? 1.5 : speed === 1.5 ? 2 : 1; setSpeed(next); if (audioRef.current) audioRef.current.playbackRate = next; }}>{speed}×</button>
+          <span>{formatVoiceDuration(shown)}</span><button type="button" aria-label="Voice playback speed" className="dx-hit min-h-8 rounded-full px-2 font-bold" onClick={() => { const next = speed === 1 ? 1.5 : speed === 1.5 ? 2 : 1; setSpeed(next); if (audioRef.current) audioRef.current.playbackRate = next; }}>{speed}×</button>
           {timeRow}
         </span>
       </span>
@@ -1394,7 +1403,7 @@ export function VoiceRecordingBar({
         type="button"
         onClick={onCancel}
         disabled={sending}
-        className="dx-press flex h-10 items-center rounded-full px-3 text-[15px] font-semibold text-vk-red dark:text-vk-error-light disabled:opacity-50"
+        className="dx-hit dx-press flex h-10 items-center rounded-full px-3 text-[15px] font-semibold text-vk-red dark:text-vk-error-light disabled:opacity-50"
       >
         Cancel
       </button>
@@ -1403,7 +1412,7 @@ export function VoiceRecordingBar({
         onClick={onSend}
         disabled={sending}
         aria-label="Send voice message"
-        className="dx-press flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-vk-violet text-white disabled:opacity-50"
+        className="dx-hit dx-press flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-vk-violet text-white disabled:opacity-50"
       >
         <IconSend className="h-5 w-5" />
       </button>

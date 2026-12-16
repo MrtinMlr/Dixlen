@@ -69,7 +69,7 @@ export function stickerPreview(stickerId: string | null | undefined): string {
 export function EmojiPanel({ onPick }: { onPick: (emoji: string) => void }) {
   return (
     <div
-      className="dx-pop mb-2 grid grid-cols-8 gap-0.5 rounded-[24px] bg-white p-2 shadow-vk-over ring-1 ring-black/5 dark:bg-vk-dark-card"
+      className="dx-pop mb-2 grid grid-cols-7 gap-0.5 rounded-[24px] bg-white p-2 shadow-vk-over ring-1 ring-black/5 dark:bg-vk-dark-card sm:grid-cols-8"
       aria-label="Emoji picker"
     >
       {EMOJI_LIST.map((emoji) => (
@@ -165,7 +165,7 @@ export function StickerPanel({
     }
   };
   const tabBtn = (active: boolean) =>
-    `dx-press flex h-10 flex-1 items-center justify-center gap-1.5 rounded-full text-sm font-semibold ${
+    `dx-press flex h-11 flex-1 items-center justify-center gap-1.5 rounded-full text-sm font-semibold ${
       active
         ? "bg-vk-violet text-white"
         : "text-vk-text-alt hover:bg-vk-highlight dark:text-vk-dark-muted dark:hover:bg-vk-dark-alt"
@@ -221,7 +221,7 @@ export function StickerPanel({
       </div>
       {tab === "gif" && onPickGif ? (
         <div className="mt-1">
-          <div className="grid max-h-72 grid-cols-3 gap-1.5 overflow-y-auto">
+          <div className="grid max-h-72 scroll-pb-3 grid-cols-3 gap-1.5 overflow-y-auto pb-3">
             {BUILTIN_GIFS.map((gif) => (
               <button
                 key={gif.id}
@@ -262,7 +262,7 @@ export function StickerPanel({
               Save GIF.
             </p>
           ) : (
-            <div className="grid max-h-72 grid-cols-3 gap-1.5 overflow-y-auto">
+            <div className="grid max-h-72 scroll-pb-3 grid-cols-3 gap-1.5 overflow-y-auto pb-3">
               {saved.map((gif) => {
                 const src = resolveGifUrl(gif.url);
                 if (!src) return null;
@@ -287,7 +287,7 @@ export function StickerPanel({
                       type="button"
                       aria-label="Remove saved GIF"
                       onClick={() => void removeSaved(gif.url)}
-                      className="dx-press absolute right-1 top-1 flex h-7 w-7 items-center justify-center rounded-full bg-black/55 text-white"
+                      className="dx-press dx-hit absolute right-1 top-1 flex h-7 w-7 items-center justify-center rounded-full bg-black/55 text-white"
                     >
                       <IconX className="h-4 w-4" />
                     </button>
@@ -298,7 +298,7 @@ export function StickerPanel({
           )}
         </div>
       ) : tab === "emoji" && onPickEmoji ? (
-        <div className="mt-1 grid grid-cols-8 gap-0.5" aria-label="Emoji picker">
+        <div className="mt-1 grid grid-cols-7 gap-0.5 sm:grid-cols-8" aria-label="Emoji picker">
           {EMOJI_LIST.map((emoji) => (
             <button
               key={emoji}

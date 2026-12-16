@@ -76,7 +76,7 @@ export function GifBotProgressCard({
 }) {
   const pct = Math.round(Math.min(1, Math.max(0, progress.ratio)) * 100);
   return (
-    <div className="mt-2.5 flex items-end gap-2" role="status" aria-live="polite">
+    <div className="mt-2.5 flex items-end gap-2">
       <BotAvatar username={GIF_BOT_USERNAME} size={32} />
       <div className="w-64 max-w-[80%] rounded-[20px] rounded-bl-md bg-white px-3.5 py-3 shadow-sm dark:bg-vk-dark-alt">
         <p className="flex items-center gap-1.5 text-sm font-semibold text-vk-text dark:text-vk-dark-text">

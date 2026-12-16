@@ -388,10 +388,10 @@ export function NotesRow() {
       role="listitem"
       onClick={onClick}
       aria-label={ariaLabel}
-      className="flex w-[76px] shrink-0 flex-col items-center rounded-2xl px-1 pb-1 pt-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-vk-violet"
+      className="flex w-[92px] shrink-0 flex-col items-center rounded-2xl px-1 pb-1 pt-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-vk-violet"
     >
       <span className="flex min-h-[52px] w-full items-end justify-center pb-2.5">
-        <NoteBubble text={bubble} muted={muted} />
+        <NoteBubble text={bubble} muted={muted} className="min-w-[76px]" />
       </span>
       <Avatar
         username={username}

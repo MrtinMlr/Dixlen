@@ -117,7 +117,7 @@ export function MediaErrorState({
           onKeyDown={(event) => {
             if (event.key === "Enter" || event.key === " ") retry(event);
           }}
-          className="mt-1 inline-flex min-h-9 cursor-pointer items-center rounded-full bg-vk-violet px-4 text-[13px] font-bold text-white transition-transform active:scale-95"
+          className="mt-1 inline-flex min-h-11 cursor-pointer items-center rounded-full bg-vk-violet px-4 text-[13px] font-bold text-white transition-transform active:scale-95"
         >
           Retry
         </span>

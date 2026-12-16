@@ -215,7 +215,12 @@ function messagePreview(
 ): string {
   if (!m) return "";
   if (m.deleted_at) return "Message deleted";
-  const body = m.enc ? (decrypted?.[m.id] ?? "Message unavailable on this device") : m.body;
+  const decryptedBody = decrypted?.[m.id];
+  const body = m.enc
+    ? decryptedBody === UNDECRYPTABLE
+      ? "Message unavailable on this device"
+      : (decryptedBody ?? "Decrypting…")
+    : m.body;
   switch (m.kind) {
     case "sticker":
       return stickerPreview(m.sticker_id);
@@ -1196,10 +1201,9 @@ export function RealThread({
   const firstScrollRef = useRef(true);
   const seenIdsRef = useRef<Set<string> | null>(null);
   const longPressRef = useRef<{ timer: number; x: number; y: number } | null>(null);
-  // Single-tap menu: a tap schedules the menu ~300ms out so a
-  // double-tap (heart) or long-press can still win.
+  // Single-tap menu opens immediately on pointer-up (it takes
+  // priority over the double-tap heart; long-press still works).
   const tapRef = useRef<{ id: string; x: number; y: number; t: number } | null>(null);
-  const tapMenuTimerRef = useRef(0);
   const noticeTimerRef = useRef(0);
   const dmKeyRef = useRef<DmKey | null>(null);
   const encCheckedAtRef = useRef(0);
@@ -2549,9 +2553,9 @@ export function RealThread({
         ? `${typingName} is typing…`
         : "typing…"
       : isChannel
-      ? `${memberCount ?? 0} subscribers`
+      ? `${memberCount ?? "…"} subscribers`
       : isGroup
-        ? `${memberCount ?? 0} members${!presenceHidden && onlineIds.length > 1 ? `, ${onlineIds.length} online` : ""}`
+        ? `${memberCount ?? "…"} members${!presenceHidden && onlineIds.length > 1 ? `, ${onlineIds.length} online` : ""}`
         : isGifBot
           ? "send a video, get a GIF"
           : isBot
@@ -2563,7 +2567,6 @@ export function RealThread({
               : lastSeenLabel(lastSeenAt);
 
   const openContextMenu = (msg: RealMessage, x: number, y: number) => {
-    window.clearTimeout(tapMenuTimerRef.current);
     setContextMenu({ msg, x, y });
   };
 
@@ -2861,7 +2864,7 @@ export function RealThread({
                           : m.reply_to.enc
                             ? decrypted[m.reply_to.id] === UNDECRYPTABLE
                               ? "Message unavailable on this device"
-                              : (decrypted[m.reply_to.id] ?? "Message unavailable on this device")
+                              : (decrypted[m.reply_to.id] ?? "Decrypting…")
                             : m.reply_to.body}
             </span>
           </button>
@@ -2891,7 +2894,7 @@ export function RealThread({
           </div>
         ) : m.enc && !displayBody(m) ? (
           <p className="text-[15px] italic leading-5">
-            Message unavailable on this device
+            Decrypting…
           </p>
         ) : (
           <p dir="auto" className="whitespace-pre-wrap break-words text-[15px] leading-5">
@@ -2927,7 +2930,7 @@ export function RealThread({
             />
           )}
           <span className="mt-1 flex justify-end">
-            <span className="rounded-full bg-black/45 px-2 py-0.5 text-white [&_span]:text-white">
+            <span className="rounded-full bg-black/65 px-2 py-0.5 text-white [&_span]:text-white">
               {timeRow}
             </span>
           </span>
@@ -3067,7 +3070,7 @@ export function RealThread({
             <span className="absolute bottom-2 left-2 rounded-full bg-black/55 px-2 py-0.5 text-[11px] font-bold text-white">
               GIF
             </span>
-            <span className="absolute bottom-2 right-2 rounded-full bg-black/45 px-2 py-0.5 text-white [&_span]:text-white">
+            <span className="absolute bottom-2 right-2 rounded-full bg-black/65 px-2 py-0.5 text-white [&_span]:text-white">
               {timeRow}
             </span>
           </div>
@@ -3093,7 +3096,7 @@ export function RealThread({
           >
             <img src={mediaUrl} alt={`Photo from ${mine ? "you" : senderName}${(displayBody(m) === UNDECRYPTABLE ? null : displayBody(m)) || m.media_name ? `: ${(displayBody(m) === UNDECRYPTABLE ? null : displayBody(m)) || m.media_name}` : ""}`} className="max-h-80 w-full min-w-52 object-cover" loading="lazy" />
             {!displayBody(m) && (
-              <span className="absolute bottom-2 right-2 rounded-full bg-black/45 px-2 py-0.5 text-white [&_span]:text-white">
+              <span className="absolute bottom-2 right-2 rounded-full bg-black/65 px-2 py-0.5 text-white [&_span]:text-white">
                 {timeRow}
               </span>
             )}
@@ -3139,7 +3142,7 @@ export function RealThread({
               target="_blank"
               rel="noreferrer"
               aria-label={`Download ${m.media_name || "file"}`}
-              className={`dx-press flex h-10 w-10 shrink-0 items-center justify-center rounded-full ${mine ? "bg-white/20 text-white" : "bg-vk-highlight text-vk-text dark:bg-vk-dark-card dark:text-vk-dark-text"}`}
+              className={`dx-hit dx-press flex h-10 w-10 shrink-0 items-center justify-center rounded-full ${mine ? "bg-white/20 text-white" : "bg-vk-highlight text-vk-text dark:bg-vk-dark-card dark:text-vk-dark-text"}`}
             >
               <IconDownload className="h-5 w-5" />
             </a>
@@ -3178,10 +3181,6 @@ export function RealThread({
               }}
               onPointerDown={(e) => {
                 doubleTap.onPointerDown(e);
-                // A fresh press cancels a pending single-tap menu
-                // (this press may be the second half of a
-                // double-tap heart).
-                window.clearTimeout(tapMenuTimerRef.current);
                 tapRef.current =
                   e.button === 0
                     ? { id: m.id, x: e.clientX, y: e.clientY, t: Date.now() }
@@ -3227,11 +3226,7 @@ export function RealThread({
                   return;
                 }
                 const { clientX, clientY } = e;
-                window.clearTimeout(tapMenuTimerRef.current);
-                tapMenuTimerRef.current = window.setTimeout(
-                  () => openContextMenu(m, clientX, clientY),
-                  300,
-                );
+                openContextMenu(m, clientX, clientY);
               }}
               onPointerCancel={() => {
                 if (longPressRef.current) window.clearTimeout(longPressRef.current.timer);
@@ -3257,7 +3252,7 @@ export function RealThread({
                       onClick={() => void react(m, r.emoji)}
                       aria-label={`${r.emoji} reaction, ${r.count}${r.mine ? ", including you" : ""}`}
                       aria-pressed={r.mine}
-                      className={`dx-reaction-pop dx-press flex h-7 items-center gap-1 rounded-full px-2 text-sm shadow-sm ring-1 ring-black/5 ${
+                      className={`dx-hit dx-reaction-pop dx-press flex h-7 items-center gap-1 rounded-full px-2 text-sm shadow-sm ring-1 ring-black/5 ${
                         r.mine
                           ? "bg-vk-violet text-white"
                           : "bg-white text-vk-text dark:bg-vk-dark-card dark:text-vk-dark-text"
@@ -3298,7 +3293,7 @@ export function RealThread({
           identity pill CENTRED (tapping it opens the profile
           sheet), menu pill right. No dead call button. The pill always shows the peer: query params
           first, then conversation info, then the list fallback. */}
-      <div className="relative z-40 flex h-[60px] shrink-0 items-center gap-2 px-3 pt-[env(safe-area-inset-top)]">
+      <div className="relative z-40 flex h-[calc(60px+env(safe-area-inset-top))] shrink-0 items-center gap-2 px-3 pt-[env(safe-area-inset-top)]">
         <div className="flex shrink-0 items-center gap-2">
           <Link
             href="/messages"
@@ -3318,13 +3313,13 @@ export function RealThread({
           className="flex h-11 min-w-0 flex-1 items-center gap-2.5 rounded-full bg-vk-highlight py-0.5 pl-0.5 pr-3 text-left dark:bg-vk-dark-alt"
         >
           {isSaved ? (
-            <SavedDisc className="h-11 w-11" />
+            <SavedDisc className="h-10 w-10" />
           ) : isGroup || isChannel ? (
             <GroupDisc
               title={title}
               kind={kind}
               avatarUrl={info?.avatar_url}
-              className="h-11 w-11 text-sm"
+              className="h-10 w-10 text-sm"
               badgeClassName="h-5 w-5 border-vk-highlight dark:border-vk-dark-alt"
             />
           ) : (
@@ -3333,6 +3328,7 @@ export function RealThread({
               displayName={peerName}
               avatarUrl={peerAvatarUrl}
               size="sm"
+              pixelSize={40}
               ring={false}
               online={otherOnline ? "online" : null}
             />
@@ -3345,11 +3341,20 @@ export function RealThread({
                   BOT
                 </span>
               )}
-              {muted && <IconMute className="h-4 w-4 shrink-0 text-vk-text-alt2" aria-label="Muted" />}
+              {muted && (
+                <>
+                  <IconMute className="h-4 w-4 shrink-0 text-vk-text-alt2" aria-hidden="true" />
+                  <span className="sr-only">Muted</span>
+                </>
+              )}
             </span>
-            <span className="block truncate text-xs font-medium leading-4 text-vk-text-alt dark:text-vk-dark-muted " role="status">
-              {status}
-              {!socketOnline && !loading ? " · reconnecting…" : ""}
+            <span
+              className="block truncate text-xs font-medium leading-4 text-vk-text-alt dark:text-vk-dark-muted "
+              title={`${status}${!socketOnline && !loading ? " · reconnecting…" : ""}`}
+            >
+              {!socketOnline && !loading && status.length > 18
+                ? "reconnecting…"
+                : `${status}${!socketOnline && !loading ? " · reconnecting…" : ""}`}
             </span>
           </span>
         </button>
@@ -3392,7 +3397,7 @@ export function RealThread({
           they can never cover each other or the first messages
           (the notify banner used to overlay both). The stack
           collapses entirely when no bar is showing. */}
-      <div className="relative z-20 flex shrink-0 flex-col gap-2 pt-1 [&:not(:has(>*))]:hidden [&>*]:mx-3 [&>.dx-pinned]:mx-0">
+      <div className="relative z-20 flex max-h-[45dvh] shrink-0 flex-col gap-2 overflow-y-auto overscroll-contain pb-1 pt-1 [&:not(:has(>*))]:hidden [&>*]:mx-3 [&>.dx-pinned]:mx-0">
         <NotifyPrompt enabled={Boolean(realUser)} className="" />
       {pinned && (
         <PinnedBar
@@ -3622,7 +3627,7 @@ export function RealThread({
         </p>
       )}
       {notice && (
-        <p role="status" className="dx-pop rounded-full shadow-lg bg-vk-text px-4 py-2 text-center text-sm font-medium text-white dark:bg-vk-dark-alt dark:text-vk-dark-text">
+        <p role="status" className="dx-pop rounded-2xl shadow-lg bg-vk-text px-4 py-2 text-center text-sm font-medium text-white dark:bg-vk-dark-alt dark:text-vk-dark-text">
           {notice}
         </p>
       )}
@@ -3641,7 +3646,7 @@ export function RealThread({
               setUnreadDividerId(null);
             }
           }}
-          className="relative h-full overflow-y-auto overscroll-contain px-2.5 pb-3 pt-2 sm:px-4"
+          className="relative h-full overflow-y-auto overscroll-contain px-2.5 pb-20 pt-2 sm:px-4"
           aria-label="Messages"
         >
           {loading && slowThread ? (
@@ -3667,7 +3672,7 @@ export function RealThread({
               <span className="dx-skeleton ml-auto block h-9 w-2/5 rounded-[16px]" />
               <span className="dx-skeleton block h-9 w-1/2 rounded-[16px]" />
             </div>
-          ) : visibleMessages.length === 0 && !gifBotJob ? (
+          ) : visibleMessages.length === 0 && !gifBotJob && !error ? (
             <div className="mx-auto flex max-w-sm flex-col items-center px-4 pb-2 pt-8 text-center">
               {isSaved ? (
                 <SavedDisc className="h-[100px] w-[100px]" />
@@ -3981,7 +3986,7 @@ export function RealThread({
       )}
 
       {translation && (
-        <div className="fixed inset-0 z-[96] flex items-end justify-center bg-black/45 p-3 sm:items-center" role="dialog" aria-modal="true" aria-label="Translation">
+        <div className="fixed inset-0 z-[96] flex items-end justify-center bg-black/45 px-3 pb-[calc(0.75rem+env(safe-area-inset-bottom))] pt-3 sm:items-center sm:pb-3" role="dialog" aria-modal="true" aria-label="Translation">
           <button
             type="button"
             aria-hidden="true"
@@ -4078,12 +4083,12 @@ export function RealThread({
             onClick={() => setLightbox(null)}
             className="absolute inset-0 cursor-default"
           />
-          <img src={lightbox} alt="Photo, full screen" className="dx-fade-in relative max-h-full max-w-full rounded-2xl object-contain" />
+          <img key={lightbox} src={lightbox} alt="Photo, full screen" className="dx-fade-in relative max-h-full max-w-full rounded-2xl object-contain" />
           <button
             type="button"
             onClick={() => setLightbox(null)}
             aria-label="Close"
-            className="dx-press absolute right-4 top-4 flex h-11 w-11 items-center justify-center rounded-full bg-white/15 text-white"
+            className="dx-press absolute right-4 top-[calc(1rem+env(safe-area-inset-top))] flex h-11 w-11 items-center justify-center rounded-full bg-white/15 text-white"
           >
             <IconX className="h-6 w-6" />
           </button>
