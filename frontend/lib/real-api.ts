@@ -41,6 +41,9 @@ export const REAL_USER_KEY = "dixlen_real_user";
 export const REAL_REFRESH_TOKEN_KEY = "dixlen_real_refresh_token";
 export const REAL_TOKEN_EXPIRES_KEY = "dixlen_real_token_expires_at";
 export const AUTH_MODE_KEY = "dixlen_auth_mode";
+export const SAVED_ACCOUNTS_KEY = "dixlen_saved_accounts";
+
+export interface SavedAccount { user: RealUser; token: string; refresh_token: string | null; expires_at: number | null; }
 
 /** Session pair from login/register/refresh: short-lived access
  *  token (expires_in seconds, 900) plus a rotating refresh token. */
@@ -255,6 +258,59 @@ export function getRealRefreshToken(): string | null {
   }
 }
 
+
+export function getSavedAccounts(): SavedAccount[] {
+  try {
+    const raw = localStorage.getItem(SAVED_ACCOUNTS_KEY);
+    const list = raw ? (JSON.parse(raw) as SavedAccount[]) : [];
+    const valid = Array.isArray(list) ? list.filter(a => a?.user?.id && a?.user?.username && a?.token) : [];
+    // Migrate a pre-multi-account session into the list.
+    const active = getStoredRealUser(); const token = getRealToken();
+    if (active && token && !active.is_guest && !valid.some(a => a.user.id === active.id)) {
+      valid.unshift({ user: active, token, refresh_token: getRealRefreshToken(), expires_at: Number(localStorage.getItem(REAL_TOKEN_EXPIRES_KEY)) || null });
+      localStorage.setItem(SAVED_ACCOUNTS_KEY, JSON.stringify(valid));
+    }
+    return valid;
+  } catch { return []; }
+}
+function writeSavedAccounts(list: SavedAccount[]) {
+  try { localStorage.setItem(SAVED_ACCOUNTS_KEY, JSON.stringify(list.slice(0, 8))); } catch {}
+}
+function activateAccount(a: SavedAccount) {
+  localStorage.setItem(REAL_TOKEN_KEY, a.token);
+  localStorage.setItem(REAL_USER_KEY, JSON.stringify(a.user));
+  localStorage.setItem(AUTH_MODE_KEY, "real");
+  if (a.refresh_token) localStorage.setItem(REAL_REFRESH_TOKEN_KEY, a.refresh_token); else localStorage.removeItem(REAL_REFRESH_TOKEN_KEY);
+  if (a.expires_at) localStorage.setItem(REAL_TOKEN_EXPIRES_KEY, String(a.expires_at)); else localStorage.removeItem(REAL_TOKEN_EXPIRES_KEY);
+}
+export function switchToSavedAccount(id: string): SavedAccount | null {
+  const list = getSavedAccounts(); const found = list.find(a => a.user.id === id);
+  if (!found) return null;
+  writeSavedAccounts([found, ...list.filter(a => a.user.id !== id)]);
+  try { activateAccount(found); } catch {}
+  return found;
+}
+export async function revokeSavedAccount(a: SavedAccount): Promise<void> {
+  try { await fetch(`${REAL_API_URL}/auth/logout`, { method: "POST", headers: { "Content-Type": "application/json", Authorization: `Bearer ${a.token}` }, body: JSON.stringify(a.refresh_token ? { refresh_token: a.refresh_token } : {}) }); } catch {}
+}
+/** Remove one saved account; activates the next saved one if it was active. Returns next active or null. */
+export function removeSavedAccount(id: string): SavedAccount | null {
+  const activeId = getStoredRealUser()?.id;
+  const list = getSavedAccounts().filter(a => a.user.id !== id);
+  writeSavedAccounts(list);
+  if (activeId !== id) return list.find(a => a.user.id === activeId) ?? null;
+  const next = list[0] ?? null;
+  try {
+    if (next) activateAccount(next);
+    else { localStorage.removeItem(REAL_TOKEN_KEY); localStorage.removeItem(REAL_REFRESH_TOKEN_KEY); localStorage.removeItem(REAL_TOKEN_EXPIRES_KEY); localStorage.removeItem(REAL_USER_KEY); localStorage.removeItem(AUTH_MODE_KEY); }
+  } catch {}
+  return next;
+}
+export function clearAllSavedAccounts() {
+  try { localStorage.removeItem(SAVED_ACCOUNTS_KEY); } catch {}
+  clearRealSession(true);
+}
+
 /**
  * Store a session. When `pair` is given it is authoritative: a
  * missing refresh_token clears any older one so a stale refresh
@@ -286,12 +342,18 @@ export function storeRealSession(
         localStorage.removeItem(REAL_TOKEN_EXPIRES_KEY);
       }
     }
+    if (!user.is_guest) {
+      const list = getSavedAccounts().filter(a => a.user.id !== user.id);
+      writeSavedAccounts([{ user, token, refresh_token: getRealRefreshToken(), expires_at: Number(localStorage.getItem(REAL_TOKEN_EXPIRES_KEY)) || null }, ...list]);
+    }
   } catch {
     /* storage unavailable; session lasts for this page only */
   }
 }
 
-export function clearRealSession() {
+export function clearRealSession(all = false) {
+  const activeId = getStoredRealUser()?.id;
+  if (!all && activeId) { removeSavedAccount(activeId); return; }
   try {
     localStorage.removeItem(REAL_TOKEN_KEY);
     localStorage.removeItem(REAL_REFRESH_TOKEN_KEY);

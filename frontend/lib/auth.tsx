@@ -102,7 +102,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     setToken(null);
     setUser(null);
     clearRealSession();
-    setRealUser(null);
+    // Multi-account: signing out of one activates the next saved
+    // account instead of dropping to the login page.
+    setRealUser(getStoredRealUser());
   }, []);
 
   const refreshMe = useCallback(async () => {
