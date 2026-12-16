@@ -264,11 +264,27 @@ async function request<T>(
     "Content-Type": "application/json",
   };
   if (options.token) headers["Authorization"] = `Bearer ${options.token}`;
-  const res = await fetch(`${API_URL}${path}`, {
-    method: options.method ?? "GET",
-    headers,
-    body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
-  });
+  const controller = new AbortController();
+  const timer = window.setTimeout(() => controller.abort(), 15_000);
+  let res: Response;
+  try {
+    res = await fetch(`${API_URL}${path}`, {
+      method: options.method ?? "GET",
+      headers,
+      body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
+      signal: controller.signal,
+    });
+  } catch (err) {
+    const timedOut = err instanceof DOMException && err.name === "AbortError";
+    throw new ApiError(
+      timedOut
+        ? "The Dixlen server took too long to answer. Try again."
+        : "Could not reach the Dixlen server. Check your connection and try again.",
+      0,
+    );
+  } finally {
+    window.clearTimeout(timer);
+  }
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
     throw new ApiError(

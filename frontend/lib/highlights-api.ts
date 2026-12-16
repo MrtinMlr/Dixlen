@@ -43,6 +43,8 @@ async function request<T>(
   path: string,
   options: { method?: string; body?: unknown } = {},
 ): Promise<T> {
+  const controller = new AbortController();
+  const timer = window.setTimeout(() => controller.abort(), 15_000);
   let res: Response;
   try {
     res = await fetchWithRealAuth(`${REAL_API_URL}${path}`, {
@@ -55,13 +57,19 @@ async function request<T>(
       },
       body:
         options.body !== undefined ? JSON.stringify(options.body) : undefined,
+      signal: controller.signal,
     });
-  } catch {
+  } catch (err) {
+    const timedOut = err instanceof DOMException && err.name === "AbortError";
     throw new RealApiError(
-      "Could not reach the Dixlen server. Check your connection and try again.",
+      timedOut
+        ? "The Dixlen server took too long to answer. Try again."
+        : "Could not reach the Dixlen server. Check your connection and try again.",
       0,
-      "network",
+      timedOut ? "timeout" : "network",
     );
+  } finally {
+    window.clearTimeout(timer);
   }
   if (!res.ok) {
     const text = await res.text().catch(() => "");

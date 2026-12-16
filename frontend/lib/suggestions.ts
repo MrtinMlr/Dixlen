@@ -7,7 +7,8 @@
 // the bots and whoever has actually posted.
 
 import { AI_BOTS } from "./bots";
-import { getProfileBundle, listRealPosts, type RealPost } from "./posts-api";
+import { listRealPosts, type RealPost } from "./posts-api";
+import { getFollowState } from "./real-api";
 import { isTestUsername, listContacts } from "./social-api";
 
 export interface SuggestedPerson {
@@ -19,9 +20,9 @@ export interface SuggestedPerson {
   reason: string;
   /**
    * Whether I already follow them, EXPLICITLY three-state. Only
-   * resolved when the caller asks (withFollowState) — the profile
-   * bundle is the one endpoint that carries is_following, so it
-   * costs one request per person. "unknown" (not asked, lookup
+   * resolved when the caller asks (withFollowState) via the cheap
+   * GET /users/:username/follow-state, one small request per
+   * person. "unknown" (not asked, lookup
    * failed, or still pending) must render a DISABLED neutral
    * button: an enabled "Follow" for someone already followed
    * silently unfollows them on tap, because the endpoint toggles.
@@ -106,19 +107,19 @@ export async function loadSuggestedPeople(
   const picked = [...people, ...botSuggestions(seen)].slice(0, limit);
   if (!options.withFollowState) return picked;
   // Seed the real Following state so the button never lies about
-  // someone already followed. A failed lookup (or a bundle without
-  // is_following) leaves followState "unknown" — consumers disable
+  // someone already followed. A failed lookup leaves followState
+  // "unknown" — consumers disable
   // the button rather than showing an enabled "Follow" that could
   // silently unfollow — instead of failing the whole list.
   return Promise.all(
     picked.map(async (person) => {
       try {
-        const bundle = await getProfileBundle(person.username);
-        if (typeof bundle.user.is_following !== "boolean") return person;
+        const isFollowing = await getFollowState(person.username);
+        if (typeof isFollowing !== "boolean") return person;
         return {
           ...person,
-          isFollowing: bundle.user.is_following,
-          followState: bundle.user.is_following
+          isFollowing,
+          followState: isFollowing
             ? ("following" as const)
             : ("not-following" as const),
         };

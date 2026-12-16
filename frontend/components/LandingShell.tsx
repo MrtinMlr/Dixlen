@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { assetUrl } from "../lib/asset";
-import { PUBLIC_LINKS } from "./PublicPage";
+import { PUBLIC_LINKS } from "../lib/public-links";
 
 // Auth shell (Martin, 2026-12-12): Instagram-style landing. Mobile is
 // one centered column, no card. Desktop (lg+) widens into two

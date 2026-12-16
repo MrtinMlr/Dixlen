@@ -225,11 +225,24 @@ export type RealEvent =
 export class RealApiError extends Error {
   status: number;
   code: string;
-  constructor(message: string, status: number, code = "") {
+  /** Server Retry-After, in ms, when it sent one (429/503). */
+  retryAfterMs: number | null;
+  constructor(message: string, status: number, code = "", retryAfterMs: number | null = null) {
     super(message);
     this.status = status;
     this.code = code;
+    this.retryAfterMs = retryAfterMs;
   }
+}
+
+/** Parse a Retry-After header (delta-seconds or HTTP date) to ms. */
+export function parseRetryAfterMs(value: string | null | undefined): number | null {
+  if (!value) return null;
+  const secs = Number(value);
+  if (Number.isFinite(secs) && secs >= 0) return Math.min(secs * 1000, 5 * 60_000);
+  const at = Date.parse(value);
+  if (Number.isFinite(at)) return Math.max(0, Math.min(at - Date.now(), 5 * 60_000));
+  return null;
 }
 
 // --- Session storage --------------------------------------------------
@@ -247,9 +260,11 @@ export function getStoredRealUser(): RealUser | null {
     const raw = localStorage.getItem(REAL_USER_KEY);
     if (!raw) return null;
     const user = JSON.parse(raw) as RealUser;
-    return user && typeof user.id === "string" && typeof user.username === "string"
-      ? user
-      : null;
+    if (!user || typeof user.id !== "string" || typeof user.username !== "string") return null;
+    // An expired guest session is dead on read, not a signed-in user
+    // the server will 401 on every call.
+    if (user.is_guest && typeof user.guest_expires_at === "number" && user.guest_expires_at <= Date.now()) return null;
+    return user;
   } catch {
     return null;
   }
@@ -268,7 +283,18 @@ export function getSavedAccounts(): SavedAccount[] {
   try {
     const raw = localStorage.getItem(SAVED_ACCOUNTS_KEY);
     const list = raw ? (JSON.parse(raw) as SavedAccount[]) : [];
-    const valid = Array.isArray(list) ? list.filter(a => a?.user?.id && a?.user?.username && a?.token) : [];
+    const now = Date.now();
+    const valid = (Array.isArray(list) ? list : []).filter(a =>
+      a?.user?.id && a?.user?.username && a?.token &&
+      // Expired guest accounts never come back.
+      !(a.user.is_guest && typeof a.user.guest_expires_at === "number" && a.user.guest_expires_at <= now) &&
+      // An expired access token is only useful with a refresh token
+      // to renew it; without one the saved entry is a dead session.
+      !(typeof a.expires_at === "number" && a.expires_at <= now && !a.refresh_token),
+    );
+    if (Array.isArray(list) && valid.length !== list.length) {
+      try { localStorage.setItem(SAVED_ACCOUNTS_KEY, JSON.stringify(valid)); } catch {}
+    }
     // Migrate a pre-multi-account session into the list.
     const active = getStoredRealUser(); const token = getRealToken();
     if (active && token && !active.is_guest && !valid.some(a => a.user.id === active.id)) {
@@ -385,7 +411,7 @@ export function getAuthMode(): "real" | "demo" | null {
 // A brief outage (a Worker deploy window, a stalled workers.dev
 // route) must not blank surfaces that already had content. Read
 // paths wrap their fetcher in resilientLoad(): retry transient
-// failures with backoff for about a minute, paint the last good
+// failures at most twice with backoff, paint the last good
 // payload from a stale cache meanwhile, and report `stale` so the
 // surface can show a subtle "showing saved content, retrying"
 // banner instead of an empty state. Non-transient failures (auth,
@@ -477,11 +503,16 @@ function writeStaleCache(
   }
 }
 
-/** Network, timeout, 429 and 5xx are worth retrying; 4xx are not. */
+/**
+ * Network, timeout and 5xx are worth a bounded retry; 4xx are not.
+ * 429 is deliberately NOT transient here: the server just said
+ * "slow down" (rate limit / quota), and retrying it amplifies the
+ * exact pressure that produced it. Callers surface it / serve stale.
+ */
 export function isTransientError(err: unknown): boolean {
   const status = (err as { status?: unknown } | null)?.status;
   if (typeof status === "number") {
-    return status === 0 || status === 429 || status >= 500;
+    return status === 0 || status >= 500;
   }
   return err instanceof TypeError;
 }
@@ -490,8 +521,10 @@ const sleep = (ms: number) =>
   new Promise<void>((resolve) => window.setTimeout(resolve, ms));
 
 /**
- * Fetch with retry + stale fallback. Delays: 1s, 2s, 4s, 8s, 16s
- * (plus jitter), so a ~1-minute outage is ridden out in place.
+ * Fetch with retry + stale fallback. At most 3 attempts total
+ * (1s, 2s backoff plus jitter); a server Retry-After on a retryable
+ * 5xx is honoured as the minimum wait, capped at 30s. 429 is never
+ * retried (see isTransientError) -- stale cache or the error wins.
  * `onRetry(attempt)` fires before each retry wait so the surface
  * can show its retrying banner; the caller keeps whatever it is
  * already showing until this resolves.
@@ -502,13 +535,13 @@ export async function resilientLoad<T>(
   options: {
     storage?: "local" | "session";
     maxAgeMs?: number;
-    /** Total attempts including the first. Default 6. */
+    /** Total attempts including the first. Default 3, hard max 3. */
     attempts?: number;
     onRetry?: (attempt: number) => void;
   } = {},
 ): Promise<ResilientResult<T>> {
   const storage = options.storage ?? "local";
-  const attempts = Math.max(1, options.attempts ?? 6);
+  const attempts = Math.min(3, Math.max(1, options.attempts ?? 3));
   let lastError: unknown = null;
   for (let attempt = 1; attempt <= attempts; attempt++) {
     try {
@@ -520,7 +553,11 @@ export async function resilientLoad<T>(
       if (!isTransientError(err)) throw err;
       if (attempt === attempts) break;
       options.onRetry?.(attempt);
-      const delay = Math.min(1000 * 2 ** (attempt - 1), 16000);
+      const backoff = Math.min(1000 * 2 ** (attempt - 1), 16000);
+      const retryAfter = (err as { retryAfterMs?: unknown } | null)?.retryAfterMs;
+      const delay = typeof retryAfter === "number" && retryAfter > 0
+        ? Math.min(Math.max(backoff, retryAfter), 30_000)
+        : backoff;
       await sleep(delay + Math.random() * 250);
     }
   }
@@ -702,6 +739,7 @@ async function request<T>(
   let data = {} as {
     error?: { code?: string; message?: string } | string;
     message?: string;
+    retry_after?: unknown;
   } & T;
   try {
     data = JSON.parse(text) as typeof data;
@@ -713,10 +751,14 @@ async function request<T>(
       typeof data.error === "string"
         ? data.error
         : (data.error?.message ?? data.message ?? text.trim().slice(0, 300));
+    const bodyRetry = typeof data.retry_after === "number" && data.retry_after > 0
+      ? Math.min(data.retry_after * 1000, 5 * 60_000)
+      : null;
     throw new RealApiError(
       serverMessage || `Request failed (${res.status})`,
       res.status,
       typeof data.error === "object" ? (data.error?.code ?? "") : "",
+      parseRetryAfterMs(res.headers.get("Retry-After")) ?? bodyRetry,
     );
   }
   return data;
@@ -890,6 +932,44 @@ export async function realNewRecoveryCode(): Promise<{ recovery_code: string }> 
 export async function realMe(): Promise<RealUser> {
   const res = await request<{ user: RealUser }>("/me");
   return withAvatar(res.user);
+}
+
+export interface UnreadCounts { messages: number; notifications: number; }
+
+/**
+ * GET /me/unread-counts: both badge totals in one cheap request,
+ * instead of polling the full conversation list + a second count.
+ * Field spellings are read defensively; a missing field is null
+ * (unknown), never an invented zero.
+ */
+export async function realUnreadCounts(): Promise<{ messages: number | null; notifications: number | null }> {
+  const res = await request<Record<string, unknown>>("/me/unread-counts");
+  const pick = (...keys: string[]): number | null => {
+    for (const k of keys) {
+      const v = res[k];
+      if (typeof v === "number" && Number.isFinite(v)) return Math.max(0, v);
+    }
+    return null;
+  };
+  return {
+    messages: pick("messages", "message_unread", "unread_messages", "messages_unread", "conversation_unread", "unread_conversations"),
+    notifications: pick("notifications", "notification_unread", "unread_notifications", "notifications_unread", "unread_count"),
+  };
+}
+
+/**
+ * GET /users/:username/follow-state: just { is_following }, instead
+ * of a whole profile bundle per suggested/reel author. Returns
+ * null when the server does not say (unknown, never guessed).
+ */
+export async function getFollowState(username: string): Promise<boolean | null> {
+  const res = await request<Record<string, unknown>>(
+    `/users/${encodeURIComponent(username.trim().toLowerCase().replace(/^@/, ""))}/follow-state`,
+  );
+  for (const k of ["is_following", "following", "followed_by_me", "i_follow"]) {
+    if (typeof res[k] === "boolean") return res[k] as boolean;
+  }
+  return null;
 }
 
 export async function realSearchUsers(query: string): Promise<RealUser[]> {
@@ -1383,11 +1463,30 @@ export function newClientId(): string {
 
 // --- E2E keys, saved GIFs, post shares -------------------------------
 
+/**
+ * Re-authentication fields for sensitive key changes. The backend
+ * requires the account password (plus totp_code when 2FA is on)
+ * for public-key and key-backup writes, answering 401
+ * reauth_required without them; guests are exempt.
+ */
+export interface ReauthFields {
+  password?: string;
+  totp_code?: string;
+}
+
+export function isReauthRequired(err: unknown): boolean {
+  const e = err as { status?: unknown; code?: unknown } | null;
+  return e?.status === 401 && e?.code === "reauth_required";
+}
+
 /** Upload this device's ECDH public JWK (lib/chat-crypto.ts). */
-export async function putPublicKey(publicKey: JsonWebKey): Promise<void> {
+export async function putPublicKey(
+  publicKey: JsonWebKey,
+  reauth: ReauthFields = {},
+): Promise<void> {
   await request("/me/public-key", {
     method: "PUT",
-    body: { public_key: publicKey },
+    body: { public_key: publicKey, ...reauth },
   });
 }
 
@@ -1570,10 +1669,16 @@ export async function replyToStory(
 }
 
 // --- WebSocket --------------------------------------------------------
-// One socket per open conversation. Reconnects with capped backoff;
-// the caller refetches history on reconnect (onOpen after the first)
-// so messages missed while offline are not lost. A ping every 30s
+// One socket per open conversation. Reconnects with exponential
+// backoff capped at 60s, paused while the tab is hidden (a hidden
+// tab minting tickets forever is pure quota burn); becoming visible
+// or coming back online reconnects promptly. The caller decides
+// whether a reconnect needs a history refetch (onOpen after the
+// first, with how long the socket was down). A ping every 30s
 // keeps the socket warm; the room answers pong.
+//
+// Socket liveness is also broadcast (dixlen:ws-status) so list
+// surfaces can poll only while no socket is carrying updates.
 
 export interface RealSocket {
   sendTyping: (typing: boolean) => void;
@@ -1584,7 +1689,8 @@ export function connectConversation(
   conversationId: string,
   handlers: {
     onEvent: (event: RealEvent) => void;
-    onOpen?: (reconnected: boolean) => void;
+    /** reconnected + ms the socket was down (0 on first open). */
+    onOpen?: (reconnected: boolean, downMs: number) => void;
     onStatus?: (online: boolean) => void;
   },
 ): RealSocket {
@@ -1594,8 +1700,50 @@ export function connectConversation(
   let openedOnce = false;
   let reconnectTimer = 0;
   let pingTimer = 0;
+  let downSince = 0;
+  let connecting = false;
+
+  const announce = (online: boolean) => {
+    handlers.onStatus?.(online);
+    try {
+      window.dispatchEvent(new CustomEvent("dixlen:ws-status", { detail: { online } }));
+    } catch { /* non-browser */ }
+  };
+  const scheduleReconnect = () => {
+    if (closed) return;
+    if (!downSince) downSince = Date.now();
+    window.clearTimeout(reconnectTimer);
+    // Hidden tab: do not reconnect (or mint tickets) at all; the
+    // visibility listener below reconnects on return.
+    if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
+    attempt += 1;
+    const delay = Math.min(1000 * 2 ** attempt, 60_000) + Math.random() * 500;
+    reconnectTimer = window.setTimeout(() => void connect(), delay);
+  };
+  const onVisibleOrOnline = () => {
+    if (closed || connecting) return;
+    if (socket && (socket.readyState === WebSocket.OPEN || socket.readyState === WebSocket.CONNECTING)) return;
+    if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
+    window.clearTimeout(reconnectTimer);
+    attempt = 0;
+    void connect();
+  };
 
   const connect = async () => {
+    if (closed || connecting) return;
+    if (typeof document !== "undefined" && document.visibilityState === "hidden") {
+      if (!downSince) downSince = Date.now();
+      return;
+    }
+    connecting = true;
+    try {
+      await connectOnce();
+    } finally {
+      connecting = false;
+    }
+  };
+
+  const connectOnce = async () => {
     if (closed) return;
     const token = getRealToken();
     if (!token) return;
@@ -1615,9 +1763,9 @@ export function connectConversation(
       /* retry below */
     }
     if (!authQuery) {
-      if (!closed) {
-        reconnectTimer = window.setTimeout(connect, 3000);
-      }
+      // Ticket minting failed (offline / 429 / quota): same
+      // exponential backoff as a dropped socket, never a 3s loop.
+      scheduleReconnect();
       return;
     }
     if (closed) return;
@@ -1626,8 +1774,10 @@ export function connectConversation(
     );
     socket.onopen = () => {
       attempt = 0;
-      handlers.onStatus?.(true);
-      handlers.onOpen?.(openedOnce);
+      const downMs = downSince ? Date.now() - downSince : 0;
+      downSince = 0;
+      announce(true);
+      handlers.onOpen?.(openedOnce, downMs);
       openedOnce = true;
       window.clearInterval(pingTimer);
       pingTimer = window.setInterval(() => {
@@ -1645,11 +1795,9 @@ export function connectConversation(
     };
     socket.onclose = () => {
       window.clearInterval(pingTimer);
-      handlers.onStatus?.(false);
+      announce(false);
       if (closed) return;
-      attempt += 1;
-      const delay = Math.min(1000 * 2 ** attempt, 15000);
-      reconnectTimer = window.setTimeout(() => void connect(), delay);
+      scheduleReconnect();
     };
     socket.onerror = () => {
       try {
@@ -1660,6 +1808,8 @@ export function connectConversation(
     };
   };
 
+  document.addEventListener("visibilitychange", onVisibleOrOnline);
+  window.addEventListener("online", onVisibleOrOnline);
   void connect();
 
   return {
@@ -1670,6 +1820,8 @@ export function connectConversation(
     },
     close: () => {
       closed = true;
+      document.removeEventListener("visibilitychange", onVisibleOrOnline);
+      window.removeEventListener("online", onVisibleOrOnline);
       window.clearTimeout(reconnectTimer);
       window.clearInterval(pingTimer);
       try {

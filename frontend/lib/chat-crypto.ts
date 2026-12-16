@@ -32,7 +32,12 @@
 //   sends plaintext and the UI says so; once both keys exist every
 //   new DM text is encrypted.
 
-import { getPeerPublicKey, putPublicKey } from "./real-api";
+import {
+  getPeerPublicKey,
+  isReauthRequired,
+  putPublicKey,
+  type ReauthFields,
+} from "./real-api";
 
 export type PublicJwk = JsonWebKey & { x: string; y: string };
 
@@ -130,6 +135,9 @@ const uploadedFor = new Set<string>();
 export type OwnKeyState =
   | { status: "ok"; publicJwk: PublicJwk }
   | { status: "mismatch"; publicJwk: PublicJwk; serverJwk: PublicJwk }
+  // Server has no key yet and publishing one needs the account
+  // password (+ TOTP): the UI prompts, then replacePublicKey().
+  | { status: "reauth"; publicJwk: PublicJwk }
   | { status: "error"; publicJwk: PublicJwk | null };
 
 const sameJwk = (a?: { x?: string; y?: string } | null, b?: { x?: string; y?: string } | null) =>
@@ -165,7 +173,14 @@ export async function ensurePublicKeyUploaded(
         serverJwk: { kty: "EC", crv: "P-256", x: serverJwk.x, y: serverJwk.y },
       };
     }
-    if (!serverJwk?.x) await putPublicKey(publicJwk);
+    if (!serverJwk?.x) {
+      try {
+        await putPublicKey(publicJwk);
+      } catch (err) {
+        if (isReauthRequired(err)) return { status: "reauth", publicJwk };
+        throw err;
+      }
+    }
     uploadedFor.add(name);
     return { status: "ok", publicJwk };
   } catch {
@@ -173,10 +188,18 @@ export async function ensurePublicKeyUploaded(
   }
 }
 
-/** Explicitly make THIS device the registered E2E device. */
-export async function replacePublicKey(username: string): Promise<PublicJwk> {
+/**
+ * Explicitly make THIS device the registered E2E device. The
+ * caller prompts for the account password (+ TOTP when enabled)
+ * and passes the fields; without them the backend answers 401
+ * reauth_required. Guests are exempt and pass {}.
+ */
+export async function replacePublicKey(
+  username: string,
+  reauth: ReauthFields = {},
+): Promise<PublicJwk> {
   const { publicJwk } = await deviceKey(username);
-  await putPublicKey(publicJwk);
+  await putPublicKey(publicJwk, reauth);
   uploadedFor.add(username.trim().toLowerCase());
   return publicJwk;
 }
@@ -197,6 +220,28 @@ export interface DmKey {
    * backup or explicitly make this the registered device.
    */
   ownKeyMismatch: boolean;
+  /** Server has no key for this account yet; publishing needs reauth. */
+  ownKeyReauthNeeded: boolean;
+}
+
+function peerKeyStoreKey(peerUsername: string): string {
+  return `dixlen-peer-key-${peerUsername.trim().toLowerCase()}`;
+}
+
+/**
+ * Explicitly accept the peer's current key after a change: records
+ * its fingerprint so sending unblocks. Until this is called,
+ * dmKeyFor keeps reporting peerKeyChanged.
+ */
+export function acceptPeerKey(peerUsername: string, peerJwk: PublicJwk): void {
+  try {
+    window.localStorage.setItem(
+      peerKeyStoreKey(peerUsername),
+      `${peerJwk.x}.${peerJwk.y}`,
+    );
+  } catch {
+    /* device-local bookkeeping only */
+  }
 }
 
 /**
@@ -256,12 +301,16 @@ export async function dmKeyFor(
       ["encrypt", "decrypt"],
     );
     const peerFingerprint = `${peerJwk.x}.${peerJwk.y}`;
-    const storeKey = `dixlen-peer-key-${peerUsername.trim().toLowerCase()}`;
+    const storeKey = peerKeyStoreKey(peerUsername);
     let peerKeyChanged = false;
     try {
       const seen = window.localStorage.getItem(storeKey);
       peerKeyChanged = Boolean(seen && seen !== peerFingerprint);
-      window.localStorage.setItem(storeKey, peerFingerprint);
+      // A changed key is NOT recorded until the user explicitly
+      // accepts it (acceptPeerKey): until then every resolve keeps
+      // reporting the change and sending stays blocked. Only the
+      // first-seen key is recorded silently.
+      if (!seen) window.localStorage.setItem(storeKey, peerFingerprint);
     } catch {
       /* device-local bookkeeping only */
     }
@@ -272,6 +321,7 @@ export async function dmKeyFor(
       safetyNumber: await safetyNumber(myJwk, peerJwk),
       peerKeyChanged,
       ownKeyMismatch: own.status === "mismatch",
+      ownKeyReauthNeeded: own.status === "reauth",
     };
   } catch {
     return null;
@@ -461,6 +511,7 @@ export async function importKeyBackup(
   username: string,
   blob: string,
   passphrase: string,
+  reauth: ReauthFields = {},
 ): Promise<PublicJwk> {
   let parsed: { v?: unknown; salt?: unknown; iv?: unknown; ciphertext?: unknown };
   try {
@@ -519,7 +570,7 @@ export async function importKeyBackup(
   await idb((store) => store.put(stored, name));
   keyCache.set(name, Promise.resolve(stored));
   uploadedFor.delete(name);
-  await replacePublicKey(username);
+  await replacePublicKey(username, reauth);
   return publicJwk;
 }
 
@@ -541,6 +592,11 @@ export async function encryptedDmFields(
   if (dm.ownKeyMismatch) {
     throw new Error(
       "This device is not your registered encryption device. Open the chat to fix it before sending.",
+    );
+  }
+  if (dm.peerKeyChanged) {
+    throw new Error(
+      "The safety number for this chat changed. Open the chat and accept the new key before sending.",
     );
   }
   return encryptText(dm.key, text);

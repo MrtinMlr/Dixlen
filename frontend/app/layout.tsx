@@ -8,6 +8,7 @@ import { OfflineBanner } from "../components/OfflineBanner";
 import { Shell } from "../components/Shell";
 import { ServiceWorkerRegister } from "../components/ServiceWorkerRegister";
 import { TokenSync } from "../components/TokenSync";
+import { ReauthProvider } from "../components/ReauthDialog";
 import { assetUrl } from "../lib/asset";
 import { AuthProvider } from "../lib/auth";
 import { IS_DEMO } from "../lib/demo";
@@ -238,7 +239,9 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
             <Suspense fallback={null}>
               <TokenSyncServer />
             </Suspense>
-            <Shell>{children}</Shell>
+            <ReauthProvider>
+              <Shell>{children}</Shell>
+            </ReauthProvider>
           </AuthProvider>
         </ErrorBoundary>
       </body>

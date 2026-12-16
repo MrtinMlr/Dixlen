@@ -420,8 +420,9 @@ export function FeedClient({ q }: FeedClientProps) {
     }
   }, []);
 
-  // Quiet poll: surface a "N new posts" pill instead of silently
-  // reordering the feed being read.
+  // Quiet poll (120s, paused while hidden): surface a "N new
+  // posts" pill instead of silently reordering the feed being read.
+  // Pull-to-refresh / tab switches cover anyone who wants it sooner.
   useEffect(() => {
     const timer = window.setInterval(() => {
       if (document.visibilityState !== "visible") return;
@@ -450,7 +451,7 @@ export function FeedClient({ q }: FeedClientProps) {
         .catch(() => {
           /* a failed poll changes nothing on screen */
         });
-    }, 60_000);
+    }, 120_000);
     return () => window.clearInterval(timer);
   }, []);
 

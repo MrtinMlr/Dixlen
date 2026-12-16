@@ -31,7 +31,7 @@ import {
   markNotificationsRead,
   type RealNotification,
 } from "../../lib/notifications-api";
-import { profileHref } from "../../lib/profile-link";
+import { profileHref, postHref } from "../../lib/profile-link";
 import { peekStaleCache, resilientLoad } from "../../lib/real-api";
 import { hasRealSession } from "../../lib/social-api";
 
@@ -86,7 +86,7 @@ function targetHref(n: RealNotification): string {
   if ((n.type === "like" || n.type === "repost" || n.type === "comment") && n.post_id) {
     return n.post?.kind === "reel"
       ? `/reels?id=${encodeURIComponent(n.post_id)}`
-      : `/posts/${encodeURIComponent(n.post_id)}`;
+      : postHref(n.post_id);
   }
   return profileHref(n.actor.username);
 }
@@ -194,7 +194,14 @@ export default function NotificationsPage() {
       setLoading(false);
     }
     void load(Boolean(cached));
-    const refresh = () => void load(true);
+    // Focus/visibility refresh is throttled: tab-switching back
+    // and forth must not refetch the whole list every time.
+    let lastRefreshAt = Date.now();
+    const refresh = () => {
+      if (Date.now() - lastRefreshAt < 60_000) return;
+      lastRefreshAt = Date.now();
+      void load(true);
+    };
     const onVisibility = () => {
       if (document.visibilityState === "visible") refresh();
     };

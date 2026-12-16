@@ -75,6 +75,11 @@ export interface JwtPayload {
 }
 
 async function hmacKey(secret: string) {
+  // Fail closed: an unset/empty JWT_SECRET must never sign or
+  // verify with a guessable empty key.
+  if (typeof secret !== "string" || secret.trim().length === 0) {
+    throw new Error("JWT_SECRET is not configured");
+  }
   return crypto.subtle.importKey("raw", enc.encode(secret), { name: "HMAC", hash: "SHA-256" }, false, ["sign", "verify"]);
 }
 

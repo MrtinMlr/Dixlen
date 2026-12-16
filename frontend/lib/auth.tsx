@@ -39,9 +39,13 @@ function readCookieToken(): string | null {
 
 function writeCookieToken(token: string | null) {
   if (typeof document === "undefined") return;
+  // Secure wherever the page itself is https (production), so the
+  // mirror cookie is never sent over plain http; omitted only on
+  // http://localhost dev, where Secure would drop the cookie.
+  const secure = window.location.protocol === "https:" ? "; Secure" : "";
   document.cookie = token
-    ? `dixlen_token=${encodeURIComponent(token)}; path=/; max-age=${60 * 60 * 24 * 30}; SameSite=Lax`
-    : "dixlen_token=; path=/; max-age=0; SameSite=Lax";
+    ? `dixlen_token=${encodeURIComponent(token)}; path=/; max-age=${60 * 60 * 24 * 30}; SameSite=Lax${secure}`
+    : `dixlen_token=; path=/; max-age=0; SameSite=Lax${secure}`;
 }
 
 interface AuthState {
@@ -146,6 +150,20 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         return;
       }
       const stored = getStoredRealUser();
+      if (!stored) {
+        // Expired guest (or partially cleared storage): if the
+        // stored user record says the guest session ended, clear
+        // the dead token instead of resolving it against /me.
+        try {
+          const raw = localStorage.getItem("dixlen_real_user");
+          const parsed = raw ? (JSON.parse(raw) as RealUser) : null;
+          if (parsed?.is_guest && typeof parsed.guest_expires_at === "number" && parsed.guest_expires_at <= Date.now()) {
+            clearSession();
+            setLoading(false);
+            return;
+          }
+        } catch { /* fall through to /me resolve */ }
+      }
       if (stored) {
         setRealUser(stored);
         setLoading(false);
@@ -188,7 +206,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       // flaky network.
       let cancelled = false;
       let timer = 0;
-      const resolve = async () => {
+      // Bounded retries (5 tries, ~20s): a flaky network must not
+      // hammer GET /me forever or park the user on the splash.
+      // After the cap the token is kept and loading settles, so
+      // the shell can route to login and a later load can retry.
+      const resolve = async (attempt = 0) => {
         try {
           const me = await realMe();
           if (cancelled) return;
@@ -203,7 +225,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
             setLoading(false);
             return;
           }
-          timer = window.setTimeout(() => void resolve(), 4000);
+          if (attempt >= 4) {
+            setLoading(false);
+            return;
+          }
+          timer = window.setTimeout(() => void resolve(attempt + 1), 4000);
         }
       };
       void resolve();

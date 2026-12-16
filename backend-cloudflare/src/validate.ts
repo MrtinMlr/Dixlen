@@ -2,6 +2,25 @@ export function validUsername(username: unknown): username is string {
   return typeof username === "string" && /^[a-z0-9_]{3,24}$/.test(username);
 }
 
+// Reserved usernames: staff/system identities, the product name,
+// the seeded AI/tool bots and the founder handle. Registering,
+// renaming or guest-upgrading into any of these is impersonation
+// (the founder badge is username === 'mart1n'), so all three paths
+// reject them. Existing accounts with these names are untouched:
+// a rename to the SAME name is a no-op before this check runs.
+export const RESERVED_USERNAMES = new Set([
+  "admin", "administrator", "support", "dixlen", "claude",
+  "chatgpt", "gif", "system", "root", "moderator", "mod", "staff",
+  "team", "official", "help", "security", "abuse", "postmaster",
+  "webmaster", "info", "contact", "api", "www", "mail", "bot",
+  "ai", "gemini", "grok", "deepseek", "openai", "meta",
+  "instagram", "telegram", "mart1n", "dixlen_official",
+  "dixlen_support", "dixlen_admin",
+]);
+export function isReservedUsername(username: string): boolean {
+  return RESERVED_USERNAMES.has(username.toLowerCase());
+}
+
 // Explicit signup consent: the register checkbox ("I am 13 or
 // older and agree to Terms and Privacy") sends age_confirmed:true.
 // Strictly the boolean true — missing, false, "true", 1 all reject.
@@ -33,8 +52,20 @@ export function validTitle(title: unknown): title is string {
   return typeof title === "string" && title.trim().length >= 1 && title.trim().length <= 80;
 }
 
+// Message reactions are an allowlist, not arbitrary text: the
+// frontend reaction row + expanded grid (StickerPanel EMOJI_LIST /
+// REACTION_EMOJIS) plus a few common extras. Anything else (words,
+// ZWJ sequences, flags, skin-tone stacks) is rejected so the
+// reactions table cannot become a free-text / spam surface.
+export const MESSAGE_REACTION_EMOJIS = new Set([
+  "❤️", "❤", "👍", "👎", "🔥", "😂", "🤣", "😮", "😢", "😭",
+  "👏", "🙌", "🙏", "😍", "🥰", "😀", "😎", "🤔", "😡", "🎉",
+  "👀", "💯", "😴", "🤯", "🥳", "😇", "🙄", "😱", "🤝", "💪",
+  "✨", "⭐", "🌙", "☀️", "🍕", "☕", "🎮", "🎵", "🚀", "💡",
+  "📌", "✅", "❌", "⚡", "🌈", "🦄", "💔",
+]);
 export function validEmoji(emoji: unknown): emoji is string {
-  return typeof emoji === "string" && emoji.length >= 1 && emoji.length <= 32 && !/\s/.test(emoji);
+  return typeof emoji === "string" && MESSAGE_REACTION_EMOJIS.has(emoji);
 }
 
 // E2E public key: an EC P-256 JWK as exported by WebCrypto

@@ -247,7 +247,10 @@ export function SafeVideo({
 }) {
   const prefs = useLocalPrefs();
   const [failed, setFailed] = useState(false);
-  const [loaded, setLoaded] = useState(false);
+  // A poster paints instantly, so the tile is never a blank box
+  // waiting on metadata; without one, the metadata timeout below
+  // retries once and then shows the honest error tile.
+  const [loaded, setLoaded] = useState(Boolean(poster));
   const [attempt, setAttempt] = useState(0);
   const ownRef = useRef<HTMLVideoElement>(null);
   // Autoplay (device setting): muted preview while on screen,
@@ -284,9 +287,20 @@ export function SafeVideo({
     if (srcRef.current === src) return;
     srcRef.current = src;
     setFailed(false);
-    setLoaded(false);
+    setLoaded(Boolean(poster));
     setAttempt(0);
-  }, [src]);
+  }, [src, poster]);
+  // Metadata stall timeout: moov-at-end / slow Range fetches used
+  // to leave blank gray tiles forever (no error ever fires on a
+  // stall). Retry once after 5s, then fall back to the error tile.
+  useEffect(() => {
+    if (loaded || failed || poster) return;
+    const timer = window.setTimeout(() => {
+      if (attempt === 0) setAttempt(1);
+      else setFailed(true);
+    }, 5_000);
+    return () => window.clearTimeout(timer);
+  }, [loaded, failed, poster, attempt, src]);
   if (failed) {
     return (
       <MediaErrorState

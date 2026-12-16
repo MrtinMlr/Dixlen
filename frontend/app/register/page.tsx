@@ -81,6 +81,7 @@ async function registerAction(
       path: "/",
       maxAge: data.expires_in ?? 900,
       sameSite: "lax",
+      secure: process.env.NODE_ENV === "production",
     });
     if (data.refresh_token) {
       cookieStore.set("dixlen_refresh_token", data.refresh_token, {
@@ -88,6 +89,7 @@ async function registerAction(
         path: "/",
         maxAge: 60 * 60 * 24 * 30,
         sameSite: "lax",
+        secure: process.env.NODE_ENV === "production",
       });
     }
     // Show the one-time recovery code instead of redirecting past it.

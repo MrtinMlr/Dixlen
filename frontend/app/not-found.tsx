@@ -14,12 +14,13 @@
 
 import Link from "next/link";
 import { useEffect, useState } from "react";
-import { parseProfileRedirect } from "../lib/profile-link";
+import { parseProfileRedirect, stripBasePath } from "../lib/profile-link";
 
 /** /posts/<id> -> /posts/?id=<id> (real ids are not prerendered). */
 function parsePostRedirect(pathname: string, search: string): string | null {
-  let path = pathname || "/";
-  if (path.startsWith("/Dixlen/")) path = path.slice("/Dixlen".length);
+  // Idempotent: a doubled /Dixlen/Dixlen/posts/<id> (the old
+  // export-navigation bug) rescues exactly like the single form.
+  let path = stripBasePath(pathname || "/");
   if (path.length > 1 && path.endsWith("/")) path = path.slice(0, -1);
   const m = path.match(/^\/posts\/([^/]+)$/);
   if (!m) return null;
@@ -34,8 +35,7 @@ function parsePostRedirect(pathname: string, search: string): string | null {
 
 /** Alias routes people type: /explore, /create, /settings/profile. */
 function parseAliasRedirect(pathname: string, search: string): string | null {
-  let path = pathname || "/";
-  if (path.startsWith("/Dixlen/")) path = path.slice("/Dixlen".length);
+  let path = stripBasePath(pathname || "/");
   if (path.length > 1 && path.endsWith("/")) path = path.slice(0, -1);
   const params = new URLSearchParams(search.startsWith("?") ? search.slice(1) : search);
   if (path === "/explore" || path === "/discover") {
@@ -47,6 +47,10 @@ function parseAliasRedirect(pathname: string, search: string): string | null {
     return kind ? `/create/?kind=${encodeURIComponent(kind)}` : "/create/";
   }
   if (path === "/settings/profile") return "/settings#edit-profile";
+  if (path === "/signup" || path === "/sign-up") {
+    const rest = params.toString();
+    return rest ? `/register/?${rest}` : "/register/";
+  }
   return null;
 }
 

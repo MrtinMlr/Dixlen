@@ -1466,14 +1466,52 @@ export interface ProfileBundle {
 }
 
 const bundleCacheKey = (u: string) => `dixlen:profile-bundle:${u.toLowerCase()}`;
+// The bundle is the most expensive read in the app, so its cache is
+// actually read now: fresh (<60s) bundles are served without a
+// request, concurrent callers share one in-flight fetch, and the
+// session copy paints first on remount. Mutations that must see
+// fresh data pass { force: true }.
+const BUNDLE_TTL_MS = 60_000;
+const bundleMemory = new Map<string, { at: number; bundle: ProfileBundle }>();
+const bundleInFlight = new Map<string, Promise<ProfileBundle>>();
+
 export function getCachedProfileBundle(username: string): ProfileBundle | null {
+  const key = username.trim().toLowerCase();
+  const mem = bundleMemory.get(key);
+  if (mem) return mem.bundle;
   try {
     const raw = sessionStorage.getItem(bundleCacheKey(username));
-    return raw ? (JSON.parse(raw) as ProfileBundle) : null;
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as { at?: number; bundle?: ProfileBundle } | ProfileBundle;
+    const bundle = (parsed as { bundle?: ProfileBundle }).bundle ?? (parsed as ProfileBundle);
+    const at = (parsed as { at?: number }).at;
+    if (!bundle?.user) return null;
+    if (typeof at === "number") bundleMemory.set(key, { at, bundle });
+    return bundle;
   } catch { return null; }
 }
 
 export async function getProfileBundle(
+  username: string,
+  options: { force?: boolean } = {},
+): Promise<ProfileBundle> {
+  const key = username.trim().toLowerCase();
+  if (!options.force) {
+    const mem = bundleMemory.get(key);
+    if (mem && Date.now() - mem.at < BUNDLE_TTL_MS) return mem.bundle;
+    const pending = bundleInFlight.get(key);
+    if (pending) return pending;
+  }
+  const run = fetchProfileBundle(username);
+  bundleInFlight.set(key, run);
+  try {
+    return await run;
+  } finally {
+    if (bundleInFlight.get(key) === run) bundleInFlight.delete(key);
+  }
+}
+
+async function fetchProfileBundle(
   username: string,
 ): Promise<ProfileBundle> {
   const res = await request<{
@@ -1503,7 +1541,13 @@ export async function getProfileBundle(
     ),
     note: res.note ?? res.user.note ?? null,
   };
-  try { sessionStorage.setItem(bundleCacheKey(username), JSON.stringify(bundle)); } catch {}
+  bundleMemory.set(username.trim().toLowerCase(), { at: Date.now(), bundle });
+  try {
+    sessionStorage.setItem(
+      bundleCacheKey(username),
+      JSON.stringify({ at: Date.now(), bundle }),
+    );
+  } catch {}
   return bundle;
 }
 

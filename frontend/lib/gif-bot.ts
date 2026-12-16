@@ -113,22 +113,62 @@ function throwIfCancelled(signal?: AbortSignal) {
   if (signal?.aborted) throw new GifBotCancelled();
 }
 
+/**
+ * Wait for a video event, but never blindly: the abort signal and
+ * the element's own error event both end the wait immediately, so
+ * Cancel works during metadata load / seeks and an undecodable
+ * file fails fast instead of sitting on "Reading your video…".
+ */
 function waitForEvent(
   target: HTMLVideoElement,
   event: string,
   timeoutMs: number,
+  signal?: AbortSignal,
 ): Promise<boolean> {
-  return new Promise((resolve) => {
-    const timer = window.setTimeout(() => {
+  return new Promise((resolve, reject) => {
+    const cleanup = () => {
+      window.clearTimeout(timer);
       target.removeEventListener(event, onEvent);
+      target.removeEventListener("error", onError);
+      signal?.removeEventListener("abort", onAbort);
+    };
+    const timer = window.setTimeout(() => {
+      cleanup();
       resolve(false);
     }, timeoutMs);
     const onEvent = () => {
-      window.clearTimeout(timer);
+      cleanup();
       resolve(true);
     };
+    const onError = () => {
+      cleanup();
+      reject(
+        new GifBotError(
+          "This browser could not read that video. Try an MP4 or WebM clip.",
+        ),
+      );
+    };
+    const onAbort = () => {
+      cleanup();
+      reject(new GifBotCancelled());
+    };
+    if (signal?.aborted) {
+      onAbort();
+      return;
+    }
     target.addEventListener(event, onEvent, { once: true });
+    target.addEventListener("error", onError, { once: true });
+    signal?.addEventListener("abort", onAbort, { once: true });
   });
+}
+
+/** Yield to the browser so taps/paint (incl. Cancel) get a turn. */
+function yieldToBrowser(): Promise<void> {
+  const scheduler = (
+    window as unknown as { scheduler?: { yield?: () => Promise<void> } }
+  ).scheduler;
+  if (scheduler?.yield) return scheduler.yield();
+  return new Promise((resolve) => window.setTimeout(resolve, 0));
 }
 
 async function loadVideo(
@@ -142,7 +182,7 @@ async function loadVideo(
   video.preload = "auto";
   video.src = url;
   try {
-    const loaded = await waitForEvent(video, "loadedmetadata", 15_000);
+    const loaded = await waitForEvent(video, "loadedmetadata", 15_000, signal);
     throwIfCancelled(signal);
     if (!loaded || !video.videoWidth || !video.videoHeight) {
       throw new GifBotError(
@@ -153,10 +193,10 @@ async function loadVideo(
     if (!Number.isFinite(duration)) {
       // Some WebM recordings report Infinity until seeked to the end.
       video.currentTime = Number.MAX_SAFE_INTEGER;
-      await waitForEvent(video, "durationchange", 3_000);
+      await waitForEvent(video, "durationchange", 3_000, signal);
       duration = video.duration;
       video.currentTime = 0;
-      await waitForEvent(video, "seeked", 3_000);
+      await waitForEvent(video, "seeked", 3_000, signal);
     }
     throwIfCancelled(signal);
     if (!Number.isFinite(duration) || duration <= 0) {
@@ -189,7 +229,25 @@ export async function convertVideoFileToGif(
     signal?: AbortSignal;
   } = {},
 ): Promise<GifBotResult> {
-  const { onProgress, signal } = options;
+  const { signal } = options;
+  // Progress at ~4Hz max: per-frame callbacks re-render the whole
+  // chat thread on phones. Stage changes and the final frame pass.
+  let lastProgressAt = 0;
+  let lastStage: GifBotStage | null = null;
+  const onProgress = options.onProgress
+    ? (progress: GifBotProgress) => {
+        const now = Date.now();
+        if (
+          progress.stage === lastStage &&
+          progress.ratio < 1 &&
+          now - lastProgressAt < 250
+        )
+          return;
+        lastProgressAt = now;
+        lastStage = progress.stage;
+        options.onProgress?.(progress);
+      }
+    : undefined;
   if (!isVideoFile(file)) {
     throw new GifBotError(
       "Gif converts videos. Send a video file (MP4, WebM or MOV) and it will reply with a GIF.",
@@ -254,7 +312,19 @@ export async function convertVideoFileToGif(
         );
         if (Math.abs(video.currentTime - t) > 0.01) {
           video.currentTime = Math.max(0.01, t);
-          await waitForEvent(video, "seeked", 3_000);
+          let seeked = await waitForEvent(video, "seeked", 3_000, signal);
+          if (!seeked) {
+            // One retry; a second timeout would encode a stale
+            // (duplicated) frame, so fail honestly instead.
+            throwIfCancelled(signal);
+            video.currentTime = Math.max(0.01, t);
+            seeked = await waitForEvent(video, "seeked", 3_000, signal);
+          }
+          if (!seeked) {
+            throw new GifBotError(
+              "A frame of that video could not be read. Try a shorter MP4 or WebM clip.",
+            );
+          }
         }
         throwIfCancelled(signal);
         if (video.readyState < 2) {
@@ -264,7 +334,16 @@ export async function convertVideoFileToGif(
         }
         ctx.drawImage(video, 0, 0, width, height);
         const { data } = ctx.getImageData(0, 0, width, height);
+        // Yield + cancel-check between the synchronous heavy
+        // steps (quantize / palette / write) so Cancel stays
+        // responsive through the whole encode. A Web Worker was
+        // not used: frames come off a main-thread <video> element,
+        // so worker transfer would not remove the seek/draw cost.
+        await yieldToBrowser();
+        throwIfCancelled(signal);
         const palette = quantize(data, 256);
+        await yieldToBrowser();
+        throwIfCancelled(signal);
         const index = applyPalette(data, palette);
         gif.writeFrame(index, width, height, {
           palette,
@@ -281,7 +360,7 @@ export async function convertVideoFileToGif(
         });
         // Yield so the progress card paints and Cancel stays tappable;
         // quantizing a full frame is the long pole on phones.
-        await new Promise((resolve) => window.setTimeout(resolve, 0));
+        await yieldToBrowser();
       }
       gif.finish();
       last = { bytes: gif.bytes(), width, height, frames };

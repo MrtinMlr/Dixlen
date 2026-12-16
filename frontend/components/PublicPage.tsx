@@ -1,6 +1,11 @@
+"use client";
+
 import Link from "next/link";
 import type { ReactNode } from "react";
+import { useAuth } from "../lib/auth";
+import { profileHref } from "../lib/profile-link";
 import { DixlenLogo } from "./DixlenLogo";
+import { PUBLIC_LINKS } from "../lib/public-links";
 
 // Shared shell for the public, signed-out pages (About, Contact, FAQ,
 // Guidelines, Changelog). Same quiet card language as Privacy/Terms,
@@ -8,18 +13,6 @@ import { DixlenLogo } from "./DixlenLogo";
 // dead end. Content stays honest: no stats, no testimonials, no
 // invented contact details.
 
-export const PUBLIC_LINKS: Array<[string, string]> = [
-  ["/about", "About"],
-  ["/faq", "FAQ"],
-  ["/guidelines", "Guidelines"],
-  ["/moderation", "Moderation"],
-  ["/changelog", "Changelog"],
-  ["/contact", "Contact"],
-  ["/privacy", "Privacy"],
-  ["/terms", "Terms"],
-  ["/transparency", "Transparency"],
-  ["/status", "Status"],
-];
 
 export function PublicFooter({ current }: { current?: string }) {
   return (
@@ -70,6 +63,9 @@ export function PublicPage({
   current: string;
   children: ReactNode;
 }) {
+  const { user, realUser, loading } = useAuth();
+  const signedIn = Boolean(realUser ?? user);
+  const username = realUser?.username ?? user?.username;
   return (
     <div className="mx-auto max-w-[680px] px-4 py-8 sm:px-6">
       <header className="mb-8 flex min-h-11 items-center justify-between gap-4">
@@ -81,18 +77,39 @@ export function PublicPage({
           Dixlen
         </Link>
         <span className="flex items-center gap-1 text-sm font-semibold">
-          <Link
-            href="/login"
-            className="flex min-h-11 items-center px-2 text-vk-violet-ink hover:underline dark:text-vk-violet-light"
-          >
-            Log in
-          </Link>
-          <Link
-            href="/register"
-            className="flex min-h-11 items-center px-2 text-vk-violet-ink hover:underline dark:text-vk-violet-light"
-          >
-            Create account
-          </Link>
+          {loading ? null : signedIn ? (
+            <>
+              <Link
+                href="/"
+                className="flex min-h-11 items-center px-2 text-vk-violet-ink hover:underline dark:text-vk-violet-light"
+              >
+                Open Dixlen
+              </Link>
+              {username && (
+                <Link
+                  href={profileHref(username)}
+                  className="flex min-h-11 items-center px-2 text-vk-violet-ink hover:underline dark:text-vk-violet-light"
+                >
+                  @{username}
+                </Link>
+              )}
+            </>
+          ) : (
+            <>
+              <Link
+                href="/login"
+                className="flex min-h-11 items-center px-2 text-vk-violet-ink hover:underline dark:text-vk-violet-light"
+              >
+                Log in
+              </Link>
+              <Link
+                href="/register"
+                className="flex min-h-11 items-center px-2 text-vk-violet-ink hover:underline dark:text-vk-violet-light"
+              >
+                Create account
+              </Link>
+            </>
+          )}
         </span>
       </header>
       <h1 className="text-[22px] font-bold text-vk-text dark:text-vk-dark-text">

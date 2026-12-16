@@ -50,7 +50,7 @@ import {
   type PostEngagementDetail,
   type RealPost,
 } from "../../lib/posts-api";
-import { profileHref } from "../../lib/profile-link";
+import { profileHref, postHref } from "../../lib/profile-link";
 import { peekStaleCache, resilientLoad } from "../../lib/real-api";
 import {
   searchAll,
@@ -186,7 +186,7 @@ function SearchInner() {
     }
     try {
       const { data, stale } = await resilientLoad("explore-reels", () =>
-        listRealPosts({ kind: "reel", limit: 60 }),
+        listRealPosts({ kind: "reel", limit: 30 }),
       );
       // Explore is reels only (Martin, 2026-12-15).
       setExploreRealPosts(
@@ -266,7 +266,7 @@ function SearchInner() {
         const result = await resilientLoad(
           `search:${q.toLowerCase()}`,
           () => searchAll(q),
-          { storage: "session", attempts: 2 },
+          { storage: "session", attempts: 1 },
         );
         real = result.data;
         stale = result.stale;
@@ -1163,7 +1163,7 @@ function SearchInner() {
                             post.kind === "reel" ||
                               post.media_type?.startsWith("video/")
                               ? `/reels?id=${encodeURIComponent(post.id)}`
-                              : `/posts/${encodeURIComponent(post.id)}`,
+                              : postHref(post.id),
                           );
                         }}
                         className="flex min-h-14 w-full items-center gap-3 rounded-xl px-2 py-2 text-left transition-colors hover:bg-vk-highlight dark:hover:bg-vk-dark-alt"
@@ -1173,6 +1173,7 @@ function SearchInner() {
                           <span className="relative h-11 w-11 shrink-0 overflow-hidden rounded-lg bg-vk-highlight dark:bg-vk-dark-alt">
                             <SafeVideo
                               src={post.media_url}
+                              poster={post.poster_url ?? undefined}
                               label=""
                               tiny
                               className="h-full w-full object-cover"

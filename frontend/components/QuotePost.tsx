@@ -21,7 +21,7 @@ import {
   publishOutcomeUnknown,
   type RealPost,
 } from "../lib/posts-api";
-import { profileHref } from "../lib/profile-link";
+import { profileHref, postHref } from "../lib/profile-link";
 import { useOverlayFocus } from "../lib/use-overlay-focus";
 import { Avatar } from "./Avatar";
 import { FounderBadge } from "./FounderBadge";
@@ -95,7 +95,7 @@ export function QuotedPostCard({ quotedId }: { quotedId: string }) {
   const href =
     post.kind === "reel" || post.media_type?.startsWith("video/")
       ? `/reels?id=${encodeURIComponent(post.id)}`
-      : `/posts/${encodeURIComponent(post.id)}`;
+      : postHref(post.id);
   const quotedText = splitQuotedLink(post.caption ?? "").text;
 
   return (

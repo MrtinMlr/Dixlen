@@ -38,9 +38,10 @@ import {
 import { callGemini, type BotHistoryTurn } from "./bot";
 import { fetchLinkPreview } from "./linkpreview";
 import {
-  validBio, validCiphertext, validClientId, validDisplayName, validDurationMs,
-  validEmoji, validGifRef, validGifUrl, validIv, validMessageBody, validPassword,
-  validPublicKeyJwk, validSignupConsent, validTitle, validUsername,
+  isReservedUsername, validBio, validCiphertext, validClientId,
+  validDisplayName, validDurationMs, validEmoji, validGifRef, validGifUrl,
+  validIv, validMessageBody, validPassword, validPublicKeyJwk,
+  validSignupConsent, validTitle, validUsername,
 } from "./validate";
 
 export interface Env {
@@ -257,7 +258,6 @@ interface ReactionSummary {
   emoji: string;
   count: number;
   mine: boolean;
-  user_ids: string[];
 }
 
 function allowedOrigins(env: Env): string[] {
@@ -372,10 +372,36 @@ function cacheSet(key: string, value: unknown, ttlMs: number): void {
   isolateCache.set(key, { value, expiresAt: Date.now() + ttlMs });
 }
 
+// JSON body cap: the largest legitimate body is a 64 KB key-backup
+// blob / ciphertext plus fields, so 256 KB is generous. Read as a
+// stream and stop at the cap instead of buffering an unbounded
+// body into isolate memory first.
+const MAX_JSON_BYTES = 256 * 1024;
 async function readJson(request: Request): Promise<Record<string, unknown> | null> {
   try {
-    const data = await request.json();
-    return typeof data === "object" && data !== null ? (data as Record<string, unknown>) : null;
+    const declared = Number(request.headers.get("Content-Length") ?? NaN);
+    if (Number.isFinite(declared) && declared > MAX_JSON_BYTES) return null;
+    if (!request.body) return null;
+    const reader = request.body.getReader();
+    const chunks: Uint8Array[] = [];
+    let total = 0;
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.byteLength;
+      if (total > MAX_JSON_BYTES) {
+        await reader.cancel().catch(() => {});
+        return null;
+      }
+      chunks.push(value);
+    }
+    if (total === 0) return null;
+    const bytes = new Uint8Array(total);
+    let offset = 0;
+    for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.byteLength; }
+    const data: unknown = JSON.parse(new TextDecoder().decode(bytes));
+    return typeof data === "object" && data !== null && !Array.isArray(data)
+      ? (data as Record<string, unknown>) : null;
   } catch {
     return null;
   }
@@ -435,7 +461,8 @@ type AuditAction =
   | "logout_all" | "data_export" | "account_deletion_failed"
   | "recovery_code_rotated" | "two_factor_enabled"
   | "two_factor_disabled" | "two_factor_failed"
-  | "refresh_token_reuse";
+  | "refresh_token_reuse" | "public_key_changed"
+  | "key_backup_changed" | "key_backup_deleted";
 async function auditLog(
   env: Env, request: Request, userId: string,
   action: AuditAction, detail = "",
@@ -528,6 +555,48 @@ async function verifyOwnPassword(
     password, row.password_hash, row.password_salt, row.password_iterations);
 }
 
+// Re-authentication for E2E key material changes (public-key
+// publish/clear, key-backup replace/delete): a bare access token
+// must not silently swap the key future DMs encrypt to or destroy
+// the backup. Password required, plus a fresh TOTP code when 2FA
+// is on (counter claimed atomically, so it cannot replay).
+// Accounts with no password (guests) cannot re-authenticate; they
+// are ephemeral and the change is still audit-logged by callers.
+async function verifySensitiveAuth(
+  env: Env, userId: string, body: Record<string, unknown> | null,
+): Promise<boolean> {
+  const row = await env.DB.prepare(
+    `SELECT password_hash, password_salt, password_iterations,
+            totp_secret_enc, totp_last_counter
+     FROM users WHERE id = ?`,
+  ).bind(userId).first<{
+    password_hash: string | null; password_salt: string | null;
+    password_iterations: number | null;
+    totp_secret_enc: string | null; totp_last_counter: number;
+  }>();
+  if (!row) return false;
+  if (!row.password_hash || !row.password_salt || !row.password_iterations) {
+    return true;
+  }
+  if (!validPassword(body?.password)) return false;
+  const ok = await verifyPassword(
+    body.password as string, row.password_hash,
+    row.password_salt, row.password_iterations);
+  if (!ok) return false;
+  if (row.totp_secret_enc) {
+    const secret = await decryptTotpSecret(row.totp_secret_enc, env.JWT_SECRET);
+    const counter = secret
+      ? await verifyTotpCode(secret, body?.totp_code ?? body?.code) : null;
+    if (counter === null || counter <= row.totp_last_counter) return false;
+    const claimed = await env.DB.prepare(
+      `UPDATE users SET totp_last_counter = ?
+       WHERE id = ? AND totp_last_counter < ? RETURNING id`,
+    ).bind(counter, userId, counter).first<{ id: string }>();
+    if (!claimed) return false;
+  }
+  return true;
+}
+
 function mediaUrl(origin: string, key: string | null): string | null {
   return key ? `${origin}/media/${key}` : null;
 }
@@ -546,7 +615,12 @@ function inviteLinkFor(username: string): string {
   return `https://mrtinmlr.github.io/Dixlen/register/?ref=${encodeURIComponent(username)}`;
 }
 
-function publicUser(row: UserRow, origin: string) {
+// viewerId = the authenticated requester ("" / omitted = anyone
+// else). guest_expires_at and username_changed_at are the owner's
+// own account state, not public profile data: they are emitted
+// only when the viewer IS the row's owner.
+function publicUser(row: UserRow, origin: string, viewerId = "") {
+  const isOwner = viewerId !== "" && viewerId === row.id;
   return {
     id: row.id,
     username: row.username,
@@ -559,14 +633,14 @@ function publicUser(row: UserRow, origin: string) {
     // absent elsewhere rather than a guessed false for a guest.
     ...(row.is_guest !== undefined
       ? { is_guest: row.is_guest === 1 } : {}),
-    ...(row.is_guest === 1
+    ...(isOwner && row.is_guest === 1
       ? { guest_expires_at: row.guest_expires_at ?? null } : {}),
     is_private: row.is_private === 1,
     bio_links: (()=>{try{return JSON.parse(row.bio_links||'[]')}catch{return[]}})(),
     cover_key: row.cover_key ?? null,
     cover_url: mediaUrl(origin, row.cover_key ?? null),
     is_founder: row.username === 'mart1n',
-    ...(row.username_changed_at !== undefined ? { username_changed_at: row.username_changed_at, next_username_change_at: row.username_changed_at ? row.username_changed_at + 15*24*60*60*1000 : null } : {}),
+    ...(isOwner && row.username_changed_at !== undefined ? { username_changed_at: row.username_changed_at, next_username_change_at: row.username_changed_at ? row.username_changed_at + 15*24*60*60*1000 : null } : {}),
     public_key: parsePublicKey(row.public_key),
     created_at: row.created_at,
     joined_at: row.created_at,
@@ -684,7 +758,14 @@ async function fetchPosts(
     ...(me
       ? [`(u.is_private = 0 OR p.author_id = ? OR EXISTS (
            SELECT 1 FROM follows pf
-           WHERE pf.follower_id = ? AND pf.followee_id = p.author_id))`]
+           WHERE pf.follower_id = ? AND pf.followee_id = p.author_id))`,
+         // Block enforcement on every post surface (feed, explore,
+         // search, profile tabs, single post): a block in either
+         // direction hides the author's posts from the viewer.
+         `(p.author_id = ? OR NOT EXISTS (
+           SELECT 1 FROM blocks pb
+           WHERE (pb.blocker_id = ? AND pb.blocked_id = p.author_id)
+              OR (pb.blocker_id = p.author_id AND pb.blocked_id = ?)))`]
       : ["u.is_private = 0"]),
   ];
   const { results: page } = await env.DB.prepare(
@@ -692,7 +773,7 @@ async function fetchPosts(
      FROM posts p JOIN users u ON u.id = p.author_id ${extraFrom}
      ${clauses.length ? `WHERE ${clauses.join(" AND ")}` : ""}
      ORDER BY ${order} LIMIT ?`,
-  ).bind(...binds, ...(me ? [me, me] : []), limit)
+  ).bind(...binds, ...(me ? [me, me, me, me, me] : []), limit)
     .all<PostJoined & { id: string }>();
   if (page.length === 0) return [];
   const rowsById = await fetchPostRowsByIds(env, me, page.map((r) => r.id));
@@ -759,27 +840,38 @@ interface HighlightRow {
 
 async function fetchHighlights(
   env: Env, origin: string, me: string, ownerId: string,
+  onlyHighlightId?: string,
 ) {
+  // SQL-side caps (quota audit): at most 50 highlights in a bundle
+  // (1 when onlyHighlightId is set, for write responses), at most
+  // 20 items per highlight in a bundle / 100 for a single one,
+  // enforced by ROW_NUMBER in SQL -- never load 10,000 items and
+  // cap in JS after paying postSelect's subqueries for all of them.
+  const perHighlightCap = onlyHighlightId ? 100 : 20;
   const { results: rows } = await env.DB.prepare(
     `SELECT id, user_id, title, cover_post_id, created_at
-     FROM highlights WHERE user_id = ?
-     ORDER BY created_at ASC, id ASC LIMIT 100`,
-  ).bind(ownerId).all<HighlightRow>();
+     FROM highlights WHERE user_id = ?${onlyHighlightId ? " AND id = ?" : ""}
+     ORDER BY created_at ASC, id ASC LIMIT ${onlyHighlightId ? 1 : 50}`,
+  ).bind(...(onlyHighlightId ? [ownerId, onlyHighlightId] : [ownerId]))
+    .all<HighlightRow>();
   if (rows.length === 0) return [];
-  // Item ids first (bounded: 100 highlights x 100 shown items),
-  // then postSelect counts only for those posts -- same two-phase
-  // shape as fetchPosts, so a profile with many saved stories does
-  // not pay nine subqueries per item beyond what is displayed.
   const { results: itemPage } = await env.DB.prepare(
-    `SELECT hi.post_id AS id, hi.highlight_id AS highlight_id,
-            hi.created_at AS highlight_added_at
-     FROM highlight_items hi
-     JOIN highlights h ON h.id = hi.highlight_id
-     JOIN posts p ON p.id = hi.post_id
-     WHERE h.user_id = ?
-     ORDER BY hi.created_at ASC, p.created_at ASC, p.id ASC
-     LIMIT 10000`,
-  ).bind(ownerId).all<{ id: string; highlight_id: string; highlight_added_at: number }>();
+    `SELECT id, highlight_id, highlight_added_at FROM (
+       SELECT hi.post_id AS id, hi.highlight_id AS highlight_id,
+              hi.created_at AS highlight_added_at,
+              ROW_NUMBER() OVER (
+                PARTITION BY hi.highlight_id
+                ORDER BY hi.created_at ASC, p.created_at ASC, p.id ASC
+              ) AS rn
+       FROM highlight_items hi
+       JOIN highlights h ON h.id = hi.highlight_id
+       JOIN posts p ON p.id = hi.post_id
+       WHERE h.user_id = ?${onlyHighlightId ? " AND hi.highlight_id = ?" : ""}
+     ) WHERE rn <= ${perHighlightCap}
+     ORDER BY highlight_added_at ASC, id ASC
+     LIMIT ${onlyHighlightId ? 100 : 1000}`,
+  ).bind(...(onlyHighlightId ? [ownerId, onlyHighlightId] : [ownerId]))
+    .all<{ id: string; highlight_id: string; highlight_added_at: number }>();
   const itemRowsById = await fetchPostRowsByIds(env, me, itemPage.map((r) => r.id));
   const itemRows = itemPage.flatMap((entry) => {
     const row = itemRowsById.get(entry.id);
@@ -789,8 +881,7 @@ async function fetchHighlights(
   const itemsByHighlight = new Map<string, ReturnType<typeof serializeJoinedPost>[]>();
   for (const item of itemRows) {
     const list = itemsByHighlight.get(item.highlight_id!) ?? [];
-    // Cap the viewer payload; the row order above is added order.
-    if (list.length < 100) list.push(serializeJoinedPost(item, origin));
+    if (list.length < perHighlightCap) list.push(serializeJoinedPost(item, origin));
     itemsByHighlight.set(item.highlight_id!, list);
   }
   return rows
@@ -815,8 +906,8 @@ async function fetchHighlights(
 async function fetchOneHighlight(
   env: Env, origin: string, me: string, ownerId: string, highlightId: string,
 ) {
-  const all = await fetchHighlights(env, origin, me, ownerId);
-  return all.find((highlight) => highlight.id === highlightId) ?? null;
+  const all = await fetchHighlights(env, origin, me, ownerId, highlightId);
+  return all[0] ?? null;
 }
 
 // --- Notes (migration 0013) ----------------------------------------
@@ -918,10 +1009,20 @@ async function canViewContent(
 // on a private author's post 404 for non-followers, like the read).
 async function canViewAuthor(env: Env, authorId: string, me: string): Promise<boolean> {
   if (authorId === me) return true;
+  // One seek: privacy + block in either direction. A block makes
+  // the author's content invisible/unactionable (like, repost,
+  // save, reaction, view, share, comment, poll) exactly like a
+  // private account the viewer does not follow.
   const row = await env.DB.prepare(
-    "SELECT is_private FROM users WHERE id = ?",
-  ).bind(authorId).first<{ is_private: number }>();
-  if (!row || row.is_private !== 1) return true;
+    `SELECT u.is_private AS is_private,
+            EXISTS(SELECT 1 FROM blocks b
+                   WHERE (b.blocker_id = ? AND b.blocked_id = u.id)
+                      OR (b.blocker_id = u.id AND b.blocked_id = ?)) AS blocked
+     FROM users u WHERE u.id = ?`,
+  ).bind(me, me, authorId).first<{ is_private: number; blocked: number }>();
+  if (!row) return true;
+  if (me && row.blocked === 1) return false;
+  if (row.is_private !== 1) return true;
   if (!me) return false;
   const follow = await env.DB.prepare(
     "SELECT 1 AS ok FROM follows WHERE follower_id = ? AND followee_id = ?",
@@ -949,17 +1050,20 @@ async function profilePayload(
   const [posts, reels, stories, reposts, highlights] = !canView
     ? [[], [], [], [], []] as const
     : await Promise.all([
+    // Cheaper bundle: the profile payload is the most expensive
+    // anonymous read, so secondary tabs cap at 20 here; clients
+    // page the dedicated /posts|/reposts endpoints for more.
     fetchPosts(env, origin, me, "p.author_id = ? AND p.kind = 'post'", [row.id], limit),
-    fetchPosts(env, origin, me, "p.author_id = ? AND p.kind = 'reel'", [row.id], limit),
+    fetchPosts(env, origin, me, "p.author_id = ? AND p.kind = 'reel'", [row.id], Math.min(limit, 20)),
     fetchPosts(
       env, origin, me,
       "p.author_id = ? AND p.kind = 'story' AND p.created_at > ?",
-      [row.id, storyCutoff()], limit,
+      [row.id, storyCutoff()], Math.min(limit, 20),
     ),
     fetchPosts(
       env, origin, me,
       "rp.user_id = ? AND NOT (p.kind = 'story' AND p.created_at <= ?)",
-      [row.id, storyCutoff()], limit,
+      [row.id, storyCutoff()], Math.min(limit, 20),
       "rp.created_at DESC, p.id DESC", ", rp.created_at AS reposted_at",
       "JOIN reposts rp ON rp.post_id = p.id",
     ),
@@ -968,7 +1072,7 @@ async function profilePayload(
   const note = canView ? await noteForViewer(env, row.id, me, origin) : null;
   return {
     user: {
-      ...publicUser(row, origin),
+      ...publicUser(row, origin, me),
       post_count: counts.post_count, reel_count: counts.reel_count,
       repost_count: counts.repost_count, follower_count: counts.follower_count, following_count: counts.following_count,
       blocked_by_me: blockedByMe,
@@ -1027,22 +1131,37 @@ async function deleteUnreferencedMedia(
   env: Env, keys: Array<string | null | undefined>, cap = 200,
 ): Promise<void> {
   const unique = [...new Set(keys.filter(
-    (k): k is string => typeof k === "string" && k.length > 0))];
-  for (const key of unique.slice(0, cap)) {
-    const referenced = await env.DB.prepare(
-      `SELECT 1 AS ok WHERE
-         EXISTS (SELECT 1 FROM users WHERE avatar_key = ?)
-         OR EXISTS (SELECT 1 FROM conversations WHERE avatar_key = ?)
-         OR EXISTS (SELECT 1 FROM posts WHERE media_key = ? OR poster_key = ?)
-         OR EXISTS (SELECT 1 FROM messages WHERE media_key = ?)`,
-    ).bind(key, key, key, key, key).first().catch(() => ({ ok: 1 }));
-    if (referenced) continue;
+    (k): k is string => typeof k === "string" && k.length > 0))].slice(0, cap);
+  // Chunked: ONE reference-check query + one delete batch per 20
+  // keys (was 3 queries per key, which blew the 50-queries-per-
+  // invocation cap on account/group deletion). A key still used
+  // by any post (media/poster), message, avatar, cover or
+  // conversation avatar/wallpaper is kept.
+  for (let i = 0; i < unique.length; i += 20) {
+    const chunk = unique.slice(i, i + 20);
+    const ph = chunk.map(() => "?").join(",");
+    const { results: referenced } = await env.DB.prepare(
+      `SELECT media_key AS k FROM posts WHERE media_key IN (${ph})
+       UNION SELECT poster_key FROM posts WHERE poster_key IN (${ph})
+       UNION SELECT media_key FROM messages WHERE media_key IN (${ph})
+       UNION SELECT avatar_key FROM users WHERE avatar_key IN (${ph})
+       UNION SELECT cover_key FROM users WHERE cover_key IN (${ph})
+       UNION SELECT avatar_key FROM conversations WHERE avatar_key IN (${ph})
+       UNION SELECT wallpaper_key FROM conversations WHERE wallpaper_key IN (${ph})`,
+    ).bind(...chunk, ...chunk, ...chunk, ...chunk, ...chunk, ...chunk, ...chunk)
+      .all<{ k: string }>().catch(() => ({ results: chunk.map((k) => ({ k })) }));
+    const referencedSet = new Set(referenced.map((r) => r.k));
+    const dead = chunk.filter((k) => !referencedSet.has(k));
+    if (dead.length === 0) continue;
+    const dph = dead.map(() => "?").join(",");
     await env.DB.batch([
-      env.DB.prepare("DELETE FROM media_chunks WHERE key = ?").bind(key),
-      env.DB.prepare("DELETE FROM media_objects WHERE key = ?").bind(key),
+      env.DB.prepare(`DELETE FROM media_chunks WHERE key IN (${dph})`).bind(...dead),
+      env.DB.prepare(`DELETE FROM media_objects WHERE key IN (${dph})`).bind(...dead),
     ]).catch(() => {});
-    if (env.MEDIA) await env.MEDIA.delete(key).catch(() => {});
-    await purgeMediaCache(key);
+    for (const key of dead) {
+      if (env.MEDIA) await env.MEDIA.delete(key).catch(() => {});
+      await purgeMediaCache(key);
+    }
   }
 }
 
@@ -1213,6 +1332,91 @@ async function purgeOrphanedExpiredStories(
     env, doomed.flatMap((r) => [r.media_key, r.poster_key]));
 }
 
+// Expired-guest purge (migration 0026 left this as future work):
+// throttled to once an hour per isolate, at most 10 guests per
+// run, best-effort. Deleting the users row alone would FK-fail, so
+// dependent rows go first in one batch keyed on the expired set;
+// media bytes follow via deleteUnreferencedMedia (bounded).
+let lastGuestPurgeAt = 0;
+async function purgeExpiredGuests(env: Env): Promise<void> {
+  const now = Date.now();
+  if (now - lastGuestPurgeAt < 3_600_000) return;
+  lastGuestPurgeAt = now;
+  try {
+    const { results: guests } = await env.DB.prepare(
+      `SELECT id FROM users
+       WHERE is_guest = 1 AND guest_expires_at IS NOT NULL
+         AND guest_expires_at <= ?
+       ORDER BY guest_expires_at ASC LIMIT 10`,
+    ).bind(now).all<{ id: string }>();
+    if (guests.length === 0) return;
+    const ids = guests.map((g) => g.id);
+    const ph = ids.map(() => "?").join(",");
+    const guestPosts = `SELECT id FROM posts WHERE author_id IN (${ph})`;
+    const guestMessages = `SELECT id FROM messages WHERE sender_id IN (${ph})`;
+    const { results: mediaRows } = await env.DB.prepare(
+      `SELECT key FROM media_objects WHERE owner_id IN (${ph})
+       UNION SELECT media_key FROM posts
+         WHERE author_id IN (${ph}) AND media_key IS NOT NULL
+       UNION SELECT poster_key FROM posts
+         WHERE author_id IN (${ph}) AND poster_key IS NOT NULL
+       UNION SELECT media_key FROM messages
+         WHERE sender_id IN (${ph}) AND media_key IS NOT NULL
+       LIMIT 200`,
+    ).bind(...ids, ...ids, ...ids, ...ids).all<{ key: string }>()
+      .catch(() => ({ results: [] as Array<{ key: string }> }));
+    const q = (sql: string, binds: unknown[] = ids) =>
+      env.DB.prepare(sql).bind(...binds);
+    await env.DB.batch([
+      q(`DELETE FROM notifications WHERE user_id IN (${ph}) OR actor_id IN (${ph})`, [...ids, ...ids]),
+      q(`DELETE FROM message_reactions WHERE user_id IN (${ph}) OR message_id IN (${guestMessages})`, [...ids, ...ids]),
+      q(`DELETE FROM message_hides WHERE user_id IN (${ph}) OR message_id IN (${guestMessages})`, [...ids, ...ids]),
+      q(`UPDATE messages SET reply_to_id = NULL WHERE reply_to_id IN (${guestMessages})`),
+      q(`UPDATE messages SET forwarded_from_id = NULL WHERE forwarded_from_id IN (${guestMessages})`),
+      q(`DELETE FROM messages WHERE sender_id IN (${ph})`),
+      q(`DELETE FROM poll_votes WHERE user_id IN (${ph})`),
+      q(`DELETE FROM poll_options WHERE poll_id IN (SELECT id FROM polls WHERE post_id IN (${guestPosts}))`),
+      q(`DELETE FROM polls WHERE post_id IN (${guestPosts})`),
+      q(`DELETE FROM save_collection_items WHERE post_id IN (${guestPosts})
+           OR collection_id IN (SELECT id FROM save_collections WHERE user_id IN (${ph}))`, [...ids, ...ids]),
+      q(`DELETE FROM save_collections WHERE user_id IN (${ph})`),
+      q(`DELETE FROM highlight_items WHERE post_id IN (${guestPosts})
+           OR highlight_id IN (SELECT id FROM highlights WHERE user_id IN (${ph}))`, [...ids, ...ids]),
+      q(`UPDATE highlights SET cover_post_id = NULL WHERE cover_post_id IN (${guestPosts})`),
+      q(`DELETE FROM highlights WHERE user_id IN (${ph})`),
+      q(`DELETE FROM reposts WHERE user_id IN (${ph}) OR post_id IN (${guestPosts})`, [...ids, ...ids]),
+      q(`DELETE FROM post_likes WHERE user_id IN (${ph}) OR post_id IN (${guestPosts})`, [...ids, ...ids]),
+      q(`DELETE FROM post_reactions WHERE user_id IN (${ph}) OR post_id IN (${guestPosts})`, [...ids, ...ids]),
+      q(`DELETE FROM post_saves WHERE user_id IN (${ph}) OR post_id IN (${guestPosts})`, [...ids, ...ids]),
+      q(`DELETE FROM post_comments WHERE author_id IN (${ph}) OR post_id IN (${guestPosts})`, [...ids, ...ids]),
+      q(`UPDATE messages SET post_id = NULL WHERE post_id IN (${guestPosts})`),
+      q(`DELETE FROM posts WHERE author_id IN (${ph})`),
+      q(`DELETE FROM follows WHERE follower_id IN (${ph}) OR followee_id IN (${ph})`, [...ids, ...ids]),
+      q(`DELETE FROM blocks WHERE blocker_id IN (${ph}) OR blocked_id IN (${ph})`, [...ids, ...ids]),
+      q(`DELETE FROM close_friends WHERE user_id IN (${ph}) OR friend_id IN (${ph})`, [...ids, ...ids]),
+      q(`DELETE FROM favorite_users WHERE user_id IN (${ph}) OR favorite_id IN (${ph})`, [...ids, ...ids]),
+      q(`DELETE FROM reports WHERE reporter_id IN (${ph}) OR reported_id IN (${ph})`, [...ids, ...ids]),
+      q(`DELETE FROM notes WHERE user_id IN (${ph})`),
+      q(`DELETE FROM saved_gifs WHERE user_id IN (${ph})`),
+      q(`DELETE FROM notification_prefs WHERE user_id IN (${ph})`),
+      q(`DELETE FROM key_backups WHERE user_id IN (${ph})`),
+      q(`DELETE FROM audit_log WHERE user_id IN (${ph})`),
+      q(`DELETE FROM ws_tickets WHERE user_id IN (${ph})`),
+      q(`DELETE FROM refresh_tokens WHERE user_id IN (${ph})`),
+      q(`DELETE FROM conversation_nicknames WHERE setter_id IN (${ph}) OR target_id IN (${ph})`, [...ids, ...ids]),
+      q(`DELETE FROM conversation_prefs WHERE user_id IN (${ph})`),
+      q(`UPDATE conversations SET owner_id = NULL WHERE owner_id IN (${ph})`),
+      q(`DELETE FROM participants WHERE user_id IN (${ph})`),
+      q(`UPDATE users SET invited_by = NULL WHERE invited_by IN (${ph})`),
+      q(`DELETE FROM users WHERE id IN (${ph}) AND is_guest = 1`),
+    ]);
+    await deleteUnreferencedMedia(env, mediaRows.map((r) => r.key), 200);
+  } catch (err) {
+    console.error("guest_purge_failed",
+      err instanceof Error ? err.message : String(err));
+  }
+}
+
 // --- Notifications (migration 0011) --------------------------------
 // One row per event in the recipient's list: like / follow /
 // repost / DM message / comment (migration 0015) / post reaction
@@ -1304,6 +1508,13 @@ async function notify(env: Env, input: {
   const conversationId = input.conversationId ?? null;
   const now = Date.now();
   try {
+    // Block in either direction: never notify across it.
+    const blocked = await env.DB.prepare(
+      `SELECT 1 AS ok FROM blocks
+       WHERE (blocker_id = ? AND blocked_id = ?)
+          OR (blocker_id = ? AND blocked_id = ?)`,
+    ).bind(userId, actorId, actorId, userId).first().catch(() => null);
+    if (blocked) return;
     // Recipient opted out of this category: create nothing (and
     // for messages, do not bump an existing unread row either).
     // Rows already in their list stay; turning a pref off is not
@@ -1635,23 +1846,25 @@ async function reactionsFor(
   env: Env, messageIds: string[], me: string,
 ): Promise<Map<string, ReactionSummary[]>> {
   const byMessage = new Map<string, ReactionSummary[]>();
-  if (messageIds.length === 0) return byMessage;
-  const placeholders = messageIds.map(() => "?").join(",");
+  const ids = [...new Set(messageIds)].slice(0, 100);
+  if (ids.length === 0) return byMessage;
+  const placeholders = ids.map(() => "?").join(",");
+  // Aggregated in SQL; reactor user_ids are never exposed.
   const { results } = await env.DB.prepare(
-    `SELECT message_id, emoji, user_id FROM message_reactions WHERE message_id IN (${placeholders})`,
-  ).bind(...messageIds).all<{ message_id: string; emoji: string; user_id: string }>();
-  const grouped = new Map<string, Map<string, ReactionSummary>>();
+    `SELECT message_id, emoji, COUNT(*) AS count,
+            MAX(user_id = ?) AS mine
+     FROM message_reactions WHERE message_id IN (${placeholders})
+     GROUP BY message_id, emoji`,
+  ).bind(me, ...ids).all<{
+    message_id: string; emoji: string; count: number; mine: number;
+  }>();
   for (const r of results) {
-    if (!grouped.has(r.message_id)) grouped.set(r.message_id, new Map());
-    const byEmoji = grouped.get(r.message_id)!;
-    if (!byEmoji.has(r.emoji)) byEmoji.set(r.emoji, { emoji: r.emoji, count: 0, mine: false, user_ids: [] });
-    const summary = byEmoji.get(r.emoji)!;
-    summary.count += 1;
-    summary.user_ids.push(r.user_id);
-    if (r.user_id === me) summary.mine = true;
+    const list = byMessage.get(r.message_id) ?? [];
+    list.push({ emoji: r.emoji, count: r.count, mine: r.mine === 1 });
+    byMessage.set(r.message_id, list);
   }
-  for (const [messageId, byEmoji] of grouped) {
-    byMessage.set(messageId, [...byEmoji.values()].sort((a, b) => b.count - a.count || a.emoji.localeCompare(b.emoji)));
+  for (const list of byMessage.values()) {
+    list.sort((a, b) => b.count - a.count || a.emoji.localeCompare(b.emoji));
   }
   return byMessage;
 }
@@ -1781,7 +1994,7 @@ async function broadcast(env: Env, conversationId: string, event: unknown): Prom
 async function resolveUsernames(
   env: Env, usernames: unknown, excludeId: string,
 ): Promise<{ users: UserRow[]; missing: string[] } | null> {
-  if (!Array.isArray(usernames) || usernames.length > 200) return null;
+  if (!Array.isArray(usernames) || usernames.length > 100) return null;
   const wanted = [...new Set(
     usernames.filter((u): u is string => typeof u === "string").map((u) => u.toLowerCase()),
   )];
@@ -1811,8 +2024,11 @@ async function searchUsers(
        AND id != ?
        AND is_guest = 0
        AND (is_bot = 1 OR NOT ${testUsernameSql("username")})
+       AND NOT EXISTS (SELECT 1 FROM blocks sb
+         WHERE (sb.blocker_id = ? AND sb.blocked_id = users.id)
+            OR (sb.blocker_id = users.id AND sb.blocked_id = ?))
      ORDER BY ${orderBy} LIMIT 20`,
-  ).bind(like, like, me, ...orderBinds).all<{ id: string }>();
+  ).bind(like, like, me, me, me, ...orderBinds).all<{ id: string }>();
   if (page.length === 0) return [];
   const placeholders = page.map(() => "?").join(",");
   const { results } = await env.DB.prepare(
@@ -2012,9 +2228,13 @@ async function serveMedia(request: Request, env: Env, key: string): Promise<Resp
       headers["Content-Security-Policy"] =
         "default-src 'none'; frame-ancestors 'none'";
     }
-    const inlineSafe = contentType.startsWith("image/") ||
+    // SVG is scriptable XML: served as an attachment so opening
+    // the media URL directly downloads it instead of rendering a
+    // document on the API origin (CSP sandbox stays as well).
+    const inlineSafe = contentType !== "image/svg+xml" &&
+      (contentType.startsWith("image/") ||
       contentType.startsWith("video/") || contentType.startsWith("audio/") ||
-      contentType === "application/pdf" || contentType === "text/plain";
+      contentType === "application/pdf" || contentType === "text/plain");
     if (!inlineSafe) {
       headers["Content-Disposition"] = "attachment";
     }
@@ -2163,15 +2383,21 @@ async function maybeBotReply(
   if (!perUser.allowed || !perBot.allowed) return null;
   // Recent plain-text history only. Encrypted rows are skipped:
   // the server cannot (and must not) read them.
+  // History is ONLY the invoker's own messages plus the bot's
+  // replies: in a group, other members never consented to their
+  // messages being sent to a third-party AI provider.
   const { results } = await env.DB.prepare(
     `SELECT sender_id, body FROM messages
      WHERE conversation_id = ? AND deleted_at IS NULL AND enc = 0
        AND kind = 'text' AND body != ''
-     ORDER BY created_at DESC, id DESC LIMIT 20`,
-  ).bind(conversationId).all<{ sender_id: string; body: string }>();
+       AND sender_id IN (?, ?)
+       AND (expires_at IS NULL OR expires_at > ?)
+     ORDER BY created_at DESC, id DESC LIMIT 10`,
+  ).bind(conversationId, senderId, bot.id, Date.now())
+    .all<{ sender_id: string; body: string }>();
   const history: BotHistoryTurn[] = results.reverse().map((r) => ({
     role: r.sender_id === bot.id ? "model" as const : "user" as const,
-    text: r.body,
+    text: r.body.slice(0, 1000),
   }));
   if (history.length === 0) return null;
   const reply = await callGemini(env.GEMINI_API_KEY, bot.display_name, history)
@@ -2217,6 +2443,15 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
     lastApiOrigin = origin;
     const method = request.method;
 
+    // Fail closed on a missing JWT secret: no signing/verifying
+    // with an empty key, ever. Health stays answerable so the
+    // misconfiguration is visible to uptime checks.
+    if (path !== "/health" &&
+        (typeof env.JWT_SECRET !== "string" || env.JWT_SECRET.trim() === "")) {
+      console.error("jwt_secret_not_configured");
+      return error(request, env, 503, "server_misconfigured",
+        "Server is not configured. Please retry later.");
+    }
     if (method === "OPTIONS") {
       return new Response(null, {
         status: 204,
@@ -2269,9 +2504,9 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
         return error(request, env, 403, "username_premium",
           "Usernames under 5 characters are premium and will be available to buy later.");
       }
-      if (isReservedGuestUsername(username)) {
+      if (isReservedGuestUsername(username) || isReservedUsername(username)) {
         return error(request, env, 400, "reserved_username",
-          "Usernames starting with guest_ are reserved.");
+          "That username is reserved.");
       }
       if (!validPassword(body.password)) {
         return error(request, env, 400, "bad_password", "Password must be 8-128 characters.");
@@ -2326,7 +2561,7 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
       await ensureSavedConversation(env, user.id, user.created_at);
       const session = await issueSession(env, user.id, user.username, 0);
       return json(request, env, {
-        ...session, user: publicUser(user, origin),
+        ...session, user: publicUser(user, origin, user.id),
         recovery_code: recoveryCode,
         invited_by: invitedBy?.username ?? null,
       }, 201);
@@ -2401,28 +2636,35 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
       // works with zero follows). Logged, not hidden.
       try {
         await ensureSavedConversation(env, user.id, now);
+        // Opportunistic expired-guest purge (hourly per isolate,
+        // bounded batch; never blocks guest creation on failure).
+        ctx.waitUntil(purgeExpiredGuests(env));
         await env.DB.batch([
           env.DB.prepare(
             `INSERT OR IGNORE INTO follows
                (follower_id, followee_id, created_at)
              SELECT ?, id, ? FROM users WHERE is_bot = 1`,
           ).bind(user.id, now),
+          // Cheap seed: recent authors from the newest 200 posts
+          // (published-order index walk), NOT a correlated MAX()
+          // over every user x posts.
           env.DB.prepare(
             `INSERT OR IGNORE INTO follows
                (follower_id, followee_id, created_at)
-             SELECT ?, u.id, ? FROM users u
+             SELECT ?, u.id, ? FROM (
+               SELECT author_id, MAX(COALESCE(publish_at, created_at)) AS latest
+               FROM (
+                 SELECT author_id, publish_at, created_at FROM posts
+                 WHERE kind != 'story' AND ${publishedSql("posts")}
+                 ORDER BY COALESCE(publish_at, created_at) DESC, id DESC
+                 LIMIT 200
+               ) GROUP BY author_id
+             ) recent
+             JOIN users u ON u.id = recent.author_id
              WHERE u.is_bot = 0 AND u.is_guest = 0
                AND u.is_private = 0
                AND NOT ${testUsernameSql("u.username")}
-               AND EXISTS (
-                 SELECT 1 FROM posts p
-                 WHERE p.author_id = u.id AND p.kind != 'story'
-                   AND ${publishedSql("p")})
-             ORDER BY (
-               SELECT MAX(COALESCE(p2.publish_at, p2.created_at))
-               FROM posts p2
-               WHERE p2.author_id = u.id AND p2.kind != 'story'
-                 AND ${publishedSql("p2")}) DESC
+             ORDER BY recent.latest DESC
              LIMIT 20`,
           ).bind(user.id, now),
         ]);
@@ -2432,7 +2674,7 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
       }
       const session = await issueSession(env, user.id, user.username, 0);
       return json(request, env, {
-        requires_totp: false, ...session, user: publicUser(user, origin),
+        requires_totp: false, ...session, user: publicUser(user, origin, user.id),
         is_guest: true, guest_expires_at: guestExpiresAt,
       });
     }
@@ -2441,6 +2683,12 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
       const body = await readJson(request);
       if (!body) return error(request, env, 400, "bad_json", "Invalid JSON body.");
       const username = typeof body.username === "string" ? body.username.toLowerCase() : "";
+      // Per-IP ceiling in addition to per IP+username: rotating
+      // usernames must not multiply the guessing budget.
+      const ipLimit = await checkRateLimit(
+        env.DB, `login_ip:${clientIp(request)}`, 30,
+      );
+      if (!ipLimit.allowed) return rateLimited(request, env, ipLimit);
       const limit = await checkRateLimit(
         env.DB, `login:${clientIp(request)}:${username.slice(0, 64)}`, 10,
       );
@@ -2494,7 +2742,7 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
       const session = await issueSession(
         env, row.id, row.username, row.token_version);
       return json(request, env, {
-        requires_totp: false, ...session, user: publicUser(row, origin),
+        requires_totp: false, ...session, user: publicUser(row, origin, row.id),
       });
     }
 
@@ -2584,7 +2832,7 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
       const session = await issueSession(
         env, row.id, row.username, row.token_version);
       return json(request, env, {
-        requires_totp: false, ...session, user: publicUser(row, origin),
+        requires_totp: false, ...session, user: publicUser(row, origin, row.id),
         ...(rotatedRecoveryCode
           ? { recovery_code: rotatedRecoveryCode } : {}),
       });
@@ -2725,6 +2973,10 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
       const body = await readJson(request);
       if (!body) return error(request, env, 400, "bad_json", "Invalid JSON body.");
       const username = typeof body.username === "string" ? body.username.toLowerCase() : "";
+      const ipLimit = await checkRateLimit(
+        env.DB, `reset_ip:${clientIp(request)}`, 15,
+      );
+      if (!ipLimit.allowed) return rateLimited(request, env, ipLimit);
       const limit = await checkRateLimit(
         env.DB, `reset:${clientIp(request)}:${username.slice(0, 64)}`, 5,
       );
@@ -2791,14 +3043,21 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
     const publicUserMatch = path.match(/^\/users\/([^/]+)(\/posts|\/reposts|\/highlights|\/followers|\/following)?$/);
     if (publicUserMatch && method === "GET" &&
         decodeURIComponent(publicUserMatch[1]).toLowerCase() !== "search") {
+      // Anonymous + expensive: rate-limit by IP before any DB work.
+      const profileLimit = await checkRateLimit(
+        env.DB, `public_profile:${clientIp(request)}`, 60);
+      if (!profileLimit.allowed) return rateLimited(request, env, profileLimit);
       const username = decodeURIComponent(publicUserMatch[1]).toLowerCase();
+      if (username.length > 64) {
+        return error(request, env, 404, "not_found", "No such user.");
+      }
       const maybeAuth = await authenticate(request, env);
       const meOpt = maybeAuth?.sub ?? "";
       const row = await env.DB.prepare(
         "SELECT id, username, display_name, bio, avatar_key, is_bot, is_guest, guest_expires_at, is_private, public_key, created_at FROM users WHERE username = ?",
       ).bind(username).first<UserRow>();
       if (!row) return error(request, env, 404, "not_found", "No such user.");
-      const limit = Math.min(Math.max(parseInt(url.searchParams.get("limit") ?? "30", 10) || 30, 1), 100);
+      const limit = Math.min(Math.max(parseInt(url.searchParams.get("limit") ?? "30", 10) || 30, 1), 50);
       const sub = publicUserMatch[2] ?? "";
       // Private account + non-follower: every content tab is empty
       // (the profile payload itself still renders name/avatar/counts
@@ -2825,9 +3084,9 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
         // extra row decides has_more; no COUNT query.
         const kind = sub.slice(1) as "followers" | "following";
         const pageLimit = Math.min(Math.max(
-          parseInt(url.searchParams.get("limit") ?? "50", 10) || 50, 1), 100);
+          parseInt(url.searchParams.get("limit") ?? "50", 10) || 50, 1), 50);
         const offset = Math.min(Math.max(
-          parseInt(url.searchParams.get("offset") ?? "0", 10) || 0, 0), 10000);
+          parseInt(url.searchParams.get("offset") ?? "0", 10) || 0, 0), 1000);
         const joinCol = kind === "followers" ? "f.follower_id" : "f.followee_id";
         const whereCol = kind === "followers" ? "f.followee_id" : "f.follower_id";
         const { results } = await env.DB.prepare(
@@ -2902,6 +3161,9 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
     // excluded except a missing post or an expired story (404).
     const publicPostMatch = path.match(/^\/posts\/([^/]+)$/);
     if (publicPostMatch && method === "GET") {
+      const postLimit = await checkRateLimit(
+        env.DB, `public_post:${clientIp(request)}`, 120);
+      if (!postLimit.allowed) return rateLimited(request, env, postLimit);
       const maybeAuth = await authenticate(request, env);
       const [post] = await fetchPosts(
         env, origin, maybeAuth?.sub ?? "",
@@ -3251,15 +3513,24 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
         return error(request, env, 400, "bad_blob",
           "blob must be a non-empty string up to 64 KB.");
       }
+      // Replacing the backup destroys the old one: password
+      // (+ TOTP when on) required, change audit-logged.
+      if (!(await verifySensitiveAuth(env, me, body))) {
+        return error(request, env, 401, "reauth_required",
+          "Enter your password (and two-factor code if enabled) to change your key backup.");
+      }
       const now = Date.now();
       await env.DB.prepare(
         `INSERT INTO key_backups (user_id, blob, updated_at) VALUES (?, ?, ?)
          ON CONFLICT(user_id) DO UPDATE SET blob = excluded.blob,
            updated_at = excluded.updated_at`,
       ).bind(me, blob, now).run();
+      await auditLog(env, request, me, "key_backup_changed");
       return json(request, env, { ok: true, updated_at: now });
     }
     if (path === "/me/key-backup" && method === "GET") {
+      const limit = await checkRateLimit(env.DB, `key_backup_get:${me}`, 30);
+      if (!limit.allowed) return rateLimited(request, env, limit);
       const row = await env.DB.prepare(
         "SELECT blob, updated_at FROM key_backups WHERE user_id = ?",
       ).bind(me).first<{ blob: string; updated_at: number }>();
@@ -3267,8 +3538,16 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
       return json(request, env, row);
     }
     if (path === "/me/key-backup" && method === "DELETE") {
+      const limit = await checkRateLimit(env.DB, `key_backup:${me}`, 10);
+      if (!limit.allowed) return rateLimited(request, env, limit);
+      const body = await readJson(request);
+      if (!(await verifySensitiveAuth(env, me, body))) {
+        return error(request, env, 401, "reauth_required",
+          "Enter your password (and two-factor code if enabled) to delete your key backup.");
+      }
       await env.DB.prepare("DELETE FROM key_backups WHERE user_id = ?")
         .bind(me).run();
+      await auditLog(env, request, me, "key_backup_deleted");
       return json(request, env, { ok: true });
     }
 
@@ -3376,6 +3655,71 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
       });
     }
 
+    // Lightweight badge poll: one query, counts capped at 1000.
+    // messages = unread messages across my conversations (not
+    // deleted/expired/hidden, past my read + clear watermarks).
+    if (path === "/me/unread-counts" && method === "GET") {
+      const limit = await checkRateLimit(env.DB, `unread_counts:${me}`, 180);
+      if (!limit.allowed) return rateLimited(request, env, limit);
+      const now = Date.now();
+      const row = await env.DB.prepare(
+        `SELECT
+           (SELECT COUNT(*) FROM (
+              SELECT 1 FROM notifications
+              WHERE user_id = ? AND read_at IS NULL LIMIT 1000
+            )) AS notifications,
+           (SELECT COUNT(*) FROM (
+              SELECT 1 FROM participants p
+              JOIN messages m ON m.conversation_id = p.conversation_id
+              LEFT JOIN conversation_prefs pref
+                ON pref.user_id = p.user_id
+               AND pref.conversation_id = p.conversation_id
+              WHERE p.user_id = ?
+                AND m.sender_id != ?
+                AND m.deleted_at IS NULL
+                AND (m.expires_at IS NULL OR m.expires_at > ?)
+                AND m.created_at > COALESCE(p.last_read_at, 0)
+                AND m.created_at > COALESCE(pref.cleared_before_at, 0)
+                AND NOT EXISTS (SELECT 1 FROM message_hides h
+                                WHERE h.message_id = m.id AND h.user_id = ?)
+              LIMIT 1000
+            )) AS messages`,
+      ).bind(me, me, me, now, me).first<{
+        notifications: number; messages: number;
+      }>();
+      return json(request, env, {
+        messages: row?.messages ?? 0,
+        notifications: row?.notifications ?? 0,
+      });
+    }
+
+    // Follow/block state vs one user, one seek (profile buttons
+    // without the full profile bundle).
+    const followStateMatch = path.match(/^\/users\/([^/]+)\/follow-state$/);
+    if (followStateMatch && method === "GET") {
+      const username = decodeURIComponent(followStateMatch[1]).toLowerCase();
+      const row = await env.DB.prepare(
+        `SELECT u.username AS username,
+                EXISTS(SELECT 1 FROM follows
+                       WHERE follower_id = ? AND followee_id = u.id) AS following,
+                EXISTS(SELECT 1 FROM follows
+                       WHERE follower_id = u.id AND followee_id = ?) AS followed_by,
+                EXISTS(SELECT 1 FROM blocks
+                       WHERE blocker_id = ? AND blocked_id = u.id) AS blocked
+         FROM users u WHERE u.username = ?`,
+      ).bind(me, me, me, username).first<{
+        username: string; following: number;
+        followed_by: number; blocked: number;
+      }>();
+      if (!row) return error(request, env, 404, "not_found", "No such user.");
+      return json(request, env, {
+        username: row.username,
+        following: row.following === 1,
+        followed_by: row.followed_by === 1,
+        blocked: row.blocked === 1,
+      });
+    }
+
     const notifReadMatch = path.match(/^\/notifications\/([^/]+)\/read$/);
     if (method === "POST" &&
         (path === "/notifications/read" || path === "/notifications/read-all" ||
@@ -3478,7 +3822,7 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
     if (path === "/me" && method === "GET") {
       const row = await myRow();
       if (!row) return error(request, env, 404, "not_found", "User not found.");
-      const limit = Math.min(Math.max(parseInt(url.searchParams.get("limit") ?? "30", 10) || 30, 1), 100);
+      const limit = Math.min(Math.max(parseInt(url.searchParams.get("limit") ?? "30", 10) || 30, 1), 50);
       const payload = await profilePayload(env, row, origin, me, limit);
       // Badge count rides along so a client that already fetches
       // /me needs no second call (GET /notifications also returns
@@ -3508,7 +3852,7 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
           if (current.is_guest === 1 || current.is_bot === 1) return error(request, env, 403, "username_locked", "Guest accounts cannot change username. Upgrade to a real account first.");
           if (!validUsername(next)) return error(request, env, 400, "bad_username", "Username must be 5-24 chars: a-z, 0-9, underscore.");
           if (next.length < 5) return error(request, env, 403, "username_premium", "Usernames under 5 characters are premium and will be available to buy later.");
-          if (isReservedGuestUsername(next)) return error(request, env, 400, "reserved_username", "Usernames starting with guest_ are reserved.");
+          if (isReservedGuestUsername(next) || isReservedUsername(next)) return error(request, env, 400, "reserved_username", "That username is reserved.");
           const last = (current as any).username_changed_at as number | null;
           const COOLDOWN = 15 * 24 * 60 * 60 * 1000;
           if (last && Date.now() - last < COOLDOWN) {
@@ -3555,8 +3899,23 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
         if (!Array.isArray(body.bio_links) || body.bio_links.length > 5 || body.bio_links.some((x:any)=>typeof x!=="string" || !/^https:\/\//.test(x) || x.length>300)) return error(request, env, 400, "bad_bio_links", "bio_links must be up to 5 https URLs.");
         sets.push("bio_links = ?"); binds.push(JSON.stringify(body.bio_links));
       }
+      let oldCoverKey: string | null = null;
       if (body.cover_key !== undefined) {
         if (body.cover_key !== null && (typeof body.cover_key!=="string" || !/^[A-Za-z0-9][A-Za-z0-9/_.-]*$/.test(body.cover_key))) return error(request, env, 400, "bad_cover", "cover_key must be an uploaded media key or null.");
+        if (typeof body.cover_key === "string") {
+          // Only my own uploaded image may become my cover.
+          const coverMedia = await env.DB.prepare(
+            "SELECT owner_id, content_type FROM media_objects WHERE key = ?",
+          ).bind(body.cover_key).first<{ owner_id: string; content_type: string }>();
+          if (!coverMedia || coverMedia.owner_id !== me ||
+              !coverMedia.content_type.startsWith("image/")) {
+            return error(request, env, 400, "bad_cover", "cover_key must be an image you uploaded.");
+          }
+        }
+        const currentCover = await env.DB.prepare(
+          "SELECT cover_key FROM users WHERE id = ?",
+        ).bind(me).first<{ cover_key: string | null }>();
+        oldCoverKey = currentCover?.cover_key ?? null;
         sets.push("cover_key = ?"); binds.push(body.cover_key);
       }
       if (sets.length === 0 && avatarField === undefined) return error(request, env, 400, "nothing_to_update", "Send display_name, bio, is_private and/or avatar_key: null.");
@@ -3564,8 +3923,11 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
         await env.DB.prepare(`UPDATE users SET ${sets.join(", ")} WHERE id = ?`).bind(...binds, me).run();
       }
       if (avatarField === null) await removeProfileAvatar(env, me);
+      if (oldCoverKey && oldCoverKey !== body.cover_key) {
+        await deleteUnreferencedMedia(env, [oldCoverKey]);
+      }
       const row = await myRow();
-      return json(request, env, { user: publicUser(row!, origin) });
+      return json(request, env, { user: publicUser(row!, origin, me) });
     }
 
 
@@ -3575,7 +3937,7 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
     // rewards, and the list is my invitees' public profiles (the
     // same fields a profile page shows anyone).
     if (path === "/me/invites" && method === "GET") {
-      const limit = Math.min(Math.max(parseInt(url.searchParams.get("limit") ?? "500", 10) || 500, 1), 500);
+      const limit = Math.min(Math.max(parseInt(url.searchParams.get("limit") ?? "100", 10) || 100, 1), 100);
       const { results } = await env.DB.prepare(
         `SELECT id, username, display_name, bio, avatar_key, is_bot,
                 is_private, public_key, created_at
@@ -3611,7 +3973,7 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
     // of my rows, not a poll endpoint. Lists are capped and the
     // caps/truncation are stated in the document itself.
     if (path === "/me/export" && method === "GET") {
-      const limit = await checkRateLimit(env.DB, `export:${me}`, 5);
+      const limit = await checkRateLimit(env.DB, `export:${me}`, 5, 3_600_000);
       if (!limit.allowed) return rateLimited(request, env, limit);
       const row = await myRow();
       if (!row) return error(request, env, 404, "not_found", "User not found.");
@@ -3620,8 +3982,8 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
       await purgeExpired(env);
       await purgeExpiredStories(env);
       const CAPS = {
-        posts: 5000, comments: 5000, messages: 10000,
-        conversations: 1000, follows: 5000, media: 5000,
+        posts: 1000, comments: 1000, messages: 2000,
+        conversations: 200, follows: 1000, media: 1000,
       };
       const [
         invitedByRow, inviteCountRow, postsRes, commentsRes,
@@ -3692,7 +4054,7 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
           `SELECT hi.highlight_id AS highlight_id, hi.post_id AS post_id,
                   hi.created_at AS created_at
            FROM highlight_items hi JOIN highlights h ON h.id = hi.highlight_id
-           WHERE h.user_id = ? ORDER BY hi.created_at ASC LIMIT 5000`,
+           WHERE h.user_id = ? ORDER BY hi.created_at ASC LIMIT 1000`,
         ).bind(me).all<Record<string, unknown>>(),
         env.DB.prepare(
           `SELECT key, content_type, size, name, storage, created_at
@@ -3713,7 +4075,7 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
            JOIN users u ON u.id = p.user_id
            WHERE p.conversation_id IN (
              SELECT conversation_id FROM participants WHERE user_id = ?)
-           ORDER BY p.conversation_id, u.username LIMIT 20000`,
+           ORDER BY p.conversation_id, u.username LIMIT 2000`,
         ).bind(me).all<Record<string, unknown>>(),
         env.DB.prepare(
           `SELECT id, conversation_id, kind, body, enc, iv, media_key,
@@ -3727,7 +4089,7 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
         env.DB.prepare(
           `SELECT action, detail, ip, user_agent, created_at
            FROM audit_log WHERE user_id = ?
-           ORDER BY created_at DESC, id DESC LIMIT 1000`,
+           ORDER BY created_at DESC, id DESC LIMIT 200`,
         ).bind(me).all<Record<string, unknown>>()
           .catch(() => ({ results: [] as Array<Record<string, unknown>> })),
       ]);
@@ -3768,7 +4130,7 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
         ],
         caps: CAPS,
         profile: {
-          ...publicUser(row, origin),
+          ...publicUser(row, origin, me),
           invited_by: invitedByRow?.username ?? null,
           invite_count: inviteCountRow?.n ?? 0,
           invite_link: inviteLinkFor(row.username),
@@ -3895,10 +4257,12 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
       // the ones left empty) and media keys I own (to delete the
       // R2 objects the batch removes from D1).
       const myConversations = await env.DB.prepare(
-        "SELECT conversation_id FROM participants WHERE user_id = ?",
+        "SELECT conversation_id FROM participants WHERE user_id = ? LIMIT 500",
       ).bind(me).all<{ conversation_id: string }>();
+      // Bounded: D1 bytes are deleted by owner-subquery in the
+      // batch regardless; this list only drives R2/cache cleanup.
       const myMedia = await env.DB.prepare(
-        "SELECT key, storage FROM media_objects WHERE owner_id = ?",
+        "SELECT key, storage FROM media_objects WHERE owner_id = ? LIMIT 200",
       ).bind(me).all<{ key: string; storage: string }>();
       // Keys my content references but someone else owns (a forward,
       // a poster): after the batch, any of these that nothing
@@ -3912,7 +4276,7 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
            WHERE sender_id = ? AND media_key IS NOT NULL
          UNION SELECT avatar_key FROM users
            WHERE id = ? AND avatar_key IS NOT NULL
-         LIMIT 1000`,
+         LIMIT 200`,
       ).bind(me, me, me, me).all<{ key: string }>()
         .catch(() => ({ results: [] as Array<{ key: string }> }));
       const myPosts = "SELECT id FROM posts WHERE author_id = ?";
@@ -3948,6 +4312,20 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
            WHERE cover_post_id IN (${myPosts})`,
         ).bind(me),
         env.DB.prepare("DELETE FROM highlights WHERE user_id = ?").bind(me),
+        env.DB.prepare("DELETE FROM poll_votes WHERE user_id = ?").bind(me),
+        env.DB.prepare(
+          `DELETE FROM poll_options WHERE poll_id IN (
+             SELECT id FROM polls WHERE post_id IN (${myPosts}))`,
+        ).bind(me),
+        env.DB.prepare(
+          `DELETE FROM polls WHERE post_id IN (${myPosts})`).bind(me),
+        env.DB.prepare(
+          `DELETE FROM save_collection_items
+           WHERE post_id IN (${myPosts})
+              OR collection_id IN (
+                SELECT id FROM save_collections WHERE user_id = ?)`,
+        ).bind(me, me),
+        env.DB.prepare("DELETE FROM save_collections WHERE user_id = ?").bind(me),
         // Posts and everything hanging off them (mine or others').
         env.DB.prepare(`DELETE FROM reposts WHERE user_id = ? OR post_id IN (${myPosts})`).bind(me, me),
         env.DB.prepare(`DELETE FROM post_likes WHERE user_id = ? OR post_id IN (${myPosts})`).bind(me, me),
@@ -4096,8 +4474,8 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
       // content referenced: delete once unreferenced (a key the
       // owner still uses elsewhere is kept by the reference check).
       await deleteUnreferencedMedia(
-        env, referencedMedia.results.map((r) => r.key), 1000);
-      for (const media of myMedia.results) {
+        env, referencedMedia.results.map((r) => r.key), 200);
+      for (const media of myMedia.results.slice(0, 50)) {
         await purgeMediaCache(media.key);
       }
       // Kill this isolate's cached auth/prefs/saved entries so the
@@ -4320,7 +4698,9 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
     // only (views, likes, reposts, shares). No demographics exist
     // in this system, so none are invented here.
     if (path === "/me/insights" && method === "GET") {
-      const limit = Math.min(Math.max(parseInt(url.searchParams.get("limit") ?? "50", 10) || 50, 1), 100);
+      const insightsLimit = await checkRateLimit(env.DB, `insights:${me}`, 30);
+      if (!insightsLimit.allowed) return rateLimited(request, env, insightsLimit);
+      const limit = Math.min(Math.max(parseInt(url.searchParams.get("limit") ?? "50", 10) || 50, 1), 50);
       const published = publishedSql("p");
       const totals = await env.DB.prepare(
         `SELECT
@@ -4495,20 +4875,27 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
     // only the public half here as a JWK. The server is a directory,
     // never a key holder: private keys never leave the device.
     if (path === "/me/public-key" && method === "PUT") {
+      const limit = await checkRateLimit(env.DB, `public_key:${me}`, 10);
+      if (!limit.allowed) return rateLimited(request, env, limit);
       const body = await readJson(request);
       if (!body || !("public_key" in body)) {
         return error(request, env, 400, "bad_public_key", "Send {public_key: <EC P-256 JWK>} or {public_key: null} to clear.");
       }
-      if (body.public_key === null) {
-        await env.DB.prepare("UPDATE users SET public_key = NULL WHERE id = ?").bind(me).run();
-        return json(request, env, { ok: true, username: auth.username, public_key: null });
-      }
-      const jwk = validPublicKeyJwk(body.public_key);
-      if (!jwk) {
+      const jwk = body.public_key === null
+        ? null : validPublicKeyJwk(body.public_key);
+      if (body.public_key !== null && !jwk) {
         return error(request, env, 400, "bad_public_key", "public_key must be an EC P-256 JWK: {kty: 'EC', crv: 'P-256', x, y}.");
       }
+      // A bare token must not silently swap the key future DMs
+      // encrypt to: password (+ TOTP when on) + audit log.
+      if (!(await verifySensitiveAuth(env, me, body))) {
+        return error(request, env, 401, "reauth_required",
+          "Enter your password (and two-factor code if enabled) to change your encryption key.");
+      }
       await env.DB.prepare("UPDATE users SET public_key = ? WHERE id = ?")
-        .bind(JSON.stringify(jwk), me).run();
+        .bind(jwk ? JSON.stringify(jwk) : null, me).run();
+      await auditLog(env, request, me, "public_key_changed",
+        jwk ? "Public key published/replaced" : "Public key cleared");
       return json(request, env, { ok: true, username: auth.username, public_key: jwk });
     }
 
@@ -4527,7 +4914,7 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
     // --- Saved GIFs ---------------------------------------------------
     if (path === "/me/gifs" && method === "GET") {
       const { results } = await env.DB.prepare(
-        "SELECT gif_url AS url, created_at FROM saved_gifs WHERE user_id = ? ORDER BY created_at DESC, gif_url",
+        "SELECT gif_url AS url, created_at FROM saved_gifs WHERE user_id = ? ORDER BY created_at DESC, gif_url LIMIT 500",
       ).bind(me).all<{ url: string; created_at: number }>();
       return json(request, env, { gifs: results });
     }
@@ -4572,6 +4959,8 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
     }
 
     if (path === "/me/avatar" && method === "POST") {
+      const avatarLimit = await checkRateLimit(env.DB, `avatar:${me}`, 20);
+      if (!avatarLimit.allowed) return rateLimited(request, env, avatarLimit);
       let bytes: ArrayBuffer;
       let contentType: string;
       let filename: string | null = request.headers.get("X-Filename");
@@ -4593,9 +4982,16 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
         return error(request, env, 413, "too_large", "Avatar must be at most 5 MB.");
       }
       contentType = normalizeContentType(contentType);
-      if (!contentType.startsWith("image/")) {
+      // Sniffed type is the authority; declared image/* with
+      // unrecognizable bytes is rejected, not stored.
+      const sniffedAvatar = sniffContentType(new Uint8Array(bytes));
+      if (!sniffedAvatar || !sniffedAvatar.startsWith("image/")) {
         return error(request, env, 400, "bad_type", "Avatar must be an image.");
       }
+      contentType = sniffedAvatar;
+      const oldAvatar = await env.DB.prepare(
+        "SELECT avatar_key FROM users WHERE id = ?",
+      ).bind(me).first<{ avatar_key: string | null }>();
       const key = `avatars/${me}/${crypto.randomUUID()}.${extensionFor(filename, contentType)}`;
       try {
         await storeMedia(env, me, key, bytes, contentType, filename);
@@ -4604,9 +5000,12 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
         return error(request, env, 502, "storage_failed", "Could not store the upload. Please retry.");
       }
       await env.DB.prepare("UPDATE users SET avatar_key = ? WHERE id = ?").bind(key, me).run();
+      if (oldAvatar?.avatar_key && oldAvatar.avatar_key !== key) {
+        await deleteUnreferencedMedia(env, [oldAvatar.avatar_key]);
+      }
       const row = await myRow();
       return json(request, env, {
-        avatar_key: key, avatar_url: mediaUrl(origin, key), user: publicUser(row!, origin),
+        avatar_key: key, avatar_url: mediaUrl(origin, key), user: publicUser(row!, origin, me),
       });
     }
 
@@ -4615,7 +5014,7 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
       const row = await myRow();
       return json(request, env, {
         ok: true, avatar_key: null, avatar_url: null,
-        user: row ? publicUser(row, origin) : null,
+        user: row ? publicUser(row, origin, me) : null,
       });
     }
 
@@ -4650,58 +5049,166 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
     // a visible-post count so the UI can render a tag row.
 
     if (path === "/trending/hashtags" && method === "GET") {
+      const trendingLimit = await checkRateLimit(env.DB, `trending:${me}`, 60);
+      if (!trendingLimit.allowed) return rateLimited(request, env, trendingLimit);
       const since = Date.now() - 7*24*3600*1000;
-      const {results} = await env.DB.prepare("SELECT caption FROM posts WHERE kind!='story' AND created_at>? ORDER BY created_at DESC LIMIT 500").bind(since).all<any>();
+      // Bounded scan: newest 200 visible captions only (private,
+      // guest, test-pattern and blocked authors excluded).
+      const {results} = await env.DB.prepare(
+        `SELECT substr(p.caption, 1, 500) AS caption
+         FROM posts p JOIN users u ON u.id = p.author_id
+         WHERE p.kind != 'story' AND p.created_at > ?
+           AND ${publishedSql("p")} AND ${visibleAuthorSql()}
+           AND (u.is_private = 0 OR p.author_id = ?)
+           AND NOT EXISTS (SELECT 1 FROM blocks tb
+             WHERE (tb.blocker_id = ? AND tb.blocked_id = p.author_id)
+                OR (tb.blocker_id = p.author_id AND tb.blocked_id = ?))
+         ORDER BY p.created_at DESC LIMIT 200`,
+      ).bind(since, me, me, me).all<{ caption: string }>();
       const counts=new Map<string,number>();
       for(const r of results) for(const m of String(r.caption||"").toLowerCase().matchAll(/#([a-z0-9_\u0600-\u06ff]{1,64})/g)) counts.set(m[1],(counts.get(m[1])||0)+1);
       return json(request, env, {hashtags:[...counts].map(([tag,post_count])=>({tag,post_count})).sort((a,b)=>b.post_count-a.post_count).slice(0,20)});
     }
     if (path === "/suggestions" && method === "GET") {
-      const {results:users} = await env.DB.prepare(`SELECT id,username,display_name,bio,avatar_key,is_bot,is_private,public_key,created_at,bio_links,cover_key FROM users WHERE id!=? AND COALESCE(is_guest,0)=0 AND id NOT IN (SELECT followee_id FROM follows WHERE follower_id=?) ORDER BY is_bot DESC, created_at DESC LIMIT 10`).bind(me,me).all<UserRow>().catch(()=>({results:[] as UserRow[]}));
-      const {results:groups} = await env.DB.prepare(`SELECT c.id,c.kind,c.title,c.avatar_key,(SELECT COUNT(*) FROM participants pp WHERE pp.conversation_id=c.id) AS member_count FROM conversations c WHERE c.kind IN ('group','channel') AND NOT EXISTS(SELECT 1 FROM participants pm WHERE pm.conversation_id=c.id AND pm.user_id=?) ORDER BY member_count DESC LIMIT 10`).bind(me).all<any>();
+      const suggestionsLimit = await checkRateLimit(env.DB, `suggestions:${me}`, 60);
+      if (!suggestionsLimit.allowed) return rateLimited(request, env, suggestionsLimit);
+      const {results:users} = await env.DB.prepare(
+        `SELECT id,username,display_name,bio,avatar_key,is_bot,is_private,public_key,created_at,bio_links,cover_key
+         FROM users
+         WHERE id != ? AND COALESCE(is_guest,0) = 0
+           AND (is_bot = 1 OR NOT ${testUsernameSql("username")})
+           AND NOT EXISTS (SELECT 1 FROM follows sf
+             WHERE sf.follower_id = ? AND sf.followee_id = users.id)
+           AND NOT EXISTS (SELECT 1 FROM blocks sb
+             WHERE (sb.blocker_id = ? AND sb.blocked_id = users.id)
+                OR (sb.blocker_id = users.id AND sb.blocked_id = ?))
+         ORDER BY is_bot DESC, created_at DESC LIMIT 10`,
+      ).bind(me, me, me, me).all<UserRow>().catch(()=>({results:[] as UserRow[]}));
+      // Member counts only for the newest 50 candidate groups,
+      // not every group/channel in the table.
+      const {results:groups} = await env.DB.prepare(
+        `SELECT c.id,c.kind,c.title,c.avatar_key,
+                (SELECT COUNT(*) FROM participants pp WHERE pp.conversation_id=c.id) AS member_count
+         FROM (SELECT id,kind,title,avatar_key,created_at FROM conversations
+               WHERE kind IN ('group','channel')
+               ORDER BY created_at DESC LIMIT 50) c
+         WHERE NOT EXISTS(SELECT 1 FROM participants pm WHERE pm.conversation_id=c.id AND pm.user_id=?)
+         ORDER BY member_count DESC LIMIT 10`,
+      ).bind(me).all<any>();
       return json(request, env, {users:users.map(u=>publicUser(u,origin)), groups:groups.map((g:any)=>({...g,avatar_url:mediaUrl(origin,g.avatar_key??null)}))});
     }
     if (path === "/me/collections" && method === "GET") {
-      const {results} = await env.DB.prepare("SELECT c.*,(SELECT COUNT(*) FROM save_collection_items i WHERE i.collection_id=c.id) AS item_count FROM save_collections c WHERE user_id=? ORDER BY created_at DESC").bind(me).all<any>();
+      const {results} = await env.DB.prepare(
+        "SELECT c.*,(SELECT COUNT(*) FROM save_collection_items i WHERE i.collection_id=c.id) AS item_count FROM save_collections c WHERE user_id=? ORDER BY created_at DESC LIMIT 100",
+      ).bind(me).all<any>();
       return json(request, env, {collections:results});
     }
     if (path === "/me/collections" && method === "POST") {
-      const body=await readJson(request); const name=String(body?.name||"").trim().slice(0,60);
-      if(!name) return error(request,env,400,"bad_name","name required");
-      const id=crypto.randomUUID(); await env.DB.prepare("INSERT INTO save_collections (id,user_id,name,created_at) VALUES (?,?,?,?)").bind(id,me,name,Date.now()).run();
+      const collLimit = await checkRateLimit(env.DB, `collections:${me}`, 30);
+      if (!collLimit.allowed) return rateLimited(request, env, collLimit);
+      const body=await readJson(request);
+      const name=typeof body?.name === "string" ? body.name.trim() : "";
+      if(!name || name.length > 60) return error(request,env,400,"bad_name","name must be 1-60 characters.");
+      const count = await env.DB.prepare(
+        "SELECT COUNT(*) AS n FROM save_collections WHERE user_id = ?",
+      ).bind(me).first<{ n: number }>();
+      if ((count?.n ?? 0) >= 50) {
+        return error(request, env, 400, "collection_limit", "At most 50 collections.");
+      }
+      const id=crypto.randomUUID();
+      await env.DB.prepare("INSERT INTO save_collections (id,user_id,name,created_at) VALUES (?,?,?,?)").bind(id,me,name,Date.now()).run();
       return json(request,env,{collection:{id,name,item_count:0}},201);
     }
     const collMatch = path.match(/^\/me\/collections\/([^/]+)\/items$/);
     if (collMatch && method === "POST") {
+      const collLimit = await checkRateLimit(env.DB, `collections:${me}`, 60);
+      if (!collLimit.allowed) return rateLimited(request, env, collLimit);
       const body=await readJson(request);
-      const own=await env.DB.prepare("SELECT id FROM save_collections WHERE id=? AND user_id=?").bind(collMatch[1],me).first();
+      const collectionId = decodeURIComponent(collMatch[1]);
+      const own=await env.DB.prepare("SELECT id FROM save_collections WHERE id=? AND user_id=?").bind(collectionId,me).first();
       if(!own) return error(request,env,404,"not_found","Collection not found.");
-      await env.DB.prepare("INSERT OR IGNORE INTO save_collection_items (collection_id,post_id,created_at) VALUES (?,?,?)").bind(collMatch[1],String(body?.post_id||""),Date.now()).run();
+      const postId = typeof body?.post_id === "string" ? body.post_id : "";
+      if (!postId || postId.length > 128) {
+        return error(request, env, 400, "bad_post_id", "Send post_id.");
+      }
+      const post = await env.DB.prepare(
+        "SELECT id, author_id, kind, created_at, publish_at FROM posts WHERE id = ?",
+      ).bind(postId).first<{ id: string; author_id: string; kind: string; created_at: number; publish_at: number | null }>();
+      if (!post || isExpiredStory(post.kind, post.created_at) ||
+          isScheduledPost(post.publish_at) ||
+          !(await canViewAuthor(env, post.author_id, me))) {
+        return error(request, env, 404, "not_found", "No such post.");
+      }
+      const itemCount = await env.DB.prepare(
+        "SELECT COUNT(*) AS n FROM save_collection_items WHERE collection_id = ?",
+      ).bind(collectionId).first<{ n: number }>();
+      const existingItem = await env.DB.prepare(
+        "SELECT 1 AS ok FROM save_collection_items WHERE collection_id = ? AND post_id = ?",
+      ).bind(collectionId, postId).first();
+      if (!existingItem && (itemCount?.n ?? 0) >= 500) {
+        return error(request, env, 400, "collection_full", "A collection holds at most 500 posts.");
+      }
+      await env.DB.prepare("INSERT OR IGNORE INTO save_collection_items (collection_id,post_id,created_at) VALUES (?,?,?)").bind(collectionId,postId,Date.now()).run();
       return json(request,env,{ok:true});
     }
     const pollMatch = path.match(/^\/posts\/([^/]+)\/poll(?:\/vote)?$/);
     if (pollMatch && (method==="GET"||method==="POST")) {
-      const poll:any=await env.DB.prepare("SELECT * FROM polls WHERE post_id=?").bind(pollMatch[1]).first();
+      const pollLimit = await checkRateLimit(
+        env.DB, `poll:${me}`, method === "POST" ? 60 : 120);
+      if (!pollLimit.allowed) return rateLimited(request, env, pollLimit);
+      const postId = decodeURIComponent(pollMatch[1]);
+      // Gates: post exists, published, story not expired, viewer
+      // may see the author (private/block). A poll on a hidden
+      // post is itself hidden.
+      const post = await env.DB.prepare(
+        "SELECT id, author_id, kind, created_at, publish_at FROM posts WHERE id = ?",
+      ).bind(postId).first<{ id: string; author_id: string; kind: string; created_at: number; publish_at: number | null }>();
+      if (!post || isExpiredStory(post.kind, post.created_at) ||
+          isScheduledPost(post.publish_at) ||
+          !(await canViewAuthor(env, post.author_id, me))) {
+        return error(request, env, 404, "not_found", "No such post.");
+      }
+      const poll:any=await env.DB.prepare("SELECT * FROM polls WHERE post_id=?").bind(postId).first();
       if(!poll) return error(request,env,404,"not_found","No poll on this post.");
-      if(method==="POST"){const body=await readJson(request);await env.DB.prepare("INSERT INTO poll_votes (poll_id,user_id,option_id,created_at) VALUES (?,?,?,?) ON CONFLICT(poll_id,user_id) DO UPDATE SET option_id=excluded.option_id").bind(poll.id,me,String(body?.option_id||""),Date.now()).run();}
-      const {results:opts}=await env.DB.prepare("SELECT o.id,o.label,(SELECT COUNT(*) FROM poll_votes v WHERE v.option_id=o.id) AS votes FROM poll_options o WHERE poll_id=? ORDER BY position").bind(poll.id).all<any>();
+      if(method==="POST"){
+        if (poll.ends_at !== null && poll.ends_at !== undefined &&
+            poll.ends_at <= Date.now()) {
+          return error(request, env, 410, "poll_ended", "This poll has ended.");
+        }
+        const body=await readJson(request);
+        const optionId = typeof body?.option_id === "string" ? body.option_id : "";
+        // The option must belong to THIS poll.
+        const option = optionId ? await env.DB.prepare(
+          "SELECT id FROM poll_options WHERE id = ? AND poll_id = ?",
+        ).bind(optionId, poll.id).first() : null;
+        if (!option) {
+          return error(request, env, 400, "bad_option", "option_id must be an option of this poll.");
+        }
+        await env.DB.prepare("INSERT INTO poll_votes (poll_id,user_id,option_id,created_at) VALUES (?,?,?,?) ON CONFLICT(poll_id,user_id) DO UPDATE SET option_id=excluded.option_id").bind(poll.id,me,optionId,Date.now()).run();
+      }
+      const {results:opts}=await env.DB.prepare("SELECT o.id,o.label,(SELECT COUNT(*) FROM poll_votes v WHERE v.option_id=o.id) AS votes FROM poll_options o WHERE poll_id=? ORDER BY position LIMIT 10").bind(poll.id).all<any>();
       const mine:any=await env.DB.prepare("SELECT option_id FROM poll_votes WHERE poll_id=? AND user_id=?").bind(poll.id,me).first();
       return json(request,env,{poll:{...poll,options:opts,my_option_id:mine?.option_id??null}});
     }
     if (path === "/me/upgrade-guest" && method === "POST") {
+      const upgradeLimit = await checkRateLimit(env.DB, `upgrade_guest:${me}`, 5);
+      if (!upgradeLimit.allowed) return rateLimited(request, env, upgradeLimit);
       const body=await readJson(request);
       const row:any=await env.DB.prepare("SELECT is_guest FROM users WHERE id=?").bind(me).first();
       if(!row?.is_guest) return error(request,env,400,"not_guest","Only guest accounts can upgrade.");
-      const username=String(body?.username||"").trim().toLowerCase();
-      const password=String(body?.password||"");
-      if(!/^[a-z0-9_]{3,30}$/.test(username)||username.startsWith("guest_")) return error(request,env,400,"bad_username","Choose a username 3-30 chars.");
-      if(password.length<8) return error(request,env,400,"bad_password","Password must be at least 8 characters.");
+      const username=String(body?.username||"").trim().toLowerCase().replace(/^@/, "");
+      const password=typeof body?.password === "string" ? body.password : "";
+      if(!validUsername(username)) return error(request,env,400,"bad_username","Choose a username 5-24 chars: a-z, 0-9, underscore.");
+      if(username.length < 5) return error(request,env,403,"username_premium","Usernames under 5 characters are premium and will be available to buy later.");
+      if(isReservedGuestUsername(username) || isReservedUsername(username)) return error(request,env,400,"reserved_username","That username is reserved.");
+      if(!validPassword(password)) return error(request,env,400,"bad_password","Password must be 8-128 characters.");
       const taken=await env.DB.prepare("SELECT id FROM users WHERE username=? AND id!=?").bind(username,me).first();
       if(taken) return error(request,env,409,"username_taken","Username taken.");
       const hashed=await hashPassword(password);
       const recoveryCode=generateRecoveryCode();
       const recoveryCodeHash=await hashRecoveryCode(username, normalizeRecoveryCode(recoveryCode)!);
       await env.DB.prepare("UPDATE users SET username=?,display_name=?,password_hash=?,password_salt=?,password_iterations=?,recovery_code_hash=?,is_guest=0,guest_expires_at=NULL WHERE id=?").bind(username,username,hashed.hash,hashed.salt,hashed.iterations,recoveryCodeHash,me).run();
+      invalidateAuthCache(me);
       return json(request,env,{ok:true,username,recovery_code:recoveryCode});
     }
     if (path === "/search" && method === "GET") {
@@ -4727,12 +5234,12 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
         ? await fetchPosts(
             env, origin, me,
             `LOWER(p.caption) LIKE ? ESCAPE '\\' AND p.kind != 'story' AND ${visibleAuthorSql()}`,
-            [`%#${hashtag.replace(/([%_\\])/g, "\\$1")}%`], 30,
+            [`%#${hashtag.replace(/([%_\\])/g, "\\$1")}%`], 20,
           )
         : await fetchPosts(
             env, origin, me,
             `(LOWER(p.caption) LIKE ? ESCAPE '\\' OR u.username LIKE ? ESCAPE '\\' OR LOWER(u.display_name) LIKE ? ESCAPE '\\') AND p.kind != 'story' AND ${visibleAuthorSql()}`,
-            [like, like, like], 30,
+            [like, like, like], 20,
           );
       const { results: convRows } = isHashtagQuery
         ? { results: [] as Array<Record<string, unknown>> }
@@ -4775,15 +5282,20 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
         }
       }
       const hashtags: Array<{ tag: string; post_count: number }> = [];
-      for (const tag of [...tagCandidates].slice(0, 10)) {
+      for (const tag of [...tagCandidates].slice(0, 5)) {
         const countRow = await env.DB.prepare(
-          `SELECT COUNT(*) AS n FROM posts p JOIN users u ON u.id = p.author_id
-           WHERE LOWER(p.caption) LIKE ? ESCAPE '\\' AND p.kind != 'story'
-             AND ${publishedSql("p")} AND ${visibleAuthorSql()}
-             AND (u.is_private = 0 OR p.author_id = ? OR EXISTS (
-               SELECT 1 FROM follows pf
-               WHERE pf.follower_id = ? AND pf.followee_id = p.author_id))`,
-        ).bind(`%#${tag.replace(/([%_\\])/g, "\\$1")}%`, me, me)
+          `SELECT COUNT(*) AS n FROM (
+             SELECT 1 FROM posts p JOIN users u ON u.id = p.author_id
+             WHERE LOWER(p.caption) LIKE ? ESCAPE '\\' AND p.kind != 'story'
+               AND ${publishedSql("p")} AND ${visibleAuthorSql()}
+               AND (u.is_private = 0 OR p.author_id = ? OR EXISTS (
+                 SELECT 1 FROM follows pf
+                 WHERE pf.follower_id = ? AND pf.followee_id = p.author_id))
+               AND NOT EXISTS (SELECT 1 FROM blocks hb
+                 WHERE (hb.blocker_id = ? AND hb.blocked_id = p.author_id)
+                    OR (hb.blocker_id = p.author_id AND hb.blocked_id = ?))
+             LIMIT 1000)`,
+        ).bind(`%#${tag.replace(/([%_\\])/g, "\\$1")}%`, me, me, me, me)
           .first<{ n: number }>().catch(() => null);
         if (countRow && countRow.n > 0) {
           hashtags.push({ tag, post_count: countRow.n });
@@ -4836,8 +5348,13 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
         }
         await env.DB.batch([
           env.DB.prepare(
-            "INSERT INTO blocks (blocker_id, blocked_id, created_at) VALUES (?, ?, ?)",
+            "INSERT OR IGNORE INTO blocks (blocker_id, blocked_id, created_at) VALUES (?, ?, ?)",
           ).bind(me, target.id, Date.now()),
+          // Blocking severs follows in both directions (a blocked
+          // follower must not keep private-account access).
+          env.DB.prepare(
+            "DELETE FROM follows WHERE (follower_id = ? AND followee_id = ?) OR (follower_id = ? AND followee_id = ?)",
+          ).bind(me, target.id, target.id, me),
           // Blocking also clears their unread notifications from
           // my list; the badge must not keep pointing at them.
           env.DB.prepare(
@@ -5012,7 +5529,8 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
            ORDER BY m.created_at DESC, m.id DESC LIMIT 1)
          LEFT JOIN posts sp ON sp.id = lm.post_id AND ${publishedSql("sp")}
          WHERE p.user_id = ?
-         ORDER BY COALESCE(last_message_at, c.created_at) DESC`,
+         ORDER BY COALESCE(last_message_at, c.created_at) DESC
+         LIMIT 200`,
       ).bind(me).all<UserRow & {
         conversation_id: string; muted: number;
         last_message_at: number | null; last_active_at: number | null;
@@ -5208,10 +5726,13 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
       // whenever media is attached and validate kind against it.
       let mediaType: string | null = null;
       if (mediaKey) {
-        mediaType = await env.DB.prepare("SELECT content_type FROM media_objects WHERE key = ?")
-          .bind(mediaKey).first<{ content_type: string }>()
-          .then((object) => object?.content_type ?? null)
+        const mediaObject = await env.DB.prepare(
+          "SELECT content_type, owner_id FROM media_objects WHERE key = ?")
+          .bind(mediaKey).first<{ content_type: string; owner_id: string }>()
           .catch(() => null);
+        // Only media I uploaded may be attached to my post.
+        mediaType = mediaObject?.owner_id === me
+          ? mediaObject.content_type : null;
         if (!mediaType) {
           return error(request, env, 400, "bad_media_key",
             "media_key must be a key returned by POST /media.");
@@ -5237,21 +5758,65 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
             "poster_key must be a key returned by POST /media.");
         }
         const posterType = await env.DB.prepare(
-          "SELECT content_type FROM media_objects WHERE key = ?",
-        ).bind(body.poster_key).first<{ content_type: string }>()
-          .then((o) => o?.content_type ?? null).catch(() => null);
+          "SELECT content_type, owner_id FROM media_objects WHERE key = ?",
+        ).bind(body.poster_key).first<{ content_type: string; owner_id: string }>()
+          .then((o) => (o?.owner_id === me ? o.content_type : null))
+          .catch(() => null);
         if (!posterType?.startsWith("image/")) {
           return error(request, env, 400, "bad_poster_key",
             "poster_key must be an uploaded image.");
         }
         posterKey = body.poster_key;
       }
+      let quotedPostId: string | null = null;
+      if (body.quoted_post_id !== undefined && body.quoted_post_id !== null) {
+        if (typeof body.quoted_post_id !== "string" ||
+            body.quoted_post_id.length > 128) {
+          return error(request, env, 400, "bad_quoted_post", "quoted_post_id must be a post id.");
+        }
+        const quoted = await env.DB.prepare(
+          "SELECT id, author_id, kind, created_at, publish_at FROM posts WHERE id = ?",
+        ).bind(body.quoted_post_id).first<{
+          id: string; author_id: string; kind: string;
+          created_at: number; publish_at: number | null;
+        }>();
+        if (!quoted || isExpiredStory(quoted.kind, quoted.created_at) ||
+            isScheduledPost(quoted.publish_at) ||
+            !(await canViewAuthor(env, quoted.author_id, me))) {
+          return error(request, env, 404, "not_found", "No such quoted post.");
+        }
+        quotedPostId = quoted.id;
+      }
+      // Poll payload validated BEFORE the post insert, so a bad
+      // poll cannot leave a created post behind a 400.
+      let pollInput: { question: string; options: string[]; endsAt: number | null } | null = null;
+      if (body.poll !== undefined && body.poll !== null) {
+        const rawPoll = body.poll as Record<string, unknown>;
+        const options = Array.isArray(rawPoll.options)
+          ? rawPoll.options.map((o) => typeof o === "string" ? o.trim() : "")
+          : [];
+        const question = typeof rawPoll.question === "string" && rawPoll.question.trim()
+          ? rawPoll.question.trim() : caption;
+        const endsAt = rawPoll.ends_at === undefined || rawPoll.ends_at === null
+          ? null : rawPoll.ends_at;
+        if (options.length < 2 || options.length > 4 ||
+            options.some((o) => !o || o.length > 80) ||
+            new Set(options.map((o) => o.toLowerCase())).size !== options.length ||
+            !question || question.length > 200 ||
+            (endsAt !== null && (typeof endsAt !== "number" ||
+              !Number.isFinite(endsAt) || endsAt <= nowMs ||
+              endsAt > nowMs + 30 * 24 * 60 * 60 * 1000))) {
+          return error(request, env, 400, "bad_poll",
+            "poll needs a question (<=200 chars), 2-4 unique options (<=80 chars) and ends_at within 30 days.");
+        }
+        pollInput = { question, options, endsAt: endsAt as number | null };
+      }
       const post: PostRow = {
         id: crypto.randomUUID(), author_id: me, kind, caption,
         media_key: mediaKey, media_type: mediaType, created_at: nowMs,
         publish_at: publishAt, views: 0, external_share_count: 0,
         client_id: clientId, poster_key: posterKey,
-        quoted_post_id: typeof body.quoted_post_id==='string'?body.quoted_post_id:null,
+        quoted_post_id: quotedPostId,
       };
       try {
         await env.DB.prepare(
@@ -5275,11 +5840,19 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
       // new post's counts/reactions are exactly zero/empty, so
       // nothing after the INSERT can turn success into a 500.
       let poll:any=null;
-      if (body.poll && Array.isArray(body.poll.options) && body.poll.options.length>=2 && body.poll.options.length<=4) {
+      if (pollInput) {
         const pid=crypto.randomUUID();
-        await env.DB.prepare("INSERT INTO polls (id,post_id,question,ends_at,created_at) VALUES (?,?,?,?,?)").bind(pid,post.id,String(body.poll.question||caption||"Poll").slice(0,200), typeof body.poll.ends_at==="number"?body.poll.ends_at:null, nowMs).run();
-        poll={id:pid,post_id:post.id,question:String(body.poll.question||caption||"Poll"),options:[]};
-        for(let i=0;i<body.poll.options.length;i++){const oid=crypto.randomUUID();await env.DB.prepare("INSERT INTO poll_options (id,poll_id,label,position) VALUES (?,?,?,?)").bind(oid,pid,String(body.poll.options[i]).slice(0,80),i).run();poll.options.push({id:oid,label:String(body.poll.options[i]),votes:0});}
+        const statements = [
+          env.DB.prepare("INSERT INTO polls (id,post_id,question,ends_at,created_at) VALUES (?,?,?,?,?)")
+            .bind(pid, post.id, pollInput.question, pollInput.endsAt, nowMs),
+        ];
+        poll={id:pid,post_id:post.id,question:pollInput.question,ends_at:pollInput.endsAt,options:[]};
+        for(let i=0;i<pollInput.options.length;i++){
+          const oid=crypto.randomUUID();
+          statements.push(env.DB.prepare("INSERT INTO poll_options (id,poll_id,label,position) VALUES (?,?,?,?)").bind(oid,pid,pollInput.options[i],i));
+          poll.options.push({id:oid,label:pollInput.options[i],votes:0});
+        }
+        await env.DB.batch(statements);
       }
       return json(request, env, {
         post: serializePost(post, author, origin), poll, deduplicated: false,
@@ -5303,6 +5876,10 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
       if (sort !== "newest" && sort !== "top") {
         return error(request, env, 400, "bad_sort",
           "sort must be newest or top.");
+      }
+      if (sort === "top") {
+        const topLimit = await checkRateLimit(env.DB, `posts_top:${me}`, 30);
+        if (!topLimit.allowed) return rateLimited(request, env, topLimit);
       }
       await purgeExpiredStories(env);
       // Explore/feed/reels/story tray: test-pattern authors never
@@ -5352,12 +5929,19 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
         clauses.push("COALESCE(p.publish_at, p.created_at) < ?");
         binds.push(before);
       }
+      if (sort === "top") {
+        // Bounded scan: top ranks only the last 30 days, so the
+        // like-count sort never walks the whole posts table.
+        clauses.push("COALESCE(p.publish_at, p.created_at) > ?");
+        binds.push(Date.now() - 30 * 24 * 60 * 60 * 1000);
+      }
       const order = sort === "top"
         ? `(SELECT COUNT(*) FROM post_likes tl WHERE tl.post_id = p.id) DESC,
            p.views DESC, COALESCE(p.publish_at, p.created_at) DESC, p.id DESC`
         : undefined;
       const posts = await fetchPosts(
-        env, origin, me, clauses.join(" AND "), binds, limit, order);
+        env, origin, me, clauses.join(" AND "), binds,
+        sort === "top" ? Math.min(limit, 50) : limit, order);
       const lastPost = sort === "newest" && posts.length === limit &&
           posts.length > 0 ? posts[posts.length - 1] : null;
       return json(request, env, {
@@ -5621,7 +6205,12 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
     // when a view is real (e.g. reel on screen).
     const viewMatch = path.match(/^\/posts\/([^/]+)\/view$/);
     if (viewMatch && method === "POST") {
+      const viewLimit = await checkRateLimit(env.DB, `views:${me}`, 120);
+      if (!viewLimit.allowed) return rateLimited(request, env, viewLimit);
       const postId = decodeURIComponent(viewMatch[1]);
+      const perPostLimit = await checkRateLimit(
+        env.DB, `view:${me}:${postId}`, 10);
+      if (!perPostLimit.allowed) return rateLimited(request, env, perPostLimit);
       const post = await env.DB.prepare(
         "SELECT author_id, views, kind, created_at, publish_at FROM posts WHERE id = ?",
       ).bind(postId).first<{ author_id: string; views: number; kind: string; created_at: number; publish_at: number | null }>();
@@ -5633,6 +6222,13 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
       if (post.author_id === me) {
         return json(request, env, { post_id: postId, view_count: post.views ?? 0 });
       }
+      // In-isolate dedupe: repeat views by the same viewer within
+      // a minute return the current count without a write.
+      const viewKey = `viewed:${me}:${postId}`;
+      if (cacheGet<boolean>(viewKey)) {
+        return json(request, env, { post_id: postId, view_count: post.views ?? 0 });
+      }
+      cacheSet(viewKey, true, 60_000);
       const updated = await env.DB.prepare(
         "UPDATE posts SET views = views + 1 WHERE id = ? RETURNING views",
       ).bind(postId).first<{ views: number }>();
@@ -5922,6 +6518,16 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
       const existing = await env.DB.prepare(
         "SELECT 1 AS ok FROM follows WHERE follower_id = ? AND followee_id = ?",
       ).bind(me, target.id).first();
+      if (!existing) {
+        const blocked = await env.DB.prepare(
+          `SELECT 1 AS ok FROM blocks
+           WHERE (blocker_id = ? AND blocked_id = ?)
+              OR (blocker_id = ? AND blocked_id = ?)`,
+        ).bind(me, target.id, target.id, me).first();
+        if (blocked) {
+          return error(request, env, 403, "blocked", "You cannot follow this user.");
+        }
+      }
       let following: boolean;
       if (existing) {
         await env.DB.prepare("DELETE FROM follows WHERE follower_id = ? AND followee_id = ?")
@@ -5931,11 +6537,13 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
           userId: target.id, actorId: me, type: "follow",
         });
       } else {
-        await env.DB.prepare(
-          "INSERT INTO follows (follower_id, followee_id, created_at) VALUES (?, ?, ?)",
+        const res = await env.DB.prepare(
+          "INSERT OR IGNORE INTO follows (follower_id, followee_id, created_at) VALUES (?, ?, ?)",
         ).bind(me, target.id, Date.now()).run();
         following = true;
-        await notify(env, { userId: target.id, actorId: me, type: "follow" });
+        if (res.meta.changes > 0) {
+          await notify(env, { userId: target.id, actorId: me, type: "follow" });
+        }
       }
       const count = await env.DB.prepare(
         "SELECT COUNT(*) AS n FROM follows WHERE followee_id = ?",
@@ -5965,10 +6573,19 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
         env.DB.prepare("DELETE FROM post_reactions WHERE post_id = ?").bind(post.id),
         env.DB.prepare("DELETE FROM post_saves WHERE post_id = ?").bind(post.id),
         // Shares of a deleted post keep their row, summary reads
-        // null. Story replies keep post_id + snapshot (expired card).
+        // null. Story replies keep post_id + snapshot text, but
+        // their snapshot media reference is scrubbed so the bytes
+        // below are actually deleted, not kept fetchable.
         env.DB.prepare("UPDATE messages SET post_id = NULL WHERE post_id = ? AND kind != 'story_reply'").bind(post.id),
+        env.DB.prepare("UPDATE messages SET media_key = NULL, media_mime = NULL WHERE post_id = ? AND kind = 'story_reply'").bind(post.id),
+        env.DB.prepare("DELETE FROM poll_votes WHERE poll_id IN (SELECT id FROM polls WHERE post_id = ?)").bind(post.id),
+        env.DB.prepare("DELETE FROM poll_options WHERE poll_id IN (SELECT id FROM polls WHERE post_id = ?)").bind(post.id),
+        env.DB.prepare("DELETE FROM polls WHERE post_id = ?").bind(post.id),
+        env.DB.prepare("DELETE FROM save_collection_items WHERE post_id = ?").bind(post.id),
+        env.DB.prepare("UPDATE posts SET quoted_post_id = NULL WHERE quoted_post_id = ?").bind(post.id),
         env.DB.prepare("DELETE FROM posts WHERE id = ?").bind(post.id),
       ]);
+      await deleteUnreferencedMedia(env, [post.media_key, post.poster_key]);
       return json(request, env, { ok: true, id: post.id });
     }
 
@@ -6206,8 +6823,10 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
         });
       }
       const blockedByOther = await env.DB.prepare(
-        "SELECT 1 AS ok FROM blocks WHERE blocker_id = ? AND blocked_id = ?",
-      ).bind(other.id, me).first();
+        `SELECT 1 AS ok FROM blocks
+         WHERE (blocker_id = ? AND blocked_id = ?)
+            OR (blocker_id = ? AND blocked_id = ?)`,
+      ).bind(other.id, me, me, other.id).first();
       if (blockedByOther) {
         return error(request, env, 403, "blocked", "You cannot message this user.");
       }
@@ -6259,12 +6878,32 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
       if (!validTitle(body.title)) {
         return error(request, env, 400, "bad_title", "Title must be 1-80 characters.");
       }
+      const createLimit = await checkRateLimit(env.DB, `group_create:${me}`, 20);
+      if (!createLimit.allowed) return rateLimited(request, env, createLimit);
       const resolved = await resolveUsernames(env, body.usernames ?? [], me);
-      if (!resolved) return error(request, env, 400, "bad_usernames", "usernames must be an array of at most 200 usernames.");
+      if (!resolved) return error(request, env, 400, "bad_usernames", "usernames must be an array of at most 100 usernames.");
       if (resolved.missing.length > 0) {
         return json(request, env, {
           error: { code: "unknown_users", message: "Some usernames do not exist.", missing: resolved.missing },
         }, 400);
+      }
+      // Group size cap + no member across a block with me.
+      if (resolved.users.length + 1 > 200) {
+        return error(request, env, 400, "group_full", "A group holds at most 200 members.");
+      }
+      if (resolved.users.length > 0) {
+        const ids = resolved.users.map((u) => u.id);
+        const ph = ids.map(() => "?").join(",");
+        const blocked = await env.DB.prepare(
+          `SELECT 1 AS ok FROM blocks
+           WHERE (blocker_id = ? AND blocked_id IN (${ph}))
+              OR (blocked_id = ? AND blocker_id IN (${ph}))
+           LIMIT 1`,
+        ).bind(me, ...ids, me, ...ids).first();
+        if (blocked) {
+          return error(request, env, 403, "blocked",
+            "You cannot add a user across a block.");
+        }
       }
       const conversationId = crypto.randomUUID();
       const now = Date.now();
@@ -6276,10 +6915,15 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
         env.DB.prepare(
           "INSERT INTO participants (conversation_id, user_id, role) VALUES (?, ?, 'owner')",
         ).bind(conversationId, me),
-        ...resolved.users.map((u) => env.DB.prepare(
-          "INSERT OR IGNORE INTO participants (conversation_id, user_id, role) VALUES (?, ?, 'member')",
-        ).bind(conversationId, u.id)),
       ];
+      // Multi-row inserts in chunks of 49 (bind cap), one batch.
+      for (let i = 0; i < resolved.users.length; i += 49) {
+        const chunk = resolved.users.slice(i, i + 49);
+        statements.push(env.DB.prepare(
+          `INSERT OR IGNORE INTO participants (conversation_id, user_id, role)
+           VALUES ${chunk.map(() => "(?, ?, 'member')").join(",")}`,
+        ).bind(...chunk.flatMap((u) => [conversationId, u.id])));
+      }
       await env.DB.batch(statements);
       const owner = await myRow();
       return json(request, env, {
@@ -6293,13 +6937,19 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
           unread: 0, last_body: null, last_at: null, created_at: now,
         },
         participants: [
-          { ...publicUser(owner!, origin), role: "owner" },
+          { ...publicUser(owner!, origin, me), role: "owner" },
           ...resolved.users.map((u) => ({ ...publicUser(u, origin), role: "member" })),
         ],
       }, 201);
     }
 
     if (path === "/conversations" && method === "GET") {
+      const listLimit = await checkRateLimit(env.DB, `conversations:${me}`, 180);
+      if (!listLimit.allowed) return rateLimited(request, env, listLimit);
+      const pageLimit = Math.min(Math.max(
+        parseInt(url.searchParams.get("limit") ?? "100", 10) || 100, 1), 100);
+      const pageOffset = Math.min(Math.max(
+        parseInt(url.searchParams.get("offset") ?? "0", 10) || 0, 0), 1000);
       // Lazy ensure: Saved Messages is always there, always first.
       await ensureSavedConversation(env, me);
       await purgeExpired(env);
@@ -6353,20 +7003,23 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
          LEFT JOIN posts psp ON psp.id = pm.post_id AND ${publishedSql("psp")}
          WHERE p.user_id = ?
          ORDER BY CASE WHEN c.kind = 'saved' THEN 0 ELSE 1 END,
-                  COALESCE(last_at, c.created_at) DESC`,
-      ).bind(me, me).all<Record<string, unknown>>();
+                  COALESCE(last_at, c.created_at) DESC
+         LIMIT ? OFFSET ?`,
+      ).bind(me, me, pageLimit + 1, pageOffset).all<Record<string, unknown>>();
+      const hasMoreConversations = results.length > pageLimit;
+      const pageResults = results.slice(0, pageLimit);
       const { results: nicknameRows } = await env.DB.prepare(
         `SELECT n.conversation_id AS conversation_id, u.username AS username,
                 n.nickname AS nickname
          FROM conversation_nicknames n JOIN users u ON u.id = n.target_id
-         WHERE n.setter_id = ?`,
+         WHERE n.setter_id = ? LIMIT 500`,
       ).bind(me).all<{ conversation_id: string; username: string; nickname: string }>();
       const nicknamesByConv = new Map<string, Record<string, string>>();
       for (const n of nicknameRows) {
         if (!nicknamesByConv.has(n.conversation_id)) nicknamesByConv.set(n.conversation_id, {});
         nicknamesByConv.get(n.conversation_id)![n.username] = n.nickname;
       }
-      const conversations = results
+      const conversations = pageResults
         .filter((r) => {
           // Saved Messages can never be hidden/deleted.
           if (r.kind === "saved") return true;
@@ -6430,7 +7083,7 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
               : null,
           };
         });
-      return json(request, env, { conversations });
+      return json(request, env, { conversations, has_more: hasMoreConversations, limit: pageLimit, offset: pageOffset });
     }
 
     // --- Conversation-scoped routes -------------------------------------
@@ -6458,7 +7111,12 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
       const savedPermanent = () => error(request, env, 403,
         "saved_messages_permanent",
         "Saved Messages is permanent and cannot be deleted, cleared or left.");
-      await purgeExpired(env, conversationId);
+      // Conversation-scoped purge throttled per isolate; reads
+      // filter expired messages themselves, so this is hygiene.
+      if (!cacheGet<boolean>(`purge:conv:${conversationId}`)) {
+        cacheSet(`purge:conv:${conversationId}`, true, 30_000);
+        await purgeExpired(env, conversationId);
+      }
       await purgeExpiredStories(env);
       if (conv.pinned_message_id) {
         const stillThere = await env.DB.prepare("SELECT id FROM messages WHERE id = ?")
@@ -6484,17 +7142,26 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
         return nicknamesCache;
       };
       const conversationMeta = async () => {
-        const counts = await env.DB.prepare(
-          "SELECT COUNT(*) AS n FROM participants WHERE conversation_id = ?",
-        ).bind(conversationId).first<{ n: number }>();
-        const pref = await env.DB.prepare(
-          "SELECT muted, cleared_before_at, deleted_at FROM conversation_prefs WHERE user_id = ? AND conversation_id = ?",
-        ).bind(me, conversationId).first<{ muted: number; cleared_before_at: number | null; deleted_at: number | null }>();
-        // Peer's read watermark (DM read-at / ticks on open, not
-        // only from live socket events). Max over other members.
-        const otherRead = await env.DB.prepare(
-          "SELECT MAX(last_read_at) AS at FROM participants WHERE conversation_id = ? AND user_id != ?",
-        ).bind(conversationId, me).first<{ at: number | null }>();
+        const metaRow = await env.DB.prepare(
+          `SELECT
+             (SELECT COUNT(*) FROM participants WHERE conversation_id = ?) AS n,
+             (SELECT MAX(last_read_at) FROM participants
+              WHERE conversation_id = ? AND user_id != ?) AS other_read_at,
+             pref.muted AS muted,
+             pref.cleared_before_at AS cleared_before_at
+           FROM (SELECT 1 AS one) dummy
+           LEFT JOIN conversation_prefs pref
+             ON pref.user_id = ? AND pref.conversation_id = ?`,
+        ).bind(conversationId, conversationId, me, me, conversationId)
+          .first<{
+            n: number; other_read_at: number | null;
+            muted: number | null; cleared_before_at: number | null;
+          }>();
+        const counts = { n: metaRow?.n ?? 0 };
+        const pref = metaRow
+          ? { muted: metaRow.muted ?? 0, cleared_before_at: metaRow.cleared_before_at }
+          : null;
+        const otherRead = { at: metaRow?.other_read_at ?? null };
         return {
           conversation_id: conv.id, kind: conv.kind, title: conv.title,
           is_saved: isSaved,
@@ -6535,7 +7202,8 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
            LEFT JOIN conversation_nicknames n
              ON n.conversation_id = p.conversation_id AND n.setter_id = ? AND n.target_id = u.id
            WHERE p.conversation_id = ?${qClause}
-           ORDER BY CASE p.role WHEN 'owner' THEN 0 WHEN 'admin' THEN 1 ELSE 2 END, u.username`,
+           ORDER BY CASE p.role WHEN 'owner' THEN 0 WHEN 'admin' THEN 1 ELSE 2 END, u.username
+           LIMIT 250`,
         ).bind(me, conversationId, ...(rawQ ? [like, like] : []))
           .all<UserRow & { role: string; nickname: string | null }>();
         return json(request, env, {
@@ -6554,25 +7222,63 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
         if (conv.kind === "dm") {
           return error(request, env, 400, "dm_fixed", "You cannot add people to a DM; create a group instead.");
         }
-        if (conv.kind === "channel" && role !== "owner" && role !== "admin") {
-          return error(request, env, 403, "forbidden", "Only channel owner/admins can add members.");
+        // Owner/admin only, groups and channels alike: a plain
+        // member must not pull arbitrary people (incl. people who
+        // blocked them) into the conversation.
+        if (role !== "owner" && role !== "admin") {
+          return error(request, env, 403, "forbidden", "Only the owner or an admin can add members.");
         }
+        const addLimit = await checkRateLimit(env.DB, `participants_add:${me}`, 30);
+        if (!addLimit.allowed) return rateLimited(request, env, addLimit);
         const body = await readJson(request);
         const resolved = await resolveUsernames(env, body?.usernames, me);
         if (!resolved || resolved.users.length + resolved.missing.length === 0) {
           return error(request, env, 400, "bad_usernames", "usernames must be a non-empty array.");
+        }
+        if (resolved.users.length > 50) {
+          return error(request, env, 400, "bad_usernames", "Add at most 50 members at a time.");
         }
         if (resolved.missing.length > 0) {
           return json(request, env, {
             error: { code: "unknown_users", message: "Some usernames do not exist.", missing: resolved.missing },
           }, 400);
         }
-        const added: UserRow[] = [];
-        for (const user of resolved.users) {
-          const result = await env.DB.prepare(
-            "INSERT OR IGNORE INTO participants (conversation_id, user_id, role) VALUES (?, ?, 'member')",
-          ).bind(conversationId, user.id).run();
-          if (result.meta.changes > 0) added.push(user);
+        const ids = resolved.users.map((u) => u.id);
+        const ph = ids.map(() => "?").join(",");
+        // Block both ways: vs me, and vs any existing member.
+        const blocked = await env.DB.prepare(
+          `SELECT 1 AS ok FROM blocks b
+           WHERE (b.blocker_id = ? AND b.blocked_id IN (${ph}))
+              OR (b.blocked_id = ? AND b.blocker_id IN (${ph}))
+              OR (b.blocker_id IN (${ph}) AND b.blocked_id IN (
+                    SELECT user_id FROM participants WHERE conversation_id = ?))
+              OR (b.blocked_id IN (${ph}) AND b.blocker_id IN (
+                    SELECT user_id FROM participants WHERE conversation_id = ?))
+           LIMIT 1`,
+        ).bind(me, ...ids, me, ...ids, ...ids, conversationId, ...ids, conversationId)
+          .first();
+        if (blocked) {
+          return error(request, env, 403, "blocked",
+            "You cannot add a user across a block.");
+        }
+        const { results: existingRows } = await env.DB.prepare(
+          `SELECT user_id FROM participants
+           WHERE conversation_id = ? AND user_id IN (${ph})`,
+        ).bind(conversationId, ...ids).all<{ user_id: string }>();
+        const existingIds = new Set(existingRows.map((r) => r.user_id));
+        const added = resolved.users.filter((u) => !existingIds.has(u.id));
+        const memberCountRow = await env.DB.prepare(
+          "SELECT COUNT(*) AS n FROM participants WHERE conversation_id = ?",
+        ).bind(conversationId).first<{ n: number }>();
+        if ((memberCountRow?.n ?? 0) + added.length > 200) {
+          return error(request, env, 400, "group_full",
+            "A group holds at most 200 members.");
+        }
+        if (added.length > 0) {
+          await env.DB.prepare(
+            `INSERT OR IGNORE INTO participants (conversation_id, user_id, role)
+             VALUES ${added.map(() => "(?, ?, 'member')").join(",")}`,
+          ).bind(...added.flatMap((u) => [conversationId, u.id])).run();
         }
         const meta = await conversationMeta();
         if (added.length > 0) {
@@ -6656,6 +7362,12 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
         await broadcast(env, conversationId, {
           type: "conversation:deleted", conversation_id: conversationId,
         });
+        const { results: groupMedia } = await env.DB.prepare(
+          `SELECT media_key AS key FROM messages
+           WHERE conversation_id = ? AND media_key IS NOT NULL
+           LIMIT 200`,
+        ).bind(conversationId).all<{ key: string }>()
+          .catch(() => ({ results: [] as Array<{ key: string }> }));
         await env.DB.batch([
           env.DB.prepare(
             `DELETE FROM message_reactions WHERE message_id IN (
@@ -6684,6 +7396,10 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
           env.DB.prepare("DELETE FROM conversations WHERE id = ?")
             .bind(conversationId),
         ]);
+        await deleteUnreferencedMedia(env, [
+          ...groupMedia.map((r) => r.key),
+          conv.avatar_key, conv.wallpaper_key,
+        ], 200);
         return json(request, env, {
           ok: true, deleted: true, conversation_id: conversationId,
         });
@@ -6701,6 +7417,8 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
         if (role !== "owner" && role !== "admin") {
           return error(request, env, 403, "forbidden", "Only the owner or an admin can change the avatar.");
         }
+        const groupAvatarLimit = await checkRateLimit(env.DB, `avatar:${me}`, 20);
+        if (!groupAvatarLimit.allowed) return rateLimited(request, env, groupAvatarLimit);
         let bytes: ArrayBuffer;
         let contentType: string;
         let filename: string | null = request.headers.get("X-Filename");
@@ -6723,10 +7441,10 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
         }
         contentType = normalizeContentType(contentType);
         const sniffedAvatar = sniffContentType(new Uint8Array(bytes));
-        if (sniffedAvatar) contentType = sniffedAvatar;
-        if (!contentType.startsWith("image/")) {
+        if (!sniffedAvatar || !sniffedAvatar.startsWith("image/")) {
           return error(request, env, 400, "bad_type", "Avatar must be an image.");
         }
+        contentType = sniffedAvatar;
         const key = `avatars/conversations/${conversationId}/${crypto.randomUUID()}.${extensionFor(filename, contentType)}`;
         try {
           await storeMedia(env, me, key, bytes, contentType, filename);
@@ -6734,9 +7452,13 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
           if (isD1QuotaError(err)) return quotaError(request, env);
           return error(request, env, 502, "storage_failed", "Could not store the upload. Please retry.");
         }
+        const oldGroupAvatar = conv.avatar_key;
         await env.DB.prepare("UPDATE conversations SET avatar_key = ? WHERE id = ?")
           .bind(key, conversationId).run();
         conv.avatar_key = key;
+        if (oldGroupAvatar && oldGroupAvatar !== key) {
+          await deleteUnreferencedMedia(env, [oldGroupAvatar]);
+        }
         return json(request, env, {
           avatar_key: key, avatar_url: mediaUrl(origin, key),
           conversation: await conversationMeta(),
@@ -6786,6 +7508,8 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
       }
 
       if (sub === "/messages" && method === "GET") {
+        const messagesLimit = await checkRateLimit(env.DB, `messages_read:${me}`, 180);
+        if (!messagesLimit.allowed) return rateLimited(request, env, messagesLimit);
         const limit = Math.min(Math.max(parseInt(url.searchParams.get("limit") ?? "50", 10) || 50, 1), 100);
         const before = parseInt(url.searchParams.get("before") ?? "", 10);
         const pref = await env.DB.prepare(
@@ -6793,18 +7517,29 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
         ).bind(me, conversationId).first<{ cleared_before_at: number | null }>();
         const clearedBefore = pref?.cleared_before_at ?? 0;
         const clauses = ["m.conversation_id = ?", "m.created_at > ?",
+          "(m.expires_at IS NULL OR m.expires_at > ?)",
           `NOT EXISTS (SELECT 1 FROM message_hides h
                        WHERE h.message_id = m.id AND h.user_id = ?)`];
-        const binds: unknown[] = [conversationId, clearedBefore, me];
-        if (Number.isFinite(before)) { clauses.push("m.created_at < ?"); binds.push(before); }
+        const binds: unknown[] = [conversationId, clearedBefore, Date.now(), me];
+        const beforeId = url.searchParams.get("before_id") ?? "";
+        if (Number.isFinite(before) && beforeId) {
+          clauses.push("(m.created_at < ? OR (m.created_at = ? AND m.id < ?))");
+          binds.push(before, before, beforeId);
+        } else if (Number.isFinite(before)) {
+          clauses.push("m.created_at < ?"); binds.push(before);
+        }
         const { results } = await env.DB.prepare(
           `${messageSelect()} WHERE ${clauses.join(" AND ")}
            ORDER BY m.created_at DESC, m.id DESC LIMIT ?`,
-        ).bind(...binds, limit).all<MessageRow>();
-        const rows = results.reverse();
+        ).bind(...binds, limit + 1).all<MessageRow>();
+        const hasMore = results.length > limit;
+        const rows = results.slice(0, limit).reverse();
         const reactions = await reactionsFor(env, rows.map((r) => r.id), me);
         return json(request, env, {
           messages: rows.map((r) => serializeMessage(r, origin, reactions.get(r.id) ?? [])),
+          has_more: hasMore,
+          next_before: hasMore && rows.length > 0 ? rows[0].created_at : null,
+          next_before_id: hasMore && rows.length > 0 ? rows[0].id : null,
           pinned_message: await pinnedPreview(),
           nicknames: await myNicknames(),
           conversation: await conversationMeta(),
@@ -7021,6 +7756,37 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
             mediaUrlField = null;
           }
         }
+        // Media ownership: a client-supplied media_key must be a
+        // media object I uploaded (story_reply snapshot keys are
+        // server-derived above and exempt). Stored mime/size come
+        // from the media row, never the client's claim.
+        let mediaOwnedByMe = false;
+        let storedMediaMime: string | null = null;
+        let storedMediaSize: number | null = null;
+        if (mediaKey && kind !== "story_reply" && kind !== "note_reply") {
+          const mediaObject = await env.DB.prepare(
+            "SELECT owner_id, content_type, size FROM media_objects WHERE key = ?",
+          ).bind(mediaKey).first<{
+            owner_id: string; content_type: string; size: number;
+          }>().catch(() => null);
+          if (!mediaObject || mediaObject.owner_id !== me) {
+            return error(request, env, 400, "bad_media_key",
+              "media_key must be a key returned by POST /media.");
+          }
+          mediaOwnedByMe = true;
+          storedMediaMime = mediaObject.content_type;
+          storedMediaSize = mediaObject.size;
+          if (kind === "image" && !storedMediaMime.startsWith("image/")) {
+            return error(request, env, 400, "bad_media_type", "Image messages need an image.");
+          }
+          if (kind === "voice" && !storedMediaMime.startsWith("audio/")) {
+            return error(request, env, 400, "bad_media_type", "Voice messages need audio.");
+          }
+          if (kind === "gif" && storedMediaMime !== "image/gif" &&
+              !storedMediaMime.startsWith("video/")) {
+            return error(request, env, 400, "bad_media_type", "GIF messages need a GIF or video.");
+          }
+        }
         const replyToId = typeof body.reply_to_id === "string" && body.reply_to_id ? body.reply_to_id : null;
         if (replyToId) {
           const target = await env.DB.prepare(
@@ -7034,7 +7800,12 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
         }
         const messageId = crypto.randomUUID();
         const now = Date.now();
+        // Gif-bot attribution only for a conversion result the
+        // sender actually uploaded: media_key owned by the sender
+        // is required, an external URL / name prefix alone must
+        // not let anyone forge bot-sent messages.
         const senderId = dmOther?.username === "gif" && kind === "gif" &&
+          mediaOwnedByMe && mediaKey &&
           typeof body.media_name === "string" &&
           body.media_name.startsWith("dixlen-gif-bot-") ? dmOther.id : me;
         try {
@@ -7051,11 +7822,12 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
             mediaKey, mediaUrlField,
             typeof body.media_name === "string" && kind !== "story_reply" && kind !== "note_reply"
               ? body.media_name.slice(0, 255) : null,
-            snapshotMediaMime ??
-              (typeof body.media_mime === "string" && kind !== "note_reply"
+            snapshotMediaMime ?? storedMediaMime ??
+              (typeof body.media_mime === "string" && kind !== "note_reply" && !mediaKey
                 ? body.media_mime.slice(0, 127) : null),
-            typeof body.media_size === "number" && Number.isFinite(body.media_size) && kind !== "story_reply" && kind !== "note_reply"
-              ? Math.round(body.media_size) : null,
+            storedMediaSize ??
+              (typeof body.media_size === "number" && Number.isFinite(body.media_size) && kind !== "story_reply" && kind !== "note_reply" && !mediaKey
+                ? Math.round(body.media_size) : null),
             clientId, expiresAt, enc, iv, postId, durationMs,
             contextText, contextUsername, now,
           ).run();
@@ -7124,6 +7896,8 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
         }
 
         if (action === "" && method === "PATCH") {
+          const editLimit = await checkRateLimit(env.DB, `message_edit:${me}`, 60);
+          if (!editLimit.allowed) return rateLimited(request, env, editLimit);
           if (row.sender_id !== me) return error(request, env, 403, "not_yours", "You can only edit your own messages.");
           if (row.deleted_at) return error(request, env, 400, "message_deleted", "Deleted messages cannot be edited.");
           if (row.kind === "sticker" || row.kind === "post_share" || row.kind === "voice" || row.kind === "gif" || row.kind === "story_reply" || row.kind === "note_reply") {
@@ -7138,7 +7912,10 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
           if (body?.enc !== undefined && body.enc !== 0 && body.enc !== false && enc !== 1) {
             return error(request, env, 400, "bad_enc", "enc must be 1 (encrypted) or omitted/0.");
           }
-          if (row.enc === 1 && enc !== 1) {
+          // Encryption state is preserved exactly: an encrypted
+          // message stays encrypted (fresh ciphertext+iv), a plain
+          // message cannot be silently converted either.
+          if ((row.enc === 1) !== (enc === 1)) {
             return error(request, env, 400, "not_editable", "This message cannot be edited on this device.");
           }
           let iv: string | null = null;
@@ -7155,7 +7932,7 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
             iv = body.iv;
           }
           const text = enc === 1
-            ? (body.body as string)
+            ? (body?.body as string)
             : typeof body?.body === "string" ? body.body.trim() : null;
           if (text === null || (enc === 0 && (text.length > 4000 || (row.kind === "text" && text.length === 0)))) {
             return error(request, env, 400, "bad_body", "Message must be 1-4000 characters.");
@@ -7173,6 +7950,7 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
           if (row.sender_id !== me) return error(request, env, 403, "not_yours", "You can only delete your own messages.");
           if (!row.deleted_at) {
             const now = Date.now();
+            const deletedMediaKey = row.media_key;
             await env.DB.prepare(
               `UPDATE messages SET deleted_at = ?, body = '', sticker_id = NULL,
                  media_key = NULL, media_url = NULL, media_name = NULL,
@@ -7181,6 +7959,9 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
                  context_text = NULL, context_username = NULL
                WHERE id = ?`,
             ).bind(now, messageId).run();
+            // Bytes too, once nothing else references the key
+            // (a forward of the same media keeps it alive).
+            await deleteUnreferencedMedia(env, [deletedMediaKey]);
           }
           const updated = await getMessage(env, messageId);
           const message = await serializeWithReactions(env, updated!, origin, me);
@@ -7208,11 +7989,13 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
         }
 
         if (action === "/reactions" && (method === "POST" || method === "DELETE")) {
+          const reactionLimit = await checkRateLimit(env.DB, `message_reactions:${me}`, 60);
+          if (!reactionLimit.allowed) return rateLimited(request, env, reactionLimit);
           if (row.deleted_at) return error(request, env, 400, "message_deleted", "Cannot react to a deleted message.");
           const body = method === "POST" ? await readJson(request) : null;
           const emoji = method === "POST" ? body?.emoji : url.searchParams.get("emoji");
           if (!validEmoji(emoji)) {
-            return error(request, env, 400, "bad_emoji", "emoji must be a single emoji (no spaces, at most 32 chars).");
+            return error(request, env, 400, "bad_emoji", "emoji must be one of the supported reaction emojis.");
           }
           const existing = await env.DB.prepare(
             "SELECT 1 AS ok FROM message_reactions WHERE message_id = ? AND user_id = ? AND emoji = ?",
@@ -7220,7 +8003,7 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
           let active: boolean;
           if (method === "POST" && !existing) {
             await env.DB.prepare(
-              "INSERT INTO message_reactions (message_id, user_id, emoji, created_at) VALUES (?, ?, ?, ?)",
+              "INSERT OR IGNORE INTO message_reactions (message_id, user_id, emoji, created_at) VALUES (?, ?, ?, ?)",
             ).bind(messageId, me, emoji, Date.now()).run();
             active = true;
           } else {
@@ -7240,6 +8023,30 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
 
         if (action === "/forward" && method === "POST") {
           if (row.deleted_at) return error(request, env, 400, "message_deleted", "Cannot forward a deleted message.");
+          if (row.expires_at !== null && row.expires_at !== undefined &&
+              row.expires_at <= Date.now()) {
+            return error(request, env, 410, "message_expired", "This message has expired.");
+          }
+          // Shared-post forwards re-check the post at forward time:
+          // scheduled/expired/private/blocked since the original
+          // share must not leak into a new conversation.
+          if (row.post_id && (row.kind === "post_share" || row.kind === "story_reply")) {
+            const sharedPost = await env.DB.prepare(
+              `SELECT p.author_id, p.kind, p.created_at, p.publish_at,
+                      u.is_private AS author_is_private
+               FROM posts p JOIN users u ON u.id = p.author_id
+               WHERE p.id = ?`,
+            ).bind(row.post_id).first<{
+              author_id: string; kind: string; created_at: number;
+              publish_at: number | null; author_is_private: number;
+            }>();
+            if (!sharedPost || isExpiredStory(sharedPost.kind, sharedPost.created_at) ||
+                isScheduledPost(sharedPost.publish_at) ||
+                (sharedPost.author_is_private === 1 && sharedPost.author_id !== me) ||
+                !(await canViewAuthor(env, sharedPost.author_id, me))) {
+              return error(request, env, 404, "not_found", "No such post.");
+            }
+          }
           if (row.enc === 1) {
             return error(request, env, 400, "encrypted_not_forwardable", "Encrypted messages cannot be forwarded; re-encrypt for the new recipient.");
           }
@@ -7251,6 +8058,19 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
           if (!targetRole) return error(request, env, 403, "forbidden", "You are not in the target conversation.");
           if (!canPost(target, targetRole)) {
             return error(request, env, 403, "channel_read_only", "Only the channel owner/admins can post there.");
+          }
+          if (target.kind === "dm") {
+            const dmBlocked = await env.DB.prepare(
+              `SELECT 1 AS ok FROM participants p
+               JOIN blocks b ON
+                 (b.blocker_id = p.user_id AND b.blocked_id = ?)
+                 OR (b.blocked_id = p.user_id AND b.blocker_id = ?)
+               WHERE p.conversation_id = ? AND p.user_id != ?
+               LIMIT 1`,
+            ).bind(me, me, targetId, me).first();
+            if (dmBlocked) {
+              return error(request, env, 403, "blocked", "You cannot message this user.");
+            }
           }
           // Forwards create messages too; same 60/min budget.
           const limit = await checkRateLimit(env.DB, `messages:${me}`, 60);
@@ -7318,8 +8138,9 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
 
       if (sub === "/disappearing" && method === "PUT") {
         if (isSaved) return savedPermanent();
-        if (conv.kind === "channel" && role !== "owner") {
-          return error(request, env, 403, "forbidden", "Only the channel owner can change disappearing messages.");
+        if ((conv.kind === "group" || conv.kind === "channel") &&
+            role !== "owner" && role !== "admin") {
+          return error(request, env, 403, "forbidden", "Only the owner or an admin can change disappearing messages.");
         }
         const body = await readJson(request);
         const seconds = body?.seconds;
@@ -7343,8 +8164,8 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
 
       if (sub === "/theme" && method === "PUT") {
         const body = await readJson(request);
-        const themeIndex = body?.theme_index ?? null;
-        const wallpaperKey = body?.wallpaper_key ?? null;
+        const themeIndex = (body?.theme_index ?? null) as number | null;
+        const wallpaperKey = (body?.wallpaper_key ?? null) as string | null;
         if (themeIndex !== null && (!Number.isInteger(themeIndex) || themeIndex < 0 || themeIndex > 7)) {
           return error(request, env, 400, "bad_theme", "theme_index must be 0-7 or null.");
         }
@@ -7352,10 +8173,14 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
           return error(request, env, 400, "bad_wallpaper", "wallpaper_key must be a string or null.");
         }
         if (wallpaperKey) {
-          const media = await env.DB.prepare("SELECT content_type FROM media_objects WHERE key = ?").bind(wallpaperKey).first<{content_type:string}>();
-          if (!media || !media.content_type.startsWith("image/")) return error(request, env, 400, "bad_wallpaper", "Wallpaper must be an uploaded image.");
+          const media = await env.DB.prepare("SELECT content_type, owner_id FROM media_objects WHERE key = ?").bind(wallpaperKey).first<{content_type:string; owner_id:string}>();
+          if (!media || media.owner_id !== me || !media.content_type.startsWith("image/")) return error(request, env, 400, "bad_wallpaper", "Wallpaper must be an image you uploaded.");
         }
+        const oldWallpaper = conv.wallpaper_key ?? null;
         await env.DB.prepare("UPDATE conversations SET theme_index = ?, wallpaper_key = ? WHERE id = ?").bind(themeIndex, wallpaperKey, conversationId).run();
+        if (oldWallpaper && oldWallpaper !== wallpaperKey) {
+          await deleteUnreferencedMedia(env, [oldWallpaper]);
+        }
         conv.theme_index = themeIndex; conv.wallpaper_key = wallpaperKey;
         const theme = { theme_index: themeIndex, wallpaper_key: wallpaperKey, wallpaper_url: mediaUrl(origin, wallpaperKey) };
         await broadcast(env, conversationId, { type: "theme:update", conversation_id: conversationId, ...theme, actor_id: me });
@@ -7363,8 +8188,9 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
       }
 
       if (sub === "/pin" && method === "POST") {
-        if (conv.kind === "channel" && role !== "owner" && role !== "admin") {
-          return error(request, env, 403, "forbidden", "Only channel owner/admins can pin messages.");
+        if ((conv.kind === "group" || conv.kind === "channel") &&
+            role !== "owner" && role !== "admin") {
+          return error(request, env, 403, "forbidden", "Only the owner or an admin can pin messages.");
         }
         const body = await readJson(request);
         if (!body || !("message_id" in body)) {
@@ -7462,6 +8288,12 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
                     user_id`,
         ).bind(conversationId).all<{ user_id: string; role: string }>();
         if (remaining.results.length === 0) {
+          const { results: reapMedia } = await env.DB.prepare(
+            `SELECT media_key AS key FROM messages
+             WHERE conversation_id = ? AND media_key IS NOT NULL
+             LIMIT 200`,
+          ).bind(conversationId).all<{ key: string }>()
+            .catch(() => ({ results: [] as Array<{ key: string }> }));
           await env.DB.batch([
             env.DB.prepare(
               `DELETE FROM message_reactions WHERE message_id IN (
@@ -7480,6 +8312,10 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
             env.DB.prepare("DELETE FROM conversations WHERE id = ?")
               .bind(conversationId),
           ]);
+          await deleteUnreferencedMedia(env, [
+            ...reapMedia.map((r) => r.key),
+            conv.avatar_key, conv.wallpaper_key,
+          ], 200);
           return json(request, env, {
             ok: true, left: true, conversation_id: conversationId,
             kind: conv.kind, member_count: 0,

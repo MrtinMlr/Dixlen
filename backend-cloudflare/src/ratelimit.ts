@@ -38,6 +38,46 @@ async function bucketKey(bucket: string): Promise<string> {
     .map((b) => b.toString(16).padStart(2, "0")).join("");
 }
 
+// Write-cost reduction (quota audit): a D1 upsert per limited
+// request turns every like/view/poll into a row write against the
+// 100K/day free write quota. Buckets split in two:
+// - Sensitive (credential guessing, account creation, money-costing
+//   bot wakes, destructive/export actions): D1-backed as before,
+//   the limit is global across isolates.
+// - Everything else (spam friction on likes/views/search/polls):
+//   counted in an in-isolate fixed-window memory map, zero D1
+//   writes. Honest approximation: the limit is per isolate, so a
+//   client spread across datacenters gets a multiple of it; that
+//   is acceptable for friction, and it protects the write quota
+//   that login itself depends on.
+const D1_BACKED_PREFIXES = [
+  "register:", "login:", "login_ip:", "login_totp", "reset:",
+  "reset_ip:", "guest:", "refresh:", "change_password:",
+  "recovery_rotate:", "logout_all:", "totp_", "account_delete:",
+  "export:", "key_backup:", "public_key:", "bot_wake", "report:",
+];
+const memoryWindows = new Map<string, { count: number; start: number }>();
+function checkMemoryRateLimit(
+  bucket: string, limit: number, windowMs: number, nowMs: number,
+): RateLimitResult {
+  const start = windowStart(nowMs, windowMs);
+  const key = `${bucket}|${windowMs}`;
+  let entry = memoryWindows.get(key);
+  if (!entry || entry.start !== start) {
+    entry = { count: 0, start };
+    if (memoryWindows.size > 10000) memoryWindows.clear();
+    memoryWindows.set(key, entry);
+  }
+  entry.count += 1;
+  return {
+    allowed: entry.count <= limit,
+    limit,
+    remaining: Math.max(0, limit - entry.count),
+    retryAfterSeconds: Math.max(1, Math.ceil((start + windowMs - nowMs) / 1000)),
+    resetAtSeconds: Math.ceil((start + windowMs) / 1000),
+  };
+}
+
 export async function checkRateLimit(
   db: D1Database,
   bucket: string,
@@ -45,6 +85,9 @@ export async function checkRateLimit(
   windowMs = 60_000,
   nowMs = Date.now(),
 ): Promise<RateLimitResult> {
+  if (!D1_BACKED_PREFIXES.some((prefix) => bucket.startsWith(prefix))) {
+    return checkMemoryRateLimit(bucket, limit, windowMs, nowMs);
+  }
   const start = windowStart(nowMs, windowMs);
   const resetAtSeconds = Math.ceil((start + windowMs) / 1000);
   const retryAfterSeconds = Math.max(1, Math.ceil((start + windowMs - nowMs) / 1000));

@@ -37,6 +37,7 @@ import { GuestBanner } from "./GuestBanner";
 const PUBLIC_PATHS = [
   "/login",
   "/register",
+  "/signup",
   "/about",
   "/contact",
   "/faq",
@@ -45,6 +46,9 @@ const PUBLIC_PATHS = [
   "/privacy",
   "/terms",
   "/transparency",
+  // Linked from the public footer; guests must reach them too.
+  "/status",
+  "/moderation",
 ];
 
 export function Shell({ children }: { children: React.ReactNode }) {

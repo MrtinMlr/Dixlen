@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import {
   Suspense,
+  memo,
   useCallback,
   useEffect,
   useMemo,
@@ -43,10 +44,9 @@ import { botForUsername } from "../../lib/bots";
 import {
   changePostReaction,
   deleteRealPost,
-  getProfileBundle,
   getRealPost,
   humanDeleteError,
-  listRealPosts,
+  listRealPostsPage,
   myReactionOf,
   reactionCountsOf,
   recordPostShare,
@@ -60,6 +60,7 @@ import {
 } from "../../lib/posts-api";
 import {
   RealApiError,
+  getFollowState,
   realAvatarUrl,
   sendPostShare,
 } from "../../lib/real-api";
@@ -72,7 +73,7 @@ import {
   toggleFollowUser,
   type SocialUser,
 } from "../../lib/social-api";
-import { profileHref, shareReelUrl } from "../../lib/profile-link";
+import { profileHref, shareReelUrl, postHref } from "../../lib/profile-link";
 import { purgeSavedPost } from "../../lib/local-social";
 import {
   MediaErrorState,
@@ -230,14 +231,17 @@ function ReelsInner() {
   // first; "Following" filters to authors I follow (plus my own).
   const [followingOnly, setFollowingOnly] = useState(false);
   const [realReels, setRealReels] = useState<ReelItem[]>([]);
+  // Cursor for loading beyond the first 30 reels.
+  const reelsCursorRef = useRef<{ before: number | null; beforeId: string | null }>({ before: null, beforeId: null });
+  const reelsHasMoreRef = useRef(false);
+  const reelsLoadingMoreRef = useRef(false);
   const [reelsLoading, setReelsLoading] = useState(true);
   const [reelsError, setReelsError] = useState("");
   // "Not interested" hides the reel for this session.
   const [dismissedIds, setDismissedIds] = useState<Set<string>>(new Set());
   // Follow state per author username (audit-6): the post payload
   // carries no author is_following, so this set is seeded from the
-  // profile bundle (the one endpoint that has it) per distinct
-  // author below. Until an author's state is known their button is
+  // cheap follow-state endpoint per distinct author below. Until an author's state is known their button is
   // disabled -- a "Follow" tap on someone already followed would
   // silently unfollow them. Declared here because the Following
   // tab filter below reads it.
@@ -333,8 +337,11 @@ function ReelsInner() {
     let cancelled = false;
     const load = () => {
       const startedAt = Date.now();
-      listRealPosts({ kind: "reel", limit: 30 })
-        .then((rawPosts) => {
+      listRealPostsPage({ kind: "reel", limit: 30 })
+        .then((page) => {
+          const rawPosts = page.posts;
+          reelsCursorRef.current = { before: page.next_before, beforeId: page.next_before_id };
+          reelsHasMoreRef.current = page.next_before !== null;
           if (cancelled) return;
           setReelsLoading(false);
           setReelsError("");
@@ -435,6 +442,52 @@ function ReelsInner() {
       window.removeEventListener("dixlen:post-published", onPublished);
     };
   }, []);
+  // Load more reels as the viewer nears the end of the loaded
+  // list (the first page is 30; there is no dead end there now).
+  const activeForPaging = useRef(0);
+  useEffect(() => {
+    if (realReels.length === 0) return;
+    if (activeForPaging.current < realReels.length - 5) return;
+    if (!reelsHasMoreRef.current || reelsLoadingMoreRef.current) return;
+    reelsLoadingMoreRef.current = true;
+    const cursor = reelsCursorRef.current;
+    listRealPostsPage({ kind: "reel", limit: 30, before: cursor.before, beforeId: cursor.beforeId })
+      .then((page) => {
+        reelsCursorRef.current = { before: page.next_before, beforeId: page.next_before_id };
+        reelsHasMoreRef.current = page.next_before !== null && page.posts.length > 0;
+        const fresh = page.posts.filter((post) => !deletedIdsRef.current.has(post.id));
+        setRealReels((prev) => {
+          const known = new Set(prev.map((r) => r.id));
+          const mapped = visiblePosts(
+            fresh.filter((post) => !known.has(post.id)),
+            realUserRef.current?.username ?? userRef.current?.username,
+          ).map((post) => realToReel(post));
+          return mapped.length > 0 ? [...prev, ...mapped] : prev;
+        });
+        setLiked((prev) => {
+          const next = new Set(prev);
+          fresh.forEach((post) => { if (myReactionOf(post)) next.add(post.id); });
+          return next;
+        });
+        setSavedIds((prev) => {
+          const next = new Set(prev);
+          fresh.forEach((post) => { if (post.saved_by_me) next.add(post.id); });
+          return next;
+        });
+        setReposted((prev) => {
+          const next = new Set(prev);
+          fresh.forEach((post) => { if (post.reposted_by_me) next.add(post.id); });
+          return next;
+        });
+      })
+      .catch(() => {
+        // Keep what is loaded; scrolling again retries.
+      })
+      .finally(() => {
+        reelsLoadingMoreRef.current = false;
+      });
+  });
+
   // Resolve a real deep link by id (GET /posts/:id): a shared
   // reel must open even when it is far outside the latest-posts
   // window. The old latest-60 scan reported live shared reels as
@@ -458,7 +511,7 @@ function ReelsInner() {
           post.kind === "post" &&
           !post.media_type?.startsWith("video/")
         ) {
-          router.replace(`/posts/${encodeURIComponent(post.id)}`);
+          router.replace(postHref(post.id));
           return;
         }
         if (deletedIdsRef.current.has(post.id)) {
@@ -555,16 +608,8 @@ function ReelsInner() {
   // Default: the active reel loops (Martin, 2026-12-12). The
   // playback sheet can still opt into advancing at the end.
   const [autoplayNext, setAutoplayNext] = useState(false);
-  // Progress single writer (2026-12-13): `elapsed` is ONLY ever set
-  // from the active video element's own currentTime (onTimeUpdate
-  // via onVideoTime) or reset to 0 when the active reel changes.
-  // The old 100ms interval that also incremented it (and reset at a
-  // hardcoded 30s) fought the element and made the bar jump/reset
-  // on any reel that was not exactly 30 seconds.
-  const [elapsed, setElapsed] = useState(0);
-  // Real duration of the active video reel once metadata loads
-  // (0 = unknown yet; progress stays 0 until it is known).
-  const [videoDuration, setVideoDuration] = useState(0);
+  // Playback progress is local to each ReelStage: timeupdate
+  // (~4x/s) re-renders only that stage, never this whole page.
   const [sheet, setSheet] = useState<Sheet>(null);
   // Clear display (long-press menu): hides tabs, rail, caption
   // and scrub bar for the active reel; resets on reel change.
@@ -597,16 +642,17 @@ function ReelsInner() {
   reelsLengthRef.current = reels.length;
   const activeRef = useRef(0);
   activeRef.current = active;
+  activeForPaging.current = active;
   const lastTapRef = useRef(0);
   const tapTimerRef = useRef<number | null>(null);
   const noticeTimerRef = useRef<number | null>(null);
 
   // Seed each distinct reel author's real Following state from
-  // their profile bundle (is_following). No cancellation on list
+  // GET /users/:username/follow-state. No cancellation on list
   // changes: applying a result twice is idempotent, and the
   // button cannot be tapped (so no local toggle can race the
-  // lookup) until it lands. A failed lookup (or a bundle without
-  // is_following) stays UNKNOWN -- the button stays disabled,
+  // lookup) until it lands. A failed lookup stays UNKNOWN -- the
+  // button stays disabled,
   // because an enabled "Follow" on someone already followed
   // would silently unfollow (the endpoint toggles) -- and
   // unmarks them seeded so the next reels load retries.
@@ -633,18 +679,15 @@ function ReelsInner() {
         return next;
       });
       const seedStartedAt = Date.now();
-      getProfileBundle(username)
-        .then((bundle) => {
+      getFollowState(username)
+        .then((isFollowing) => {
           const override = followSeedOverride(username, seedStartedAt);
-          if (
-            override === undefined &&
-            typeof bundle.user.is_following !== "boolean"
-          ) {
+          if (override === undefined && typeof isFollowing !== "boolean") {
             followSeededRef.current.delete(username);
             setFollowSeedFailed((prev) => new Set(prev).add(username));
             return;
           }
-          const following = override ?? Boolean(bundle.user.is_following);
+          const following = override ?? Boolean(isFollowing);
           setFollowing((prev) => {
             const next = new Set(prev);
             if (following) next.add(username);
@@ -704,7 +747,6 @@ function ReelsInner() {
     if (!deepItem || scrolledDeepIdRef.current === deepItem.id) return;
     scrolledDeepIdRef.current = deepItem.id;
     setActive(0);
-    setElapsed(0);
     settledIndexRef.current = 0;
     gestureAnchorRef.current = null;
     programmaticRef.current = { target: 0, until: Date.now() + 900 };
@@ -718,8 +760,6 @@ function ReelsInner() {
   const activeReelId = reel?.id;
   useEffect(() => {
     if (!activeReelId) return;
-    setElapsed(0);
-    setVideoDuration(0);
     setClearDisplay(false);
     setStageMenuOpen(false);
     setPausedIds((prev) => {
@@ -762,8 +802,7 @@ function ReelsInner() {
             );
             setActive((prev) => {
               if (prev !== index) {
-                setElapsed(0);
-                // A pending single-tap pause belongs to the old reel;
+                            // A pending single-tap pause belongs to the old reel;
                 // never let it land on the next one.
                 if (tapTimerRef.current)
                   window.clearTimeout(tapTimerRef.current);
@@ -824,8 +863,7 @@ function ReelsInner() {
       // too so a clamped landing can never leave like/pause state
       // pointing at a reel that was skipped over.
       if (activeRef.current !== settledIndexRef.current) {
-        setElapsed(0);
-        if (tapTimerRef.current) window.clearTimeout(tapTimerRef.current);
+            if (tapTimerRef.current) window.clearTimeout(tapTimerRef.current);
         lastTapRef.current = 0;
         setActive(settledIndexRef.current);
       }
@@ -1420,7 +1458,6 @@ function ReelsInner() {
     if (followingTab === followingOnly) return;
     setFollowingOnly(followingTab);
     setActive(0);
-    setElapsed(0);
     settledIndexRef.current = 0;
     gestureAnchorRef.current = null;
     programmaticRef.current = { target: 0, until: Date.now() + 900 };
@@ -1446,7 +1483,7 @@ function ReelsInner() {
   }
   if (!reel) {
     return (
-      <div className="relative flex h-[calc(100dvh-4rem-env(safe-area-inset-bottom))] flex-col items-center justify-center bg-white px-6 text-center text-vk-text dark:bg-black dark:text-white lg:h-dvh">
+      <div className="relative flex h-[calc(100dvh_-_4rem_-_env(safe-area-inset-bottom))] flex-col items-center justify-center bg-white px-6 text-center text-vk-text dark:bg-black dark:text-white lg:h-dvh">
         <h1 className="sr-only">Reels</h1>
         {reelsLoading ? (
           <p className="text-sm font-medium text-black/60 dark:text-white/70" role="status">
@@ -1543,7 +1580,7 @@ function ReelsInner() {
       <h1 className="sr-only">Reels</h1>
       <div
         ref={scrollerRef}
-        className="dx-no-scrollbar h-[calc(100dvh-4rem-env(safe-area-inset-bottom))] snap-y snap-mandatory overflow-y-auto overscroll-contain lg:h-dvh"
+        className="dx-no-scrollbar h-[calc(100dvh_-_4rem_-_env(safe-area-inset-bottom))] snap-y snap-mandatory overflow-y-auto overscroll-contain lg:h-dvh"
         style={{ scrollSnapType: "y mandatory" }}
         aria-label="Reels feed"
       >
@@ -1560,20 +1597,10 @@ function ReelsInner() {
             loop={!autoplayNext || index >= reels.length - 1}
             onToggleSound={toggleSound}
             onAutoplayBlocked={onAutoplayBlocked}
-            onVideoTime={(t) => {
-              if (index === active) setElapsed(t);
-            }}
-            onVideoDuration={(d) => {
-              if (index === active && d > 0) setVideoDuration(d);
-            }}
+            mountMedia={Math.abs(index - active) <= 1}
             onVideoEnded={() => {
               if (index === active && autoplayNext) goTo(active + 1);
             }}
-            progress={
-              index === active && videoDuration > 0
-                ? Math.min(1, Math.max(0, elapsed / videoDuration))
-                : 0
-            }
             burst={burst?.id === item.id ? burst.n : 0}
             liked={liked.has(item.id)}
             myReaction={myReactionFor(item)}
@@ -1653,7 +1680,7 @@ function ReelsInner() {
             aria-hidden="true"
             className="pointer-events-none absolute inset-x-0 top-0 z-20 h-28 bg-gradient-to-b from-black/60 via-black/30 to-transparent opacity-0 dark:opacity-100 lg:mx-auto lg:w-[calc(min(100dvh,820px)*9/16)]"
           />
-          <div className="pointer-events-none absolute inset-x-0 top-0 z-30 mx-auto flex w-full items-start border-b border-black/10 bg-white/90 px-4 pb-1 pt-[calc(0.75rem+env(safe-area-inset-top))] backdrop-blur dark:border-transparent dark:bg-transparent dark:pb-0 dark:backdrop-blur-none lg:w-[calc(min(100dvh,820px)*9/16)]">
+          <div className="pointer-events-none absolute inset-x-0 top-0 z-30 mx-auto flex w-full items-start border-b border-black/10 bg-white/90 px-4 pb-1 pt-[calc(0.75rem_+_env(safe-area-inset-top))] backdrop-blur dark:border-transparent dark:bg-transparent dark:pb-0 dark:backdrop-blur-none lg:w-[calc(min(100dvh,820px)*9/16)]">
             <button
               type="button"
               aria-label="Create"
@@ -1739,7 +1766,7 @@ function ReelsInner() {
       {(deepState === "missing" || deepState === "error") && (
         <div
           role="alert"
-          className="dx-fade-in fixed inset-x-4 top-[calc(4.5rem+env(safe-area-inset-top))] z-[95] mx-auto max-w-md rounded-2xl bg-white p-4 text-center text-black shadow-xl"
+          className="dx-fade-in fixed inset-x-4 top-[calc(4.5rem_+_env(safe-area-inset-top))] z-[95] mx-auto max-w-md rounded-2xl bg-white p-4 text-center text-black shadow-xl"
         >
           <p className="text-[15px] font-bold">
             {deepState === "missing"
@@ -1775,7 +1802,7 @@ function ReelsInner() {
       {notice && (
         <p
           role="status"
-          className="dx-fade-in fixed bottom-[calc(5rem+env(safe-area-inset-bottom))] left-1/2 z-[95] -translate-x-1/2 whitespace-nowrap rounded-full bg-white px-4 py-2 text-sm font-semibold text-black shadow-lg lg:bottom-8"
+          className="dx-fade-in fixed bottom-[calc(5rem_+_env(safe-area-inset-bottom))] left-1/2 z-[95] -translate-x-1/2 whitespace-nowrap rounded-full bg-white px-4 py-2 text-sm font-semibold text-black shadow-lg lg:bottom-8"
         >
           {notice}
         </p>
@@ -2082,21 +2109,20 @@ function ReelVideo(props: {
   );
 }
 
-function ReelStage(props: {
+const ReelStage = memo(function ReelStage(props: {
   reel: ReelItem;
   muted: boolean;
   soundBlocked: boolean;
   loop: boolean;
   onToggleSound: () => void;
   onAutoplayBlocked: () => void;
-  onVideoTime: (t: number) => void;
-  onVideoDuration: (d: number) => void;
   onVideoEnded: () => void;
   index: number;
   isActive: boolean;
   isNext: boolean;
+  /** Only nearby stages mount a <video>; far ones show the poster. */
+  mountMedia: boolean;
   playing: boolean;
-  progress: number;
   burst: number;
   liked: boolean;
   myReaction: ReactionKey | null;
@@ -2181,6 +2207,11 @@ function ReelStage(props: {
   const [bufferedRatio, setBufferedRatio] = useState(0);
   const [waiting, setWaiting] = useState(false);
   const [duration, setDuration] = useState(0);
+  // Local progress: timeupdate updates only this stage.
+  const [elapsed, setElapsed] = useState(0);
+  useEffect(() => {
+    if (!props.isActive) setElapsed(0);
+  }, [props.isActive, reel.id]);
   const [scrubRatio, setScrubRatio] = useState<number | null>(null);
   const [speed2x, setSpeed2x] = useState(false);
   // Long-press menu playback speed (0.5x-2x). The hold-right-side
@@ -2283,16 +2314,17 @@ function ReelStage(props: {
       } catch {
         /* metadata pending */
       }
-      props.onVideoTime(t);
+      setElapsed(t);
     },
-    // eslint-disable-next-line react-hooks/exhaustive-deps
     [duration],
   );
   const fmtTime = (sec: number) => {
     const t = Math.max(0, Math.floor(sec));
     return `${Math.floor(t / 60)}:${String(t % 60).padStart(2, "0")}`;
   };
-  const shownRatio = scrubRatio ?? props.progress;
+  const shownRatio =
+    scrubRatio ??
+    (duration > 0 ? Math.min(1, Math.max(0, elapsed / duration)) : 0);
   return (
     <section
       ref={props.sectionRef}
@@ -2301,7 +2333,7 @@ function ReelStage(props: {
       className="flex h-full snap-start snap-always items-center justify-center bg-white dark:bg-black"
       style={{ scrollSnapAlign: "start", scrollSnapStop: "always" }}
     >
-      <div className="relative h-full w-full overflow-hidden bg-neutral-900 lg:aspect-[9/16] lg:h-[min(100dvh,820px)] lg:w-auto lg:max-w-[calc(100vw-8rem)] lg:rounded-2xl xl:max-w-[calc(100vw-18rem)]">
+      <div className="relative h-full w-full overflow-hidden bg-neutral-900 lg:aspect-[9/16] lg:h-[min(100dvh,820px)] lg:w-auto lg:max-w-[calc(100vw_-_8rem)] lg:rounded-2xl xl:max-w-[calc(100vw_-_18rem)]">
         <button
           type="button"
           aria-label={
@@ -2373,7 +2405,23 @@ function ReelStage(props: {
           }}
           className="absolute inset-0 h-full w-full cursor-pointer touch-pan-y select-none [-webkit-touch-callout:none]"
         >
-          {reel.mediaType?.startsWith("video/") && reel.mediaUrl ? (
+          {reel.mediaType?.startsWith("video/") && reel.mediaUrl && !props.mountMedia ? (
+            // Far from the active reel: poster/placeholder only, no
+            // mounted <video> (unbounded videos in the DOM was the
+            // old behaviour). The stage height is unchanged.
+            reel.posterUrl || (reel.image && reel.image !== reel.mediaUrl) ? (
+              // eslint-disable-next-line @next/next/no-img-element
+              <img
+                src={assetUrl(reel.posterUrl ?? reel.image)}
+                alt=""
+                aria-hidden="true"
+                loading="lazy"
+                className="h-full w-full object-cover"
+              />
+            ) : (
+              <span className="block h-full w-full bg-neutral-900" aria-hidden="true" />
+            )
+          ) : reel.mediaType?.startsWith("video/") && reel.mediaUrl ? (
             <ReelVideo
               src={reel.mediaUrl}
               caption={reel.caption}
@@ -2395,11 +2443,8 @@ function ReelStage(props: {
               muted={props.muted}
               loop={props.loop}
               onAutoplayBlocked={props.onAutoplayBlocked}
-              onTime={props.onVideoTime}
-              onDuration={(d) => {
-                setDuration(d);
-                props.onVideoDuration(d);
-              }}
+              onTime={setElapsed}
+              onDuration={setDuration}
               onEnded={props.onVideoEnded}
             />
           ) : reel.image ? (
@@ -2468,7 +2513,7 @@ function ReelStage(props: {
             onClick={props.onToggleSound}
             aria-label={props.muted ? "Unmute reel" : "Mute reel"}
             aria-pressed={!props.muted}
-            className="absolute left-1/2 top-1/2 z-20 flex h-11 w-11 -translate-x-1/2 -translate-y-[calc(50%+4.25rem)] items-center justify-center rounded-full bg-black/45 text-white backdrop-blur-sm transition-transform active:scale-95"
+            className="absolute left-1/2 top-1/2 z-20 flex h-11 w-11 -translate-x-1/2 -translate-y-[calc(50%_+_4.25rem)] items-center justify-center rounded-full bg-black/45 text-white backdrop-blur-sm transition-transform active:scale-95"
           >
             <IconVolume muted={props.muted} className="h-6 w-6" />
           </button>
@@ -2504,37 +2549,9 @@ function ReelStage(props: {
                 </span>
               )}
             </Link>
-            {!props.isOwn && (
-              <button
-                type="button"
-                disabled={!props.followKnown || props.followBusy}
-                aria-busy={!props.followKnown || props.followBusy}
-                aria-pressed={props.following}
-                aria-label={
-                  !props.followKnown
-                    ? `Loading follow state for @${reel.author.username}`
-                    : props.following
-                      ? `Following @${reel.author.username}. Tap to unfollow`
-                      : `Follow @${reel.author.username}`
-                }
-                onClick={() =>
-                  props.following
-                    ? setConfirmingUnfollow(true)
-                    : props.onFollow()
-                }
-                className={`absolute -bottom-2.5 left-1/2 flex h-5 w-5 -translate-x-1/2 items-center justify-center rounded-full shadow after:absolute after:-inset-2.5 after:content-[''] disabled:opacity-60 ${
-                  props.following
-                    ? "bg-white text-[#fe2c55]"
-                    : "bg-[#fe2c55] text-white"
-                }`}
-              >
-                {props.following ? (
-                  <IconCheck className="h-3.5 w-3.5" />
-                ) : (
-                  <IconPlus className="h-3.5 w-3.5" />
-                )}
-              </button>
-            )}
+            {/* No follow badge on the rail avatar: the Follow /
+                Following pill beside the handle is the one control
+                (two Following buttons per reel was a reported bug). */}
           </div>
           <div
             className="relative"
@@ -2800,7 +2817,7 @@ function ReelStage(props: {
               if (e.key !== "ArrowRight" && e.key !== "ArrowLeft") return;
               e.preventDefault();
               const delta = (e.key === "ArrowRight" ? 5 : -5) / (duration || 1);
-              seekToRatio(Math.min(1, Math.max(0, props.progress + delta)));
+              seekToRatio(Math.min(1, Math.max(0, shownRatio + delta)));
             }}
           >
             {scrubRatio !== null && duration > 0 && (
@@ -2956,7 +2973,7 @@ function ReelStage(props: {
       </div>
     </section>
   );
-}
+});
 
 function RailAction(props: {
   label: string;
@@ -3343,7 +3360,7 @@ function ShareSheet(props: {
 
       {/* TikTok share actions: copy link / repost / share /
           WhatsApp / not interested / report. */}
-      <div className="dx-no-scrollbar flex shrink-0 gap-1 overflow-x-auto border-t border-white/10 px-3 pb-[calc(1rem+env(safe-area-inset-bottom))] pt-4">
+      <div className="dx-no-scrollbar flex shrink-0 gap-1 overflow-x-auto border-t border-white/10 px-3 pb-[calc(1rem_+_env(safe-area-inset-bottom))] pt-4">
         <ShareAction label="Copy link" onClick={copyLink}>
           <span className="flex h-14 w-14 items-center justify-center rounded-full bg-white/10">
             <IconLinkCopy className="h-7 w-7" />
@@ -3446,7 +3463,7 @@ function MoreSheet(props: {
     { label: "Not interested", icon: <IconXCircle className="h-7 w-7" />, onClick: props.onNotInterested },
   ];
   return (
-    <div className="overflow-y-auto px-2 pb-[calc(1rem+env(safe-area-inset-bottom))]">
+    <div className="overflow-y-auto px-2 pb-[calc(1rem_+_env(safe-area-inset-bottom))]">
       {props.canDelete && (
         <button
           type="button"
@@ -3554,7 +3571,7 @@ function PlaybackSheet(props: {
     },
   ];
   return (
-    <div className="px-2 pb-[calc(1rem+env(safe-area-inset-bottom))]">
+    <div className="px-2 pb-[calc(1rem_+_env(safe-area-inset-bottom))]">
       <h2 className="px-5 pb-1 pt-1 text-lg font-bold">Playback</h2>
       {rows.map((row) => (
         <button

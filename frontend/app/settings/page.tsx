@@ -32,6 +32,10 @@ import {
   TwoFactorPanel,
 } from "../../components/SettingsExtras";
 import { useOverlayFocus } from "../../lib/use-overlay-focus";
+import {
+  useReauthPrompt,
+  withReauthRetry,
+} from "../../components/ReauthDialog";
 import { EditProfile } from "../../components/EditProfile";
 import {
   InsightsPanel,
@@ -436,6 +440,7 @@ function SettingsInner() {
   const [backupPassphraseConfirm, setBackupPassphraseConfirm] = useState("");
   const [restorePassphrase, setRestorePassphrase] = useState("");
   const [backupBusy, setBackupBusy] = useState(false);
+  const promptReauth = useReauthPrompt();
   const [backupMsg, setBackupMsg] = useState("");
   const [backupError, setBackupError] = useState("");
   const [deletePassword, setDeletePassword] = useState("");
@@ -720,6 +725,8 @@ function SettingsInner() {
     };
     const realToken = getRealToken();
     if (realToken) headers["Authorization"] = `Bearer ${realToken}`;
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => controller.abort(), 15_000);
     let res: Response;
     try {
       res = await fetchWithRealAuth(`${REAL_API_URL}${path}`, {
@@ -727,13 +734,19 @@ function SettingsInner() {
         headers,
         body:
           options.body !== undefined ? JSON.stringify(options.body) : undefined,
+        signal: controller.signal,
       });
-    } catch {
+    } catch (err) {
+      const timedOut = err instanceof DOMException && err.name === "AbortError";
       throw new RealApiError(
-        "Could not reach the Dixlen server. Check your connection and try again.",
+        timedOut
+          ? "The Dixlen server took too long to answer. Try again."
+          : "Could not reach the Dixlen server. Check your connection and try again.",
         0,
-        "network",
+        timedOut ? "timeout" : "network",
       );
+    } finally {
+      window.clearTimeout(timer);
     }
     const data = (await res.json().catch(() => ({}))) as {
       error?: { code?: string; message?: string } | string;
@@ -824,10 +837,21 @@ function SettingsInner() {
     setBackupBusy(true);
     try {
       const blob = await exportKeyBackup(realUser.username, backupPassphrase);
-      await authRequest("/me/key-backup", {
-        method: "PUT",
-        body: { blob },
-      });
+      const saved = await withReauthRetry(
+        promptReauth,
+        {
+          title: "Confirm it's you",
+          description:
+            "Saving a key backup replaces any backup already on the server. Enter your account password to continue.",
+          confirmLabel: "Save backup",
+        },
+        (fields) =>
+          authRequest("/me/key-backup", {
+            method: "PUT",
+            body: { blob, ...fields },
+          }),
+      );
+      if (!saved) return;
       setBackupPassphrase("");
       setBackupPassphraseConfirm("");
       setBackupMsg(
@@ -857,7 +881,18 @@ function SettingsInner() {
         setBackupError("There is no key backup on the server for this account.");
         return;
       }
-      await importKeyBackup(realUser.username, res.blob, restorePassphrase);
+      const restored = await withReauthRetry(
+        promptReauth,
+        {
+          title: "Confirm it's you",
+          description:
+            "Restoring makes this device your registered encryption device. Enter your account password to continue.",
+          confirmLabel: "Restore key",
+        },
+        (fields) =>
+          importKeyBackup(realUser.username, res.blob!, restorePassphrase, fields),
+      );
+      if (!restored) return;
       setRestorePassphrase("");
       setBackupMsg(
         "Message key restored on this device. Older encrypted messages should decrypt here now.",
@@ -878,7 +913,18 @@ function SettingsInner() {
     setBackupMsg("");
     setBackupBusy(true);
     try {
-      await authRequest("/me/key-backup", { method: "DELETE" });
+      const deleted = await withReauthRetry(
+        promptReauth,
+        {
+          title: "Confirm it's you",
+          description:
+            "Deleting your key backup cannot be undone. Enter your account password to continue.",
+          confirmLabel: "Delete backup",
+        },
+        (fields) =>
+          authRequest("/me/key-backup", { method: "DELETE", body: fields }),
+      );
+      if (!deleted) return;
       setBackupMsg("Key backup deleted from the server.");
     } catch (err) {
       setBackupError(

@@ -49,6 +49,7 @@ import {
 import { assetUrl } from "../../lib/asset";
 import {
   UNDECRYPTABLE,
+  acceptPeerKey,
   decryptText,
   dmKeyFor,
   encryptText,
@@ -82,6 +83,10 @@ import {
   formatVoiceDuration,
 } from "../../lib/chat-voice";
 import { useAuth } from "../../lib/auth";
+import {
+  useReauthPrompt,
+  withReauthRetry,
+} from "../../components/ReauthDialog";
 import { getLocalPrefs, useLocalPrefs } from "../../lib/local-prefs";
 import { useOverlayFocus } from "../../lib/use-overlay-focus";
 import {
@@ -527,10 +532,9 @@ export function RealMessagesList() {
   );
   const [loading, setLoading] = useState(() => !cachedConversations);
   const [error, setError] = useState("");
-  // Slow-load state (audit-7): the resilient loader can retry for
-  // ~2 minutes behind the skeleton. After 12s with nothing on
-  // screen the skeleton gives way to an error + Retry, and the
-  // 15s poll never stacks overlapping loads.
+  // Slow-load state (audit-7): after 12s with nothing on screen
+  // the skeleton gives way to an error + Retry, and the fallback
+  // poll never stacks overlapping loads.
   const [slowLoad, setSlowLoad] = useState(false);
   const loadSeqRef = useRef(0);
   const loadInFlightRef = useRef(false);
@@ -604,8 +608,28 @@ export function RealMessagesList() {
 
   useEffect(() => {
     void load();
-    const t = window.setInterval(() => void load(), 15000);
-    const onFocus = () => void load();
+    // Fallback poll only: while a thread socket is online it
+    // carries new messages, so the list does not poll at all.
+    // With no socket (list alone, or socket down) poll every 30s,
+    // paused while hidden. Focus reloads are throttled the same.
+    let socketOnline = false;
+    let lastFocusLoadAt = Date.now();
+    const onWsStatus = (event: Event) => {
+      socketOnline = Boolean(
+        (event as CustomEvent<{ online?: unknown }>).detail?.online,
+      );
+    };
+    const t = window.setInterval(() => {
+      if (socketOnline) return;
+      if (document.visibilityState !== "visible") return;
+      void load();
+    }, 30_000);
+    const onFocus = () => {
+      if (Date.now() - lastFocusLoadAt < 30_000) return;
+      lastFocusLoadAt = Date.now();
+      void load();
+    };
+    window.addEventListener("dixlen:ws-status", onWsStatus);
     // A group/channel photo changed (profile sheet upload): patch the
     // row in place; reload only when the event carries no usable id.
     const onAvatar = (event: Event) => {
@@ -627,6 +651,7 @@ export function RealMessagesList() {
     return () => {
       window.clearInterval(t);
       window.removeEventListener("focus", onFocus);
+      window.removeEventListener("dixlen:ws-status", onWsStatus);
       window.removeEventListener("dixlen:conversation-avatar", onAvatar);
     };
   }, [load]);
@@ -1123,6 +1148,7 @@ export function RealThread({
   // E2E: derived DM key (null = peer has no key yet / group), the
   // resolved state for header+profile, and decrypted bodies by id.
   const [dmKey, setDmKey] = useState<DmKey | null>(null);
+  const promptReauth = useReauthPrompt();
   const [encChecked, setEncChecked] = useState(false);
   const [decrypted, setDecrypted] = useState<Record<string, string>>({});
   const [voiceSeconds, setVoiceSeconds] = useState<number | null>(null);
@@ -1315,15 +1341,11 @@ export function RealThread({
       encCheckedAtRef.current = Date.now();
       setEncChecked(true);
       if (key) {
-        const changed =
-          key.peerKeyChanged && dmKeyRef.current?.peerJwk.x !== key.peerJwk.x;
         dmKeyRef.current = key;
         setDmKey(key);
-        if (changed) {
-          showNotice(
-            "The safety number for this chat changed. Verify it in chat details.",
-          );
-        }
+        // A changed peer key shows the persistent banner below and
+        // blocks sending until explicitly accepted -- never a
+        // 4-second toast that can be missed.
       } else {
         dmKeyRef.current = null;
         setDmKey(null);
@@ -1389,6 +1411,11 @@ export function RealThread({
         "This device can’t read older messages in this chat, so this message would be unreadable for them. Use the banner above the chat to fix it first.",
       );
     }
+    if (dmKeyRef.current?.peerKeyChanged && !isSaved) {
+      throw new Error(
+        "The safety number for this chat changed, so sending is paused. Verify it, then accept the new key in the banner above the chat.",
+      );
+    }
     if (
       dmKeyRef.current &&
       Date.now() - encCheckedAtRef.current < 60_000
@@ -1405,6 +1432,11 @@ export function RealThread({
       if (key.ownKeyMismatch && !isSaved) {
         throw new Error(
           "This device can’t read older messages in this chat, so this message would be unreadable for them. Use the banner above the chat to fix it first.",
+        );
+      }
+      if (key.peerKeyChanged && !isSaved) {
+        throw new Error(
+          "The safety number for this chat changed, so sending is paused. Verify it, then accept the new key in the banner above the chat.",
         );
       }
       return key.key;
@@ -1642,9 +1674,13 @@ export function RealThread({
   useEffect(() => {
     const socket = connectConversation(id, {
       onStatus: setSocketOnline,
-      onOpen: (reconnected) => {
+      onOpen: (reconnected, downMs) => {
         if (!reconnected) return;
-        realHistoryPage(id, { limit: 50 })
+        // A blink reconnect (<3s) does not refetch history at all;
+        // a short gap merges just the latest 20, only a long
+        // outage pays for the full 50-message page.
+        if (downMs < 3_000) return;
+        realHistoryPage(id, { limit: downMs > 60_000 ? 50 : 20 })
           .then((page) => {
             applyPage(page, true);
             markRead();
@@ -1997,8 +2033,19 @@ export function RealThread({
     }
   };
 
+  // Non-text sends bypass bodyFields, so they check the same
+  // peer-key-change block explicitly.
+  const peerKeyChangeBlocksSend = (): boolean => {
+    if (!dmKeyRef.current?.peerKeyChanged || isSaved) return false;
+    setError(
+      "Sending is paused: the safety number for this chat changed. Verify it, then accept the new key in the banner above the chat.",
+    );
+    return true;
+  };
+
   const stickerSendingRef = useRef(false);
   const sendSticker = async (stickerId: string) => {
+    if (peerKeyChangeBlocksSend()) return;
     // Double-send guard: a second tap while one is in flight is a
     // no-op (the panel disables its buttons too).
     if (stickerSendingRef.current) return;
@@ -2050,6 +2097,7 @@ export function RealThread({
   };
 
   const sendImages = async (files: File[], caption: string) => {
+    if (peerKeyChangeBlocksSend()) return;
     setUploading(true);
     setError("");
     try {
@@ -2082,6 +2130,7 @@ export function RealThread({
   };
 
   const sendFiles = async (files: File[]) => {
+    if (peerKeyChangeBlocksSend()) return;
     setUploading(true);
     setError("");
     try {
@@ -2109,6 +2158,7 @@ export function RealThread({
 
   const gifSendingRef = useRef(false);
   const sendGif = async (url: string) => {
+    if (peerKeyChangeBlocksSend()) return;
     if (gifSendingRef.current) return;
     gifSendingRef.current = true;
     setError("");
@@ -2169,8 +2219,16 @@ export function RealThread({
    * yet; a future POST .../bot-reply could take media_key here
    * and insert it as @gif without changing the conversion flow.
    */
-  const deliverGifBotResult = async (result: GifBotResult) => {
+  const deliverGifBotResult = async (
+    result: GifBotResult,
+    signal?: AbortSignal,
+  ) => {
+    // Cancel stays honest during upload: checked before the
+    // upload and again before posting, so a cancelled GIF is
+    // never sent into the thread.
+    if (signal?.aborted) throw new GifBotCancelled();
     const up = await realUploadMedia(result.file);
+    if (signal?.aborted) throw new GifBotCancelled();
     const res = await realSend(id, {
       kind: "gif",
       media_key: up.key,
@@ -2208,10 +2266,17 @@ export function RealThread({
       progress: { stage: "reading", ratio: 0, label: "Reading your video…" },
     });
     try {
+      // Progress paints at ~4Hz, not per frame: each update
+      // re-renders this whole thread component.
+      let lastProgressAt = 0;
       const result = await convertVideoFileToGif(file, {
         signal: controller.signal,
-        onProgress: (progress) =>
-          setGifBotJob({ fileName: file.name, progress }),
+        onProgress: (progress) => {
+          const now = Date.now();
+          if (progress.ratio < 1 && now - lastProgressAt < 250) return;
+          lastProgressAt = now;
+          setGifBotJob({ fileName: file.name, progress });
+        },
       });
       setGifBotJob({
         fileName: file.name,
@@ -2221,7 +2286,7 @@ export function RealThread({
           label: "Uploading your GIF…",
         },
       });
-      await deliverGifBotResult(result);
+      await deliverGifBotResult(result, controller.signal);
     } catch (err) {
       if (err instanceof GifBotCancelled) {
         showNotice("GIF conversion cancelled. Nothing was sent.");
@@ -2262,7 +2327,8 @@ export function RealThread({
     else setAttachOpen(false);
   };
 
-  const finishVoice = async (cancel: boolean) => {
+  const finishVoice = async (cancelIn: boolean) => {
+    const cancel = cancelIn || peerKeyChangeBlocksSend();
     const recorder = recorderRef.current;
     window.clearInterval(voiceTimerRef.current);
     setVoiceSeconds(null);
@@ -3386,6 +3452,98 @@ export function RealThread({
         </div>
       )}
 
+      {dmKey?.peerKeyChanged && !isSaved && !isGroup && !isChannel && (
+        <div role="alert" className="rounded-2xl shadow-lg bg-amber-50 px-4 py-3 text-sm dark:bg-amber-950/40">
+          <p className="font-semibold text-vk-text dark:text-vk-dark-text">
+            Safety number changed — sending is paused
+          </p>
+          <p className="mt-1 leading-5 text-vk-text-alt dark:text-vk-dark-muted">
+            {title}&apos;s encryption key is different from the one this
+            device saw before. That can happen when they switch
+            devices, but it can also mean someone else is in the
+            middle. Compare the safety number with them through
+            another channel before you accept the new key.
+          </p>
+          <p className="mt-2 break-all font-mono text-[13px] leading-6 text-vk-text dark:text-vk-dark-text">
+            {dmKey.safetyNumber}
+          </p>
+          <div className="mt-2 flex flex-wrap gap-2">
+            <button
+              type="button"
+              className="dx-press min-h-11 rounded-full bg-vk-violet px-4 text-sm font-semibold text-white"
+              onClick={() => {
+                const peer = other?.username ?? peerUsername;
+                if (!peer || !dmKey) return;
+                acceptPeerKey(peer, dmKey.peerJwk);
+                const accepted = { ...dmKey, peerKeyChanged: false };
+                dmKeyRef.current = accepted;
+                setDmKey(accepted);
+                setError("");
+                showNotice("New safety number accepted. You can send again.");
+              }}
+            >
+              I verified it — accept new key
+            </button>
+            <button
+              type="button"
+              className="dx-press min-h-11 rounded-full bg-black/5 px-4 text-sm font-semibold text-vk-text dark:bg-white/10 dark:text-vk-dark-text"
+              onClick={() => setProfileOpen(true)}
+            >
+              View safety number
+            </button>
+          </div>
+        </div>
+      )}
+
+      {dmKey?.ownKeyReauthNeeded && !isSaved && !isGroup && !isChannel && (
+        <div role="alert" className="rounded-2xl shadow-lg bg-vk-violet-soft px-4 py-3 text-sm dark:bg-vk-dark-alt">
+          <p className="font-semibold text-vk-text dark:text-vk-dark-text">
+            Set up encryption on this device
+          </p>
+          <p className="mt-1 leading-5 text-vk-text-alt dark:text-vk-dark-muted">
+            This account has no encryption key on the server yet.
+            Publishing this device&apos;s key needs your account
+            password, so a stolen session cannot quietly swap it.
+          </p>
+          <button
+            type="button"
+            className="dx-press mt-2 min-h-11 rounded-full bg-vk-violet px-4 text-sm font-semibold text-white"
+            onClick={() => {
+              if (!realUser?.username) return;
+              void withReauthRetry(
+                promptReauth,
+                {
+                  title: "Confirm it's you",
+                  description:
+                    "Publishing this device's encryption key needs your account password.",
+                  confirmLabel: "Publish key",
+                },
+                (fields) => replacePublicKey(realUser.username, fields),
+              )
+                .then((done) => {
+                  if (!done) return;
+                  const peerForKey = other?.username;
+                  if (peerForKey) {
+                    void dmKeyFor(realUser.username, peerForKey, id).then((key) => {
+                      if (key) {
+                        dmKeyRef.current = key;
+                        setDmKey(key);
+                      }
+                      setEncChecked(true);
+                    });
+                  }
+                  showNotice("Encryption is set up on this device.");
+                })
+                .catch(() =>
+                  showNotice("Could not publish this device's key. Try again."),
+                );
+            }}
+          >
+            Publish this device&apos;s key
+          </button>
+        </div>
+      )}
+
       {dmKey?.ownKeyMismatch && !isSaved && !isGroup && !isChannel && (
         <div role="alert" className="rounded-2xl shadow-lg bg-vk-violet-soft px-4 py-3 text-sm dark:bg-vk-dark-alt">
           <p className="font-semibold text-vk-text dark:text-vk-dark-text">
@@ -3402,8 +3560,18 @@ export function RealThread({
             className="dx-press mt-2 min-h-11 rounded-full bg-vk-violet px-4 text-sm font-semibold text-white"
             onClick={() => {
               if (!realUser?.username) return;
-              void replacePublicKey(realUser.username)
-                .then(() => {
+              void withReauthRetry(
+                promptReauth,
+                {
+                  title: "Confirm it's you",
+                  description:
+                    "Making this device your registered encryption device replaces the key other people encrypt to. Enter your account password to continue.",
+                  confirmLabel: "Use this device",
+                },
+                (fields) => replacePublicKey(realUser.username, fields),
+              )
+                .then((done) => {
+                  if (!done) return;
                   dmKeyRef.current = null;
                   encCheckedAtRef.current = 0;
                   setDmKey(null);

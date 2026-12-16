@@ -56,7 +56,7 @@ function RealProfile() {
   const [backendTotal, setBackendTotal] = useState<number | null>(null);
   const [reposts, setReposts] = useState<RealPost[] | undefined>(undefined);
   const [stories, setStories] = useState<RealPost[]>([]);
-  const [highlights, setHighlights] = useState<import("../../lib/highlights-api").Highlight[]>([]);
+  const [highlights, setHighlights] = useState<import("../../lib/highlights-api").Highlight[] | undefined>(undefined);
   const [followers, setFollowers] = useState(0);
   const [following, setFollowing] = useState(0);
   const [followList, setFollowList] = useState<
@@ -70,8 +70,8 @@ function RealProfile() {
   useEffect(() => {
     if (!username) return;
     let cancelled = false;
-    const loadBundle = () => {
-      getProfileBundle(username)
+    const loadBundle = (force = false) => {
+      getProfileBundle(username, { force })
         .then((bundle) => {
           if (cancelled) return;
           setProfile(bundle.user);
@@ -91,16 +91,17 @@ function RealProfile() {
         });
     };
     loadBundle();
-    window.addEventListener("dixlen:post-published", loadBundle);
-    window.addEventListener("dixlen:post-deleted", loadBundle);
-    window.addEventListener("dixlen:avatar-changed", loadBundle);
-    window.addEventListener("dixlen:real-user", loadBundle);
+    const reloadBundle = () => loadBundle(true);
+    window.addEventListener("dixlen:post-published", reloadBundle);
+    window.addEventListener("dixlen:post-deleted", reloadBundle);
+    window.addEventListener("dixlen:avatar-changed", reloadBundle);
+    window.addEventListener("dixlen:real-user", reloadBundle);
     return () => {
       cancelled = true;
-      window.removeEventListener("dixlen:post-published", loadBundle);
-      window.removeEventListener("dixlen:post-deleted", loadBundle);
-      window.removeEventListener("dixlen:avatar-changed", loadBundle);
-      window.removeEventListener("dixlen:real-user", loadBundle);
+      window.removeEventListener("dixlen:post-published", reloadBundle);
+      window.removeEventListener("dixlen:post-deleted", reloadBundle);
+      window.removeEventListener("dixlen:avatar-changed", reloadBundle);
+      window.removeEventListener("dixlen:real-user", reloadBundle);
     };
   }, [username]);
 

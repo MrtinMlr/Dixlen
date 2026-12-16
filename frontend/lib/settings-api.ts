@@ -38,19 +38,27 @@ async function request<T>(
   const headers: Record<string, string> = { "Content-Type": "application/json" };
   const token = getRealToken();
   if (token) headers["Authorization"] = `Bearer ${token}`;
+  const controller = new AbortController();
+  const timer = window.setTimeout(() => controller.abort(), 15_000);
   let res: Response;
   try {
     res = await fetchWithRealAuth(`${REAL_API_URL}${path}`, {
       method: options.method ?? "GET",
       headers,
       body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
+      signal: controller.signal,
     });
-  } catch {
+  } catch (err) {
+    const timedOut = err instanceof DOMException && err.name === "AbortError";
     throw new RealApiError(
-      "Could not reach the Dixlen server. Check your connection and try again.",
+      timedOut
+        ? "The Dixlen server took too long to answer. Try again."
+        : "Could not reach the Dixlen server. Check your connection and try again.",
       0,
-      "network",
+      timedOut ? "timeout" : "network",
     );
+  } finally {
+    window.clearTimeout(timer);
   }
   const data = (await res.json().catch(() => ({}))) as {
     error?: { code?: string; message?: string };

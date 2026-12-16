@@ -4,8 +4,7 @@ import { usePathname } from "next/navigation";
 import { useEffect, useSyncExternalStore } from "react";
 import { api } from "./api";
 import { useAuth } from "./auth";
-import { notificationsUnreadCount } from "./notifications-api";
-import { getRealToken, realListConversations } from "./real-api";
+import { getRealToken, realUnreadCounts } from "./real-api";
 
 // Unread badge counts (messages + notifications) as ONE shared store.
 //
@@ -13,14 +12,15 @@ import { getRealToken, realListConversations } from "./real-api";
 // to fetch independently, so the bell, the rail dot and the mobile
 // heart could disagree and each navigation fired up to three
 // conversations + unread-count requests. Now there is a single
-// module-level state, a single in-flight fetch, one 30s poll while
+// module-level state, a single in-flight fetch, one 60s poll while
 // any subscriber is mounted, and one mark-read listener — every
 // surface renders the same count and new notifications land while
 // staying on the page. The hook API ({ messages, notifications,
 // refresh }) is unchanged, so existing callers need no edits.
 //
-// Real accounts read the Cloudflare backend: conversation unread
-// sums + GET /notifications/unread-count. The legacy token path
+// Real accounts read the Cloudflare backend: one cheap
+// GET /me/unread-counts for both totals (never the full
+// conversation list just to sum a badge). The legacy token path
 // stays for the non-real build. Silent on failure so badges just
 // stay as-is instead of erroring the chrome.
 
@@ -61,15 +61,12 @@ function setState(patch: Partial<UnreadState>) {
 async function fetchCounts(forIdentity: string): Promise<void> {
   try {
     if (getRealToken()) {
-      const [convs, notifCount] = await Promise.all([
-        realListConversations().catch(() => null),
-        notificationsUnreadCount().catch(() => null),
-      ]);
-      if (identity !== forIdentity) return;
-      if (convs) {
-        setState({ messages: convs.reduce((a, c) => a + (c.unread ?? 0), 0) });
-      }
-      if (notifCount !== null) setState({ notifications: notifCount });
+      const counts = await realUnreadCounts().catch(() => null);
+      if (identity !== forIdentity || !counts) return;
+      setState({
+        ...(counts.messages !== null ? { messages: counts.messages } : {}),
+        ...(counts.notifications !== null ? { notifications: counts.notifications } : {}),
+      });
       return;
     }
     if (!demoToken) {
@@ -109,7 +106,9 @@ function refreshUnread(force = false): Promise<void> {
     if (force) refreshQueued = true;
     return inFlight;
   }
-  if (!force && Date.now() - lastFetchAt < 3_000) return Promise.resolve();
+  // Focus/visibility/navigation reconciles are throttled hard:
+  // tab-switching must not refire the counts request every time.
+  if (!force && Date.now() - lastFetchAt < 30_000) return Promise.resolve();
   lastFetchAt = Date.now();
   const forIdentity = identity;
   inFlight = fetchCounts(forIdentity).finally(() => {
@@ -155,7 +154,7 @@ function subscribe(listener: () => void): () => void {
     // the badges while staying on the page, no navigation needed.
     pollTimer = window.setInterval(() => {
       if (document.visibilityState === "visible") void refreshUnread(true);
-    }, 30_000);
+    }, 60_000);
   }
   return () => {
     listeners.delete(listener);

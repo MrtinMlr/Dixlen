@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useEffect, useState } from "react";
 import { botForUsername } from "../../../lib/bots";
 import {
+  getCachedProfileBundle,
   getProfileBundle,
   type ProfileBundle,
 } from "../../../lib/posts-api";
@@ -29,8 +30,14 @@ export default function ProfileClient({ username }: { username: string }) {
 
   useEffect(() => {
     let cancelled = false;
-    setState("loading");
-    getProfileBundle(clean)
+    const cached = getCachedProfileBundle(clean);
+    if (cached) {
+      setBundle(cached);
+      setState("real");
+    } else {
+      setState("loading");
+    }
+    getProfileBundle(clean, { force: retryTick > 0 })
       .then((fresh) => {
         if (cancelled) return;
         setBundle(fresh);
@@ -38,6 +45,7 @@ export default function ProfileClient({ username }: { username: string }) {
       })
       .catch((err) => {
         if (cancelled) return;
+        if (cached) return; // keep the painted bundle
         const bot = botForUsername(clean);
         if (bot) {
           setBundle({

@@ -15,6 +15,27 @@
 
 const USERNAME_RE = /^[A-Za-z0-9_]{1,30}$/;
 
+/**
+ * In-app href for a post: the query route /posts/?id=, which the
+ * static export actually prerenders. Linking to /posts/<id> (not
+ * prerendered) made Next's export navigation fall out to Pages'
+ * 404 with the /Dixlen basePath doubled. The posts page rewrites
+ * the address bar to the canonical /posts/<id> once it lands, so
+ * copied links keep the pretty form.
+ */
+export function postHref(postId: string): string {
+  return `/posts/?id=${encodeURIComponent(postId)}`;
+}
+
+/** Strip the /Dixlen basePath, however many times it was doubled. */
+export function stripBasePath(pathname: string): string {
+  let path = pathname || "/";
+  while (path === "/Dixlen" || path.startsWith("/Dixlen/")) {
+    path = path === "/Dixlen" ? "/" : path.slice("/Dixlen".length);
+  }
+  return path;
+}
+
 /** In-app href for a profile: /@username (Next adds the basePath). */
 export function profileHref(username: string): string {
   return `/@${encodeURIComponent(username.trim().replace(/^@/, ""))}`;
@@ -54,9 +75,7 @@ export function parseProfileRedirect(
   pathname: string,
   search = "",
 ): string | null {
-  let path = pathname || "/";
-  if (path === "/Dixlen") path = "/";
-  else if (path.startsWith("/Dixlen/")) path = path.slice("/Dixlen".length);
+  let path = stripBasePath(pathname || "/");
   if (path.length > 1 && path.endsWith("/")) path = path.slice(0, -1);
 
   const segments = path.split("/").filter(Boolean);

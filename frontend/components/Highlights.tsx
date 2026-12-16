@@ -80,7 +80,11 @@ export function Highlights({
   }, [username]);
 
   useEffect(() => {
-    load();
+    // Bundle-supplied highlights (even an empty list) are already
+    // the answer: fetching /highlights again on every profile
+    // mount duplicated the bundle. Only fetch when the caller had
+    // no bundle, and on later change events below.
+    if (initialHighlights === undefined) load();
     const onDeleted = (event: Event) => {
       const id = (event as CustomEvent<{ id?: string }>).detail?.id;
       if (id) {
@@ -108,11 +112,12 @@ export function Highlights({
       window.removeEventListener("dixlen:highlights-changed", load);
       window.removeEventListener("dixlen:post-deleted", onDeleted);
     };
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- mount-only gate on initialHighlights
   }, [load]);
 
   useEffect(() => {
-    if (initialHighlights && initialHighlights.length > 0) {
-      setHighlights((prev) => (prev.length > 0 ? prev : initialHighlights));
+    if (initialHighlights !== undefined) {
+      setHighlights(initialHighlights);
       setLoaded(true);
     }
   }, [initialHighlights]);

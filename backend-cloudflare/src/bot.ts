@@ -49,6 +49,8 @@ export async function callGemini(
   apiKey: string, botName: string, history: BotHistoryTurn[],
   fetchFn: typeof fetch = fetch,
 ): Promise<string | null> {
+  // Hard timeout + response-size cap: a hung or endless provider
+  // response must not pin the Worker invocation (or its quota).
   const res = await fetchFn(
     `https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_MODEL}:generateContent`,
     {
@@ -58,8 +60,14 @@ export async function callGemini(
         "x-goog-api-key": apiKey,
       },
       body: JSON.stringify(buildGeminiRequest(botName, history)),
+      signal: AbortSignal.timeout(10_000),
     },
-  );
-  if (!res.ok) return null;
+  ).catch(() => null);
+  if (!res || !res.ok) return null;
+  if (typeof res.text === "function") {
+    const text = await res.text().catch(() => "");
+    if (!text || text.length > 65_536) return null;
+    try { return parseGeminiReply(JSON.parse(text)); } catch { return null; }
+  }
   return parseGeminiReply(await res.json().catch(() => null));
 }

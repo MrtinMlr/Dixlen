@@ -34,7 +34,7 @@ import {
   type ReactionKey,
   type RealPost,
 } from "../lib/posts-api";
-import { profileHref, shareReelUrl } from "../lib/profile-link";
+import { profileHref, shareReelUrl, postHref } from "../lib/profile-link";
 import { RealApiError, sendPostShare } from "../lib/real-api";
 import {
   createDm,
@@ -819,7 +819,7 @@ export function PostCard({
   // Only video opens the Reels viewer. Text and photo posts open
   // the post detail page instead of a static card in the player.
   const reelsHref = `/reels?id=${encodeURIComponent(effectivePostId)}`;
-  const detailHref = `/posts/${encodeURIComponent(effectivePostId)}`;
+  const detailHref = postHref(effectivePostId);
   const mediaHref = isVideoMedia ? reelsHref : detailHref;
   const isOwnPost =
     (realUser?.username ?? me?.username) === post.author.username;
