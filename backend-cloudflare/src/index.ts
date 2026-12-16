@@ -2374,7 +2374,7 @@ async function maybeBotReply(
   env: Env, conversationId: string, bot: UserRow, origin: string,
   senderId: string,
 ): Promise<{ system_note: string; bot_offline: { username: string } } | { bot_replied: true } | null> {
-  if (bot.username === "gif") return null; // tool bot, client-side
+  if (bot.username === "gif" || bot.username === "sticker") return null; // tool bots, client-side
   // No provider key configured: honest offline, never a fake reply.
   if (!env.GEMINI_API_KEY) {
     const note = `${bot.display_name} is not connected yet. Your message is saved; replies will start once the AI integration is live.`;
@@ -4981,6 +4981,79 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
         "DELETE FROM saved_gifs WHERE user_id = ? AND gif_url = ?",
       ).bind(me, gifUrl).run();
       return json(request, env, { ok: true, url: gifUrl, deleted: result.meta.changes > 0 });
+    }
+
+
+    // --- Stickers & packs --------------------------------------------
+    const validMediaKey = (k: unknown): k is string =>
+      typeof k === "string" && /^[A-Za-z0-9][A-Za-z0-9._/-]{0,127}$/.test(k) && !k.includes("..");
+    const packView = async (pack: {id:string;owner_id:string;title:string;slug:string;created_at:number}) => {
+      const { results } = await env.DB.prepare(
+        "SELECT media_key, emoji, created_at FROM pack_stickers WHERE pack_id = ? ORDER BY created_at LIMIT 200",
+      ).bind(pack.id).all();
+      return { ...pack, mine: pack.owner_id === me, stickers: results };
+    };
+    if (path === "/me/stickers" && method === "GET") {
+      const { results } = await env.DB.prepare(
+        "SELECT media_key, created_at FROM saved_stickers WHERE user_id = ? ORDER BY created_at DESC LIMIT 500",
+      ).bind(me).all();
+      return json(request, env, { stickers: results });
+    }
+    if (path === "/me/stickers" && method === "POST") {
+      const body = await readJson(request);
+      if (!validMediaKey(body?.media_key)) return error(request, env, 400, "bad_media_key", "media_key is required.");
+      const media = await env.DB.prepare("SELECT key FROM media_objects WHERE key = ?").bind(body.media_key).first();
+      if (!media) return error(request, env, 404, "not_found", "No such media.");
+      await env.DB.prepare("INSERT OR IGNORE INTO saved_stickers (user_id, media_key, created_at) VALUES (?, ?, ?)")
+        .bind(me, body.media_key, Date.now()).run();
+      return json(request, env, { ok: true }, 201);
+    }
+    if (path === "/me/sticker-packs" && method === "GET") {
+      const { results } = await env.DB.prepare(
+        `SELECT p.* FROM sticker_packs p WHERE p.owner_id = ?
+         OR p.id IN (SELECT pack_id FROM user_sticker_packs WHERE user_id = ?)
+         ORDER BY p.created_at DESC LIMIT 100`,
+      ).bind(me, me).all<{id:string;owner_id:string;title:string;slug:string;created_at:number}>();
+      return json(request, env, { packs: await Promise.all(results.map(packView)) });
+    }
+    if (path === "/me/sticker-packs" && method === "POST") {
+      const body = await readJson(request);
+      const title = typeof body?.title === "string" ? body.title.trim().slice(0, 64) : "";
+      if (!title) return error(request, env, 400, "bad_title", "Pack title is required.");
+      const count = await env.DB.prepare("SELECT COUNT(*) AS n FROM sticker_packs WHERE owner_id = ?").bind(me).first<{n:number}>();
+      if ((count?.n ?? 0) >= 50) return error(request, env, 400, "too_many_packs", "At most 50 packs.");
+      const id = crypto.randomUUID();
+      const slug = title.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 32) + "-" + id.slice(0, 8);
+      const now = Date.now();
+      await env.DB.prepare("INSERT INTO sticker_packs (id, owner_id, title, slug, created_at) VALUES (?, ?, ?, ?, ?)")
+        .bind(id, me, title, slug, now).run();
+      return json(request, env, { pack: await packView({ id, owner_id: me, title, slug, created_at: now }) }, 201);
+    }
+    const packAddSticker = path.match(/^\/me\/sticker-packs\/([^/]+)\/stickers$/);
+    if (packAddSticker && method === "POST") {
+      const pack = await env.DB.prepare("SELECT * FROM sticker_packs WHERE id = ? AND owner_id = ?")
+        .bind(decodeURIComponent(packAddSticker[1]), me).first<{id:string;owner_id:string;title:string;slug:string;created_at:number}>();
+      if (!pack) return error(request, env, 404, "not_found", "No such pack of yours.");
+      const body = await readJson(request);
+      if (!validMediaKey(body?.media_key)) return error(request, env, 400, "bad_media_key", "media_key is required.");
+      const media = await env.DB.prepare("SELECT key FROM media_objects WHERE key = ?").bind(body.media_key).first();
+      if (!media) return error(request, env, 404, "not_found", "No such media.");
+      const count = await env.DB.prepare("SELECT COUNT(*) AS n FROM pack_stickers WHERE pack_id = ?").bind(pack.id).first<{n:number}>();
+      if ((count?.n ?? 0) >= 200) return error(request, env, 400, "pack_full", "At most 200 stickers per pack.");
+      await env.DB.prepare("INSERT OR IGNORE INTO pack_stickers (pack_id, media_key, emoji, created_at) VALUES (?, ?, ?, ?)")
+        .bind(pack.id, body.media_key, typeof body.emoji === "string" ? body.emoji.slice(0, 8) : null, Date.now()).run();
+      return json(request, env, { pack: await packView(pack) }, 201);
+    }
+    const packBySlug = path.match(/^\/sticker-packs\/([^/]+)(\/add)?$/);
+    if (packBySlug && (method === "GET" || (method === "POST" && packBySlug[2]))) {
+      const pack = await env.DB.prepare("SELECT * FROM sticker_packs WHERE slug = ?")
+        .bind(decodeURIComponent(packBySlug[1])).first<{id:string;owner_id:string;title:string;slug:string;created_at:number}>();
+      if (!pack) return error(request, env, 404, "not_found", "No such sticker pack.");
+      if (method === "POST") {
+        await env.DB.prepare("INSERT OR IGNORE INTO user_sticker_packs (user_id, pack_id, added_at) VALUES (?, ?, ?)")
+          .bind(me, pack.id, Date.now()).run();
+      }
+      return json(request, env, { pack: await packView(pack) });
     }
 
     if (path === "/me/avatar" && method === "POST") {

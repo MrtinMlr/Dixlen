@@ -46,11 +46,15 @@ const ART_STICKERS = Array.from(
 /** Parse a sticker_id into what to render, or null if unknown. */
 export function parseSticker(
   stickerId: string | null | undefined,
-): { type: "emoji"; emoji: string } | { type: "art"; path: string } | null {
+): { type: "emoji"; emoji: string } | { type: "art"; path: string } | { type: "img"; key: string } | null {
   if (!stickerId) return null;
   if (stickerId.startsWith("emoji:")) {
     const emoji = stickerId.slice("emoji:".length);
     return emoji ? { type: "emoji", emoji } : null;
+  }
+  if (stickerId.startsWith("img:")) {
+    const key = stickerId.slice(4);
+    return key ? { type: "img", key } : null;
   }
   if (stickerId.startsWith("art:")) {
     const path = stickerId.slice("art:".length);

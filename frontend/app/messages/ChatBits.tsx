@@ -42,12 +42,7 @@ import {
 import { EMOJI_LIST, REACTION_EMOJIS } from "../../components/StickerPanel";
 import { EMOJI_CATEGORIES } from "./emoji-data";
 import { assetUrl } from "../../lib/asset";
-import {
-  BUILTIN_GIFS,
-  builtinGifArt,
-  builtinGifUrl,
-  resolveGifUrl,
-} from "../../lib/chat-gifs";
+import { resolveGifUrl } from "../../lib/chat-gifs";
 import { SafeImage, SafeVideo } from "../../components/SafeMedia";
 import { formatVoiceDuration } from "../../lib/chat-voice";
 import { useOverlayFocus } from "../../lib/use-overlay-focus";
@@ -58,7 +53,11 @@ import {
   fetchWithRealAuth,
   getRealToken,
   listSavedGifs,
+  listSavedStickers,
+  listStickerPacks,
   realAvatarUrl,
+  realMediaUrl,
+  type StickerPack,
   type RealPostSummary,
   type SavedGif,
 } from "../../lib/real-api";
@@ -334,8 +333,27 @@ export function WallpaperLayer({ index, customUrl, fixed = false }: { index: num
   // Desktop (lg) keeps the absolute, rounded-column behaviour; the
   // small preview tiles in ChatProfile stay absolute too.
   const pos = fixed
-    ? "fixed inset-x-0 top-0 h-[100lvh] lg:absolute lg:inset-0 lg:h-auto"
+    ? "fixed inset-x-0 top-0 lg:absolute lg:inset-0 lg:h-auto"
     : "absolute inset-0";
+  // ROOT CAUSE of the moving background: interactiveWidget=
+  // resizes-content shrinks even 100lvh when the Android keyboard
+  // opens, so any viewport-unit height re-crops the wallpaper.
+  // Lock the layer to the largest pixel height seen at this width
+  // (keyboard-closed); only a width change (rotation) re-measures.
+  const [lockedH, setLockedH] = useState<number | null>(null);
+  useEffect(() => {
+    if (!fixed) return;
+    let width = window.innerWidth;
+    const measure = () => {
+      if (window.innerWidth !== width) { width = window.innerWidth; setLockedH(null); return; }
+      const h = Math.max(window.innerHeight, window.visualViewport?.height ?? 0);
+      setLockedH((prev) => (prev === null || h > prev ? h : prev));
+    };
+    measure();
+    window.addEventListener("resize", measure);
+    window.visualViewport?.addEventListener("resize", measure);
+    return () => { window.removeEventListener("resize", measure); window.visualViewport?.removeEventListener("resize", measure); };
+  }, [fixed]);
   // Contrast scrim over the artwork (stronger over a custom photo)
   // so date pills / system text stay readable on any wallpaper;
   // bubbles are solid and unaffected.
@@ -347,7 +365,7 @@ export function WallpaperLayer({ index, customUrl, fixed = false }: { index: num
       key={customUrl ?? index}
       aria-hidden="true"
       className={`pointer-events-none ${pos} ${customUrl ? "bg-cover bg-center" : wp.className}`}
-      style={customUrl ? { backgroundImage: `url(${customUrl})` } : wp.style}
+      style={{ ...(customUrl ? { backgroundImage: `url(${customUrl})` } : wp.style), ...(fixed && lockedH ? { height: lockedH } : {}) }}
     >
       <div className={`absolute inset-0 ${scrim}`} />
     </div>
@@ -567,15 +585,6 @@ const CATEGORY_ICONS: Record<string, string> = {
   Symbols: "❤️",
   Flags: "🏳️",
 };
-const PANEL_EMOJI_STICKERS = [
-  "🔥", "❤️", "😂", "👍", "🎉", "😍",
-  "🤯", "🥳", "💯", "👀", "🙏", "😎",
-  "🚀", "⭐", "🌈", "🦄", "🍕", "🎮",
-];
-const PANEL_ART_STICKERS = Array.from(
-  { length: 15 },
-  (_, i) => `/vk/avatars/${String(i + 1).padStart(2, "0")}.jpg`,
-);
 
 export type ChatPanelTab = "emoji" | "gifs" | "stickers";
 
@@ -606,6 +615,17 @@ export function ChatEmojiPanel({
   const [pending, setPending] = useState<string | null>(null);
   const [saved, setSaved] = useState<SavedGif[] | null>(null);
   const [savedError, setSavedError] = useState("");
+  const [packs, setPacks] = useState<StickerPack[] | null>(null);
+  const [myStickers, setMyStickers] = useState<string[] | null>(null);
+  useEffect(() => {
+    if (tab !== "stickers" || packs !== null) return;
+    if (!getRealToken()) { setPacks([]); setMyStickers([]); return; }
+    let cancelled = false;
+    Promise.all([listStickerPacks(), listSavedStickers()])
+      .then(([pk, mine]) => { if (!cancelled) { setPacks(pk); setMyStickers(mine.map((x) => x.media_key)); } })
+      .catch(() => { if (!cancelled) { setPacks([]); setMyStickers([]); } });
+    return () => { cancelled = true; };
+  }, [tab, packs]);
   const scrollRef = useRef<HTMLDivElement>(null);
 
   // Saved GIFs load lazily on first opening the GIFs tab.
@@ -698,7 +718,7 @@ export function ChatEmojiPanel({
 
   return (
     <div
-      className="dx-pop mt-2 flex h-[min(348px,48dvh)] flex-col overflow-hidden rounded-[24px] bg-white shadow-vk-over ring-1 ring-black/5 dark:bg-vk-dark-card"
+      className="dx-pop mt-2 flex h-[min(300px,42dvh)] flex-col overflow-hidden rounded-[24px] bg-white shadow-vk-over ring-1 ring-black/5 dark:bg-vk-dark-card"
       aria-label="Emoji, GIF and sticker panel"
     >
       {tab === "emoji" && (
@@ -779,7 +799,7 @@ export function ChatEmojiPanel({
             ) : saved.length === 0 ? (
               !savedError && (
                 <p className="px-3 pb-2 text-sm text-vk-text-alt dark:text-vk-dark-muted">
-                  None yet. Long-press a GIF in chat and choose Save GIF.
+                  None yet. Send a video to the Gif bot, or long-press a GIF in chat and choose Save GIF.
                 </p>
               )
             ) : (
@@ -811,62 +831,47 @@ export function ChatEmojiPanel({
                 })}
               </div>
             )}
-            <h3 className={sectionHead}>Built-in GIFs</h3>
-            <div className={gifGrid}>
-              {BUILTIN_GIFS.map((gif) => (
-                <button
-                  key={gif.id}
-                  type="button"
-                  disabled={pending !== null}
-                  aria-label={`Send ${gif.label} GIF`}
-                  onClick={() => send(`gif:${gif.id}`, () => onPickGif(builtinGifUrl(gif.id)))}
-                  className={`dx-press overflow-hidden rounded-2xl hover:opacity-85 disabled:opacity-50 ${pending === `gif:${gif.id}` ? "animate-pulse ring-2 ring-vk-violet" : ""}`}
-                >
-                  <img src={builtinGifArt(gif)} alt="" aria-hidden="true" loading="lazy" className="aspect-[4/3] w-full object-cover" />
-                </button>
-              ))}
-            </div>
           </div>
         ) : (
           <div className="pb-2" aria-busy={pending !== null}>
-            <div className="mt-1 grid grid-cols-6 gap-0.5 px-1.5">
-              {PANEL_EMOJI_STICKERS.map((emoji) => {
-                const key = `emoji:${emoji}`;
-                return (
-                  <button
-                    key={emoji}
-                    type="button"
-                    disabled={pending !== null}
-                    aria-label={`Send ${emoji} sticker`}
-                    onClick={() => send(key, () => onPickSticker(key))}
-                    className={`dx-press flex h-14 items-center justify-center rounded-2xl text-[34px] leading-none hover:bg-vk-highlight disabled:opacity-50 dark:hover:bg-vk-dark-alt ${pending === key ? "animate-pulse bg-vk-violet-soft dark:bg-vk-dark-alt" : ""}`}
-                  >
-                    {emoji}
-                  </button>
-                );
-              })}
-            </div>
-            <div className="mt-1 grid grid-cols-5 gap-1.5 px-2">
-              {PANEL_ART_STICKERS.map((path) => {
-                const key = `art:${path}`;
-                return (
-                  <button
-                    key={path}
-                    type="button"
-                    disabled={pending !== null}
-                    aria-label="Send artwork sticker"
-                    onClick={() => send(key, () => onPickSticker(key))}
-                    className={`dx-press overflow-hidden rounded-2xl hover:opacity-85 disabled:opacity-50 ${pending === key ? "animate-pulse ring-2 ring-vk-violet" : ""}`}
-                  >
-                    <img src={assetUrl(path)} alt="" aria-hidden="true" loading="lazy" className="aspect-square w-full object-cover" />
-                  </button>
-                );
-              })}
-            </div>
-            {pending && (
-              <p role="status" className="px-1 pb-1 pt-2 text-center text-xs font-medium text-vk-text-alt dark:text-vk-dark-muted">
-                Sending sticker…
+            {packs === null ? (
+              <p className="px-3 py-4 text-sm text-vk-text-alt dark:text-vk-dark-muted">Loading stickers…</p>
+            ) : packs.length === 0 && (myStickers ?? []).length === 0 ? (
+              <p className="px-4 py-8 text-center text-sm leading-6 text-vk-text-alt dark:text-vk-dark-muted">
+                No stickers yet. Send a photo to the <b>Sticker</b> bot to make one,
+                save it or build a pack — packs you add appear here.
               </p>
+            ) : (
+              <>
+                {(myStickers ?? []).length > 0 && (
+                  <>
+                    <h3 className={sectionHead}>My stickers</h3>
+                    <div className="grid grid-cols-5 gap-1 px-2">
+                      {(myStickers ?? []).map((key) => (
+                        <button key={key} type="button" disabled={pending !== null} aria-label="Send sticker"
+                          onClick={() => send(`img:${key}`, () => onPickSticker(`img:${key}`))}
+                          className="dx-press rounded-2xl p-1 hover:bg-vk-highlight disabled:opacity-50 dark:hover:bg-vk-dark-alt">
+                          <img src={realMediaUrl({ media_key: key }) ?? ""} alt="" loading="lazy" className="aspect-square w-full object-contain" />
+                        </button>
+                      ))}
+                    </div>
+                  </>
+                )}
+                {packs.map((pack) => (
+                  <div key={pack.id}>
+                    <h3 className={sectionHead}>{pack.title}</h3>
+                    <div className="grid grid-cols-5 gap-1 px-2">
+                      {pack.stickers.map((st) => (
+                        <button key={st.media_key} type="button" disabled={pending !== null} aria-label={`Send sticker from ${pack.title}`}
+                          onClick={() => send(`img:${st.media_key}`, () => onPickSticker(`img:${st.media_key}`))}
+                          className="dx-press rounded-2xl p-1 hover:bg-vk-highlight disabled:opacity-50 dark:hover:bg-vk-dark-alt">
+                          <img src={realMediaUrl({ media_key: st.media_key }) ?? ""} alt="" loading="lazy" className="aspect-square w-full object-contain" />
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                ))}
+              </>
             )}
           </div>
         )}

@@ -30,6 +30,10 @@ export interface AiBot {
 
 /** The video-to-GIF tool bot (lib/gif-bot.ts owns its behaviour). */
 export const GIF_BOT_USERNAME = "gif";
+export const STICKER_BOT_USERNAME = "sticker";
+export function isStickerBotUsername(username: string | null | undefined): boolean {
+  return typeof username === "string" && username.trim().toLowerCase().replace(/^@/, "") === STICKER_BOT_USERNAME;
+}
 
 export function isGifBotUsername(
   username: string | null | undefined,
@@ -84,6 +88,15 @@ export const AI_BOTS: AiBot[] = [
     initial: "GIF",
     kind: "tool",
     tagline: "Send a video, get a GIF",
+  },
+  {
+    username: STICKER_BOT_USERNAME,
+    name: "Sticker",
+    bio: "Send me a photo and I will turn it into a sticker. Save it, build packs and share them.",
+    disc: "#0ea5e9",
+    initial: "ST",
+    kind: "tool",
+    tagline: "Send a photo, get a sticker",
   },
 ];
 

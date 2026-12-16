@@ -1523,6 +1523,36 @@ export async function deleteSavedGif(url: string): Promise<void> {
   });
 }
 
+export interface PackSticker { media_key: string; emoji?: string | null; created_at?: number }
+export interface StickerPack { id: string; owner_id: string; title: string; slug: string; mine?: boolean; stickers: PackSticker[] }
+export async function listSavedStickers(): Promise<PackSticker[]> {
+  const res = await request<{ stickers?: PackSticker[] }>("/me/stickers");
+  return res.stickers ?? [];
+}
+export async function saveSticker(mediaKey: string): Promise<void> {
+  await request("/me/stickers", { method: "POST", body: { media_key: mediaKey } });
+}
+export async function listStickerPacks(): Promise<StickerPack[]> {
+  const res = await request<{ packs?: StickerPack[] }>("/me/sticker-packs");
+  return res.packs ?? [];
+}
+export async function createStickerPack(title: string): Promise<StickerPack> {
+  const res = await request<{ pack: StickerPack }>("/me/sticker-packs", { method: "POST", body: { title } });
+  return res.pack;
+}
+export async function addStickerToPack(packId: string, mediaKey: string): Promise<StickerPack> {
+  const res = await request<{ pack: StickerPack }>(`/me/sticker-packs/${encodeURIComponent(packId)}/stickers`, { method: "POST", body: { media_key: mediaKey } });
+  return res.pack;
+}
+export async function getStickerPack(slug: string): Promise<StickerPack> {
+  const res = await request<{ pack: StickerPack }>(`/sticker-packs/${encodeURIComponent(slug)}`);
+  return res.pack;
+}
+export async function installStickerPack(slug: string): Promise<StickerPack> {
+  const res = await request<{ pack: StickerPack }>(`/sticker-packs/${encodeURIComponent(slug)}/add`, { method: "POST", body: {} });
+  return res.pack;
+}
+
 /**
  * Share a post into a conversation as a kind:"post_share" card
  * (rendered IG-style in the thread, tap opens /reels?id=<post_id>).

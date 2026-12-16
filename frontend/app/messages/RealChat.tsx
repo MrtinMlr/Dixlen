@@ -76,6 +76,8 @@ import {
   type GifBotResult,
 } from "../../lib/gif-bot";
 import { createDm } from "../../lib/social-api";
+import { StickerBotBanner, StickerResultActions } from "../../components/StickerBotPanel";
+import { STICKER_BOT_USERNAME, StickerBotError, convertPhotoToSticker, isStickerBotUsername, stickerIdForKey } from "../../lib/sticker-bot";
 import {
   MAX_VOICE_SECONDS,
   VoiceRecorder,
@@ -106,6 +108,8 @@ import {
   realPinMessage,
   realSetConversationTheme,
   saveGif,
+  getStickerPack,
+  installStickerPack,
   realSend,
   realToggleReaction,
   realUploadMedia,
@@ -756,6 +760,25 @@ export function RealMessagesList() {
     (!gifQuery ||
       "gif".includes(gifQuery) ||
       "send a video, get a gif".includes(gifQuery));
+  const [stickerOpening, setStickerOpening] = useState(false);
+  const hasStickerChat = conversations.some((c) => isStickerBotUsername(c.other_username));
+  const showStickerEntry = !loading && !hasStickerChat &&
+    (!gifQuery || "sticker".includes(gifQuery) || "send a photo, get a sticker".includes(gifQuery));
+  const openStickerBotChat = async () => {
+    if (stickerOpening) return;
+    setStickerOpening(true); setError("");
+    try {
+      const conversationId = await createDm(STICKER_BOT_USERNAME);
+      router.push(`/messages/thread?id=${encodeURIComponent(conversationId)}&u=${STICKER_BOT_USERNAME}&n=Sticker`);
+    } catch (err) { setError(err instanceof Error ? err.message : "Sticker could not be opened."); setStickerOpening(false); }
+  };
+  // Shared pack link: /messages/?pack=<slug> installs on confirm.
+  const [packOffer, setPackOffer] = useState<{ slug: string; title: string; count: number } | null>(null);
+  useEffect(() => {
+    const slug = new URLSearchParams(window.location.search).get("pack");
+    if (!slug) return;
+    getStickerPack(slug).then((pack) => setPackOffer({ slug, title: pack.title, count: pack.stickers.length })).catch(() => {});
+  }, []);
   const openGifBotChat = async () => {
     if (gifOpening) return;
     setGifOpening(true);
@@ -866,6 +889,36 @@ export function RealMessagesList() {
             </span>
             <span className="mt-0.5 block truncate text-sm text-vk-text-alt dark:text-vk-dark-muted">
               {gifOpening ? "Opening…" : "Send a video, get a GIF"}
+            </span>
+          </span>
+        </button>
+      )}
+
+      {packOffer && (
+        <div className="mt-2 flex items-center gap-3 rounded-2xl bg-vk-violet-soft px-3 py-2.5 dark:bg-vk-dark-alt" role="status">
+          <p className="min-w-0 flex-1 text-sm font-medium text-vk-text dark:text-vk-dark-text">
+            Sticker pack “{packOffer.title}” · {packOffer.count} stickers
+          </p>
+          <button type="button" className="dx-press min-h-11 shrink-0 rounded-full bg-vk-violet px-4 text-sm font-semibold text-white"
+            onClick={() => { installStickerPack(packOffer.slug).then(() => { setPackOffer(null); setError(""); }).catch(() => setError("Could not add that pack.")); }}>
+            Add pack
+          </button>
+          <button type="button" aria-label="Dismiss pack" className="dx-press flex h-11 w-11 shrink-0 items-center justify-center rounded-full" onClick={() => setPackOffer(null)}>
+            <IconX className="h-5 w-5" />
+          </button>
+        </div>
+      )}
+      {showStickerEntry && (
+        <button type="button" onClick={() => void openStickerBotChat()} disabled={stickerOpening}
+          className="dx-row-in mt-2 flex min-h-11 w-full min-w-0 items-center gap-3 rounded-2xl px-2 py-2.5 text-left transition-colors hover:bg-vk-highlight disabled:opacity-60 dark:hover:bg-vk-dark-alt">
+          <BotAvatar username={STICKER_BOT_USERNAME} size={56} />
+          <span className="min-w-0 flex-1">
+            <span className="flex items-baseline gap-1.5">
+              <span className="truncate text-[15px] font-semibold text-vk-text dark:text-vk-dark-text">Sticker</span>
+              <span className="shrink-0 rounded-full bg-vk-violet-soft px-1.5 py-0.5 text-[10px] font-bold text-vk-violet-ink dark:bg-vk-dark-alt dark:text-vk-cyan-light">BOT</span>
+            </span>
+            <span className="mt-0.5 block truncate text-sm text-vk-text-alt dark:text-vk-dark-muted">
+              {stickerOpening ? "Opening…" : "Send a photo, get a sticker"}
             </span>
           </span>
         </button>
@@ -1247,6 +1300,9 @@ export function RealThread({
   // instead of uploading; every other chat is untouched.
   const isGifBot =
     !isGroup && !isChannel && !isSaved && isGifBotUsername(peerUsername ?? username);
+  const isStickerBot =
+    !isGroup && !isChannel && !isSaved && isStickerBotUsername(peerUsername ?? username);
+  const [stickerBusy, setStickerBusy] = useState(false);
   const peerName =
     peerNickname ||
     other?.name ||
@@ -2324,7 +2380,27 @@ export function RealThread({
    * instead of uploading as files; everything else (and every
    * other chat) keeps the normal send paths.
    */
+  const handleStickerPhoto = async (file: File) => {
+    if (stickerBusy) { showNotice("Sticker is already making one — wait for it to finish."); return; }
+    setStickerBusy(true); setError(""); setAttachOpen(false); nearBottomRef.current = true;
+    try {
+      const stickerFile = await convertPhotoToSticker(file);
+      const up = await realUploadMedia(stickerFile);
+      const res = await realSend(id, { kind: "sticker", sticker_id: stickerIdForKey(up.key), client_id: newClientId() });
+      handleSendResult(res);
+      showNotice("Sticker ready — save it or add it to a pack.");
+    } catch (err) {
+      setError(err instanceof StickerBotError ? err.message : errorText(err, "Sticker could not make that. Try another photo."));
+    } finally { setStickerBusy(false); }
+  };
   const routeAttachFiles = async (files: File[]) => {
+    if (isStickerBot) {
+      const photos = files.filter((f) => f.type.startsWith("image/"));
+      const rest = files.filter((f) => !f.type.startsWith("image/"));
+      for (const photo of photos) await handleStickerPhoto(photo);
+      if (rest.length > 0) await sendFiles(rest);
+      return;
+    }
     if (!isGifBot) return sendFiles(files);
     const videos = files.filter(isVideoFile);
     const rest = files.filter((f) => !isVideoFile(f));
@@ -2332,6 +2408,7 @@ export function RealThread({
     if (rest.length > 0) await sendFiles(rest);
   };
   const routeAttachImages = async (files: File[], caption: string) => {
+    if (isStickerBot) { for (const f of files) await handleStickerPhoto(f); setAttachOpen(false); return; }
     if (!isGifBot) return sendImages(files, caption);
     const videos = files.filter(isVideoFile);
     const rest = files.filter((f) => !isVideoFile(f));
@@ -2937,6 +3014,9 @@ export function RealThread({
             <span className="block text-[84px] leading-none" role="img" aria-label={`${sticker.emoji} sticker`}>
               {sticker.emoji}
             </span>
+          ) : sticker.type === "img" ? (
+            <img src={realMediaUrl({ media_key: sticker.key }) ?? ""} alt={`Sticker from ${mine ? "you" : senderName}`}
+              className="h-40 w-40 object-contain" loading="lazy" />
           ) : (
             <img
               src={assetUrl(sticker.path)}
@@ -2949,6 +3029,9 @@ export function RealThread({
               {timeRow}
             </span>
           </span>
+          {isStickerBot && sticker.type === "img" && (
+            <StickerResultActions mediaKey={sticker.key} onNotice={showNotice} />
+          )}
         </div>
       );
     } else if (m.kind === "story_reply") {
@@ -3625,7 +3708,9 @@ export function RealThread({
         </div>
       )}
 
-      {isGifBot ? (
+      {isStickerBot ? (
+        <StickerBotBanner busy={stickerBusy} onPickPhoto={(file) => void handleStickerPhoto(file)} />
+      ) : isGifBot ? (
         <GifBotBanner
           busy={gifBotJob !== null}
           onPickVideo={(file) => void handleGifBotVideo(file)}
