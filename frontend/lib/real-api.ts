@@ -56,6 +56,7 @@ export interface RealUser {
   display_name: string;
   avatar_url?: string | null;
   is_bot?: boolean;
+  is_guest?: boolean;
   created_at: number;
 }
 
@@ -741,6 +742,18 @@ export async function realLogin(
   return { token: res.token, user: res.user };
 }
 
+/** Guest entry: POST /auth/guest -> session pair for a real,
+ *  limited guest account (reviewers/AI can see the whole site). */
+export async function realGuestLogin(): Promise<{ token: string; user: RealUser }> {
+  const res = await request<SessionPair & { user: RealUser }>("/auth/guest", {
+    method: "POST",
+    auth: false,
+    body: {},
+  });
+  storeRealSession(res.token, res.user, res);
+  return { token: res.token, user: res.user };
+}
+
 /** POST /auth/login/totp {challenge_token, code} -> session pair. */
 export async function realLoginTotp(
   challengeToken: string,
@@ -1378,6 +1391,7 @@ export interface RealNote {
   display_name: string;
   avatar_url: string | null;
   is_bot?: boolean;
+  is_guest?: boolean;
   body: string;
   created_at: number;
   expires_at: number;

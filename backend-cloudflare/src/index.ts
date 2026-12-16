@@ -30,6 +30,11 @@ import {
   totpAuthUrl, verifyTotpCode,
 } from "./totp";
 import { checkRateLimit, clientIp, type RateLimitResult } from "./ratelimit";
+import {
+  GUEST_CREATION_LIMIT, GUEST_CREATION_WINDOW_MS, GUEST_TTL_MS,
+  generateGuestUsername, isGuestRestrictedRoute,
+  isReservedGuestUsername,
+} from "./guest";
 import { callGemini, type BotHistoryTurn } from "./bot";
 import { fetchLinkPreview } from "./linkpreview";
 import {
@@ -61,9 +66,13 @@ function testUsernameSql(col: string): string {
 
 // Feed/explore/search author filter: test-pattern throwaways never
 // surface, but AI bots stay (their usernames never match the test
-// patterns; the is_bot arm makes that guarantee explicit).
+// patterns; the is_bot arm makes that guarantee explicit). Guest
+// accounts (0026) never surface either: an ephemeral anonymous
+// identity must not be able to post into explore/search. Their
+// own profile and direct post links still work, and the guest's
+// own reading of feed/explore is unaffected.
 function visibleAuthorSql(userAlias = "u"): string {
-  return `(${userAlias}.is_bot = 1 OR NOT ${testUsernameSql(`${userAlias}.username`)})`;
+  return `(${userAlias}.is_guest = 0 AND (${userAlias}.is_bot = 1 OR NOT ${testUsernameSql(`${userAlias}.username`)}))`;
 }
 
 // Stories live 24h from creation, then they are gone everywhere.
@@ -155,6 +164,11 @@ interface UserRow {
   bio: string;
   avatar_key: string | null;
   is_bot: number;
+  // Guest account (migration 0026); optional, not every select
+  // fetches it (publicUser only emits is_guest when present, so a
+  // select that skipped the column never mislabels a guest).
+  is_guest?: number;
+  guest_expires_at?: number | null;
   // Private account (migration 0016); optional, not every select fetches it.
   is_private?: number;
   // E2E public key as stored JWK JSON text (migration 0006);
@@ -379,14 +393,24 @@ async function authenticate(request: Request, env: Env): Promise<JwtPayload | nu
   return { ...payload, username: row.username };
 }
 
-interface AuthUserRow { id: string; username: string; token_version: number }
+interface AuthUserRow {
+  id: string; username: string; token_version: number;
+  is_guest: number; guest_expires_at: number | null;
+}
 async function authUserRow(env: Env, userId: string): Promise<AuthUserRow | null> {
   const cached = cacheGet<AuthUserRow>(`auth:${userId}`);
-  if (cached) return cached;
-  const row = await env.DB.prepare(
-    "SELECT id, username, token_version FROM users WHERE id = ? AND is_bot = 0",
+  const row = cached ?? await env.DB.prepare(
+    `SELECT id, username, token_version, is_guest, guest_expires_at
+     FROM users WHERE id = ? AND is_bot = 0`,
   ).bind(userId).first<AuthUserRow>().catch(() => null);
-  if (row) cacheSet(`auth:${userId}`, row, 15_000);
+  if (row && !cached) cacheSet(`auth:${userId}`, row, 15_000);
+  // Expired guest (0026): the session is over even if the access
+  // JWT / refresh token would otherwise still verify. Checked
+  // after the cache read too, so expiry lands within the 15s TTL.
+  if (row?.is_guest === 1 && row.guest_expires_at !== null &&
+      row.guest_expires_at <= Date.now()) {
+    return null;
+  }
   return row;
 }
 // After a token_version bump in this isolate, drop the cached row
@@ -526,6 +550,12 @@ function publicUser(row: UserRow, origin: string) {
     avatar_key: row.avatar_key ?? null,
     avatar_url: mediaUrl(origin, row.avatar_key ?? null),
     is_bot: row.is_bot === 1,
+    // Only when the select fetched it (auth/me/profile/search);
+    // absent elsewhere rather than a guessed false for a guest.
+    ...(row.is_guest !== undefined
+      ? { is_guest: row.is_guest === 1 } : {}),
+    ...(row.is_guest === 1
+      ? { guest_expires_at: row.guest_expires_at ?? null } : {}),
     is_private: row.is_private === 1,
     public_key: parsePublicKey(row.public_key),
     created_at: row.created_at,
@@ -1769,13 +1799,14 @@ async function searchUsers(
     `SELECT id FROM users
      WHERE (username LIKE ? ESCAPE '\\' OR LOWER(display_name) LIKE ? ESCAPE '\\')
        AND id != ?
+       AND is_guest = 0
        AND (is_bot = 1 OR NOT ${testUsernameSql("username")})
      ORDER BY ${orderBy} LIMIT 20`,
   ).bind(like, like, me, ...orderBinds).all<{ id: string }>();
   if (page.length === 0) return [];
   const placeholders = page.map(() => "?").join(",");
   const { results } = await env.DB.prepare(
-    `SELECT id, username, display_name, bio, avatar_key, is_bot, is_private, public_key, created_at,
+    `SELECT id, username, display_name, bio, avatar_key, is_bot, is_guest, is_private, public_key, created_at,
             (SELECT COUNT(*) FROM posts WHERE author_id = users.id AND kind IN ('post', 'reel') AND ${publishedSql("posts")}) AS post_count,
             (SELECT COUNT(*) FROM follows WHERE followee_id = users.id) AS follower_count
      FROM users WHERE id IN (${placeholders})`,
@@ -2207,7 +2238,8 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
     // --- Auth -------------------------------------------------------
     // Rate limits (D1 fixed window, see src/ratelimit.ts):
     // register 5/min per IP, login 10/min per IP+username,
-    // reset-password 5/min per IP+username.
+    // reset-password 5/min per IP+username,
+    // guest creation 10/hour per IP (src/guest.ts).
     // Turnstile is still worth adding before public launch.
     if (path === "/auth/register" && method === "POST") {
       const limit = await checkRateLimit(
@@ -2219,6 +2251,12 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
       const username = typeof body.username === "string" ? body.username.toLowerCase() : body.username;
       if (!validUsername(username)) {
         return error(request, env, 400, "bad_username", "Username must be 3-24 chars: a-z, 0-9, underscore.");
+      }
+      // guest_* is the guest-login namespace (0026); a registered
+      // account must never squat or impersonate a guest identity.
+      if (isReservedGuestUsername(username)) {
+        return error(request, env, 400, "reserved_username",
+          "Usernames starting with guest_ are reserved.");
       }
       if (!validPassword(body.password)) {
         return error(request, env, 400, "bad_password", "Password must be 8-128 characters.");
@@ -2242,7 +2280,7 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
       let invitedBy: { id: string; username: string } | null = null;
       if (validUsername(refUsername) && refUsername !== username) {
         invitedBy = await env.DB.prepare(
-          "SELECT id, username FROM users WHERE username = ? AND is_bot = 0",
+          "SELECT id, username FROM users WHERE username = ? AND is_bot = 0 AND is_guest = 0",
         ).bind(refUsername).first<{ id: string; username: string }>();
       }
       const hashed = await hashPassword(body.password);
@@ -2256,7 +2294,8 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
       );
       const user: UserRow = {
         id: crypto.randomUUID(), username, display_name: displayName,
-        bio: "", avatar_key: null, is_bot: 0, public_key: null,
+        bio: "", avatar_key: null, is_bot: 0, is_guest: 0,
+        public_key: null,
         created_at: Date.now(),
       };
       try {
@@ -2278,6 +2317,111 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
       }, 201);
     }
 
+    // Guest login: POST /auth/guest (no body needed; any body is
+    // ignored) mints a fresh ephemeral account for this session
+    // only -- never a shared guest identity, so one guest's
+    // follows/likes/messages are never another's. The account has
+    // no password and no recovery code; the normal session pair
+    // below (15-min access JWT + rotating 30-day refresh token) is
+    // the only credential, and guest_expires_at (= creation + 30
+    // days, the refresh TTL) caps its life even across rotations.
+    // Response is the login shape plus is_guest / guest_expires_at,
+    // so the client stores it exactly like a login. Restricted
+    // routes (change-password, recovery, 2FA, account deletion)
+    // answer 403 guest_restricted; see isGuestRestrictedRoute.
+    // Seeding: Saved Messages plus silent follows of every bot and
+    // up to 20 most-recently-active public authors, so the
+    // following feed and story tray are not empty on first open.
+    // Direct follows inserts send no notifications (the guest did
+    // not choose these people; spamming them would be wrong), and
+    // explore (GET /posts scope=all) needs no seeding at all.
+    if (path === "/auth/guest" && method === "POST") {
+      const limit = await checkRateLimit(
+        env.DB, `guest:${clientIp(request)}`,
+        GUEST_CREATION_LIMIT, GUEST_CREATION_WINDOW_MS,
+      );
+      if (!limit.allowed) return rateLimited(request, env, limit);
+      const now = Date.now();
+      const guestExpiresAt = now + GUEST_TTL_MS;
+      let user: UserRow | null = null;
+      // Username collisions are expected to be rare (32-bit
+      // suffix) and are retried with a fresh suffix; any other
+      // insert failure is a real error, not a retry loop.
+      for (let attempt = 0; attempt < 5 && !user; attempt++) {
+        const candidate: UserRow = {
+          id: crypto.randomUUID(),
+          username: generateGuestUsername(),
+          display_name: "Guest",
+          bio: "Exploring Dixlen as a guest.",
+          avatar_key: null, is_bot: 0, is_guest: 1,
+          guest_expires_at: guestExpiresAt,
+          is_private: 0, public_key: null, created_at: now,
+        };
+        try {
+          await env.DB.prepare(
+            `INSERT INTO users
+               (id, username, display_name, bio, avatar_key, is_bot,
+                is_guest, guest_expires_at, is_private,
+                password_hash, password_salt, password_iterations,
+                recovery_code_hash, created_at)
+             VALUES (?, ?, ?, ?, NULL, 0, 1, ?, 0, NULL, NULL, NULL,
+                     NULL, ?)`,
+          ).bind(
+            candidate.id, candidate.username, candidate.display_name,
+            candidate.bio, guestExpiresAt, now,
+          ).run();
+          user = candidate;
+        } catch (err) {
+          if (isD1QuotaError(err)) return quotaError(request, env);
+          const msg = err instanceof Error ? err.message : String(err);
+          if (!/unique/i.test(msg)) throw err;
+        }
+      }
+      if (!user) {
+        return error(request, env, 503, "guest_create_failed",
+          "Could not create a guest session. Please retry.");
+      }
+      // Seeding is best-effort: a failed follow insert must not
+      // turn a created guest into a failed login (explore still
+      // works with zero follows). Logged, not hidden.
+      try {
+        await ensureSavedConversation(env, user.id, now);
+        await env.DB.batch([
+          env.DB.prepare(
+            `INSERT OR IGNORE INTO follows
+               (follower_id, followee_id, created_at)
+             SELECT ?, id, ? FROM users WHERE is_bot = 1`,
+          ).bind(user.id, now),
+          env.DB.prepare(
+            `INSERT OR IGNORE INTO follows
+               (follower_id, followee_id, created_at)
+             SELECT ?, u.id, ? FROM users u
+             WHERE u.is_bot = 0 AND u.is_guest = 0
+               AND u.is_private = 0
+               AND NOT ${testUsernameSql("u.username")}
+               AND EXISTS (
+                 SELECT 1 FROM posts p
+                 WHERE p.author_id = u.id AND p.kind != 'story'
+                   AND ${publishedSql("p")})
+             ORDER BY (
+               SELECT MAX(COALESCE(p2.publish_at, p2.created_at))
+               FROM posts p2
+               WHERE p2.author_id = u.id AND p2.kind != 'story'
+                 AND ${publishedSql("p2")}) DESC
+             LIMIT 20`,
+          ).bind(user.id, now),
+        ]);
+      } catch (err) {
+        console.error("guest_seed_failed",
+          err instanceof Error ? err.message : String(err));
+      }
+      const session = await issueSession(env, user.id, user.username, 0);
+      return json(request, env, {
+        requires_totp: false, ...session, user: publicUser(user, origin),
+        is_guest: true, guest_expires_at: guestExpiresAt,
+      });
+    }
+
     if (path === "/auth/login" && method === "POST") {
       const body = await readJson(request);
       if (!body) return error(request, env, 400, "bad_json", "Invalid JSON body.");
@@ -2287,7 +2431,7 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
       );
       if (!limit.allowed) return rateLimited(request, env, limit);
       const row = await env.DB.prepare(
-        `SELECT id, username, display_name, bio, avatar_key, is_bot, is_private, public_key, created_at,
+        `SELECT id, username, display_name, bio, avatar_key, is_bot, is_guest, guest_expires_at, is_private, public_key, created_at,
                 password_hash, password_salt, password_iterations, token_version,
                 totp_secret_enc
          FROM users WHERE username = ?`,
@@ -2301,7 +2445,11 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
       // timing oracle.
       const passwordOk = validPassword(body.password);
       let verified = false;
-      if (row && row.is_bot !== 1 && row.password_hash && row.password_salt &&
+      // Guests have no password (NULL hash) and are rejected here
+      // even if a hash somehow existed: the refresh token from
+      // guest creation is their only credential.
+      if (row && row.is_bot !== 1 && row.is_guest !== 1 &&
+          row.password_hash && row.password_salt &&
           row.password_iterations && passwordOk) {
         verified = await verifyPassword(
           body.password as string, row.password_hash, row.password_salt, row.password_iterations,
@@ -2359,7 +2507,7 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
       if (!limit.allowed) return rateLimited(request, env, limit);
       const row = await env.DB.prepare(
         `SELECT id, username, display_name, bio, avatar_key, is_bot,
-                is_private, public_key, created_at, token_version,
+                is_guest, is_private, public_key, created_at, token_version,
                 totp_secret_enc, totp_last_counter, recovery_code_hash
          FROM users WHERE id = ? AND is_bot = 0`,
       ).bind(challenge.sub).first<UserRow & {
@@ -2448,7 +2596,7 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
         `SELECT rt.id, rt.user_id, rt.family_id, rt.token_version,
                 rt.expires_at, rt.rotated_at, rt.revoked_at,
                 u.username, u.token_version AS user_token_version,
-                u.is_bot
+                u.is_bot, u.is_guest, u.guest_expires_at
          FROM refresh_tokens rt JOIN users u ON u.id = rt.user_id
          WHERE rt.token_hash = ?`,
       ).bind(await hashRefreshToken(body.refresh_token)).first<{
@@ -2456,11 +2604,16 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
         token_version: number; expires_at: number;
         rotated_at: number | null; revoked_at: number | null;
         username: string; user_token_version: number; is_bot: number;
+        is_guest: number; guest_expires_at: number | null;
       }>();
       const generic = () => error(request, env, 401, "bad_refresh_token",
         "Session expired. Log in again.");
       if (!row || row.is_bot === 1 || row.revoked_at !== null ||
-          row.expires_at <= now) {
+          row.expires_at <= now ||
+          // Guest cap (0026): rotation never extends a guest past
+          // guest_expires_at, whatever the refresh row says.
+          (row.is_guest === 1 && row.guest_expires_at !== null &&
+            row.guest_expires_at <= now)) {
         return generic();
       }
       if (row.rotated_at !== null) {
@@ -2565,9 +2718,9 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
         return error(request, env, 400, "bad_password", "Password must be 8-128 characters.");
       }
       const row = await env.DB.prepare(
-        "SELECT id, username, is_bot, recovery_code_hash FROM users WHERE username = ?",
+        "SELECT id, username, is_bot, is_guest, recovery_code_hash FROM users WHERE username = ?",
       ).bind(username).first<{
-        id: string; username: string; is_bot: number;
+        id: string; username: string; is_bot: number; is_guest: number;
         recovery_code_hash: string | null;
       }>();
       const normalized = normalizeRecoveryCode(body.recovery_code);
@@ -2577,6 +2730,13 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
       const storedHash = row?.recovery_code_hash ??
         "0000000000000000000000000000000000000000000000000000000000000000";
       const codeOk = timingSafeEqual(candidateHash, storedHash);
+      // Guests have no recovery code and can never reset into a
+      // password account; say so plainly (the guest_ prefix
+      // already announces the account kind).
+      if (row?.is_guest === 1) {
+        return error(request, env, 403, "guest_restricted",
+          "Guest accounts cannot use password recovery. Create an account to keep your session.");
+      }
       if (!row || row.is_bot === 1 || !row.recovery_code_hash ||
           !normalized || !codeOk) {
         return error(request, env, 401, "bad_recovery", "Wrong username or recovery code.");
@@ -2620,7 +2780,7 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
       const maybeAuth = await authenticate(request, env);
       const meOpt = maybeAuth?.sub ?? "";
       const row = await env.DB.prepare(
-        "SELECT id, username, display_name, bio, avatar_key, is_bot, is_private, public_key, created_at FROM users WHERE username = ?",
+        "SELECT id, username, display_name, bio, avatar_key, is_bot, is_guest, guest_expires_at, is_private, public_key, created_at FROM users WHERE username = ?",
       ).bind(username).first<UserRow>();
       if (!row) return error(request, env, 404, "not_found", "No such user.");
       const limit = Math.min(Math.max(parseInt(url.searchParams.get("limit") ?? "30", 10) || 30, 1), 100);
@@ -2795,8 +2955,17 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
     auth = { ...auth, username: authUser.username };
     const me = auth.sub;
 
+    // Guest restrictions (0026), enforced centrally before any
+    // handler (or its rate limit) runs: no password change, no
+    // recovery-code rotation, no 2FA enroll/verify/disable, no
+    // account deletion. Everything else is the normal surface.
+    if (authUser.is_guest === 1 && isGuestRestrictedRoute(method, path)) {
+      return error(request, env, 403, "guest_restricted",
+        "Guest accounts cannot do that. Create an account to keep your session.");
+    }
+
     const myRow = async (): Promise<UserRow | null> => env.DB.prepare(
-      "SELECT id, username, display_name, bio, avatar_key, is_bot, is_private, public_key, created_at FROM users WHERE id = ?",
+      "SELECT id, username, display_name, bio, avatar_key, is_bot, is_guest, guest_expires_at, is_private, public_key, created_at FROM users WHERE id = ?",
     ).bind(me).first<UserRow>();
 
     // Rotate the recovery code while logged in: issues a fresh

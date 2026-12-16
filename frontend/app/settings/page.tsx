@@ -32,6 +32,13 @@ import {
 import {
   IconArchive,
   IconAtSign,
+  IconChat,
+  IconCheck,
+  IconFilm,
+  IconFlame,
+  IconListView,
+  IconMonitor,
+  IconUser,
   IconBell,
   IconCalendar,
   IconChevronDown,
@@ -101,6 +108,7 @@ import {
   type RealProfile,
 } from "../../lib/posts-api";
 import { setTheme, useTheme } from "../../lib/theme";
+import { setLocalPrefs, useLocalPrefs } from "../../lib/local-prefs";
 
 const PREFS_KEY = "dixlen_notif_prefs";
 const CHAT_PREFS_KEY = "dixlen-chat-prefs-v1";
@@ -194,6 +202,8 @@ type Row = {
   sub?: string;
   value?: string;
   icon: React.ReactNode;
+  /** Hex for the icon tile (solid on category rows, tinted below). */
+  tile: string;
   keywords: string;
   href?: string;
   panel?: string;
@@ -201,12 +211,92 @@ type Row = {
   onClick?: () => void;
 };
 
+type Category = {
+  id: string;
+  label: string;
+  sub: string;
+  icon: React.ReactNode;
+  tile: string;
+  keywords: string;
+  /** Sub-rows, or a direct panel when the category is one setting. */
+  rows?: Row[];
+  panel?: string;
+};
+
+// Device-local Power Saving / Chat Folders prefs. There is no
+// server endpoint for either yet, so they live in localStorage on
+// this device and the UI says so. Reduce-animations toggles the
+// `dx-reduce-motion` class on <html> (app/globals.css); data saver
+// is the real autoplay pref from lib/local-prefs.ts, inverted, so
+// it can never disagree with Chat Settings. Folders are names
+// only until Messages learns to filter by them.
+const POWER_KEY = "dixlen-power-prefs-v1";
+const FOLDERS_KEY = "dixlen-chat-folders-v1";
+
+function loadReduceAnimations(): boolean {
+  try {
+    const raw = localStorage.getItem(POWER_KEY);
+    return raw ? Boolean(JSON.parse(raw).reduceAnimations) : false;
+  } catch {
+    return false;
+  }
+}
+
+function applyReduceAnimations(on: boolean) {
+  document.documentElement.classList.toggle("dx-reduce-motion", on);
+  try {
+    localStorage.setItem(POWER_KEY, JSON.stringify({ reduceAnimations: on }));
+  } catch {
+    /* applies for this session */
+  }
+}
+
+function loadFolders(): string[] {
+  try {
+    const raw = localStorage.getItem(FOLDERS_KEY);
+    const parsed = raw ? (JSON.parse(raw) as unknown) : [];
+    return Array.isArray(parsed)
+      ? parsed.filter((f): f is string => typeof f === "string" && Boolean(f.trim())).slice(0, 20)
+      : [];
+  } catch {
+    return [];
+  }
+}
+
+function saveFolders(folders: string[]) {
+  try {
+    localStorage.setItem(FOLDERS_KEY, JSON.stringify(folders));
+  } catch {
+    /* in-memory only this session */
+  }
+}
+
+function formatBytes(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return "0 KB";
+  const units = ["B", "KB", "MB", "GB"];
+  const i = Math.min(units.length - 1, Math.floor(Math.log(bytes) / Math.log(1024)));
+  return `${(bytes / 1024 ** i).toFixed(i === 0 ? 0 : 1)} ${units[i]}`;
+}
+
 export default function SettingsPage() {
   const { token, user, realUser, loading, refreshMe, logout } = useAuth();
   const router = useRouter();
   const [query, setQuery] = useState("");
   // Multi-open accordion: any number of panels can stay open.
   const [openPanels, setOpenPanels] = useState<string[]>([]);
+  const [openCats, setOpenCats] = useState<string[]>([]);
+  const toggleCat = (id: string) =>
+    setOpenCats((prev) =>
+      prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id],
+    );
+  const localPrefs = useLocalPrefs();
+  const [reduceAnimations, setReduceAnimations] = useState(false);
+  const [folders, setFolders] = useState<string[]>([]);
+  const [folderName, setFolderName] = useState("");
+  const [storageUsage, setStorageUsage] = useState<{
+    usage: number;
+    quota: number;
+  } | null>(null);
   const togglePanel = (id: string) =>
     setOpenPanels((prev) =>
       prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id],
@@ -312,15 +402,45 @@ export default function SettingsPage() {
     }
     setPrefs(loadPrefsCache());
     setChatLists(loadChatLists());
+    const reduce = loadReduceAnimations();
+    setReduceAnimations(reduce);
+    applyReduceAnimations(reduce);
+    setFolders(loadFolders());
+    if (navigator.storage?.estimate) {
+      navigator.storage
+        .estimate()
+        .then((est) =>
+          setStorageUsage({ usage: est.usage ?? 0, quota: est.quota ?? 0 }),
+        )
+        .catch(() => setStorageUsage(null));
+    }
     setRealProfile(getStoredRealProfile());
-    // Deep links: /settings#archive, #scheduled, #insights
+    // Deep links: /settings#archive, #scheduled, #insights, plus
+    // category ids (#privacy-security, #power-saving, ...). Open
+    // the owning category and the panel, then scroll to the row.
     const hashPanel = window.location.hash.slice(1);
-    if (
-      ["archive", "scheduled", "insights", "content-privacy", "two-factor"].includes(
-        hashPanel,
-      )
-    ) {
-      setOpenPanels((prev) => (prev.includes(hashPanel) ? prev : [...prev, hashPanel]));
+    const panelCategory: Record<string, string> = {
+      archive: "account", scheduled: "account", insights: "account",
+      activity: "account", invite: "account", username: "account",
+      "edit-profile": "account", saved: "account",
+      appearance: "chat-settings", "content-privacy": "chat-settings",
+      muted: "chat-settings",
+      privacy: "privacy-security", "close-friends": "privacy-security",
+      blocked: "privacy-security", "recovery-code": "privacy-security",
+      "change-password": "privacy-security", "two-factor": "privacy-security",
+      "key-backup": "privacy-security",
+      notifications: "notifications",
+      "data-storage": "data-storage", "export-data": "data-storage",
+      "chat-folders": "chat-folders", devices: "devices",
+      "power-saving": "power-saving", language: "language",
+    };
+    const categoryIds = [...new Set(Object.values(panelCategory))];
+    if (panelCategory[hashPanel] || categoryIds.includes(hashPanel)) {
+      const cat = panelCategory[hashPanel] ?? hashPanel;
+      setOpenCats((prev) => (prev.includes(cat) ? prev : [...prev, cat]));
+      if (panelCategory[hashPanel]) {
+        setOpenPanels((prev) => (prev.includes(hashPanel) ? prev : [...prev, hashPanel]));
+      }
       window.setTimeout(() => {
         document
           .getElementById(`settings-${hashPanel}`)
@@ -796,278 +916,231 @@ export default function SettingsPage() {
     }
   };
 
-  const sections: { title: string; rows: Row[] }[] = useMemo(() => {
-    if (!user) return [];
+  const { categories, extraSections } = useMemo((): {
+    categories: Category[];
+    extraSections: { title: string; rows: Row[] }[];
+  } => {
+    if (!user) return { categories: [], extraSections: [] };
     const iconCls = "h-5 w-5";
-    return [
+    const mutedCount = realUser
+      ? (mutedChats?.length ?? 0)
+      : chatLists.muted.length;
+    const notifOn = Object.values(prefs).filter(Boolean).length;
+    const powerOn = reduceAnimations || !localPrefs.autoplayVideos;
+    const categories: Category[] = [
       {
-        title: "Your account",
+        id: "account",
+        label: "Account",
+        sub: `@${user.username}${realUser && isPrivate !== null ? ` · ${isPrivate ? "Private" : "Public"} account` : ""}`,
+        icon: <IconUser className={iconCls} />,
+        tile: "#615dfa",
+        keywords: "account profile username invite activity scheduled insights saved archive",
         rows: [
           {
-            id: "edit-profile",
-            label: "Edit profile",
-            sub: "Photo, display name and bio",
-            icon: <IconEdit className={iconCls} />,
+            id: "edit-profile", label: "Edit profile", sub: "Photo, display name and bio",
+            icon: <IconEdit className={iconCls} />, tile: "#615dfa",
             keywords: "edit profile photo avatar name bio",
-            onClick: realUser
-              ? () => setEditOpen(true)
-              : () => togglePanel("edit-profile"),
+            onClick: realUser ? () => setEditOpen(true) : () => togglePanel("edit-profile"),
             panel: realUser ? undefined : "edit-profile",
           },
           {
-            id: "username",
-            label: "Username",
-            value: `@${user.username}`,
-            icon: <IconAtSign className={iconCls} />,
-            keywords: "username handle account name",
-            panel: "username",
+            id: "username", label: "Username", value: `@${user.username}`,
+            icon: <IconAtSign className={iconCls} />, tile: "#2f7de1",
+            keywords: "username handle account name", panel: "username",
           },
           {
-            id: "recovery-code",
-            label: "Recovery code",
-            sub: "The only way back in if you forget your password",
-            icon: <IconLock className={iconCls} />,
-            keywords: "recovery code password forgot reset security",
-            panel: "recovery-code",
+            id: "invite", label: "Invite friends", sub: "Your personal invite link",
+            value: realUser && invites && invites.invite_count > 0 ? `${invites.invite_count} joined` : undefined,
+            icon: <IconSendInvites className={iconCls} />, tile: "#22a06b",
+            keywords: "invite friends link referral ref share join", panel: "invite",
           },
           {
-            id: "change-password",
-            label: "Change password",
-            sub: "Signs out every other device",
-            icon: <IconLock className={iconCls} />,
-            keywords: "change password security sign out devices sessions",
-            panel: "change-password",
+            id: "activity", label: "Your activity", sub: "Posts, reels and stories you published",
+            icon: <IconClock className={iconCls} />, tile: "#e8930c",
+            keywords: "activity history posts time", panel: "activity",
           },
           {
-            id: "key-backup",
-            label: "Message key backup",
-            sub: "Encrypted backup of your chat key",
-            icon: <IconLock className={iconCls} />,
-            keywords: "key backup encryption e2e messages restore passphrase",
-            panel: "key-backup",
+            id: "scheduled", label: "Scheduled", sub: "Posts and reels waiting to publish",
+            icon: <IconCalendar className={iconCls} />, tile: "#8e5bd6",
+            keywords: "scheduled schedule later publish queue timer", panel: "scheduled",
           },
           {
-            id: "two-factor",
-            label: "Two-factor authentication",
-            sub: "6-digit code from an authenticator app",
-            icon: <IconLock className={iconCls} />,
-            keywords: "two factor 2fa totp authenticator code security login",
-            panel: "two-factor",
+            id: "insights", label: "Insights", sub: "Views, likes, reposts and shares",
+            icon: <IconIgEye className={iconCls} />, tile: "#0091c8",
+            keywords: "insights analytics views likes shares stats reach", panel: "insights",
           },
           {
-            id: "invite",
-            label: "Invite friends",
-            sub: "Your personal invite link",
-            value:
-              realUser && invites && invites.invite_count > 0
-                ? `${invites.invite_count} joined`
-                : undefined,
-            icon: <IconSendInvites className={iconCls} />,
-            keywords: "invite friends link referral ref share join",
-            panel: "invite",
+            id: "saved", label: "Saved", sub: "Posts you bookmarked",
+            icon: <IconIgBookmark className={iconCls} />, tile: "#e5488d",
+            keywords: "saved bookmark collection", href: "/search?saved=1",
           },
           {
-            id: "export-data",
-            label: "Download your data",
-            sub: "Export your account as JSON",
-            icon: <IconList className={iconCls} />,
-            keywords: "download export data json backup copy account",
-            panel: "export-data",
+            id: "archive", label: "Archive",
+            sub: chatLists.archived.length > 0 ? `${chatLists.archived.length} archived chats on this device` : "Archived chats on this device",
+            icon: <IconArchive className={iconCls} />, tile: "#98a2b3",
+            keywords: "archive archived posts stories chats", panel: "archive",
           },
         ],
       },
       {
-        title: "Privacy and content",
+        id: "chat-settings",
+        label: "Chat Settings",
+        sub: `${theme === "dark" ? "Dark" : "Light"} theme${mutedCount > 0 ? ` · ${mutedCount} muted chat${mutedCount === 1 ? "" : "s"}` : ""}`,
+        icon: <IconChat className={iconCls} />,
+        tile: "#2f7de1",
+        keywords: "chat settings appearance theme dark light read receipts autoplay muted",
         rows: [
           {
-            id: "privacy-dashboard",
-            label: "Privacy dashboard",
+            id: "appearance", label: "Appearance", value: theme === "dark" ? "Dark" : "Light",
+            sub: "Light or dark theme on this device",
+            icon: <IconMoon className={iconCls} />, tile: "#7c78ff",
+            keywords: "appearance theme dark light mode", panel: "appearance",
+          },
+          {
+            id: "content-privacy", label: "Chat and content controls",
+            sub: "Read receipts, online status, autoplay, muted words",
+            icon: <IconEyeOff className={iconCls} />, tile: "#2f7de1",
+            keywords: "read receipts presence online autoplay sensitive blur muted words keywords filter",
+            panel: "content-privacy",
+          },
+          {
+            id: "muted", label: "Muted chats",
+            sub: mutedCount > 0 ? `${mutedCount} chat${mutedCount === 1 ? "" : "s"} muted` : "Chats you silenced in Messages",
+            value: mutedCount > 0 ? String(mutedCount) : undefined,
+            icon: <IconEyeOff className={iconCls} />, tile: "#e8930c",
+            keywords: "muted mute chats accounts", panel: "muted",
+          },
+        ],
+      },
+      {
+        id: "privacy-security",
+        label: "Privacy & Security",
+        sub: realUser
+          ? `${isPrivate === null ? "Profile privacy" : isPrivate ? "Private account" : "Public account"}${blocked && blocked.length > 0 ? ` · ${blocked.length} blocked` : ""}`
+          : "Profile privacy, blocked accounts, password",
+        icon: <IconLock className={iconCls} />,
+        tile: "#22a06b",
+        keywords: "privacy security private blocked close friends password two factor recovery key backup encryption",
+        rows: [
+          {
+            id: "privacy", label: "Profile privacy",
+            value: realUser ? (isPrivate === null ? undefined : isPrivate ? "Private" : "Public") : "Public",
+            sub: "Who can see your posts, reels and stories",
+            icon: <IconLock className={iconCls} />, tile: "#22a06b",
+            keywords: "privacy private public profile visibility", panel: "privacy",
+          },
+          {
+            id: "privacy-dashboard", label: "Privacy dashboard",
             sub: "Which chats are encrypted, and what metadata exists",
-            icon: <IconLock className={iconCls} />,
+            icon: <IconIgEye className={iconCls} />, tile: "#0091c8",
             keywords: "privacy dashboard encryption e2e metadata media chats",
             href: "/privacy-dashboard",
           },
           {
-            id: "content-privacy",
-            label: "Content and privacy controls",
-            sub: "Read receipts, online status, autoplay, muted words",
-            icon: <IconEyeOff className={iconCls} />,
-            keywords: "read receipts presence online autoplay sensitive blur muted words keywords filter",
-            panel: "content-privacy",
+            id: "close-friends", label: "Close Friends",
+            sub: "Your list for a smaller audience",
+            value: realUser && closeFriends && closeFriends.length > 0 ? String(closeFriends.length) : undefined,
+            icon: <IconUserCheck className={iconCls} />, tile: "#22a06b",
+            keywords: "close friends list story audience", panel: "close-friends",
+          },
+          {
+            id: "blocked", label: "Blocked accounts",
+            sub: blocked && blocked.length > 0 ? `${blocked.length} account${blocked.length === 1 ? "" : "s"} blocked` : "People who cannot message you",
+            value: realUser && blocked && blocked.length > 0 ? String(blocked.length) : undefined,
+            icon: <IconKickBan className={iconCls} />, tile: "#e5484d",
+            keywords: "blocked block accounts safety", panel: "blocked",
+          },
+          {
+            id: "recovery-code", label: "Recovery code",
+            sub: "The only way back in if you forget your password",
+            icon: <IconLock className={iconCls} />, tile: "#e8930c",
+            keywords: "recovery code password forgot reset security", panel: "recovery-code",
+          },
+          {
+            id: "change-password", label: "Change password", sub: "Signs out every other device",
+            icon: <IconLock className={iconCls} />, tile: "#615dfa",
+            keywords: "change password security sign out devices sessions", panel: "change-password",
+          },
+          {
+            id: "two-factor", label: "Two-factor authentication",
+            sub: "6-digit code from an authenticator app",
+            icon: <IconLock className={iconCls} />, tile: "#2f7de1",
+            keywords: "two factor 2fa totp authenticator code security login", panel: "two-factor",
+          },
+          {
+            id: "key-backup", label: "Message key backup", sub: "Encrypted backup of your chat key",
+            icon: <IconLock className={iconCls} />, tile: "#8e5bd6",
+            keywords: "key backup encryption e2e messages restore passphrase", panel: "key-backup",
           },
         ],
       },
       {
-        title: "How you use Dixlen",
+        id: "notifications",
+        label: "Notifications",
+        sub: !realUser
+          ? "Likes, comments, follows and messages"
+          : prefsState === "loading"
+            ? "Loading your choices…"
+            : prefsState === "error"
+              ? "Could not load from the server"
+              : `${notifOn} of 4 kinds on`,
+        icon: <IconBell className={iconCls} />,
+        tile: "#e5484d",
+        keywords: "notifications alerts push messages followers reactions likes comments",
+        panel: "notifications",
+      },
+      {
+        id: "data-storage",
+        label: "Data and Storage",
+        sub: storageUsage
+          ? `${formatBytes(storageUsage.usage)} used by Dixlen on this device`
+          : "Export your data and device storage",
+        icon: <IconFilm className={iconCls} />,
+        tile: "#0e9594",
+        keywords: "data storage export download json usage cache media saver",
         rows: [
           {
-            id: "saved",
-            label: "Saved",
-            icon: <IconIgBookmark className={iconCls} />,
-            keywords: "saved bookmark collection",
-            href: "/search?saved=1",
+            id: "data-storage-panel", label: "Storage and data saver",
+            sub: storageUsage ? `${formatBytes(storageUsage.usage)} used on this device` : "How much space Dixlen uses here",
+            icon: <IconInfoCircle className={iconCls} />, tile: "#0e9594",
+            keywords: "storage usage data saver autoplay cache space", panel: "data-storage",
           },
           {
-            id: "archive",
-            label: "Archive",
-            value:
-              chatLists.archived.length > 0
-                ? `${chatLists.archived.length} chats`
-                : undefined,
-            icon: <IconArchive className={iconCls} />,
-            keywords: "archive archived posts stories chats",
-            panel: "archive",
-          },
-          {
-            id: "activity",
-            label: "Your activity",
-            icon: <IconClock className={iconCls} />,
-            keywords: "activity history posts time",
-            panel: "activity",
-          },
-          {
-            id: "scheduled",
-            label: "Scheduled",
-            sub: "Posts and reels waiting to publish",
-            icon: <IconCalendar className={iconCls} />,
-            keywords: "scheduled schedule later publish queue timer",
-            panel: "scheduled",
-          },
-          {
-            id: "insights",
-            label: "Insights",
-            sub: "Views, likes, reposts and shares",
-            icon: <IconIgEye className={iconCls} />,
-            keywords: "insights analytics views likes shares stats reach",
-            panel: "insights",
-          },
-          {
-            id: "notifications",
-            label: "Notifications",
-            sub: "Saved on this device",
-            icon: <IconBell className={iconCls} />,
-            keywords: "notifications alerts push messages followers reactions",
-            panel: "notifications",
-          },
-          {
-            id: "appearance",
-            label: "Appearance",
-            value: theme === "dark" ? "Dark" : "Light",
-            icon: <IconMoon className={iconCls} />,
-            keywords: "appearance theme dark light mode",
-            panel: "appearance",
-          },
-          {
-            id: "language",
-            label: "Language",
-            value: "English only",
-            icon: <IconTranslate className={iconCls} />,
-            keywords: "language english persian translation",
-            panel: "language",
+            id: "export-data", label: "Download your data", sub: "Export your account as JSON",
+            icon: <IconList className={iconCls} />, tile: "#2f7de1",
+            keywords: "download export data json backup copy account", panel: "export-data",
           },
         ],
       },
       {
-        title: "Who can see your content",
-        rows: [
-          {
-            id: "privacy",
-            label: "Profile privacy",
-            value: realUser
-              ? isPrivate === null
-                ? undefined
-                : isPrivate
-                  ? "Private"
-                  : "Public"
-              : "Public",
-            icon: <IconLock className={iconCls} />,
-            keywords: "privacy private public profile visibility",
-            panel: "privacy",
-          },
-          {
-            id: "close-friends",
-            label: "Close Friends",
-            value:
-              realUser && closeFriends && closeFriends.length > 0
-                ? String(closeFriends.length)
-                : undefined,
-            icon: <IconUserCheck className={iconCls} />,
-            keywords: "close friends list story audience",
-            panel: "close-friends",
-          },
-        ],
+        id: "chat-folders",
+        label: "Chat Folders",
+        sub: folders.length > 0
+          ? `${folders.length} folder${folders.length === 1 ? "" : "s"} on this device`
+          : "Organize chats on this device",
+        icon: <IconListView className={iconCls} />,
+        tile: "#8e5bd6",
+        keywords: "chat folders organize groups channels filter tabs",
+        panel: "chat-folders",
       },
       {
-        title: "Blocked and muted",
+        id: "devices",
+        label: "Devices",
+        sub: "This device · account activity",
+        icon: <IconMonitor className={iconCls} />,
+        tile: "#5b6472",
+        keywords: "devices sessions logged in activity sign out everywhere",
         rows: [
           {
-            id: "blocked",
-            label: "Blocked accounts",
-            value:
-              realUser && blocked && blocked.length > 0
-                ? String(blocked.length)
-                : undefined,
-            icon: <IconKickBan className={iconCls} />,
-            keywords: "blocked block accounts safety",
-            panel: "blocked",
+            id: "devices-panel", label: "This device and account activity",
+            sub: "Security events and signed-in sessions",
+            icon: <IconMonitor className={iconCls} />, tile: "#98a2b3",
+            keywords: "devices sessions activity audit log sign in", panel: "devices",
           },
           {
-            id: "muted",
-            label: "Muted chats",
-            value: realUser
-              ? mutedChats && mutedChats.length > 0
-                ? String(mutedChats.length)
-                : undefined
-              : chatLists.muted.length > 0
-                ? String(chatLists.muted.length)
-                : undefined,
-            icon: <IconEyeOff className={iconCls} />,
-            keywords: "muted mute chats accounts",
-            panel: "muted",
-          },
-        ],
-      },
-      {
-        title: "Help and about",
-        rows: [
-          {
-            id: "help",
-            label: "Help",
-            icon: <IconHelpCircle className={iconCls} />,
-            keywords: "help support report problem",
-            panel: "help",
-          },
-          {
-            id: "about",
-            label: "About",
-            icon: <IconInfoCircle className={iconCls} />,
-            keywords: "about version privacy terms legal",
-            panel: "about",
-          },
-        ],
-      },
-      {
-        title: "Danger zone",
-        rows: [
-          {
-            id: "delete-account",
-            label: "Delete account",
-            sub: "Permanently delete your account and data",
-            icon: <IconDelete className={iconCls} />,
-            keywords: "delete account remove erase danger permanent close",
-            danger: true,
-            panel: "delete-account",
-          },
-        ],
-      },
-      {
-        title: "",
-        rows: [
-          {
-            id: "logout-everywhere",
-            label: "Log out everywhere",
+            id: "logout-everywhere", label: "Log out everywhere",
             sub: "Revoke every signed-in session",
-            icon: <IconLogout className={iconCls} />,
+            icon: <IconLogout className={iconCls} />, tile: "#e5484d",
             keywords: "log out everywhere all devices sessions revoke",
             danger: true,
             onClick: () =>
@@ -1078,12 +1151,59 @@ export default function SettingsPage() {
                 run: doLogoutEverywhere,
               }),
           },
+        ],
+      },
+      {
+        id: "power-saving",
+        label: "Power Saving",
+        sub: powerOn
+          ? `On${reduceAnimations ? " · fewer animations" : ""}${!localPrefs.autoplayVideos ? " · autoplay off" : ""}`
+          : "Off · animations and autoplay on",
+        icon: <IconFlame className={iconCls} />,
+        tile: "#e8930c",
+        keywords: "power saving battery reduce animations data saver autoplay performance",
+        panel: "power-saving",
+      },
+      {
+        id: "language",
+        label: "Language",
+        sub: "English · Persian coming soon",
+        icon: <IconTranslate className={iconCls} />,
+        tile: "#0091c8",
+        keywords: "language english persian farsi translation",
+        panel: "language",
+      },
+    ];
+    const extraSections = [
+      {
+        title: "Help and about",
+        rows: [
           {
-            id: "logout",
-            label: "Log out",
-            icon: <IconLogout className={iconCls} />,
-            keywords: "log out sign out exit",
-            danger: true,
+            id: "help", label: "Help", sub: "Rules, privacy and getting support",
+            icon: <IconHelpCircle className={iconCls} />, tile: "#2f7de1",
+            keywords: "help support report problem", panel: "help",
+          },
+          {
+            id: "about", label: "About", sub: "About Dixlen, privacy and terms",
+            icon: <IconInfoCircle className={iconCls} />, tile: "#98a2b3",
+            keywords: "about version privacy terms legal", panel: "about",
+          },
+        ],
+      },
+      {
+        title: "",
+        rows: [
+          {
+            id: "delete-account", label: "Delete account",
+            sub: "Permanently delete your account and data",
+            icon: <IconDelete className={iconCls} />, tile: "#e5484d",
+            keywords: "delete account remove erase danger permanent close",
+            danger: true, panel: "delete-account",
+          },
+          {
+            id: "logout", label: "Log out", sub: `@${user.username} on this device`,
+            icon: <IconLogout className={iconCls} />, tile: "#e5484d",
+            keywords: "log out sign out exit", danger: true,
             onClick: () =>
               setConfirmAction({
                 title: "Log out of Dixlen?",
@@ -1098,22 +1218,34 @@ export default function SettingsPage() {
         ],
       },
     ];
-  }, [user, realUser, theme, chatLists, isPrivate, blocked, closeFriends, mutedChats, invites, logout, router]);
+    return { categories, extraSections };
+    // doLogoutEverywhere is re-created each render; the confirm
+    // dialog it opens is the behaviour that matters here.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [user, realUser, theme, chatLists, isPrivate, blocked, closeFriends, mutedChats, invites, prefs, prefsState, folders, reduceAnimations, localPrefs.autoplayVideos, storageUsage, logout, router]);
 
   const q = query.trim().toLowerCase();
-  const visibleSections = sections
-    .map((section) => ({
-      ...section,
-      rows: q
-        ? section.rows.filter(
-            (row) =>
-              row.label.toLowerCase().includes(q) ||
-              row.keywords.includes(q) ||
-              section.title.toLowerCase().includes(q),
-          )
-        : section.rows,
-    }))
-    .filter((section) => section.rows.length > 0);
+  // Search flattens categories: every sub-row (and every direct
+  // panel, as its category row) is findable by name or keyword.
+  const searchRows: Row[] = q
+    ? [
+        ...categories.flatMap((cat) =>
+          cat.rows
+            ? cat.rows.map((row) => ({ row, cat }))
+            : [{ row: { id: cat.id, label: cat.label, sub: cat.sub, icon: cat.icon, tile: cat.tile, keywords: cat.keywords, panel: cat.panel } as Row, cat }],
+        ),
+        ...extraSections.flatMap((section) =>
+          section.rows.map((row) => ({ row, cat: null as Category | null })),
+        ),
+      ]
+        .filter(
+          ({ row, cat }) =>
+            row.label.toLowerCase().includes(q) ||
+            row.keywords.includes(q) ||
+            (cat?.label.toLowerCase().includes(q) ?? false),
+        )
+        .map(({ row }) => row)
+    : [];
 
   if (loading || !user) {
     return (
@@ -1780,10 +1912,29 @@ export default function SettingsPage() {
         );
       case "language":
         return (
-          <p className="text-sm leading-6 text-vk-text-alt dark:text-vk-dark-muted">
-            English is the only language for now. More languages are not
-            connected yet, so there is no language picker to fake.
-          </p>
+          <div>
+            <ul className="divide-y divide-vk-divider dark:divide-vk-dark-border">
+              <li className="flex min-h-14 items-center gap-3 py-2" aria-current="true">
+                <span className="min-w-0 flex-1">
+                  <span className="block text-[15px] font-semibold text-vk-text dark:text-vk-dark-text">English</span>
+                  <span className="block text-[13px] text-vk-text-alt dark:text-vk-dark-muted">Current language</span>
+                </span>
+                <IconCheck className="h-5 w-5 shrink-0 text-vk-violet-ink dark:text-vk-violet-light" />
+              </li>
+              <li className="flex min-h-14 items-center gap-3 py-2 opacity-60">
+                <span className="min-w-0 flex-1">
+                  <span className="block text-[15px] font-medium text-vk-text dark:text-vk-dark-text">Persian · فارسی</span>
+                  <span className="block text-[13px] text-vk-text-alt dark:text-vk-dark-muted">Coming soon — not available yet</span>
+                </span>
+                <span className="shrink-0 rounded-full bg-vk-highlight px-2.5 py-1 text-[12px] font-semibold text-vk-text-alt dark:bg-vk-dark-alt dark:text-vk-dark-muted">Soon</span>
+              </li>
+            </ul>
+            <p className="mt-2 text-[13px] leading-5 text-vk-text-alt dark:text-vk-dark-muted">
+              Dixlen is English-only for now. Persian is planned but not
+              connected yet, so it cannot be selected and nothing here
+              pretends otherwise.
+            </p>
+          </div>
         );
       case "privacy":
         return realUser ? (
@@ -2101,162 +2252,321 @@ export default function SettingsPage() {
             </div>
           </div>
         );
+      case "data-storage":
+        return (
+          <div className="space-y-3">
+            <p className="text-sm leading-6 text-vk-text-alt dark:text-vk-dark-muted">
+              {storageUsage
+                ? `Dixlen uses about ${formatBytes(storageUsage.usage)} of browser storage on this device${storageUsage.quota > 0 ? ` (of roughly ${formatBytes(storageUsage.quota)} available to this site)` : ""}. That is this browser's own estimate for cached files and device settings; your posts and messages live on the server.`
+                : "This browser does not report how much storage Dixlen uses on this device. Your posts and messages live on the server; device settings and cached files live here."}
+            </p>
+            <label className="flex min-h-14 cursor-pointer items-center justify-between gap-4 border-t border-vk-divider py-3 dark:border-vk-dark-border">
+              <span>
+                <span className="block text-sm font-semibold text-vk-text dark:text-vk-dark-text">Data saver</span>
+                <span className="block text-[13px] leading-5 text-vk-text-alt dark:text-vk-dark-muted">
+                  Stops videos autoplaying in the feed, reels and stories
+                  on this device, so media loads only when you tap.
+                </span>
+              </span>
+              <input type="checkbox" role="switch" checked={!localPrefs.autoplayVideos}
+                onChange={(e) => setLocalPrefs({ autoplayVideos: !e.target.checked })}
+                className="dx-switch shrink-0" aria-label="Data saver" />
+            </label>
+            <p className="text-[13px] leading-5 text-vk-text-alt dark:text-vk-dark-muted">
+              There is no offline media cache to clear yet, so there is
+              no fake &ldquo;clear cache&rdquo; button here. Use Download
+              your data below for a copy of your account.
+            </p>
+          </div>
+        );
+      case "chat-folders":
+        return (
+          <div className="space-y-3">
+            <p className="text-sm leading-6 text-vk-text-alt dark:text-vk-dark-muted">
+              Name folders for the chats you want grouped — family,
+              work, channels. Folders are saved on this device only for
+              now: they are not synced to your account and Messages does
+              not filter by them yet.
+            </p>
+            <form className="flex gap-2" onSubmit={(e) => {
+                e.preventDefault();
+                const name = folderName.trim().slice(0, 40);
+                if (!name || folders.some((f) => f.toLowerCase() === name.toLowerCase())) return;
+                const next = [...folders, name].slice(0, 20);
+                setFolders(next); saveFolders(next); setFolderName("");
+              }}>
+              <input value={folderName} onChange={(e) => setFolderName(e.target.value)}
+                placeholder="Folder name, e.g. Family" aria-label="New chat folder name"
+                maxLength={40} className="dx-input min-w-0 flex-1" />
+              <button type="submit" disabled={!folderName.trim() || folders.length >= 20}
+                className="dx-btn dx-btn-primary min-h-11 shrink-0 px-4">Create</button>
+            </form>
+            {folders.length > 0 ? (
+              <ul className="divide-y divide-vk-divider dark:divide-vk-dark-border">
+                {folders.map((folder) => (
+                  <li key={folder} className="flex min-h-12 items-center gap-3 py-1">
+                    <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-[9px] bg-[#8e5bd6] text-white">
+                      <IconListView className="h-[18px] w-[18px]" />
+                    </span>
+                    <span className="min-w-0 flex-1 truncate text-[15px] font-medium text-vk-text dark:text-vk-dark-text">{folder}</span>
+                    <button type="button" aria-label={`Delete folder ${folder}`}
+                      onClick={() => { const next = folders.filter((f) => f !== folder); setFolders(next); saveFolders(next); }}
+                      className="dx-btn dx-btn-secondary min-h-11 shrink-0 px-4">Delete</button>
+                  </li>
+                ))}
+              </ul>
+            ) : (
+              <p className="text-sm text-vk-text-alt dark:text-vk-dark-muted">No folders on this device yet.</p>
+            )}
+          </div>
+        );
+      case "devices":
+        return (
+          <div className="space-y-3">
+            <div className="flex items-start gap-3">
+              <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-[10px] bg-[#5b6472] text-white">
+                <IconMonitor className="h-5 w-5" />
+              </span>
+              <span className="min-w-0">
+                <span className="block text-[15px] font-semibold text-vk-text dark:text-vk-dark-text">This device</span>
+                <span className="block break-words text-[13px] leading-5 text-vk-text-alt dark:text-vk-dark-muted">
+                  {typeof navigator !== "undefined" ? navigator.userAgent : ""}
+                </span>
+              </span>
+            </div>
+            <p className="text-sm leading-6 text-vk-text-alt dark:text-vk-dark-muted">
+              Dixlen does not list your other signed-in devices yet.
+              To sign them out, change your password in Privacy &amp;
+              Security, or use Log out everywhere below — that revokes
+              every session, including this one.
+            </p>
+            {realUser ? <AuditLog /> : (
+              <p className="text-sm leading-6 text-vk-text-alt dark:text-vk-dark-muted">
+                Log in with a real account to see account activity.
+              </p>
+            )}
+          </div>
+        );
+      case "power-saving":
+        return (
+          <div>
+            <div className="divide-y divide-vk-divider dark:divide-vk-dark-border">
+              <label className="flex min-h-14 cursor-pointer items-center justify-between gap-4 py-3">
+                <span>
+                  <span className="block text-sm font-semibold text-vk-text dark:text-vk-dark-text">Reduce animations</span>
+                  <span className="block text-[13px] leading-5 text-vk-text-alt dark:text-vk-dark-muted">
+                    Calms page, message and button animations on this
+                    device. Applies right away and is saved here.
+                  </span>
+                </span>
+                <input type="checkbox" role="switch" checked={reduceAnimations}
+                  onChange={(e) => { setReduceAnimations(e.target.checked); applyReduceAnimations(e.target.checked); }}
+                  className="dx-switch shrink-0" aria-label="Reduce animations" />
+              </label>
+              <label className="flex min-h-14 cursor-pointer items-center justify-between gap-4 py-3">
+                <span>
+                  <span className="block text-sm font-semibold text-vk-text dark:text-vk-dark-text">Data saver</span>
+                  <span className="block text-[13px] leading-5 text-vk-text-alt dark:text-vk-dark-muted">
+                    Turns video autoplay off on this device (the same
+                    switch as Chat Settings), so media loads only when
+                    you tap.
+                  </span>
+                </span>
+                <input type="checkbox" role="switch" checked={!localPrefs.autoplayVideos}
+                  onChange={(e) => setLocalPrefs({ autoplayVideos: !e.target.checked })}
+                  className="dx-switch shrink-0" aria-label="Data saver" />
+              </label>
+            </div>
+            <p className="mt-2 text-[13px] leading-5 text-vk-text-alt dark:text-vk-dark-muted">
+              Saved on this device only; other devices keep their own
+              choices. Dixlen has no background sync to pause, so these
+              two are the real savings available today.
+            </p>
+          </div>
+        );
       default:
         return null;
     }
   };
 
+  const renderRow = (row: Row, index: number) => {
+    const expanded = row.panel !== undefined && openPanels.includes(row.panel);
+    const content = (
+      <>
+        <span
+          aria-hidden="true"
+          className="flex h-8 w-8 shrink-0 items-center justify-center rounded-[9px]"
+          style={{
+            backgroundColor: `${row.tile}${theme === "dark" ? "33" : "1f"}`,
+            color: row.tile,
+          }}
+        >
+          {row.icon}
+        </span>
+        <span className="min-w-0 flex-1">
+          <span className={`block truncate text-[15px] ${row.danger ? "font-semibold text-vk-red dark:text-vk-error-light" : "font-medium text-vk-text dark:text-vk-dark-text"}`}>
+            {row.label}
+          </span>
+          {row.sub && (
+            <span className="block truncate text-[13px] text-vk-text-alt dark:text-vk-dark-muted">{row.sub}</span>
+          )}
+        </span>
+        {row.value && (
+          <span className="max-w-[38%] shrink-0 truncate text-sm text-vk-text-alt dark:text-vk-dark-muted">{row.value}</span>
+        )}
+        {row.panel ? (
+          <IconChevronDown className={`h-5 w-5 shrink-0 text-vk-text-alt2 transition-transform dark:text-vk-dark-muted2 ${expanded ? "rotate-180" : ""}`} />
+        ) : (
+          !row.danger && <IconChevronRight className="h-5 w-5 shrink-0 text-vk-text-alt2 dark:text-vk-dark-muted2" />
+        )}
+      </>
+    );
+    const cls = `flex min-h-14 w-full items-center gap-3 px-3.5 py-2 text-left transition-colors hover:bg-vk-highlight focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-vk-violet dark:hover:bg-vk-dark-alt ${index > 0 ? "border-t border-vk-divider dark:border-vk-dark-border" : ""}`;
+    return (
+      <div key={row.id} id={`settings-${row.id}`} className="scroll-mt-20">
+        {row.href ? (
+          <Link href={row.href} className={cls}>{content}</Link>
+        ) : (
+          <button
+            type="button"
+            aria-expanded={row.panel ? expanded : undefined}
+            onClick={() => {
+              if (row.onClick) row.onClick();
+              else if (row.panel) togglePanel(row.panel);
+            }}
+            className={cls}
+          >
+            {content}
+          </button>
+        )}
+        {expanded && row.panel && (
+          <div className="border-t border-vk-divider bg-vk-card-alt px-4 py-4 dark:border-vk-dark-border dark:bg-vk-dark-bg">
+            {panelBody(row.panel)}
+          </div>
+        )}
+      </div>
+    );
+  };
+
+  const displayName = realProfile?.display_name ?? user.display_name ?? user.username;
+  const bio = realProfile?.bio ?? user.bio;
+
   return (
-    <div className="mx-auto w-full min-w-0 max-w-[640px]">
+    <div className="mx-auto w-full min-w-0 max-w-[640px] pb-4">
       {/* Desktop header; mobile gets back + title from MobileHeader. */}
       <div className="hidden items-center gap-2 pb-4 lg:flex">
-        <button
-          type="button"
-          onClick={() => router.back()}
-          aria-label="Back"
-          className="dx-icon-btn -ml-2"
-        >
+        <button type="button" onClick={() => router.back()} aria-label="Back" className="dx-icon-btn -ml-2">
           <IconChevronLeft className="h-6 w-6" />
         </button>
-        <h1 className="text-[22px] font-bold leading-tight text-vk-text dark:text-vk-dark-text">
-          Settings and activity
-        </h1>
+        <h1 className="text-[22px] font-bold leading-tight text-vk-text dark:text-vk-dark-text">Settings</h1>
       </div>
 
       <div className="flex h-11 items-center gap-2 rounded-full bg-vk-highlight pl-3.5 pr-2 focus-within:bg-white focus-within:ring-2 focus-within:ring-vk-violet dark:bg-vk-dark-alt dark:focus-within:bg-vk-dark-card">
         <IconSearch className="h-5 w-5 shrink-0 text-vk-text-alt2 dark:text-vk-dark-muted" />
         <input
-          type="search"
-          value={query}
-          onChange={(e) => setQuery(e.target.value)}
-          placeholder="Search settings"
-          aria-label="Search settings"
+          type="search" value={query} onChange={(e) => setQuery(e.target.value)}
+          placeholder="Search settings" aria-label="Search settings"
           className="min-w-0 flex-1 bg-transparent text-base text-vk-text outline-none placeholder:text-vk-text-alt2 dark:text-vk-dark-text dark:placeholder:text-vk-dark-muted2 [&::-webkit-search-cancel-button]:hidden"
         />
       </div>
 
       {!q && (
-        <button
-          type="button"
-          onClick={() => (realUser ? setEditOpen(true) : router.push("/profile"))}
-          className="mt-4 flex min-h-16 w-full items-center gap-3 rounded-[14px] border border-vk-divider bg-white px-4 py-3 text-left transition-colors hover:bg-vk-highlight focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-vk-violet dark:border-vk-dark-border dark:bg-vk-dark-card dark:hover:bg-vk-dark-alt"
-        >
-          <Avatar
-            username={user.username}
-            displayName={realProfile?.display_name ?? user.display_name}
-            avatarUrl={realProfile?.avatar_url ?? user.avatar_url}
-            size="md"
-            ring={false}
-          />
-          <span className="min-w-0 flex-1">
-            <span className="block truncate text-[15px] font-bold text-vk-text dark:text-vk-dark-text">
-              {realProfile?.display_name ?? user.display_name ?? user.username}
+        <div className="mt-4 flex items-center gap-3.5 rounded-[16px] border border-vk-divider bg-vk-violet-soft px-4 py-4 dark:border-vk-dark-border dark:bg-vk-dark-card">
+          <button
+            type="button"
+            onClick={() => (realUser ? setEditOpen(true) : router.push("/profile"))}
+            aria-label={`Edit profile for ${displayName}`}
+            className="flex min-w-0 flex-1 items-center gap-3.5 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-vk-violet rounded-[12px]"
+          >
+            <Avatar
+              username={user.username}
+              displayName={displayName}
+              avatarUrl={realProfile?.avatar_url ?? user.avatar_url}
+              size="lg" pixelSize={64} ring={false}
+            />
+            <span className="min-w-0 flex-1">
+              <span className="block truncate text-[18px] font-bold leading-6 text-vk-text dark:text-vk-dark-text">{displayName}</span>
+              <span className="block truncate text-[14px] font-medium text-vk-violet-ink dark:text-vk-violet-light">@{user.username}</span>
+              {bio ? (
+                <span className="mt-0.5 block truncate text-[13px] text-vk-text-alt dark:text-vk-dark-muted">{bio}</span>
+              ) : (
+                <span className="mt-0.5 block truncate text-[13px] text-vk-text-alt dark:text-vk-dark-muted">
+                  {realUser && isPrivate !== null ? (isPrivate ? "Private account" : "Public account") : "Your Dixlen account"}
+                </span>
+              )}
             </span>
-            <span className="block truncate text-[13px] text-vk-text-alt dark:text-vk-dark-muted">
-              @{user.username}
-            </span>
-          </span>
-          <IconChevronRight className="h-5 w-5 shrink-0 text-vk-text-alt2 dark:text-vk-dark-muted2" />
-        </button>
+          </button>
+          <button
+            type="button"
+            onClick={() => (realUser ? setEditOpen(true) : router.push("/profile"))}
+            className="dx-btn dx-btn-primary min-h-11 shrink-0 px-4"
+          >
+            Edit
+          </button>
+        </div>
       )}
 
-      {visibleSections.length === 0 && (
-        <p className="py-12 text-center text-sm text-vk-text-alt dark:text-vk-dark-muted">
-          No settings match &ldquo;{query.trim()}&rdquo;.
-        </p>
-      )}
-
-      {visibleSections.map((section) => (
-        <section key={section.title || "session"} className="mt-6">
-          {section.title && (
-            <h2 className="px-1 pb-1 text-[15px] font-bold text-vk-text dark:text-vk-dark-text">
-              {section.title}
-            </h2>
-          )}
-          <div className="overflow-hidden rounded-[14px] border border-vk-divider bg-white dark:border-vk-dark-border dark:bg-vk-dark-card">
-            {section.rows.map((row, index) => {
-              const expanded = row.panel !== undefined && openPanels.includes(row.panel);
-              const rowContent = (
-                <>
-                  <span
-                    className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-full ${
-                      row.danger
-                        ? "bg-red-50 text-vk-red dark:text-vk-error-light dark:bg-red-950/40"
-                        : "bg-vk-highlight text-vk-text dark:bg-vk-dark-alt dark:text-vk-dark-text"
-                    }`}
-                  >
-                    {row.icon}
-                  </span>
-                  <span className="min-w-0 flex-1">
-                    <span
-                      className={`block truncate text-[15px] font-medium ${
-                        row.danger
-                          ? "font-semibold text-vk-red dark:text-vk-error-light"
-                          : "text-vk-text dark:text-vk-dark-text"
-                      }`}
-                    >
-                      {row.label}
-                    </span>
-                    {row.sub && (
-                      <span className="block truncate text-[13px] text-vk-text-alt dark:text-vk-dark-muted">
-                        {row.sub}
-                      </span>
-                    )}
-                  </span>
-                  {row.value && (
-                    <span className="max-w-[40%] shrink-0 truncate text-sm text-vk-text-alt dark:text-vk-dark-muted">
-                      {row.value}
-                    </span>
-                  )}
-                  {row.panel ? (
-                    <IconChevronDown
-                      className={`h-5 w-5 shrink-0 text-vk-text-alt2 transition-transform dark:text-vk-dark-muted2 ${expanded ? "rotate-180" : ""}`}
-                    />
-                  ) : (
-                    !row.danger && (
-                      <IconChevronRight className="h-5 w-5 shrink-0 text-vk-text-alt2 dark:text-vk-dark-muted2" />
-                    )
-                  )}
-                </>
-              );
-              const rowCls = `flex min-h-14 w-full items-center gap-3 px-3 py-2 text-left transition-colors hover:bg-vk-highlight focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-vk-violet dark:hover:bg-vk-dark-alt ${
-                index > 0 ? "border-t border-vk-divider dark:border-vk-dark-border" : ""
-              }`;
+      {q ? (
+        searchRows.length === 0 ? (
+          <p className="py-12 text-center text-sm text-vk-text-alt dark:text-vk-dark-muted">
+            No settings match &ldquo;{query.trim()}&rdquo;.
+          </p>
+        ) : (
+          <div className="mt-4 overflow-hidden rounded-[16px] border border-vk-divider bg-white dark:border-vk-dark-border dark:bg-vk-dark-card">
+            {searchRows.map((row, i) => renderRow(row, i))}
+          </div>
+        )
+      ) : (
+        <>
+          <div className="mt-4 overflow-hidden rounded-[16px] border border-vk-divider bg-white dark:border-vk-dark-border dark:bg-vk-dark-card">
+            {categories.map((cat, index) => {
+              const expanded = openCats.includes(cat.id);
               return (
-                <div key={row.id} id={`settings-${row.id}`} className="scroll-mt-20">
-                  {row.href ? (
-                    <Link href={row.href} className={rowCls}>
-                      {rowContent}
-                    </Link>
-                  ) : (
-                    <button
-                      type="button"
-                      aria-expanded={row.panel ? expanded : undefined}
-                      onClick={() => {
-                        if (row.onClick) row.onClick();
-                        else if (row.panel) togglePanel(row.panel);
-                      }}
-                      className={rowCls}
-                    >
-                      {rowContent}
-                    </button>
-                  )}
-                  {expanded && row.panel && (
-                    <div className="border-t border-vk-divider bg-vk-card-alt px-4 py-4 dark:border-vk-dark-border dark:bg-vk-dark-bg">
-                      {panelBody(row.panel)}
+                <div key={cat.id} id={`settings-${cat.id}`} className="scroll-mt-20">
+                  <button
+                    type="button" aria-expanded={expanded}
+                    onClick={() => toggleCat(cat.id)}
+                    className={`flex min-h-[60px] w-full items-center gap-3 px-3.5 py-2.5 text-left transition-colors hover:bg-vk-highlight focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-vk-violet dark:hover:bg-vk-dark-alt ${index > 0 ? "border-t border-vk-divider dark:border-vk-dark-border" : ""}`}
+                  >
+                    <span aria-hidden="true" className="flex h-9 w-9 shrink-0 items-center justify-center rounded-[10px] text-white" style={{ backgroundColor: cat.tile }}>
+                      {cat.icon}
+                    </span>
+                    <span className="min-w-0 flex-1">
+                      <span className="block truncate text-[15px] font-semibold text-vk-text dark:text-vk-dark-text">{cat.label}</span>
+                      <span className="block truncate text-[13px] text-vk-text-alt dark:text-vk-dark-muted">{cat.sub}</span>
+                    </span>
+                    <IconChevronDown className={`h-5 w-5 shrink-0 text-vk-text-alt2 transition-transform dark:text-vk-dark-muted2 ${expanded ? "rotate-180" : ""}`} />
+                  </button>
+                  {expanded && (
+                    <div className="border-t border-vk-divider bg-vk-card-alt dark:border-vk-dark-border dark:bg-vk-dark-bg">
+                      {cat.panel ? (
+                        <div className="px-4 py-4">{panelBody(cat.panel)}</div>
+                      ) : (
+                        <div className="bg-white dark:bg-vk-dark-card">
+                          {cat.rows?.map((row, i) => renderRow(row, i))}
+                        </div>
+                      )}
                     </div>
                   )}
                 </div>
               );
             })}
           </div>
-        </section>
-      ))}
 
-      {/* Account activity: real sessions only (the audit log is
-          account state; demo mode has none to show). Hidden while
-          searching settings so it never fights the filter. */}
-      {!q && realUser && <AuditLog />}
+          {extraSections.map((section) => (
+            <section key={section.title || "session"} className="mt-5">
+              {section.title && (
+                <h2 className="px-1.5 pb-1.5 text-[13px] font-bold uppercase tracking-wide text-vk-text-alt2 dark:text-vk-dark-muted2">
+                  {section.title}
+                </h2>
+              )}
+              <div className="overflow-hidden rounded-[16px] border border-vk-divider bg-white dark:border-vk-dark-border dark:bg-vk-dark-card">
+                {section.rows.map((row, i) => renderRow(row, i))}
+              </div>
+            </section>
+          ))}
+        </>
+      )}
 
       {confirmAction && (
         <div

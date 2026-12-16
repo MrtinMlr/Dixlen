@@ -1083,3 +1083,32 @@ summary:focus-visible,
   }
   .dx-ambient { background: none; }
 }
+
+/* Power Saving > Reduce animations (Settings, device-local):
+   same neutralising as prefers-reduced-motion above, opt-in via
+   the dx-reduce-motion class Settings toggles on <html>. */
+html.dx-reduce-motion *,
+html.dx-reduce-motion *::before,
+html.dx-reduce-motion *::after {
+  animation-duration: 0.01ms !important;
+  animation-iteration-count: 1 !important;
+  transition-duration: 0.01ms !important;
+  scroll-behavior: auto !important;
+}
+html.dx-reduce-motion .dx-page-in,
+html.dx-reduce-motion .dx-header-in,
+html.dx-reduce-motion .dx-stagger > *,
+html.dx-reduce-motion .dx-row-in,
+html.dx-reduce-motion .dx-msg-in,
+html.dx-reduce-motion .dx-pop,
+html.dx-reduce-motion .dx-menu,
+html.dx-reduce-motion .dx-nav-pill,
+html.dx-reduce-motion .dx-splash-mark {
+  animation: none !important;
+}
+html.dx-reduce-motion .dx-press:active,
+html.dx-reduce-motion .dx-btn:active,
+html.dx-reduce-motion .dx-icon-btn:active,
+html.dx-reduce-motion .dx-chip:active {
+  transform: none;
+}

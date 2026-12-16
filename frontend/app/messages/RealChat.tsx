@@ -30,7 +30,7 @@ import {
   IconDots,
   IconIgBookmark,
   IconMute,
-  IconPhone,
+  IconSettings,
   IconSearch,
   IconThumbtack,
   IconUsers,
@@ -107,8 +107,10 @@ import {
   PinnedBar,
   PostShareCard,
   StoryReplyCard,
+  StickyDateDivider,
   SwipeToReply,
   Ticks,
+  TypingBubble,
   VoiceBubble,
   VoiceRecordingBar,
   WallpaperLayer,
@@ -347,12 +349,14 @@ function KindTile({ c, size = "md" }: { c: RealConversation; size?: "sm" | "md" 
 function RealRow({
   c,
   index,
+  draft,
   onMute,
   onRead,
   onDelete,
 }: {
   c: RealConversation;
   index: number;
+  draft?: string;
   onMute: () => void;
   onRead: () => void;
   onDelete: () => void;
@@ -469,7 +473,12 @@ function RealRow({
           </span>
           <span className="mt-0.5 flex items-center gap-2">
             <span className={`min-w-0 flex-1 truncate text-sm ${c.unread > 0 ? "font-semibold text-vk-text dark:text-vk-dark-text" : "text-vk-text-alt dark:text-vk-dark-muted"}`}>
-              {isSaved && !c.last_kind ? "Save messages, links and media here" : listPreview(c)}
+              {draft ? (
+                <>
+                  <span className="font-semibold text-vk-red dark:text-vk-error-light">Draft: </span>
+                  {draft}
+                </>
+              ) : isSaved && !c.last_kind ? "Save messages, links and media here" : listPreview(c)}
               {c.unread > 0 && <span className="sr-only"> ({c.unread} unread)</span>}
             </span>
             {!isSaved && c.unread > 0 && (
@@ -649,6 +658,25 @@ export function RealMessagesList() {
     }
   };
 
+  // Per-chat drafts (device-local, written by the thread composer)
+  // surface in the list like Telegram: "Draft: ..." in red.
+  const [drafts, setDrafts] = useState<Record<string, string>>({});
+  useEffect(() => {
+    const read = () => {
+      const next: Record<string, string> = {};
+      for (const c of conversations) {
+        try {
+          const d = window.localStorage.getItem(`dixlen-real-draft-${c.conversation_id}`);
+          if (d?.trim()) next[c.conversation_id] = d.trim();
+        } catch { /* storage unavailable */ }
+      }
+      setDrafts(next);
+    };
+    read();
+    window.addEventListener("focus", read);
+    return () => window.removeEventListener("focus", read);
+  }, [conversations]);
+
   const visible = useMemo(() => {
     // Saved Messages is pinned to the top of the list, always.
     const ordered = [...conversations].sort((a, b) =>
@@ -671,6 +699,14 @@ export function RealMessagesList() {
         <h1 className="min-w-0 flex-1 truncate text-[28px] font-bold leading-9 text-vk-text dark:text-vk-dark-text">
           Messages
         </h1>
+        <Link
+          href="/settings"
+          aria-label="Settings"
+          title="Settings"
+          className="dx-press flex h-11 w-11 items-center justify-center rounded-full bg-vk-highlight text-vk-text hover:bg-vk-hover dark:bg-vk-dark-alt dark:text-vk-dark-text"
+        >
+          <IconSettings className="h-5 w-5" />
+        </Link>
         <button
           type="button"
           onClick={() => setComposeOpen(true)}
@@ -783,6 +819,7 @@ export function RealMessagesList() {
               key={c.conversation_id}
               c={c}
               index={i}
+              draft={drafts[c.conversation_id]}
               onMute={() => void toggleMute(c)}
               onRead={() => void markRead(c)}
               onDelete={() => setDeleteTarget(c)}
@@ -1583,6 +1620,25 @@ export function RealThread({
     prevMsgCountRef.current = visibleMessages.length;
   }, [visibleMessages, typingName]);
 
+  // Ctrl/Cmd+F = search in this chat (Telegram pattern), instead
+  // of the browser find over the whole shell.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "f") {
+        e.preventDefault();
+        setSearchOpen(true);
+      }
+    };
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
+  }, []);
+
+  // Unread below always offers the scroll-to-bottom button, even
+  // when the gap alone is under the show threshold.
+  useEffect(() => {
+    if (unreadBelow > 0) setShowScrollFab(true);
+  }, [unreadBelow]);
+
   // Composer grows with the draft.
   useEffect(() => {
     const el = composerRef.current;
@@ -2260,14 +2316,19 @@ export function RealThread({
     const prev = visibleMessages[i - 1];
     const next = visibleMessages[i + 1];
     const newDay = !prev || dayLabel(tsOf(prev.created_at)) !== dayLabel(tsOf(m.created_at));
+    const senderKey = (x: RealMessage) =>
+      x.sender_id || x.sender?.username || x.sender_username || "";
     const groupedWithPrev =
       !newDay &&
-      prev?.sender_id === m.sender_id &&
+      prev !== undefined &&
+      senderKey(prev) !== "" &&
+      senderKey(prev) === senderKey(m) &&
       tsOf(m.created_at) - tsOf(prev.created_at) < 10 * 60 * 1000;
     const lastOfGroup =
       !next ||
-      next.sender_id !== m.sender_id ||
-      dayLabel(tsOf(next.created_at)) !== dayLabel(tsOf(m.created_at));
+      senderKey(next) !== senderKey(m) ||
+      dayLabel(tsOf(next.created_at)) !== dayLabel(tsOf(m.created_at)) ||
+      tsOf(next.created_at) - tsOf(m.created_at) >= 10 * 60 * 1000;
     const read = mine && !isGroup && otherReadAt >= tsOf(m.created_at);
     const senderName =
       m.sender?.display_name || m.sender?.username || m.sender_username || "Someone";
@@ -2650,13 +2711,6 @@ export function RealThread({
     const reactions = m.reactions ?? [];
     return (
       <div key={m.id}>
-        {newDay && (
-          <div className="flex justify-center py-3" aria-label={dayLabel(tsOf(m.created_at))}>
-            <span className="rounded-full bg-black/25 px-3 py-1 text-xs font-semibold text-white backdrop-blur-sm dark:bg-white/15">
-              {dayLabel(tsOf(m.created_at))}
-            </span>
-          </div>
-        )}
         {unreadDividerId === m.id && (
           <div className="flex items-center gap-3 py-2" role="separator" aria-label="Unread messages">
             <span className="h-px flex-1 bg-vk-violet/50" aria-hidden="true" />
@@ -2793,18 +2847,28 @@ export function RealThread({
       style={threadStyle}
     >
       <WallpaperLayer index={wallpaperIndex} />
-      {/* Telegram pill header: back circle left, identity pill
-          CENTRED (tapping it opens the profile sheet), call+menu
-          pill right. The pill always shows the peer: query params
+      {/* Telegram pill header: back + settings gear circles left,
+          identity pill CENTRED (tapping it opens the profile
+          sheet), menu pill right. No dead call button. The pill always shows the peer: query params
           first, then conversation info, then the list fallback. */}
       <div className="relative z-40 flex shrink-0 items-center justify-between gap-2 px-3 pb-1 pt-[max(0.5rem,env(safe-area-inset-top))]">
-        <Link
-          href="/messages"
-          aria-label="Back to messages"
-          className="dx-press flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-vk-highlight text-vk-text dark:bg-vk-dark-alt dark:text-vk-dark-text"
-        >
-          <IconChevronDown className="h-6 w-6 rotate-90" />
-        </Link>
+        <div className="flex shrink-0 items-center gap-2">
+          <Link
+            href="/messages"
+            aria-label="Back to messages"
+            className="dx-press flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-vk-highlight text-vk-text dark:bg-vk-dark-alt dark:text-vk-dark-text"
+          >
+            <IconChevronDown className="h-6 w-6 rotate-90" />
+          </Link>
+          <Link
+            href="/settings"
+            aria-label="Settings"
+            title="Settings"
+            className="dx-press flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-vk-highlight text-vk-text dark:bg-vk-dark-alt dark:text-vk-dark-text"
+          >
+            <IconSettings className="h-5 w-5" />
+          </Link>
+        </div>
         <button
           type="button"
           onClick={() => {
@@ -2812,7 +2876,7 @@ export function RealThread({
           }}
           aria-label={isSaved ? "Saved Messages, private to you" : `${title} details`}
           aria-haspopup={isSaved ? undefined : "dialog"}
-          className="dx-press absolute left-1/2 flex max-w-[calc(100%-10.75rem)] -translate-x-1/2 items-center gap-2.5 rounded-full bg-vk-highlight py-1 pl-1 pr-4 text-left dark:bg-vk-dark-alt sm:max-w-md"
+          className="dx-press absolute left-1/2 flex max-w-[calc(100%-13.5rem)] -translate-x-1/2 items-center gap-2.5 rounded-full bg-vk-highlight py-1 pl-1 pr-4 text-left dark:bg-vk-dark-alt sm:max-w-md"
         >
           {isSaved ? (
             <SavedDisc className="h-11 w-11" />
@@ -2922,17 +2986,6 @@ export function RealThread({
           </span>
         </button>
         <div className="relative flex shrink-0 items-center rounded-full bg-vk-highlight p-0.5 dark:bg-vk-dark-alt">
-          {!isChannel && !isSaved && (
-            <button
-              type="button"
-              disabled
-              aria-label="Calls not available yet"
-              title="Calls not available yet"
-              className="flex h-11 w-11 cursor-not-allowed items-center justify-center rounded-full text-vk-text opacity-40 dark:text-vk-dark-text"
-            >
-              <IconPhone className="h-5 w-5" />
-            </button>
-          )}
           <button
             type="button"
             onClick={() => setMenuOpen((v) => !v)}
@@ -3189,7 +3242,28 @@ export function RealThread({
                   </button>
                 </div>
               )}
-              {visibleMessages.map((m, i) => renderMessage(m, i))}
+              {(() => {
+                // Day sections: each section owns a sticky date
+                // pill, so the current day stays pinned at the top
+                // of the scroll region until the next day pushes
+                // it away (telegram-tt pattern).
+                const sections: { label: string; items: { m: RealMessage; i: number }[] }[] = [];
+                visibleMessages.forEach((m, i) => {
+                  const label = dayLabel(tsOf(m.created_at));
+                  const last = sections[sections.length - 1];
+                  if (last && last.label === label) last.items.push({ m, i });
+                  else sections.push({ label, items: [{ m, i }] });
+                });
+                return sections.map((section) => (
+                  <section key={`${section.label}-${section.items[0].m.id}`} aria-label={section.label}>
+                    <StickyDateDivider label={section.label} />
+                    {section.items.map(({ m, i }) => renderMessage(m, i))}
+                  </section>
+                ));
+              })()}
+              {typingName && !isChannel && !isSaved && (
+                <TypingBubble name={isGroup ? typingName : null} />
+              )}
             </>
           )}
         </div>

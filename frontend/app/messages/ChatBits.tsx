@@ -200,6 +200,8 @@ export function PinnedBar({
       <button
         type="button"
         onClick={onJump}
+        aria-label={`Jump to pinned message: ${preview}`}
+        title="Jump to pinned message"
         className="flex h-full min-w-0 flex-1 items-center gap-2 text-left"
       >
         <span className="h-5 w-[3px] shrink-0 rounded-full bg-vk-violet" aria-hidden="true" />
@@ -219,6 +221,44 @@ export function PinnedBar({
       >
         <IconX className="h-4 w-4" />
       </button>
+    </div>
+  );
+}
+
+/**
+ * Sticky date pill (telegram-tt pattern, clean-room): rendered at
+ * the top of each day section; position:sticky keeps the current
+ * day visible while scrolling that section, the next day pushes it
+ * away. Pointer-events off so it never blocks bubbles under it.
+ */
+export function StickyDateDivider({ label }: { label: string }) {
+  return (
+    <div className="pointer-events-none sticky top-2 z-10 flex justify-center py-2" aria-label={label}>
+      <span className="rounded-full bg-black/25 px-3 py-1 text-xs font-semibold text-white backdrop-blur-sm dark:bg-white/15">
+        {label}
+      </span>
+    </div>
+  );
+}
+
+/** Animated three-dot typing bubble at the end of the thread. */
+export function TypingBubble({ name }: { name?: string | null }) {
+  return (
+    <div className="dx-msg-in dx-msg-in-left mt-2.5 flex items-end gap-2" role="status" aria-label={name ? `${name} is typing` : "Typing"}>
+      <div className="rounded-[18px] rounded-bl-[6px] bg-white px-4 py-3 shadow-sm dark:bg-vk-dark-alt">
+        {name && (
+          <p className="mb-1 text-[13px] font-bold text-vk-violet-ink dark:text-vk-cyan-light">{name}</p>
+        )}
+        <span className="flex items-center gap-1" aria-hidden="true">
+          {[0, 1, 2].map((i) => (
+            <span
+              key={i}
+              className="h-2 w-2 animate-bounce rounded-full bg-vk-text-alt2 dark:bg-vk-dark-muted2"
+              style={{ animationDelay: `${i * 160}ms`, animationDuration: "900ms" }}
+            />
+          ))}
+        </span>
+      </div>
     </div>
   );
 }
@@ -390,13 +430,16 @@ export function TelegramComposer({
           onKeyDown={(e) => {
             if (
               e.key === "Enter" &&
-              !e.shiftKey &&
               !e.nativeEvent.isComposing &&
-              // Desktop sends on Enter (Shift+Enter = newline);
-              // touch keyboards keep Enter as newline. Width OR
-              // fine pointer, so desktop touchscreens still send.
-              (window.matchMedia("(pointer: fine)").matches ||
-                window.innerWidth >= 1024)
+              // Ctrl/Cmd+Enter sends on any device. Plain Enter
+              // sends on desktop (Shift+Enter = newline); touch
+              // keyboards keep Enter as newline. Width OR fine
+              // pointer, so desktop touchscreens still send.
+              (e.ctrlKey ||
+                e.metaKey ||
+                (!e.shiftKey &&
+                  (window.matchMedia("(pointer: fine)").matches ||
+                    window.innerWidth >= 1024)))
             ) {
               e.preventDefault();
               onEnterSend();
@@ -542,7 +585,14 @@ export function MessageContextMenu({
 
   const width = 272;
   const left = Math.max(8, Math.min(x - width / 2, window.innerWidth - width - 8));
-  const top = Math.max(8, Math.min(y - 24, window.innerHeight - 420));
+  // Clamp by the menu's real estimated height (reaction row +
+  // expanded emoji grid + actions) so long-pressing a bubble near
+  // the bottom never pushes Delete off-screen.
+  const estHeight = 52 + (expanded ? 196 : 0) + 8 + actions.length * 44 + 12;
+  const top = Math.max(
+    8,
+    Math.min(y - 24, window.innerHeight - Math.min(estHeight, window.innerHeight - 16) - 8),
+  );
 
   return (
     <div className="fixed inset-0 z-[95]" role="menu" aria-label="Message actions">
@@ -560,7 +610,7 @@ export function MessageContextMenu({
       <div
         ref={menuRef}
         className="dx-pop absolute"
-        style={{ left, top, width, transformOrigin: "top center" }}
+        style={{ left, top, width, maxHeight: "calc(100dvh - 16px)", transformOrigin: `${x - left}px top` }}
       >
         <div className="flex items-center gap-0.5 rounded-full bg-white p-1.5 shadow-vk-over ring-1 ring-black/5 dark:bg-vk-dark-card">
           {REACTION_EMOJIS.map((emoji) => (
@@ -605,10 +655,13 @@ export function MessageContextMenu({
             ))}
           </div>
         )}
-        <div className="mt-2 overflow-hidden rounded-[20px] bg-white p-1.5 shadow-vk-over ring-1 ring-black/5 dark:bg-vk-dark-card">
-          {actions.map((action) => (
+        <div className="mt-2 max-h-[46dvh] overflow-y-auto rounded-[20px] bg-white p-1.5 shadow-vk-over ring-1 ring-black/5 dark:bg-vk-dark-card">
+          {actions.map((action, actionIdx) => (
+            <div key={action.key}>
+              {action.danger && actionIdx > 0 && (
+                <div className="mx-2 my-1 border-t border-vk-divider dark:border-vk-dark-border" aria-hidden="true" />
+              )}
             <button
-              key={action.key}
               type="button"
               role="menuitem"
               onClick={() => {
@@ -626,6 +679,7 @@ export function MessageContextMenu({
               </span>
               {action.label}
             </button>
+            </div>
           ))}
         </div>
       </div>

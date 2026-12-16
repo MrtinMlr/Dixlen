@@ -691,7 +691,7 @@ export function RealAccountForm({
    *  while registering so the one-time recovery code can be shown. */
   onRegistering?: () => void;
 }) {
-  const { loginReal, loginTotp, registerReal } = useAuth();
+  const { loginReal, loginTotp, registerReal, loginGuest } = useAuth();
   const router = useRouter();
   const [mode, setMode] = useState<"login" | "register">(initialMode);
   const [view, setView] = useState<"form" | "forgot" | "code">("form");
@@ -896,6 +896,38 @@ export function RealAccountForm({
             ? "Create account"
             : "Log in"}
       </button>
+      {mode === "login" && (
+        <>
+          <div className="flex items-center gap-3" aria-hidden="true">
+            <span className="h-px flex-1 bg-vk-border dark:bg-vk-dark-border" />
+            <span className="text-xs font-medium text-vk-text-alt dark:text-vk-dark-muted">or</span>
+            <span className="h-px flex-1 bg-vk-border dark:bg-vk-dark-border" />
+          </div>
+          <button
+            type="button"
+            disabled={busy}
+            onClick={async () => {
+              if (busy) return;
+              setBusy(true);
+              setError("");
+              try {
+                await loginGuest();
+                router.replace(destination);
+              } catch {
+                setError("Guest entry is unavailable right now. Try again in a moment.");
+              } finally {
+                setBusy(false);
+              }
+            }}
+            className="min-h-12 w-full rounded-full border border-vk-border bg-vk-card px-5 text-[15px] font-semibold text-vk-text transition hover:border-vk-violet hover:text-vk-violet-ink disabled:opacity-60 dark:border-vk-dark-border dark:bg-vk-dark-card dark:text-vk-dark-text dark:hover:text-vk-violet-light"
+          >
+            Continue as guest
+          </button>
+          <p className="-mt-2 text-center text-xs text-vk-text-alt dark:text-vk-dark-muted">
+            A real sample account to look around. No sign-up needed.
+          </p>
+        </>
+      )}
       {mode === "login" && (
         <p className="text-center text-sm">
           <button

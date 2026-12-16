@@ -311,9 +311,9 @@ export function MobileHeader() {
   } else if (pathname === "/messages") {
     content = (
       <>
-        <button type="button" onClick={create} aria-label="Create" className={iconBtn}>
-          <span aria-hidden="true" className="flex h-9 w-9 items-center justify-center rounded-full bg-vk-violet-soft text-[26px] font-light leading-none text-vk-violet-ink dark:bg-vk-violet/20 dark:text-vk-violet-light">+</span>
-        </button>
+        <Link href="/settings" aria-label="Settings" className={iconBtn}>
+          <IconSettings className="h-6 w-6" />
+        </Link>
         <span className="flex min-w-0 flex-1 justify-center">{usernameButton}</span>
         <button
           type="button"

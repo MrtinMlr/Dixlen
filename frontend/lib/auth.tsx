@@ -18,6 +18,7 @@ import {
   getRealToken,
   getStoredRealUser,
   TotpChallengeError,
+  realGuestLogin,
   realLogin,
   realLoginTotp,
   realLogout,
@@ -62,6 +63,7 @@ interface AuthState {
   loginReal: (username: string, password: string, totpCode?: string) => Promise<void>;
   /** Answer a requires_totp login challenge. */
   loginTotp: (challengeToken: string, code: string) => Promise<void>;
+  loginGuest: () => Promise<void>;
   /** Resolves to the one-time recovery code, when the server sent one. */
   registerReal: (
     username: string,
@@ -312,6 +314,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     setRealUser(real);
   }, []);
 
+  const loginGuest = useCallback(async () => {
+    const { user: real } = await realGuestLogin();
+    setRealUser(real);
+  }, []);
+
   const registerReal = useCallback(async (username: string, password: string, ageConfirmed: boolean) => {
     const { user: real, recovery_code } = await realRegister(username, password, ageConfirmed);
     setRealUser(real);
@@ -382,10 +389,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       refreshMe,
       realUser,
       loginReal,
+      loginGuest,
       loginTotp,
       registerReal,
     };
-  }, [user, token, loading, login, register, logout, refreshMe, realUser, loginReal, loginTotp, registerReal]);
+  }, [user, token, loading, login, register, logout, refreshMe, realUser, loginReal,
+      loginGuest, loginTotp, registerReal]);
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
 }
