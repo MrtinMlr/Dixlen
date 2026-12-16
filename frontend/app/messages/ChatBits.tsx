@@ -454,7 +454,7 @@ export function TelegramComposer({
           placeholder="Message"
           aria-label="Write a message"
           dir="auto"
-          className="max-h-32 min-h-10 min-w-0 flex-1 resize-none overflow-y-auto bg-transparent py-2 text-base leading-6 text-vk-text outline-none placeholder:text-vk-text-alt2 dark:text-vk-dark-text dark:placeholder:text-vk-dark-muted2"
+          className="max-h-32 min-h-10 min-w-0 flex-1 resize-none overflow-y-auto bg-transparent py-2 text-base leading-6 text-vk-text outline-none placeholder:text-center placeholder:text-vk-text-alt2 dark:text-vk-dark-text dark:placeholder:text-vk-dark-muted2"
         />
         <button type="button" onClick={onAttach} aria-label="Attach" className={iconBtn}>
           <IconAttach className="h-6 w-6" />
