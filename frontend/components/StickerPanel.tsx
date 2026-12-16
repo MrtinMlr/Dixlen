@@ -8,6 +8,7 @@
 
 import { useEffect, useState } from "react";
 import { assetUrl } from "../lib/asset";
+import { EmojiImg } from "./EmojiGlyph";
 import {
   BUILTIN_GIFS,
   builtinGifArt,
@@ -84,7 +85,7 @@ export function EmojiPanel({ onPick }: { onPick: (emoji: string) => void }) {
           onClick={() => onPick(emoji)}
           className="dx-press flex h-11 items-center justify-center rounded-full text-[22px] hover:bg-vk-highlight dark:hover:bg-vk-dark-alt"
         >
-          {emoji}
+          <EmojiImg glyph={emoji} size={24} />
         </button>
       ))}
     </div>
@@ -311,7 +312,7 @@ export function StickerPanel({
               onClick={() => onPickEmoji(emoji)}
               className="dx-press flex h-11 items-center justify-center rounded-full text-[22px] hover:bg-vk-highlight dark:hover:bg-vk-dark-alt"
             >
-              {emoji}
+              <EmojiImg glyph={emoji} size={24} />
             </button>
           ))}
         </div>

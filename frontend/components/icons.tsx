@@ -22,7 +22,7 @@ type IconProps = {
 
 function base(props: IconProps, children: React.ReactNode) {
   return (
-    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.8}
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.9}
       strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"
       className={props.className ?? "h-5 w-5"}>
       {children}
@@ -43,7 +43,7 @@ function Dot({ cx, cy, r = 1.15 }: { cx: number; cy: number; r?: number }) {
   return <circle cx={cx} cy={cy} r={r} fill="currentColor" stroke="none" />;
 }
 
-// --- General family (stroke 1.8) ---------------------------------------
+// --- Outline family (stroke 1.9, soft radii) ---------------------------------------
 
 export function IconUserPlus(p: IconProps) {
   return base(p, <><circle cx="10" cy="8" r="3.5"/><path d="M3.5 20c.8-3.6 3.4-5.5 6.5-5.5 1.4 0 2.7.4 3.8 1.1"/><path d="M18 8v6M15 11h6"/></>);
@@ -66,11 +66,11 @@ export function IconBigView(p: IconProps) {
 }
 
 export function IconBook(p: IconProps) {
-  return base(p, <><rect x="5" y="3.5" width="14" height="17" rx="2"/><path d="M8.5 3.5v17M11.5 8h5M11.5 12h5"/></>);
+  return base(p, <><rect x="5" y="3.5" width="14" height="17" rx="3"/><path d="M8.5 3.5v17M11.5 8h5M11.5 12h5"/></>);
 }
 
 export function IconCamera(p: IconProps) {
-  return base(p, <><path d="M8.5 7 9.7 4.5h4.6L15.5 7"/><rect x="3" y="7" width="18" height="13" rx="2.5"/><circle cx="12" cy="13.5" r="3.2"/><Dot cx={17.8} cy={10.2} r={1}/></>);
+  return base(p, <><path d="M8.6 7.2 9.8 4.8h4.4l1.2 2.4"/><rect x="3" y="7.2" width="18" height="12.6" rx="3.4"/><circle cx="12" cy="13.5" r="3.1"/><Dot cx={17.7} cy={10.3} r={1}/></>);
 }
 
 export function IconComment(p: IconProps) {
@@ -78,7 +78,7 @@ export function IconComment(p: IconProps) {
 }
 
 export function IconAlbumPlus(p: IconProps) {
-  return base(p, <><path d="M7 3.5h11a2.5 2.5 0 0 1 2.5 2.5v11"/><rect x="3.5" y="7" width="13" height="13.5" rx="2"/><path d="M5.5 17.5 9 14l2.5 2.5 2-2 1.5 1.5"/><path d="M18 15v5M15.5 17.5h5"/></>);
+  return base(p, <><path d="M7 3.5h11a2.5 2.5 0 0 1 2.5 2.5v11"/><rect x="3.5" y="7" width="13" height="13.5" rx="3"/><path d="M5.5 17.5 9 14l2.5 2.5 2-2 1.5 1.5"/><path d="M18 15v5M15.5 17.5h5"/></>);
 }
 
 export function IconCredits(p: IconProps) {
@@ -106,7 +106,7 @@ export function IconGIF(p: IconProps) {
 }
 
 export function IconGallery(p: IconProps) {
-  return base(p, <><path d="M7 3.5h11a2.5 2.5 0 0 1 2.5 2.5v11"/><rect x="3.5" y="7" width="13.5" height="13.5" rx="2"/><circle cx="8" cy="11" r="1.3"/><path d="m5 18 3.5-3.5 2.5 2.5 2-2 2.5 3"/></>);
+  return base(p, <><path d="M7 3.5h11a2.5 2.5 0 0 1 2.5 2.5v11"/><rect x="3.5" y="7" width="13.5" height="13.5" rx="3"/><circle cx="8" cy="11" r="1.3"/><path d="m5 18 3.5-3.5 2.5 2.5 2-2 2.5 3"/></>);
 }
 
 export function IconUsers(p: IconProps) {
@@ -114,7 +114,7 @@ export function IconUsers(p: IconProps) {
 }
 
 export function IconHeadphones(p: IconProps) {
-  return base(p, <><path d="M4 15v-3a8 8 0 0 1 16 0v3"/><rect x="3" y="14" width="4" height="6.5" rx="2"/><rect x="17" y="14" width="4" height="6.5" rx="2"/></>);
+  return base(p, <><path d="M4 15v-3a8 8 0 0 1 16 0v3"/><rect x="3" y="14" width="4" height="6.5" rx="3"/><rect x="17" y="14" width="4" height="6.5" rx="3"/></>);
 }
 
 export function IconInfo(p: IconProps) {
@@ -162,15 +162,15 @@ export function IconModShield(p: IconProps) {
 }
 
 export function IconHome(p: IconProps) {
-  return base(p, <><path d="M4 10.5 12 3.5l8 7"/><path d="M6 9.5V20h4.5v-5.5h3V20H18V9.5"/></>);
+  return base(p, <><path d="M4.6 10.8 12 4.2l7.4 6.6"/><path d="M6.4 9.4V19a1.6 1.6 0 0 0 1.6 1.6h2.6v-5.4h2.8v5.4H16A1.6 1.6 0 0 0 17.6 19V9.4"/></>);
 }
 
 export function IconBell(p: IconProps) {
-  return base(p, <><path d="M6 16.5v-5a6 6 0 0 1 12 0v5l1.5 3h-15L6 16.5z"/><path d="M10 20.5a2.2 2.2 0 0 0 4 0"/></>);
+  return base(p, <><path d="M6.2 16.8v-5.1a5.8 5.8 0 0 1 11.6 0v5.1l1.4 2.7H4.8l1.4-2.7z"/><path d="M10.2 20.6a2 2 0 0 0 3.6 0"/></>);
 }
 
 export function IconPhotos(p: IconProps) {
-  return base(p, <><rect x="3.5" y="4.5" width="17" height="15" rx="2.5"/><circle cx="8.5" cy="9.5" r="1.5"/><path d="m5 17.5 4-4 3 3 3-3 4 4"/></>);
+  return base(p, <><rect x="3.5" y="4.5" width="17" height="15" rx="3"/><circle cx="8.5" cy="9.5" r="1.5"/><path d="m5 17.5 4-4 3 3 3-3 4 4"/></>);
 }
 
 export function IconPin(p: IconProps) {
@@ -196,7 +196,7 @@ export function IconPoll(p: IconProps) {
 }
 
 export function IconLock(p: IconProps) {
-  return base(p, <><rect x="5" y="10.5" width="14" height="9.5" rx="2"/><path d="M8 10.5V8a4 4 0 0 1 8 0v2.5"/><path d="M12 14.5v2"/><Dot cx={12} cy={13.8} r={1}/></>);
+  return base(p, <><rect x="5" y="10.5" width="14" height="9.8" rx="3"/><path d="M8.2 10.5V8.2a3.8 3.8 0 0 1 7.6 0v2.3"/><Dot cx={12} cy={14.6} r={1.2}/></>);
 }
 
 export function IconUser(p: IconProps) {
@@ -228,7 +228,7 @@ export function IconReturn(p: IconProps) {
 }
 
 export function IconSearch(p: IconProps) {
-  return base(p, <><circle cx="11" cy="11" r="6.5"/><path d="m15.8 15.8 4.7 4.7"/></>);
+  return base(p, <><circle cx="10.8" cy="10.8" r="6.3"/><path d="m15.5 15.5 4.9 4.9"/></>);
 }
 
 export function IconMute(p: IconProps) {
@@ -236,15 +236,15 @@ export function IconMute(p: IconProps) {
 }
 
 export function IconSendInvites(p: IconProps) {
-  return base(p, <><rect x="3" y="5.5" width="17" height="13" rx="2"/><path d="m3.5 7 8 6 8-6"/><path d="M18.5 15.5v5M16 18h5"/></>);
+  return base(p, <><rect x="3" y="5.5" width="17" height="13" rx="3"/><path d="m3.5 7 8 6 8-6"/><path d="M18.5 15.5v5M16 18h5"/></>);
 }
 
 export function IconSend(p: IconProps) {
-  return base(p, <><path d="M21 3.5 3.8 10.4l6.9 2.6 2.6 6.9L21 3.5z"/><path d="M21 3.5 10.7 13"/></>);
+  return base(p, <><path d="M20.6 3.8 3.9 10.3c-.6.25-.55 1.1.1 1.3l6.4 2 2 6.4c.2.65 1.05.7 1.3.1l6.9-16.3z"/><path d="M20.6 3.8 10.4 13.6"/></>);
 }
 
 export function IconSettings(p: IconProps) {
-  return base(p, <><circle cx="12" cy="12" r="3.2"/><path d="M12 3.5v3M12 17.5v3M3.5 12h3M17.5 12h3M6 6l2.1 2.1M15.9 15.9 18 18M18 6l-2.1 2.1M8.1 15.9 6 18"/></>);
+  return base(p, <><circle cx="12" cy="12" r="3.1"/><path d="M19.4 15a1.7 1.7 0 0 0 .34 1.87l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06A1.7 1.7 0 0 0 15 19.4a1.7 1.7 0 0 0-1 1.55V21a2 2 0 1 1-4 0v-.09A1.7 1.7 0 0 0 9 19.4a1.7 1.7 0 0 0-1.87.34l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.7 1.7 0 0 0 4.6 15a1.7 1.7 0 0 0-1.55-1H3a2 2 0 1 1 0-4h.09A1.7 1.7 0 0 0 4.6 9a1.7 1.7 0 0 0-.34-1.87l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.7 1.7 0 0 0 9 4.6a1.7 1.7 0 0 0 1-1.55V3a2 2 0 1 1 4 0v.09c.24.72.87 1.25 1.6 1.51.62.22 1.32.1 1.87-.34l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06c-.44.55-.56 1.25-.34 1.87.26.73.79 1.36 1.51 1.6H21a2 2 0 1 1 0 4h-.09c-.72.24-1.25.87-1.51 1.6z"/></>);
 }
 
 export function IconShare(p: IconProps) {
@@ -268,7 +268,7 @@ export function IconTimeline(p: IconProps) {
 }
 
 export function IconGrid(p: IconProps) {
-  return base(p, <><rect x="3.5" y="3.5" width="7" height="7" rx="1.8"/><rect x="13.5" y="3.5" width="7" height="7" rx="1.8"/><rect x="3.5" y="13.5" width="7" height="7" rx="1.8"/><rect x="13.5" y="13.5" width="7" height="7" rx="1.8"/></>);
+  return base(p, <><rect x="3.5" y="3.5" width="7" height="7" rx="2.4"/><rect x="13.5" y="3.5" width="7" height="7" rx="2.4"/><rect x="3.5" y="13.5" width="7" height="7" rx="2.4"/><rect x="13.5" y="13.5" width="7" height="7" rx="2.4"/></>);
 }
 
 export function IconTrophy(p: IconProps) {
@@ -276,7 +276,7 @@ export function IconTrophy(p: IconProps) {
 }
 
 export function IconFilm(p: IconProps) {
-  return base(p, <><rect x="4" y="3.5" width="16" height="17" rx="2.5"/><path d="M8 3.5v17M16 3.5v17M4 8h4M4 16h4M16 8h4M16 16h4"/></>);
+  return base(p, <><rect x="4" y="3.5" width="16" height="17" rx="3"/><path d="M8 3.5v17M16 3.5v17M4 8h4M4 16h4M16 8h4M16 16h4"/></>);
 }
 
 export function IconVerified(p: IconProps) {
@@ -294,7 +294,7 @@ export function IconFlame(p: IconProps) {
 }
 
 export function IconMonitor(p: IconProps) {
-  return base(p, <><rect x="3.5" y="4.5" width="17" height="11.5" rx="2"/><path d="M9 20.5h6M12 16v4.5"/></>);
+  return base(p, <><rect x="3.5" y="4.5" width="17" height="11.5" rx="3"/><path d="M9 20.5h6M12 16v4.5"/></>);
 }
 
 export function IconSun(p: IconProps) {
@@ -330,11 +330,11 @@ export function IconPlus(p: IconProps) {
 }
 
 export function IconImage(p: IconProps) {
-  return base(p, <><rect x="3.5" y="4.5" width="17" height="15" rx="2.5"/><circle cx="8.8" cy="9.8" r="1.5"/><path d="m5 17.5 4.2-4.2 3 3 3.3-3.3 3.5 3.5"/></>);
+  return base(p, <><rect x="3.5" y="4.5" width="17" height="15" rx="3"/><circle cx="8.8" cy="9.8" r="1.5"/><path d="m5 17.5 4.2-4.2 3 3 3.3-3.3 3.5 3.5"/></>);
 }
 
 export function IconChat(p: IconProps) {
-  return base(p, <><path d="M20.5 12a8.5 8.5 0 0 1-12.4 7.5L3.5 20.5l1.2-4.4A8.5 8.5 0 1 1 20.5 12z"/><Dot cx={8.5} cy={12} r={1.05}/><Dot cx={12} cy={12} r={1.05}/><Dot cx={15.5} cy={12} r={1.05}/></>);
+  return base(p, <><path d="M20.3 11.8a8.3 8.3 0 0 1-12.2 7.4L3.7 20.3l1.1-4.3A8.3 8.3 0 1 1 20.3 11.8z"/><Dot cx={8.5} cy={11.8} r={1.05}/><Dot cx={12} cy={11.8} r={1.05}/><Dot cx={15.5} cy={11.8} r={1.05}/></>);
 }
 
 export function IconForum(p: IconProps) {
@@ -358,7 +358,7 @@ export function IconCart(p: IconProps) {
 }
 
 export function IconCalendar(p: IconProps) {
-  return base(p, <><rect x="3.5" y="5" width="17" height="15.5" rx="2.5"/><path d="M8 3v4M16 3v4M3.5 10h17"/></>);
+  return base(p, <><rect x="3.5" y="5" width="17" height="15.5" rx="3"/><path d="M8 3v4M16 3v4M3.5 10h17"/></>);
 }
 
 export function IconPen(p: IconProps) {
@@ -374,11 +374,11 @@ export function IconUserCheck(p: IconProps) {
 }
 
 
-// --- Instagram variant (stroke 2, filled = active) ----------------------
+// --- Nav / media variant (same stroke, filled = active) ----------------------
 
 function igBase(p: IconProps, children: React.ReactNode) {
   return (
-    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2}
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.9}
       strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"
       className={p.className ?? "h-6 w-6"}>
       {children}
@@ -442,7 +442,7 @@ export function IconReels(p: IconProps & { filled?: boolean }) {
     return igFill(p, <path fillRule="evenodd" d="M7.2 3.2h9.6a4 4 0 0 1 4 4v9.6a4 4 0 0 1-4 4H7.2a4 4 0 0 1-4-4V7.2a4 4 0 0 1 4-4zm3.1 5.5 5.2 3.3-5.2 3.3V8.7z" />);
   }
   return igBase(p, <>
-    <rect x="3.8" y="3.8" width="16.4" height="16.4" rx="4.4" />
+    <rect x="3.8" y="3.8" width="16.4" height="16.4" rx="3" />
     <path d="m10.5 8.9 4.6 3.1-4.6 3.1V8.9z" fill="currentColor" stroke="none" />
   </>);
 }
@@ -467,7 +467,7 @@ export function IconVolume(p: IconProps & { muted?: boolean }) {
 }
 
 export function IconIgCreate(p: IconProps) {
-  return igBase(p, <><rect x="3.8" y="3.8" width="16.4" height="16.4" rx="4.8"/><path d="M12 8.5v7M8.5 12h7"/></>);
+  return igBase(p, <><rect x="3.8" y="3.8" width="16.4" height="16.4" rx="3"/><path d="M12 8.5v7M8.5 12h7"/></>);
 }
 
 export function IconIgPlay(p: IconProps) {
@@ -535,12 +535,12 @@ export function IconLinkCopy(p: IconProps) {
 }
 
 
-// --- Chat family additions (same 24px / stroke 1.8 contract) ----------
+// --- Chat family additions (same family contract) ----------
 export function IconPhone(p: IconProps) {
   return base(p, <path d="M5.5 4h3.4l1.5 4.2-2.1 1.6a12.6 12.6 0 0 0 5.9 5.9l1.6-2.1L20 15.1v3.4a1.8 1.8 0 0 1-1.9 1.8C10.6 19.7 4.3 13.4 3.7 5.9A1.8 1.8 0 0 1 5.5 4z" />);
 }
 export function IconVideo(p: IconProps) {
-  return base(p, <><rect x="3.5" y="7" width="12" height="10" rx="2.5"/><path d="m15.5 10.8 4.6-2.7a.8.8 0 0 1 1.2.7v6.4a.8.8 0 0 1-1.2.7l-4.6-2.7"/></>);
+  return base(p, <><rect x="3.5" y="7" width="12" height="10" rx="3"/><path d="m15.5 10.8 4.6-2.7a.8.8 0 0 1 1.2.7v6.4a.8.8 0 0 1-1.2.7l-4.6-2.7"/></>);
 }
 export function IconMic(p: IconProps) {
   return base(p, <><rect x="9" y="3.5" width="6" height="11" rx="3"/><path d="M5.5 11.5a6.5 6.5 0 0 0 13 0M12 18v2.5"/></>);
@@ -555,7 +555,7 @@ export function IconGift(p: IconProps) {
   return base(p, <><rect x="4" y="10" width="16" height="4"/><path d="M5.5 14v6h13v-6M12 10v10M12 10a2.7 2.7 0 1 1 2.7-2.7c0 1.8-2.7 2.7-2.7 2.7zm0 0a2.7 2.7 0 1 0-2.7-2.7c0 1.8 2.7 2.7 2.7 2.7z"/></>);
 }
 export function IconArchive(p: IconProps) {
-  return base(p, <><rect x="3.5" y="4.5" width="17" height="4.5" rx="1"/><path d="M5.5 9v9a1.5 1.5 0 0 0 1.5 1.5h10A1.5 1.5 0 0 0 18.5 18V9M9.5 13h5"/></>);
+  return base(p, <><rect x="3.5" y="4.5" width="17" height="4.5" rx="2.4"/><path d="M5.5 9v9a1.5 1.5 0 0 0 1.5 1.5h10A1.5 1.5 0 0 0 18.5 18V9M9.5 13h5"/></>);
 }
 export function IconReply(p: IconProps) {
   return base(p, <><path d="M9.5 6 4.5 11l5 5"/><path d="M4.5 11H14a5.5 5.5 0 0 1 5.5 5.5V20"/></>);
@@ -568,7 +568,7 @@ export function IconAttach(p: IconProps) {
 }
 
 export function IconMenu(p: IconProps) {
-  return igBase(p, <><path d="M4 7h16M4 12h16M4 17h16"/></>);
+  return base(p, <><path d="M4.5 7.2h15M4.5 12h15M4.5 16.8h15"/></>);
 }
 
 export function IconChevronLeft(p: IconProps) {
@@ -599,4 +599,42 @@ export function IconEyeOff(p: IconProps) {
 }
 export function IconHighlights(p: IconProps) {
   return igBase(p, <><circle cx="12" cy="12" r="8.3"/><path d="M12 7.8l1.3 2.7 3 .4-2.2 2.1.5 3L12 14.6l-2.6 1.4.5-3-2.2-2.1 3-.4L12 7.8z"/></>);
+}
+
+// --- Consolidated from chat / sheets (one family, no inline copies) ---
+export function IconArrowLeft(p: IconProps) {
+  return base(p, <><path d="M20 12H4.8"/><path d="m10.6 5.8-6.1 6.2 6.1 6.2"/></>);
+}
+export function IconMegaphone(p: IconProps) {
+  return base(p, <><path d="M3.5 10.5v3a1.8 1.8 0 0 0 1.8 1.8h1.7l11 5.2V3.5L7 8.7H5.3A1.8 1.8 0 0 0 3.5 10.5z"/><path d="M7 15.3v2.9A1.9 1.9 0 0 0 8.9 20h.2A1.9 1.9 0 0 0 11 18.1v-1.7"/></>);
+}
+export function IconForward(p: IconProps) {
+  return base(p, <path d="M13 5.5 20 12l-7 6.5v-4C7.5 14.5 4.8 16 3 18c.6-5.5 3.4-9 10-9.5v-3Z"/>);
+}
+export function IconCopy(p: IconProps) {
+  return base(p, <><rect x="9" y="9" width="11" height="11" rx="3"/><path d="M5 15H4.8A1.8 1.8 0 0 1 3 13.2v-8.4A1.8 1.8 0 0 1 4.8 3h8.4A1.8 1.8 0 0 1 15 4.8V5"/></>);
+}
+export function IconDownload(p: IconProps) {
+  return base(p, <path d="M12 4v10.6m0 0 4.4-4.4M12 14.6 7.6 10.2M4.8 19.5h14.4"/>);
+}
+export function IconFileDoc(p: IconProps) {
+  return base(p, <><path d="M7 3.5h6L18 8v11.2a1.8 1.8 0 0 1-1.8 1.8H7.8A1.8 1.8 0 0 1 6 19.2V4.5A1 1 0 0 1 7 3.5Z"/><path d="M13 3.5V8h5"/></>);
+}
+export function IconLocationPin(p: IconProps) {
+  return base(p, <><path d="M12 21s-6.5-5.4-6.5-10.2A6.5 6.5 0 0 1 12 4a6.5 6.5 0 0 1 6.5 6.8C18.5 15.6 12 21 12 21Z"/><circle cx="12" cy="10.8" r="2.4"/></>);
+}
+export function IconEye(p: IconProps & { off?: boolean }) {
+  return base(p, <><path d="M2.8 12S6.2 5.8 12 5.8 21.2 12 21.2 12 17.8 18.2 12 18.2 2.8 12 2.8 12z"/><circle cx="12" cy="12" r="2.9"/>{p.off && <path d="m4.2 4.2 15.6 15.6"/>}</>);
+}
+export function IconPlay(p: IconProps) {
+  return fillBase(p, <path d="M8.2 5.6v12.8a1 1 0 0 0 1.5.87L19.6 13a1 1 0 0 0 0-1.74L9.7 4.73A1 1 0 0 0 8.2 5.6z"/>);
+}
+export function IconPause(p: IconProps) {
+  return fillBase(p, <><rect x="6.4" y="5" width="3.6" height="14" rx="1.8"/><rect x="14" y="5" width="3.6" height="14" rx="1.8"/></>);
+}
+export function IconLockSmall(p: IconProps) {
+  return base(p, <><rect x="5.5" y="10.5" width="13" height="9.5" rx="3"/><path d="M8.5 10.5V8a3.5 3.5 0 0 1 7 0v2.5"/></>);
+}
+export function IconLockOff(p: IconProps) {
+  return base(p, <><rect x="5.5" y="10.5" width="13" height="9.5" rx="3"/><path d="M8.5 10.5V8a3.5 3.5 0 0 1 6.8-1.2"/><path d="M4.2 4.2l15.6 15.6"/></>);
 }

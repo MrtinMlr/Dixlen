@@ -39,6 +39,7 @@ import {
   IconVolume,
   IconX,
 } from "../../components/icons";
+import { EmojiImg } from "../../components/EmojiGlyph";
 import { NewMessageSheet } from "@/components/NewMessageSheet";
 import { NotesRow } from "../../components/Notes";
 import {
@@ -3012,7 +3013,7 @@ export function RealThread({
         <div className="relative">
           {sticker.type === "emoji" ? (
             <span className="block text-[84px] leading-none" role="img" aria-label={`${sticker.emoji} sticker`}>
-              {sticker.emoji}
+              <EmojiImg glyph={sticker.emoji} size={84} />
             </span>
           ) : sticker.type === "img" ? (
             <img src={realMediaUrl({ media_key: sticker.key }) ?? ""} alt={`Sticker from ${mine ? "you" : senderName}`}
@@ -3359,7 +3360,7 @@ export function RealThread({
                           : "bg-white text-vk-text dark:bg-vk-dark-card dark:text-vk-dark-text"
                       }`}
                     >
-                      {r.emoji}
+                      <EmojiImg glyph={r.emoji} size={16} />
                       <span className="text-xs font-bold">{r.count}</span>
                     </button>
                   ))}

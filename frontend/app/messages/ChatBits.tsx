@@ -38,8 +38,19 @@ import {
   IconTranslate,
   IconUser,
   IconX,
+  IconForward,
+  IconCopy,
+  IconDownload,
+  IconFileDoc,
+  IconLocationPin,
+  IconPlay,
+  IconPause,
+  IconLockSmall,
+  IconLockOff,
 } from "../../components/icons";
+export { IconForward, IconCopy, IconDownload, IconFileDoc, IconLocationPin, IconPlay, IconPause, IconLockSmall, IconLockOff };
 import { EMOJI_LIST, REACTION_EMOJIS } from "../../components/StickerPanel";
+import { EmojiImg, EmojiText } from "../../components/EmojiGlyph";
 import { EMOJI_CATEGORIES } from "./emoji-data";
 import { assetUrl } from "../../lib/asset";
 import { resolveGifUrl } from "../../lib/chat-gifs";
@@ -62,51 +73,6 @@ import {
   type SavedGif,
 } from "../../lib/real-api";
 
-// --- Inline icons not in components/icons.tsx (24px, stroke 1.8) -----
-
-function inlineIcon(path: ReactNode) {
-  return function InlineIcon({ className }: { className?: string }) {
-    return (
-      <svg
-        viewBox="0 0 24 24"
-        fill="none"
-        stroke="currentColor"
-        strokeWidth="1.8"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-        className={className}
-        aria-hidden="true"
-      >
-        {path}
-      </svg>
-    );
-  };
-}
-
-export const IconForward = inlineIcon(
-  <path d="M13 5.5 20 12l-7 6.5v-4C7.5 14.5 4.8 16 3 18c.6-5.5 3.4-9 10-9.5v-3Z" />,
-);
-export const IconCopy = inlineIcon(
-  <>
-    <rect x="9" y="9" width="11" height="11" rx="2.5" />
-    <path d="M5 15H4.5A1.5 1.5 0 0 1 3 13.5v-9A1.5 1.5 0 0 1 4.5 3h9A1.5 1.5 0 0 1 15 4.5V5" />
-  </>,
-);
-export const IconDownload = inlineIcon(
-  <path d="M12 4v11m0 0 4.5-4.5M12 15 7.5 10.5M4.5 19.5h15" />,
-);
-export const IconFileDoc = inlineIcon(
-  <>
-    <path d="M7 3.5h6L18 8v12a1 1 0 0 1-1 1H7a1 1 0 0 1-1-1V4.5A1 1 0 0 1 7 3.5Z" />
-    <path d="M13 3.5V8h5" />
-  </>,
-);
-export const IconLocationPin = inlineIcon(
-  <>
-    <path d="M12 21s-6.5-5.4-6.5-10.2A6.5 6.5 0 0 1 12 4a6.5 6.5 0 0 1 6.5 6.8C18.5 15.6 12 21 12 21Z" />
-    <circle cx="12" cy="10.8" r="2.4" />
-  </>,
-);
 
 // --- Formatting --------------------------------------------------------
 
@@ -700,9 +666,9 @@ export function ChatEmojiPanel({
       aria-label={`Insert ${name}`}
       title={name}
       onClick={() => pickEmoji(glyph)}
-      className="dx-press flex h-11 items-center justify-center rounded-full text-[24px] leading-none hover:bg-vk-highlight dark:hover:bg-vk-dark-alt"
+      className="dx-press flex h-11 items-center justify-center rounded-full leading-none hover:bg-vk-highlight dark:hover:bg-vk-dark-alt"
     >
-      {glyph}
+      <EmojiImg glyph={glyph} size={26} />
     </button>
   );
   const sectionHead =
@@ -891,7 +857,7 @@ export function ChatEmojiPanel({
               }
               className="dx-press flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-[17px] hover:bg-vk-highlight dark:hover:bg-vk-dark-alt"
             >
-              🕘
+              <EmojiImg glyph="🕘" size={19} />
             </button>
           )}
           {EMOJI_CATEGORIES.map((cat) => (
@@ -907,7 +873,7 @@ export function ChatEmojiPanel({
               }
               className="dx-press flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-[17px] hover:bg-vk-highlight dark:hover:bg-vk-dark-alt"
             >
-              {CATEGORY_ICONS[cat.name] ?? "😀"}
+              <EmojiImg glyph={CATEGORY_ICONS[cat.name] ?? "😀"} size={19} />
             </button>
           ))}
         </div>
@@ -1071,7 +1037,7 @@ export function MessageContextMenu({
                 myReactions.has(emoji) ? "bg-vk-violet-soft dark:bg-vk-dark-alt" : ""
               }`}
             >
-              {emoji}
+              <EmojiImg glyph={emoji} size={22} />
             </button>
           ))}
           <button
@@ -1097,7 +1063,7 @@ export function MessageContextMenu({
                   myReactions.has(emoji) ? "bg-vk-violet-soft dark:bg-vk-dark-alt" : ""
                 }`}
               >
-                {emoji}
+                <EmojiImg glyph={emoji} size={21} />
               </button>
             ))}
           </div>
@@ -1636,7 +1602,7 @@ export function LinkifiedText({
     const isMention = token.startsWith("@");
     // Not a mention/domain when glued to a word or an email's @.
     if (/[a-zA-Z0-9_.@]/.test(before)) continue;
-    if (at > last) parts.push(text.slice(last, at));
+    if (at > last) parts.push(<EmojiText key={`t${at}`} text={text.slice(last, at)} />);
     if (isMention) {
       const username = token.slice(1);
       parts.push(
@@ -1681,32 +1647,12 @@ export function LinkifiedText({
     }
     last = at + token.length;
   }
-  if (parts.length === 0) return <>{text}</>;
-  if (last < text.length) parts.push(text.slice(last));
+  if (parts.length === 0) return <EmojiText text={text} />;
+  if (last < text.length) parts.push(<EmojiText key="tail" text={text.slice(last)} />);
   return <>{parts}</>;
 }
 
 // --- Voice messages & shared-post cards --------------------------------
-
-export const IconPlay = inlineIcon(<path d="M8 5.5v13l11-6.5Z" fill="currentColor" stroke="none" />);
-export const IconPause = inlineIcon(
-  <>
-    <path d="M8 5.5v13M16 5.5v13" strokeWidth="2.6" />
-  </>,
-);
-export const IconLockSmall = inlineIcon(
-  <>
-    <rect x="5.5" y="10.5" width="13" height="9.5" rx="2.5" />
-    <path d="M8.5 10.5V8a3.5 3.5 0 0 1 7 0v2.5" />
-  </>,
-);
-export const IconLockOff = inlineIcon(
-  <>
-    <rect x="5.5" y="10.5" width="13" height="9.5" rx="2.5" />
-    <path d="M8.5 10.5V8a3.5 3.5 0 0 1 6.8-1.2" />
-    <path d="M4 4l16 16" />
-  </>,
-);
 
 /** Play/pause + progress + duration bubble for kind:"voice". */
 export function VoiceBubble({

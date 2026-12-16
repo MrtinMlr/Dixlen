@@ -96,6 +96,9 @@ export default function AboutPage() {
           says how to reach us.
         </p>
       </PublicSection>
+    <p className="mt-8 text-xs leading-5 text-vk-text-alt dark:text-vk-dark-muted">
+        Emoji artwork: Twemoji by Twitter, licensed under CC BY 4.0.
+      </p>
     </PublicPage>
   );
 }

@@ -31,6 +31,8 @@ import {
   IconFriends,
   IconSearch,
   IconX,
+  IconArrowLeft,
+  IconMegaphone,
 } from "./icons";
 
 // --- AI suggestions ---------------------------------------------------
@@ -92,28 +94,6 @@ function botMatches(query: string, existing: SocialUser[]): SocialUser[] {
     avatar_url: ai.logo ? assetUrl(ai.logo) : null,
     is_bot: true,
   }));
-}
-
-// --- Inline icons (24px, stroke 1.8 family; not in icons.tsx yet) -----
-
-function IconArrowLeft({ className = "h-5 w-5" }: { className?: string }) {
-  return (
-    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.8}
-      strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className={className}>
-      <path d="M20 12H4.5" />
-      <path d="m10.5 5.5-6 6.5 6 6.5" />
-    </svg>
-  );
-}
-
-function IconMegaphone({ className = "h-5 w-5" }: { className?: string }) {
-  return (
-    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.8}
-      strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className={className}>
-      <path d="M3.5 10.5v3a1.5 1.5 0 0 0 1.5 1.5h2l11 5.5V3.5L7 9H5a1.5 1.5 0 0 0-1.5 1.5z" />
-      <path d="M7 15v3.2A1.8 1.8 0 0 0 8.8 20h.4a1.8 1.8 0 0 0 1.8-1.8V16.4" />
-    </svg>
-  );
 }
 
 // --- Last seen ----------------------------------------------------------

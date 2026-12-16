@@ -16,25 +16,8 @@
 // no-JS path is unchanged.
 
 import { useState, type ChangeEventHandler, type FocusEventHandler } from "react";
+import { IconEye } from "./icons";
 
-function EyeIcon({ off }: { off: boolean }) {
-  return (
-    <svg
-      viewBox="0 0 24 24"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="1.8"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-      className="h-5 w-5"
-      aria-hidden="true"
-    >
-      <path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12Z" />
-      <circle cx="12" cy="12" r="3" />
-      {off && <path d="m4 4 16 16" />}
-    </svg>
-  );
-}
 
 export function FloatField({
   id,
@@ -116,7 +99,7 @@ export function FloatField({
             aria-controls={id}
             className="absolute right-1 top-1/2 flex h-11 w-11 -translate-y-1/2 items-center justify-center rounded-full text-vk-text-alt transition-colors hover:bg-vk-highlight hover:text-vk-text dark:text-vk-dark-muted dark:hover:bg-vk-dark-alt dark:hover:text-vk-dark-text"
           >
-            <EyeIcon off={shown} />
+            <IconEye off={shown} className="h-5 w-5" />
           </button>
         )}
       </div>
