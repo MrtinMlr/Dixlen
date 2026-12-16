@@ -1271,6 +1271,7 @@ export function VoiceBubble({
   const [playing, setPlaying] = useState(false);
   const [progress, setProgress] = useState(0);
   const [knownDuration, setKnownDuration] = useState(durationSeconds ?? 0);
+  const [speed, setSpeed] = useState(1);
   const total = knownDuration || durationSeconds || 0;
   const shown = playing || progress > 0 ? progress * total : total;
   const toggle = () => {
@@ -1341,7 +1342,7 @@ export function VoiceBubble({
             mine ? "text-white" : "text-vk-text-alt dark:text-vk-dark-muted"
           }`}
         >
-          <span>{formatVoiceDuration(shown)}</span>
+          <span>{formatVoiceDuration(shown)}</span><button type="button" aria-label="Voice playback speed" className="min-h-8 rounded-full px-2 font-bold" onClick={() => { const next = speed === 1 ? 1.5 : speed === 1.5 ? 2 : 1; setSpeed(next); if (audioRef.current) audioRef.current.playbackRate = next; }}>{speed}×</button>
           {timeRow}
         </span>
       </span>

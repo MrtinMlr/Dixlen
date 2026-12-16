@@ -521,3 +521,35 @@ export function ContentPrivacyPanel() {
     </div>
   );
 }
+
+export function AccessibilityPanel() {
+  const [prefs, setPrefs] = useState({ motion: false, large: false, contrast: false });
+  useEffect(() => {
+    try { const raw = localStorage.getItem("dixlen-a11y"); if (raw) setPrefs(JSON.parse(raw)); } catch {}
+  }, []);
+  const apply = (next: typeof prefs) => {
+    setPrefs(next);
+    try { localStorage.setItem("dixlen-a11y", JSON.stringify(next)); } catch {}
+    document.documentElement.classList.toggle("dx-reduced-motion", next.motion);
+    document.documentElement.classList.toggle("dx-large-text", next.large);
+    document.documentElement.classList.toggle("dx-high-contrast", next.contrast);
+  };
+  const rows: [keyof typeof prefs, string, string][] = [
+    ["motion", "Reduce motion", "Calms animations on this device"],
+    ["large", "Larger text", "Increases base text size on this device"],
+    ["contrast", "Higher contrast", "Strengthens text contrast on this device"],
+  ];
+  return (
+    <div className="space-y-1">
+      {rows.map(([key, label, hint]) => (
+        <label key={key} className="flex min-h-11 cursor-pointer items-center gap-3 py-2">
+          <span className="min-w-0 flex-1">
+            <span className="block text-[15px] font-medium">{label}</span>
+            <span className={NOTE}>{hint}</span>
+          </span>
+          <input type="checkbox" checked={prefs[key]} onChange={(e) => apply({ ...prefs, [key]: e.target.checked })} className="h-5 w-5 shrink-0 accent-violet-600" />
+        </label>
+      ))}
+    </div>
+  );
+}

@@ -16,6 +16,7 @@ import { useEffect, useMemo, useState, type FormEvent } from "react";
 import { Avatar } from "../../components/Avatar";
 import { AuditLog } from "../../components/AuditLog";
 import {
+  AccessibilityPanel,
   ContentPrivacyPanel,
   TwoFactorPanel,
 } from "../../components/SettingsExtras";
@@ -1600,7 +1601,7 @@ export default function SettingsPage() {
           </p>
         );
       case "content-privacy":
-        return <ContentPrivacyPanel />;
+        return (<><ContentPrivacyPanel /><AccessibilityPanel /></>);
       case "invite":
         return realUser ? (
           <div className="space-y-3">

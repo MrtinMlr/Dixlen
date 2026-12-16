@@ -36,10 +36,16 @@ const SIZES: Record<
 };
 
 function initialsFor(displayName: string | null | undefined, username: string) {
-  const source = (displayName ?? "").trim() || username.trim();
+  // Strip a leading @ so "@martin" initials as "MA", not "@M".
+  // Array.from keeps surrogate pairs (emoji / non-Latin scripts)
+  // intact where charAt/slice would split them.
+  const source = ((displayName ?? "").trim() || username.trim()).replace(/^@+/, "");
   const parts = source.split(/\s+/).filter(Boolean);
+  const first = (word: string) => Array.from(word)[0] ?? "";
   const letters =
-    parts.length > 1 ? `${parts[0].charAt(0)}${parts[1].charAt(0)}` : source.slice(0, 2);
+    parts.length > 1
+      ? `${first(parts[0])}${first(parts[1])}`
+      : Array.from(source).slice(0, 2).join("");
   return letters.toUpperCase() || "?";
 }
 
@@ -89,15 +95,28 @@ export function Avatar({
         }));
       }
     };
-    window.addEventListener("dixlen:avatar-changed", sync);
-    window.addEventListener("dixlen:real-user", sync);
+    // Passive: these handlers never preventDefault, so the browser
+    // never has to wait on them before scrolling/input.
+    window.addEventListener("dixlen:avatar-changed", sync, { passive: true });
+    window.addEventListener("dixlen:real-user", sync, { passive: true });
     return () => {
       window.removeEventListener("dixlen:avatar-changed", sync);
       window.removeEventListener("dixlen:real-user", sync);
     };
   }, [username]);
   const effectiveAvatarUrl = ownOverride ? ownOverride.url : avatarUrl;
-  const hasPhoto = Boolean(effectiveAvatarUrl && effectiveAvatarUrl.trim());
+  // A photo URL that 404s / fails to decode falls back to the
+  // initials disc instead of a broken-image glyph. Keyed by src, so
+  // a new URL (or an own-photo change bumping the version) retries.
+  const [failedSrc, setFailedSrc] = useState<string | null>(null);
+  const photoSrc = (() => {
+    if (!effectiveAvatarUrl || !effectiveAvatarUrl.trim()) return null;
+    const base = assetUrl(effectiveAvatarUrl);
+    return ownOverride && ownOverride.version >= 1
+      ? `${base}${base.includes("?") ? "&" : "?"}v=${ownOverride.version}`
+      : base;
+  })();
+  const hasPhoto = Boolean(photoSrc && failedSrc !== photoSrc);
   const bot = botForUsername(username);
   // Logo asset beats a photo (one consistent mark for the bot);
   // a photo beats the initial disc for bots with no asset.
@@ -116,20 +135,21 @@ export function Avatar({
     <span className="relative inline-block shrink-0">
       <span
         style={pixelSize ? { width: px, height: px } : undefined}
-        className={`flex items-center justify-center rounded-full ${ring ? "bg-vk-violet p-[2px]" : ""} ${pixelSize ? "" : s.outer}`}
+        className={`flex aspect-square items-center justify-center rounded-full ${ring ? "bg-vk-violet p-[2px]" : ""} ${pixelSize ? "" : s.outer}`}
       >
         {showBotDisc ? (
           <BotAvatar username={username} size={ring ? px - 4 : px} />
         ) : (
-          <span className="relative block h-full w-full overflow-hidden rounded-full bg-vk-violet-soft dark:bg-vk-dark-alt">
-            {hasPhoto ? (
+          <span className="relative block aspect-square h-full w-full overflow-hidden rounded-full bg-vk-violet-soft dark:bg-vk-dark-alt">
+            {hasPhoto && photoSrc ? (
               <Image
-                src={`${assetUrl(effectiveAvatarUrl as string)}${ownOverride && ownOverride.version >= 1 ? `${assetUrl(effectiveAvatarUrl as string).includes("?") ? "&" : "?"}v=${ownOverride.version}` : ""}`}
+                src={photoSrc}
                 alt={`${displayName ?? username}'s profile photo`}
                 fill
-                sizes="164px"
+                sizes={`${px}px`}
                 className="object-cover"
                 unoptimized
+                onError={() => setFailedSrc(photoSrc)}
               />
             ) : (
               <span
@@ -140,7 +160,7 @@ export function Avatar({
                     ? { fontSize: Math.max(10, Math.round(px * 0.38)) }
                     : undefined
                 }
-                className={`flex h-full w-full items-center justify-center font-semibold text-vk-violet-dark dark:text-vk-dark-muted ${pixelSize ? "" : s.initials}`}
+                className={`dx-avatar-initials ${pixelSize ? "" : s.initials}`}
               >
                 {initialsFor(displayName, username)}
               </span>

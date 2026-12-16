@@ -1115,3 +1115,314 @@ html.dx-reduce-motion .dx-chip:active {
 
 /* tabular numbers for counts */
 body{font-variant-numeric:tabular-nums}
+
+/* ==================================================================
+   DESIGN TOKENS + SPEED UTILITIES (batch A, 2026-12-16).
+   Semantic layer over the vk-* palette above: new code should read
+   --dx-* (theme-aware) instead of hard-coding hex, while existing
+   vk-* Tailwind classes keep resolving unchanged. Full reference:
+   docs/design-tokens.md (repo root). Additive only — nothing above
+   is redefined except where a state was previously missing.
+   ================================================================== */
+:root {
+  /* Colour, semantic (light). Values alias the @theme palette so
+     there is still exactly one source for each hue. */
+  --dx-bg: var(--color-vk-bg);
+  --dx-surface: var(--color-vk-card);
+  --dx-surface-alt: var(--color-vk-card-alt);
+  --dx-surface-hover: var(--color-vk-hover);
+  --dx-text: var(--color-vk-text);
+  --dx-text-muted: var(--color-vk-text-alt);
+  --dx-text-faint: var(--color-vk-text-alt2);
+  --dx-border: var(--color-vk-border);
+  --dx-divider: var(--color-vk-divider);
+  --dx-accent: var(--color-vk-violet);
+  --dx-accent-hover: var(--color-vk-violet-hover);
+  --dx-accent-ink: var(--color-vk-violet-ink);
+  --dx-accent-soft: var(--color-vk-violet-soft);
+  --dx-on-accent: #ffffff;
+  --dx-danger: var(--color-vk-red);
+  --dx-danger-hover: var(--color-vk-red-hover);
+  --dx-danger-soft: #fdf0f1;
+  --dx-on-danger: #ffffff;
+  --dx-success: var(--color-vk-online);
+  --dx-focus: var(--color-vk-violet);
+
+  /* Type scale. Body is 15px (0.9375rem, set on body above);
+     secondary 13px; titles 20-24px. Line heights pair with sizes. */
+  --dx-text-xs: 0.75rem;       /* 12px captions, badges */
+  --dx-text-sm: 0.8125rem;     /* 13px secondary */
+  --dx-text-base: 0.9375rem;   /* 15px body */
+  --dx-text-md: 1rem;          /* 16px emphasised body / inputs */
+  --dx-text-lg: 1.125rem;      /* 18px card titles */
+  --dx-text-xl: 1.25rem;       /* 20px page titles */
+  --dx-text-2xl: 1.5rem;       /* 24px large page titles */
+  --dx-text-display: clamp(1.75rem, 5vw, 2.5rem);
+  --dx-leading-tight: 1.2;
+  --dx-leading-snug: 1.35;
+  --dx-leading-body: 1.5;
+  --dx-weight-regular: 400;
+  --dx-weight-medium: 500;
+  --dx-weight-semibold: 600;
+  --dx-weight-bold: 700;
+
+  /* Spacing, 4px base. */
+  --dx-space-1: 0.25rem;
+  --dx-space-2: 0.5rem;
+  --dx-space-3: 0.75rem;
+  --dx-space-4: 1rem;
+  --dx-space-5: 1.25rem;
+  --dx-space-6: 1.5rem;
+  --dx-space-8: 2rem;
+  --dx-space-10: 2.5rem;
+  --dx-space-12: 3rem;
+
+  /* Radius + elevation (flat surfaces; only floating layers lift). */
+  --dx-radius-control: 10px;
+  --dx-radius-card: 14px;
+  --dx-radius-sheet: 20px;
+  --dx-radius-pill: 999px;
+  --dx-shadow-card: var(--shadow-vk-card);
+  --dx-shadow-over: var(--shadow-vk-over);
+
+  /* Stacking order. Chrome < menus < sheets < toasts < skip link. */
+  --dx-z-chrome: 40;
+  --dx-z-menu: 50;
+  --dx-z-sheet: 60;
+  --dx-z-banner: 70;
+  --dx-z-toast: 80;
+  --dx-z-skip: 100;
+
+  /* Motion durations (easings: --dx-ease / --dx-spring* above). */
+  --dx-duration-fast: 120ms;
+  --dx-duration-base: 180ms;
+  --dx-duration-slow: 320ms;
+
+  /* Minimum touch target for primary controls. */
+  --dx-touch: 2.75rem;
+}
+.dark {
+  --dx-bg: var(--color-vk-dark-bg);
+  --dx-surface: var(--color-vk-dark-card);
+  --dx-surface-alt: var(--color-vk-dark-alt);
+  --dx-surface-hover: #26262e;
+  --dx-text: var(--color-vk-dark-text);
+  --dx-text-muted: var(--color-vk-dark-muted);
+  --dx-text-faint: var(--color-vk-dark-muted2);
+  --dx-border: var(--color-vk-dark-border);
+  --dx-divider: var(--color-vk-dark-border);
+  --dx-accent-ink: var(--color-vk-violet-light);
+  --dx-accent-soft: rgba(97, 93, 250, 0.2);
+  --dx-danger: var(--color-vk-error-light);
+  --dx-danger-hover: #ffb3ba;
+  --dx-danger-soft: rgba(200, 30, 43, 0.12);
+  --dx-on-danger: #17171c;
+  --dx-focus: var(--color-vk-violet-light);
+  --dx-shadow-over: var(--shadow-vk-over-dark);
+}
+
+/* Type utilities (pair size + line height; weight stays a utility). */
+.dx-type-caption { font-size: var(--dx-text-xs); line-height: var(--dx-leading-snug); }
+.dx-type-secondary { font-size: var(--dx-text-sm); line-height: var(--dx-leading-body); }
+.dx-type-body { font-size: var(--dx-text-base); line-height: var(--dx-leading-body); }
+.dx-type-title { font-size: var(--dx-text-xl); line-height: var(--dx-leading-tight); font-weight: var(--dx-weight-bold); letter-spacing: -0.021em; }
+.dx-type-display { font-size: var(--dx-text-display); line-height: var(--dx-leading-tight); font-weight: var(--dx-weight-bold); letter-spacing: -0.03em; }
+
+/* --- Button states -------------------------------------------------
+   Loading: add .dx-btn-loading (or aria-busy="true") and disable the
+   button; a currentColor spinner precedes the label and the width
+   does not jump because the spinner takes layout space, not an
+   overlay. Keep the label text (screen readers + no CLS).
+   Destructive: .dx-btn-destructive is the solid confirm-action
+   variant; .dx-btn-danger above stays the quiet/ghost variant.
+   Disabled: :disabled and [aria-disabled="true"] look the same;
+   aria-disabled keeps the control focusable, so its click handler
+   must no-op. */
+@keyframes dx-spin { to { transform: rotate(360deg); } }
+.dx-spinner {
+  display: inline-block;
+  flex-shrink: 0;
+  width: 1em;
+  height: 1em;
+  border-radius: 999px;
+  border: 2px solid currentColor;
+  border-top-color: transparent;
+  animation: dx-spin 0.7s linear infinite;
+}
+.dx-btn-loading::before,
+.dx-btn[aria-busy="true"]::before {
+  content: "";
+  flex-shrink: 0;
+  width: 1em;
+  height: 1em;
+  border-radius: 999px;
+  border: 2px solid currentColor;
+  border-top-color: transparent;
+  animation: dx-spin 0.7s linear infinite;
+}
+.dx-btn-loading,
+.dx-btn[aria-busy="true"] { cursor: progress; }
+.dx-btn:disabled,
+.dx-btn[aria-disabled="true"],
+.dx-icon-btn:disabled,
+.dx-icon-btn[aria-disabled="true"] {
+  opacity: 0.45;
+  cursor: not-allowed;
+  transform: none;
+  box-shadow: none;
+}
+.dx-btn-destructive {
+  background: var(--color-vk-red);
+  color: #ffffff;
+}
+.dx-btn-destructive:hover:not(:disabled):not([aria-disabled="true"]) {
+  background: var(--color-vk-red-hover);
+}
+.dx-btn-destructive:active:not(:disabled):not([aria-disabled="true"]) {
+  transform: scale(0.965);
+}
+/* Solid red keeps white text in dark mode too (5.71:1); only the
+   ghost .dx-btn-danger switches to error-light on dark surfaces. */
+
+/* --- Focus-visible --------------------------------------------------
+   One ring for every interactive element, keyboard only. Pointer
+   focus stays clean (rule near the top); text fields keep their
+   border-carried state, so they are deliberately not listed here.
+   .dx-focus-ring applies the same ring to custom widgets. */
+:focus-visible {
+  outline: 2px solid var(--dx-focus);
+  outline-offset: 2px;
+}
+input:focus-visible,
+textarea:focus-visible {
+  /* Fields match :focus-visible even on tap; no outline, the
+     border/shadow on .dx-input (or its container) carries state. */
+  outline: none;
+}
+.dx-focus-ring:focus-visible {
+  outline: 2px solid var(--dx-focus);
+  outline-offset: 2px;
+  box-shadow: var(--dx-ring);
+}
+
+/* --- CLS / aspect-ratio helpers ------------------------------------
+   Reserve the box before media loads so the feed never shifts.
+   Put the ratio on the frame, the media fills it absolutely. */
+.dx-aspect-square { aspect-ratio: 1 / 1; }
+.dx-aspect-photo { aspect-ratio: 4 / 3; }
+.dx-aspect-portrait { aspect-ratio: 4 / 5; }
+.dx-aspect-video { aspect-ratio: 16 / 9; }
+.dx-aspect-reel { aspect-ratio: 9 / 16; }
+.dx-aspect-og { aspect-ratio: 1200 / 630; }
+.dx-media-frame {
+  position: relative;
+  overflow: hidden;
+  background: var(--dx-surface-alt);
+}
+.dx-media-frame > img,
+.dx-media-frame > video {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.dx-img-cover { width: 100%; height: 100%; object-fit: cover; }
+
+/* Blur-up placeholder: render the tiny/blurred copy (or a tinted
+   frame) with .dx-blur-placeholder, swap data-loaded="true" (or add
+   .dx-blur-loaded) on the real image's load event. Scale hides the
+   soft blurred edges; transform/filter only, no layout cost. */
+.dx-blur-placeholder {
+  filter: blur(14px);
+  transform: scale(1.06);
+  transition: filter 0.35s ease, transform 0.35s ease, opacity 0.35s ease;
+}
+.dx-blur-placeholder[data-loaded="true"],
+.dx-blur-loaded {
+  filter: blur(0);
+  transform: scale(1);
+}
+
+/* --- content-visibility ---------------------------------------------
+   Skip rendering off-screen list items; contain-intrinsic-size
+   reserves an approximate height so the scrollbar stays honest.
+   Tune the variant to the row: post ~ feed card, row ~ list item. */
+.dx-cv-auto {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 320px;
+}
+.dx-cv-post {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 480px;
+}
+.dx-cv-row {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 64px;
+}
+.dx-cv-card {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 180px;
+}
+
+/* Avatar initials disc (components/Avatar.tsx fallback). Fixed
+   square box = no CLS whether a photo or initials render. */
+.dx-avatar-initials {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  height: 100%;
+  aspect-ratio: 1 / 1;
+  border-radius: 999px;
+  background: var(--dx-accent-soft);
+  color: var(--dx-accent-ink);
+  font-weight: var(--dx-weight-semibold);
+  user-select: none;
+}
+
+/* Offline banner (components/OfflineBanner.tsx): fixed above the
+   bottom nav, clear of the home indicator. */
+.dx-offline-banner {
+  position: fixed;
+  left: 50%;
+  bottom: calc(4.75rem + env(safe-area-inset-bottom));
+  z-index: var(--dx-z-banner);
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  gap: var(--dx-space-2);
+  max-width: calc(100vw - 2rem);
+  padding: var(--dx-space-2) var(--dx-space-4);
+  border-radius: var(--dx-radius-pill);
+  background: var(--dx-text);
+  color: var(--dx-bg);
+  font-size: var(--dx-text-sm);
+  font-weight: var(--dx-weight-medium);
+  box-shadow: var(--dx-shadow-over);
+  animation: dx-fade-in var(--dx-duration-base) ease-out;
+}
+@media (min-width: 1024px) {
+  .dx-offline-banner { bottom: calc(1.5rem + env(safe-area-inset-bottom)); }
+}
+
+/* Reduced motion: the blanket rule near the top collapses durations,
+   which would freeze the spinner mid-arc and hide that work is
+   happening. Keep a slow, plain rotation as the loading signal and
+   drop the blur-up transition. */
+@media (prefers-reduced-motion: reduce) {
+  .dx-spinner,
+  .dx-btn-loading::before,
+  .dx-btn[aria-busy="true"]::before {
+    animation: dx-spin 1.6s linear infinite !important;
+  }
+  .dx-blur-placeholder { transition: none; transform: none; }
+  .dx-offline-banner { animation: none; }
+}
+html.dx-reduce-motion .dx-spinner,
+html.dx-reduce-motion .dx-btn-loading::before,
+html.dx-reduce-motion .dx-btn[aria-busy="true"]::before {
+  animation: dx-spin 1.6s linear infinite !important;
+}
+
+.dx-large-text{font-size:112.5%}.dx-high-contrast{--dx-text:#000}.dark.dx-high-contrast{--dx-text:#fff}.dx-reduced-motion *{animation-duration:.01ms!important;transition-duration:.01ms!important;scroll-behavior:auto!important}

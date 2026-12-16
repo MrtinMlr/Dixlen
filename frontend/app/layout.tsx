@@ -3,6 +3,8 @@ import { Inter } from "next/font/google";
 import { cookies } from "next/headers";
 import { Suspense } from "react";
 import "./globals.css";
+import { ErrorBoundary } from "../components/ErrorBoundary";
+import { OfflineBanner } from "../components/OfflineBanner";
 import { Shell } from "../components/Shell";
 import { ServiceWorkerRegister } from "../components/ServiceWorkerRegister";
 import { TokenSync } from "../components/TokenSync";
@@ -204,13 +206,15 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
           )),
         )}
         {/* The API is a separate origin; warm the connection before
-            the first feed/messages fetch needs it. */}
-        <link
-          rel="preconnect"
-          href="https://dixlen-api.dixlen.workers.dev"
-          crossOrigin="anonymous"
-        />
-        <link rel="dns-prefetch" href="https://dixlen-api.dixlen.workers.dev" />
+            the first feed/messages fetch needs it. API_ORIGIN (not a
+            hard-coded host) so a NEXT_PUBLIC_API_URL build preconnects
+            to the origin it will actually call; it is also the origin
+            the CSP above allows. Font loading needs no preconnect:
+            next/font self-hosts Inter with display:"swap" (see the
+            inter config at the top), so no Google Fonts origin is
+            contacted at runtime. */}
+        <link rel="preconnect" href={API_ORIGIN} crossOrigin="anonymous" />
+        <link rel="dns-prefetch" href={API_ORIGIN} />
         <script
           type="application/ld+json"
           dangerouslySetInnerHTML={{ __html: JSON.stringify(JSON_LD) }}
@@ -226,12 +230,17 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
           Skip to content
         </a>
         <ServiceWorkerRegister />
-        <AuthProvider>
-          <Suspense fallback={null}>
-            <TokenSyncServer />
-          </Suspense>
-          <Shell>{children}</Shell>
-        </AuthProvider>
+        {/* Outside the boundary so the offline state stays visible
+            even if the shell below crashes into the fallback. */}
+        <OfflineBanner />
+        <ErrorBoundary>
+          <AuthProvider>
+            <Suspense fallback={null}>
+              <TokenSyncServer />
+            </Suspense>
+            <Shell>{children}</Shell>
+          </AuthProvider>
+        </ErrorBoundary>
       </body>
     </html>
   );

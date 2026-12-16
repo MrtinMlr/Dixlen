@@ -177,6 +177,8 @@ export function Composer({
   const [myGroups, setMyGroups] = useState<GroupView[]>([]);
   const [groupChoice, setGroupChoice] = useState<string>(groupId ?? "");
   const [body, setBody] = useState("");
+  const [emojiOpen, setEmojiOpen] = useState(false);
+  useEffect(() => { if (!body.trim()) return; const h=(e:BeforeUnloadEvent)=>{e.preventDefault()}; window.addEventListener("beforeunload",h); return ()=>window.removeEventListener("beforeunload",h); }, [body]);
   const [photoUrls, setPhotoUrls] = useState<string[]>([""]);
   const [videoTitle, setVideoTitle] = useState("");
   const [videoUrl, setVideoUrl] = useState("");
@@ -755,6 +757,22 @@ export function Composer({
             aria-label="Write a post"
             className="w-full min-w-0 resize-none break-words bg-transparent text-base leading-6 text-vk-text outline-none placeholder:text-vk-text-alt2 dark:text-vk-dark-text dark:placeholder:text-vk-dark-muted2 sm:text-[15px]"
           />
+        )}
+        {showBodyField && (
+          <div className="mt-1 flex items-center gap-2">
+            <button type="button" aria-label="Add emoji" aria-expanded={emojiOpen} onClick={() => setEmojiOpen((v) => !v)} className="dx-icon-btn min-h-11 min-w-11 text-lg">🙂</button>
+            <span className="ml-auto text-xs tabular-nums text-vk-text-alt2" aria-live="polite">{body.length}/{MAX_BODY}</span>
+          </div>
+        )}
+        {emojiOpen && showBodyField && (
+          <div className="flex flex-wrap gap-1" role="group" aria-label="Emoji picker">
+            {["😀","😂","❤️","🔥","👏","🎉","😮","😢","👍","🙏","✨","🚀"].map((e) => (
+              <button key={e} type="button" aria-label={`Insert ${e}`} className="min-h-11 min-w-11 rounded-full text-xl hover:bg-black/5 dark:hover:bg-white/10" onClick={() => setBody((b) => (b + e).slice(0, MAX_BODY))}>{e}</button>
+            ))}
+          </div>
+        )}
+        {showBodyField && /(^|\s)[@#][\w]*$/.test(body) && (
+          <p className="mt-1 text-xs text-vk-text-alt2">Tip: keep typing a {body.trimEnd().endsWith("@") || /@[\w]*$/.test(body) ? "username to mention someone" : "tag to add a hashtag"} — mentions and hashtags become links when you post.</p>
         )}
 
         {format === "photo" && (
