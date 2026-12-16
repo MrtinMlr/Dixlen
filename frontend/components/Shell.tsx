@@ -12,6 +12,7 @@ import { BootSplash } from "./BootSplash";
 import { normalizePathname } from "../lib/pathname";
 import { getRealToken } from "../lib/real-api";
 import { loginHref } from "../lib/login-href";
+import { GuestBanner } from "./GuestBanner";
 
 // Shared shell (2026-12-06 rebuild): a slim top bar on EVERY app
 // page (logo, persistent search, notifications bell, avatar menu —
@@ -327,6 +328,9 @@ export function Shell({ children }: { children: React.ReactNode }) {
               : "pb-[calc(5.5rem+env(safe-area-inset-bottom))]"
           }`}
         >
+          {/* Not inside a chat thread: it is full-height and its
+              composer owns the bottom edge. */}
+          {!isThread && <GuestBanner className="mb-4" />}
           <div key={pathname} className="dx-page-in min-w-0 max-w-full">
             {children}
           </div>

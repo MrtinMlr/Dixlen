@@ -264,9 +264,11 @@ function normalizeSearchHashtags(raw: unknown): SearchHashtag[] | null {
           count:
             typeof row.count === "number"
               ? row.count
-              : typeof row.posts_count === "number"
-                ? row.posts_count
-                : 0,
+              : typeof row.post_count === "number"
+                ? row.post_count
+                : typeof row.posts_count === "number"
+                  ? row.posts_count
+                  : 0,
         });
       }
     }
@@ -331,6 +333,7 @@ export async function searchAll(query: string): Promise<SearchResults> {
       users?: SocialUser[];
       posts?: RealPost[];
       groups?: unknown;
+      channels?: unknown;
       hashtags?: unknown;
       tags?: unknown;
     }>(`/search?q=${encodeURIComponent(q)}`);
@@ -352,10 +355,24 @@ export async function searchAll(query: string): Promise<SearchResults> {
       groups: [],
       hashtags: [],
     };
-    // Groups/hashtags: server fields when the backend sends them
-    // (parallel audit work), honest client fallbacks until then.
+    // Groups + channels: the backend returns them as separate
+    // arrays; the UI has one Groups tab whose rows already label
+    // group vs channel, so merge (deduped) instead of dropping
+    // channels. Honest client fallback (my groups) only when the
+    // server sends neither field.
     const serverGroups = normalizeSearchGroups(res.groups);
-    result.groups = serverGroups ?? (await myGroupsMatching(q));
+    const serverChannels = normalizeSearchGroups(res.channels);
+    if (serverGroups === null && serverChannels === null) {
+      result.groups = await myGroupsMatching(q);
+    } else {
+      const seen = new Set<string>();
+      result.groups = [...(serverGroups ?? []), ...(serverChannels ?? [])]
+        .filter((g) => {
+          if (seen.has(g.conversation_id)) return false;
+          seen.add(g.conversation_id);
+          return true;
+        });
+    }
     const serverTags = normalizeSearchHashtags(res.hashtags ?? res.tags);
     result.hashtags =
       serverTags && serverTags.length > 0

@@ -1052,18 +1052,18 @@ export default function SettingsPage() {
           },
           {
             id: "recovery-code", label: "Recovery code",
-            sub: "The only way back in if you forget your password",
+            sub: realUser?.is_guest ? "Not available for guest accounts" : "The only way back in if you forget your password",
             icon: <IconLock className={iconCls} />, tile: "#e8930c",
             keywords: "recovery code password forgot reset security", panel: "recovery-code",
           },
           {
-            id: "change-password", label: "Change password", sub: "Signs out every other device",
+            id: "change-password", label: "Change password", sub: realUser?.is_guest ? "Guest accounts have no password" : "Signs out every other device",
             icon: <IconLock className={iconCls} />, tile: "#615dfa",
             keywords: "change password security sign out devices sessions", panel: "change-password",
           },
           {
             id: "two-factor", label: "Two-factor authentication",
-            sub: "6-digit code from an authenticator app",
+            sub: realUser?.is_guest ? "Not available for guest accounts" : "6-digit code from an authenticator app",
             icon: <IconLock className={iconCls} />, tile: "#2f7de1",
             keywords: "two factor 2fa totp authenticator code security login", panel: "two-factor",
           },
@@ -1195,7 +1195,7 @@ export default function SettingsPage() {
         rows: [
           {
             id: "delete-account", label: "Delete account",
-            sub: "Permanently delete your account and data",
+            sub: realUser?.is_guest ? "Guest accounts expire on their own" : "Permanently delete your account and data",
             icon: <IconDelete className={iconCls} />, tile: "#e5484d",
             keywords: "delete account remove erase danger permanent close",
             danger: true, panel: "delete-account",
@@ -1255,7 +1255,43 @@ export default function SettingsPage() {
     );
   }
 
+  // Guest accounts (backend 0026) have no password, recovery code
+  // or 2FA and cannot be deleted; the server answers those routes
+  // 403 guest_restricted. Show the limitation up front with the
+  // create-account path instead of a form that can only fail.
+  const isGuest = Boolean(realUser?.is_guest);
+  const guestRestrictedNote = (what: string) => (
+    <div className="space-y-3">
+      <p className="text-sm leading-6 text-vk-text-alt dark:text-vk-dark-muted">
+        {what} is not available for guest accounts. A guest session
+        has no password to protect, so there is nothing for it to
+        guard. Create an account to keep your session and unlock it;
+        guest posts and follows do not move over yet.
+      </p>
+      <Link href="/register" className="dx-btn dx-btn-primary min-h-11 px-5">
+        Create account
+      </Link>
+    </div>
+  );
+
   const panelBody = (id: string): React.ReactNode => {
+    if (
+      isGuest &&
+      (id === "recovery-code" ||
+        id === "change-password" ||
+        id === "two-factor" ||
+        id === "delete-account")
+    ) {
+      return guestRestrictedNote(
+        id === "recovery-code"
+          ? "A recovery code"
+          : id === "change-password"
+            ? "Changing a password"
+            : id === "two-factor"
+              ? "Two-factor authentication"
+              : "Account deletion",
+      );
+    }
     switch (id) {
       case "edit-profile":
         return (

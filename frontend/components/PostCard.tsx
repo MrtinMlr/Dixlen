@@ -45,6 +45,9 @@ import {
 } from "../lib/social-api";
 import { Avatar } from "./Avatar";
 import { LinkPreviewCard } from "./LinkPreviewCard";
+import { FounderBadge } from "./FounderBadge";
+import { RichText } from "./RichText";
+import { QuotePostDialog, QuotedPostCard, splitQuotedLink } from "./QuotePost";
 import { useOverlayFocus } from "../lib/use-overlay-focus";
 import { EditCaptionDialog, menuOpensUp } from "./OwnPostMenu";
 import { PostComments } from "./PostComments";
@@ -760,6 +763,7 @@ export function PostCard({
   const [actionError, setActionError] = useState("");
   const [linkCopied, setLinkCopied] = useState(false);
   const [shareOpen, setShareOpen] = useState(false);
+  const [quoteOpen, setQuoteOpen] = useState(false);
   const [shareCount, setShareCount] = useState<number | null>(null);
   // Double-tap heart burst on feed media + like-button pop.
   const [burst, setBurst] = useState<{ x: number; y: number; key: number } | null>(null);
@@ -1361,7 +1365,11 @@ export function PostCard({
       : post.visibility === "close_friends"
         ? "Close Friends only"
         : null;
-  const displayBody = captionOverride ?? post.body;
+  // A quote post's caption ends with the quoted post's link; the
+  // link renders as an embedded card, not raw URL text.
+  const { text: displayBody, quotedId } = splitQuotedLink(
+    captionOverride ?? post.body ?? "",
+  );
   const mediaCount =
     (post.media ? 1 : 0) +
     (realPost?.media_url && realPost.media_type?.startsWith("video/") ? 1 : 0) +
@@ -1509,6 +1517,7 @@ export function PostCard({
                 </Link>
                 {(realPost?.author.is_bot ||
                   botForUsername(post.author.username)) && <AiBadge />}
+                <FounderBadge username={post.author.username} />
                 {post.author.verified && (
                   <IconVerified className="h-4 w-4 shrink-0" aria-label="Verified" />
                 )}
@@ -1535,6 +1544,7 @@ export function PostCard({
                 </Link>
                 {(realPost?.author.is_bot ||
                   botForUsername(post.author.username)) && <AiBadge />}
+                <FounderBadge username={post.author.username} />
                 {post.author.verified && (
                   <IconVerified className="h-4 w-4 shrink-0" aria-label="Verified" />
                 )}
@@ -1643,6 +1653,23 @@ export function PostCard({
                   >
                     Copy link
                   </button>
+                  {realPost && (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setMenuOpen(false);
+                        if (!me || !realUser) {
+                          router.push(loginHref);
+                          return;
+                        }
+                        setQuoteOpen(true);
+                      }}
+                      className="dx-menu-item"
+                    >
+                      Quote {kindNoun}
+                    </button>
+                  )}
                   {(captionOverride ?? post.body) && (
                     <button
                       type="button"
@@ -1941,22 +1968,27 @@ export function PostCard({
         </div>
       )}
 
-      {showBody && !feed &&
-        (pathname.startsWith("/posts/") ? (
-          <p className={`mt-2 whitespace-pre-wrap break-words text-[15px] leading-6 text-vk-text dark:text-vk-dark-text ${feed ? "px-3" : ""}`}>
-            {displayBody}
-          </p>
-        ) : (
-          // Tapping a text post opens its detail page (with real
-          // comments), never the reels player.
-          <Link
-            href={detailHref}
-            aria-label="Open post"
-            className={`mt-2 block whitespace-pre-wrap break-words text-[15px] leading-6 text-vk-text dark:text-vk-dark-text ${feed ? "px-3" : ""}`}
-          >
-            {displayBody}
-          </Link>
-        ))}
+      {showBody && !feed && (
+        // Mentions/hashtags/URLs inside the caption are real links,
+        // so the body cannot itself be an anchor (nested links).
+        // Tapping plain caption text still opens the detail page.
+        <p
+          onClick={
+            pathname.startsWith("/posts/")
+              ? undefined
+              : (e) => {
+                  if ((e.target as HTMLElement).closest("a")) return;
+                  router.push(detailHref);
+                }
+          }
+          className={`mt-2 whitespace-pre-wrap break-words text-[15px] leading-6 text-vk-text dark:text-vk-dark-text ${pathname.startsWith("/posts/") ? "" : "cursor-pointer"}`}
+        >
+          <RichText text={displayBody} />
+        </p>
+      )}
+      {!feed && quotedId && quotedId !== effectivePostId && (
+        <QuotedPostCard quotedId={quotedId} />
+      )}
 
       <div
         className="relative touch-manipulation select-none [-webkit-touch-callout:none]"
@@ -2209,14 +2241,19 @@ export function PostCard({
         </button>
       </div>
 
-      {feed && showBody && (
+      {feed && (showBody || quotedId) && (
         <div className="px-3">
+          {showBody && (
           <p dir="auto" className={`break-words text-sm leading-6 text-vk-text dark:text-vk-dark-text ${captionExpanded ? "whitespace-pre-wrap" : "line-clamp-2"}`}>
             <Link href={profileHref(post.author.username)} className="font-bold hover:underline">
               {post.author.username}
             </Link>{" "}
-            {displayBody}
+            <RichText text={displayBody} />
           </p>
+          )}
+          {quotedId && quotedId !== effectivePostId && (
+            <QuotedPostCard quotedId={quotedId} />
+          )}
           {displayBody.length > 90 && (
             <button type="button" onClick={() => setCaptionExpanded((v) => !v)} className="min-h-11 text-sm text-vk-text-alt transition-opacity hover:opacity-70 dark:text-vk-dark-muted">
               {captionExpanded ? "less" : "more"}
@@ -2278,9 +2315,18 @@ export function PostCard({
         />
       )}
 
+      {quoteOpen && realPost && (
+        <QuotePostDialog
+          quotedId={effectivePostId}
+          quotedAuthor={post.author.username}
+          shareUrl={shareUrl}
+          onClose={() => setQuoteOpen(false)}
+        />
+      )}
+
       {editingCaption && (
         <EditCaptionDialog
-          post={{ id: effectivePostId, caption: displayBody }}
+          post={{ id: effectivePostId, caption: captionOverride ?? post.body }}
           onClose={() => setEditingCaption(false)}
           onSaved={(caption) => setCaptionOverride(caption)}
         />

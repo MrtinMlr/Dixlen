@@ -263,7 +263,7 @@ export function StoryViewer({
     if (story?.id) onViewedRef.current(story.id);
     // story object identity changes when parents remap their list;
     // only the id is a new view.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+     
   }, [story?.id]);
 
   // A half-typed reply belongs to the story it was typed against.

@@ -7,6 +7,7 @@ import { PostCard } from "./PostCard";
 import { StoriesRow } from "./Stories";
 import { PullToRefresh } from "./PullToRefresh";
 import { Avatar } from "./Avatar";
+import { EmptyState } from "./EmptyState";
 import type { PostView } from "../lib/api";
 import { useAuth } from "../lib/auth";
 import { AiBadge } from "../lib/bot-avatar";
@@ -1101,15 +1102,11 @@ export function FeedClient({ q }: FeedClientProps) {
           !tabError &&
           visiblePosts.length === 0 && (
           <>
-            <div className="px-4 py-10 text-center">
-              <h2 className="text-base font-bold text-vk-text dark:text-vk-dark-text">
-                {emptyState.title}
-              </h2>
-              <p className="mx-auto mt-1 max-w-sm text-sm leading-6 text-vk-text-alt dark:text-vk-dark-muted">
-                {emptyState.body}
-              </p>
-              {emptyState.action}
-            </div>
+            <EmptyState
+              title={emptyState.title}
+              body={emptyState.body}
+              action={emptyState.action}
+            />
             {/* On narrow screens the rail is hidden, so suggestions
                 ride under the empty state instead. */}
             <div className="px-3 pb-6">{suggestedSection}</div>

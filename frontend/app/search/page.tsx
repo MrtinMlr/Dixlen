@@ -11,6 +11,8 @@ import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { Avatar } from "../../components/Avatar";
+import { EmptyState } from "../../components/EmptyState";
+import { FounderBadge } from "../../components/FounderBadge";
 import { RealPostTile } from "../../components/ProfileTabs";
 import { SafeImage, SafeVideo } from "../../components/SafeMedia";
 import { RECENT_SEARCHES_KEY } from "../../components/SearchBar";
@@ -627,6 +629,7 @@ function SearchInner() {
               {displayName || username}
             </span>
             {isBot && <AiBadge />}
+            <FounderBadge username={username} />
           </span>
           <span className="block break-words text-[13px] leading-snug text-vk-text-alt dark:text-vk-dark-muted">
             {subtitle}
@@ -822,24 +825,27 @@ function SearchInner() {
             ))}
           </ExploreGrid>
         ) : (
-          <div className="py-12 text-center">
-            <p className="text-sm text-vk-text-alt dark:text-vk-dark-muted">
-              {exploreError
-                ? "Reels could not be loaded. Check your connection."
-                : "No reels yet. Nothing has been published on Dixlen yet. Be the first."}
-            </p>
-            <button
-              type="button"
-              onClick={() =>
-                exploreError
-                  ? void loadExplore()
-                  : window.dispatchEvent(new Event("dixlen:create"))
-              }
-              className="dx-btn dx-btn-primary mt-4 min-h-11 px-5"
-            >
-              {exploreError ? "Try again" : "Create with +"}
-            </button>
-          </div>
+          <EmptyState
+            title={exploreError ? "Reels could not be loaded" : "No reels yet"}
+            body={
+              exploreError
+                ? "Check your connection and try again."
+                : "Nothing has been published on Dixlen yet. Be the first."
+            }
+            action={
+              <button
+                type="button"
+                onClick={() =>
+                  exploreError
+                    ? void loadExplore()
+                    : window.dispatchEvent(new Event("dixlen:create"))
+                }
+                className="dx-btn dx-btn-primary mt-5 min-h-11 px-5"
+              >
+                {exploreError ? "Try again" : "Create with +"}
+              </button>
+            }
+          />
         ))}
 
       {view === "search" && !trimmed && (
@@ -969,14 +975,19 @@ function SearchInner() {
           )}
 
           {!loading && !searchError && searchedQuery === trimmed && !hasRealResults && (
-            <div className="py-14 text-center">
-              <h2 className="text-base font-semibold text-vk-text dark:text-vk-dark-text">
-                No results for &ldquo;{trimmed}&rdquo;
-              </h2>
-              <p className="mt-1 text-sm text-vk-text-alt dark:text-vk-dark-muted">
-                Check the spelling, or try a shorter word.
-              </p>
-            </div>
+            <EmptyState
+              title={`No results for “${trimmed}”`}
+              body="Check the spelling, or try a shorter word. People, posts, groups, channels and hashtags are all searched."
+              action={
+                <button
+                  type="button"
+                  onClick={backToExplore}
+                  className="dx-btn dx-btn-primary mt-5 min-h-11 px-5"
+                >
+                  Back to Explore
+                </button>
+              }
+            />
           )}
 
           {hasRealResults && !searchError && (
@@ -994,7 +1005,7 @@ function SearchInner() {
                     ["all", "All"],
                     ["people", "People"],
                     ["posts", "Posts"],
-                    ["groups", "Groups"],
+                    ["groups", "Groups & channels"],
                     ["hashtags", "Hashtags"],
                   ] as const
                 ).map(([key, label]) => (
@@ -1121,7 +1132,10 @@ function SearchInner() {
                         onClick={() => {
                           saveRecent(trimmed);
                           router.push(
-                            `/reels?id=${encodeURIComponent(post.id)}`,
+                            post.kind === "reel" ||
+                              post.media_type?.startsWith("video/")
+                              ? `/reels?id=${encodeURIComponent(post.id)}`
+                              : `/posts/${encodeURIComponent(post.id)}`,
                           );
                         }}
                         className="flex min-h-14 w-full items-center gap-3 rounded-xl px-2 py-2 text-left transition-colors hover:bg-vk-highlight dark:hover:bg-vk-dark-alt"

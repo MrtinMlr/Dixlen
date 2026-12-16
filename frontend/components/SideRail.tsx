@@ -121,7 +121,8 @@ export function SideRail() {
   // shapes (/profile, /@you, /u/you, /u/?username=you — usernames
   // compare case-insensitively, the redirect lowercases).
   // Notifications lives in desktop More / mobile header + profile menu.
-  const searchActive = isActive("/search") || isActive("/discover");
+  const searchActive =
+    isActive("/search") || isActive("/discover") || isActive("/explore");
   const reelsActive = isActive("/reels");
   // Reels chrome follows the theme (light bar in light mode, black
   // in dark) -- theme from the single store, never a local mirror.

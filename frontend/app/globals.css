@@ -1112,3 +1112,6 @@ html.dx-reduce-motion .dx-icon-btn:active,
 html.dx-reduce-motion .dx-chip:active {
   transform: none;
 }
+
+/* tabular numbers for counts */
+body{font-variant-numeric:tabular-nums}

@@ -135,6 +135,23 @@ export function TopBar() {
           <IconPlus className="h-6 w-6" />
         </button>
 
+        {/* Theme toggle: visible in the bar, not buried in the
+            avatar menu (it stays in the menu too). */}
+        <button
+          type="button"
+          onClick={() => toggleTheme()}
+          aria-label={theme === "dark" ? "Switch to light mode" : "Switch to dark mode"}
+          aria-pressed={theme === "dark"}
+          title={theme === "dark" ? "Light mode" : "Dark mode"}
+          className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full text-vk-text-alt transition-colors hover:bg-vk-highlight hover:text-vk-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-vk-violet dark:text-vk-dark-muted dark:hover:bg-vk-dark-alt dark:hover:text-vk-dark-text"
+        >
+          {theme === "dark" ? (
+            <IconSun className="h-[22px] w-[22px]" />
+          ) : (
+            <IconMoon className="h-[22px] w-[22px]" />
+          )}
+        </button>
+
         {/* Notifications bell */}
         <Link
           href="/notifications"

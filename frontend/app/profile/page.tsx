@@ -2,6 +2,8 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { Avatar } from "../../components/Avatar";
+import { FounderBadge } from "../../components/FounderBadge";
+import { RichText } from "../../components/RichText";
 import { EditProfile } from "../../components/EditProfile";
 import { FollowListSheet } from "../../components/FollowList";
 import { Highlights } from "../../components/Highlights";
@@ -204,15 +206,21 @@ function RealProfile() {
       </div>
 
       <div className="px-1 pt-4">
-        <h1 className="truncate text-[15px] font-bold text-vk-text dark:text-vk-dark-text">
-          {displayName || realUser.username}
+        <h1 className="flex min-w-0 items-center gap-2 text-[15px] font-bold text-vk-text dark:text-vk-dark-text">
+          <span className="truncate">{displayName || realUser.username}</span>
+          <FounderBadge username={realUser.username} />
+          {realUser.is_guest && (
+            <span className="inline-flex shrink-0 items-center rounded-full bg-vk-highlight px-2 py-0.5 text-[11px] font-bold leading-4 text-vk-text-alt dark:bg-vk-dark-alt dark:text-vk-dark-muted">
+              Guest
+            </span>
+          )}
         </h1>
         <p className="text-sm text-vk-text-alt dark:text-vk-dark-muted">
           @{realUser.username} · Joined {joined}
         </p>
         {bio ? (
-          <p className="mt-1 whitespace-pre-wrap text-sm leading-6 text-vk-text dark:text-vk-dark-text">
-            {bio}
+          <p className="mt-1 whitespace-pre-wrap break-words text-sm leading-6 text-vk-text dark:text-vk-dark-text">
+            <RichText text={bio} />
           </p>
         ) : (
           <p className="mt-1 text-sm text-vk-text-alt dark:text-vk-dark-muted">

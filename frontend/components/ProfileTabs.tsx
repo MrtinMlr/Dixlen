@@ -36,6 +36,7 @@ import { fmtK } from "../lib/api";
 import { SafeImage, SafeVideo } from "./SafeMedia";
 import { useAuth } from "../lib/auth";
 import { OwnPostTileMenu } from "./OwnPostMenu";
+import { EmptyState } from "./EmptyState";
 
 export type ProfileTabKey = "posts" | "reels" | "reposts" | "shop";
 
@@ -105,15 +106,7 @@ export function ProfileEmpty({
   body: string;
   action?: React.ReactNode;
 }) {
-  return (
-    <div className="px-6 py-14 text-center">
-      <p className="text-base font-bold text-vk-text dark:text-vk-dark-text">{title}</p>
-      <p className="mx-auto mt-1 max-w-xs text-sm leading-6 text-vk-text-alt dark:text-vk-dark-muted">
-        {body}
-      </p>
-      {action}
-    </div>
-  );
+  return <EmptyState title={title} body={body} action={action} />;
 }
 
 export function ReelsPanel({ username }: { username: string; real?: boolean }) {
@@ -236,7 +229,19 @@ export function RepostsPanel({
     return (
       <ProfileEmpty
         title="No reposts yet"
-        body={error || `Posts @${username} reposts will show up here.`}
+        body={
+          error ||
+          (isOwnPanel
+            ? "Tap the repost icon on any post and it will show up here."
+            : `Posts @${username} reposts will show up here.`)
+        }
+        action={
+          !error && isOwnPanel ? (
+            <Link href="/search" className="dx-btn dx-btn-primary mt-5 min-h-11 px-5">
+              Explore posts
+            </Link>
+          ) : undefined
+        }
       />
     );
   }

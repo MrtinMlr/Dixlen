@@ -18,6 +18,7 @@ export const PUBLIC_LINKS: Array<[string, string]> = [
   ["/privacy", "Privacy"],
   ["/terms", "Terms"],
   ["/transparency", "Transparency"],
+  ["/status", "Status"],
 ];
 
 export function PublicFooter({ current }: { current?: string }) {

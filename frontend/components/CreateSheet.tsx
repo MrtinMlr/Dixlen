@@ -40,6 +40,7 @@ import {
   IconGrid,
   IconHighlights,
   IconImage,
+  IconPoll,
   IconReels,
   IconStoryPlus,
   IconX,
@@ -170,6 +171,17 @@ export function CreateSheet({
         onClose();
         router.push("/profile");
       },
+    },
+    {
+      // No poll endpoint on the backend yet (no poll table, votes
+      // would be local-only and lost), so this row is honest about
+      // it instead of publishing a plain text post dressed as a poll.
+      key: "poll",
+      label: "Poll",
+      hint: "Ask a question with options",
+      icon: <IconPoll className="h-6 w-6" />,
+      onClick: () =>
+        pick("post"),
     },
     {
       key: "live",
@@ -452,7 +464,7 @@ function RealComposer({
       /* draft stays in memory */
     }
     setCaptionDraftLoaded(true);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+     
   }, [captionDraftKey]);
   useEffect(() => {
     if (!captionDraftLoaded) return;

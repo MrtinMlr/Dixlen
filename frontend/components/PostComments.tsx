@@ -23,6 +23,8 @@ import {
 import { profileHref } from "../lib/profile-link";
 import { RealApiError } from "../lib/real-api";
 import { Avatar } from "./Avatar";
+import { FounderBadge } from "./FounderBadge";
+import { RichText } from "./RichText";
 import { IconDelete } from "./icons";
 
 export function PostComments({
@@ -279,6 +281,7 @@ export function PostComments({
                   >
                     {comment.author.display_name || comment.author.username}
                   </Link>{" "}
+                  <FounderBadge username={comment.author.username} />{" "}
                   <span className={muted}>
                     @{comment.author.username} ·{" "}
                     {timeAgo(new Date(comment.created_at).toISOString())}
@@ -287,7 +290,7 @@ export function PostComments({
                 <p
                   className={`mt-0.5 whitespace-pre-wrap break-words text-[15px] leading-5 ${bodyText}`}
                 >
-                  {comment.body}
+                  <RichText text={comment.body} />
                 </p>
                 {realUser && !comment.id.startsWith("temp-") && (
                   <button

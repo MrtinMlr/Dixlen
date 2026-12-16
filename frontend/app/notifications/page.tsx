@@ -14,6 +14,7 @@ import Link from "next/link";
 import { useCallback, useEffect, useState } from "react";
 import { Avatar } from "../../components/Avatar";
 import { PageBanner } from "../../components/PageBanner";
+import { EmptyState } from "../../components/EmptyState";
 import { SafeImage, SafeVideo } from "../../components/SafeMedia";
 import {
   IconChat,
@@ -343,22 +344,21 @@ export default function NotificationsPage() {
       )}
 
       {signedIn && !error && !loading && items.length === 0 && (
-        <div className="dx-card px-6 py-12 text-center">
-          <h2 className="text-base font-bold text-vk-text dark:text-vk-dark-text">
-            No notifications yet
-          </h2>
-          <p className="mx-auto mt-1 max-w-sm text-sm leading-6 text-vk-text-alt dark:text-vk-dark-muted">
-            When someone likes your post, follows you, reposts you,
-            comments or sends you a message, it will show up here.
-          </p>
-          <div className="mt-5 flex flex-wrap justify-center gap-2">
-            <Link href="/" className="dx-btn dx-btn-primary">
-              Go to your feed
-            </Link>
-            <Link href="/members" className="dx-btn dx-btn-secondary">
-              Find people
-            </Link>
-          </div>
+        <div className="dx-card">
+          <EmptyState
+            title="No notifications yet"
+            body="When someone likes your post, follows you, reposts you, comments or sends you a message, it will show up here."
+            action={
+              <div className="mt-5 flex flex-wrap justify-center gap-2">
+                <Link href="/" className="dx-btn dx-btn-primary min-h-11 px-5">
+                  Go to your feed
+                </Link>
+                <Link href="/members" className="dx-btn dx-btn-secondary min-h-11 px-5">
+                  Find people
+                </Link>
+              </div>
+            }
+          />
         </div>
       )}
 

@@ -1,5 +1,6 @@
 import Link from "next/link";
 import { PublicPage, PublicSection } from "../../components/PublicPage";
+import FaqSearch from "./FaqSearch";
 
 export const metadata = {
   title: "FAQ | Dixlen",
@@ -17,7 +18,7 @@ export default function FaqPage() {
       intro="Short answers, in plain language. If yours is not here, the Contact page says how to ask."
       current="/faq"
     >
-      <PublicSection title="What is Dixlen?">
+      <FaqSearch><PublicSection title="What is Dixlen?">
         <p>
           A community built around small groups and real conversation:
           posts, reels, stories, notes, groups, channels, and direct
@@ -138,6 +139,6 @@ export default function FaqPage() {
           password or recovery code in a report.
         </p>
       </PublicSection>
-    </PublicPage>
+    </FaqSearch></PublicPage>
   );
 }

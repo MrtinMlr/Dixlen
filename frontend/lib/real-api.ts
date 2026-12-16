@@ -57,6 +57,9 @@ export interface RealUser {
   avatar_url?: string | null;
   is_bot?: boolean;
   is_guest?: boolean;
+  /** Guest accounts only: epoch ms when the session expires. */
+  guest_expires_at?: number | null;
+  bio_links?: string[]; cover_url?: string|null; is_founder?: boolean;
   created_at: number;
 }
 
@@ -583,6 +586,7 @@ export async function realLogout(): Promise<void> {
   }
 }
 
+export async function realApi<T>(path:string,options:{method?:string;body?:unknown;auth?:boolean}={}):Promise<T>{return request<T>(path,options);}
 async function request<T>(
   path: string,
   options: { method?: string; body?: unknown; auth?: boolean } = {},

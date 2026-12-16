@@ -123,3 +123,6 @@ desktop, since most Dixlen use is on phones.
 Open a GitHub issue: what you did, what you expected, what happened
 instead. Screenshots help. Never post your password or recovery code —
 nobody from Dixlen will ever ask for them.
+
+## Finding a first issue
+Labels: `good first issue` (small, self-contained, no production access, acceptance criteria stated), `help wanted`, `bug`, `enhancement`, `documentation`, `frontend`, `backend`, `needs discussion`. Maintainers create labels in GitHub settings and tag good first issues with clear scope.

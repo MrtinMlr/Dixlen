@@ -6,6 +6,7 @@ import { useEffect, useRef, useState } from "react";
 import { useAuth } from "../lib/auth";
 import { normalizePathname } from "../lib/pathname";
 import { useUnread } from "../lib/useUnread";
+import { toggleTheme, useTheme } from "../lib/theme";
 import { useOverlayFocus } from "../lib/use-overlay-focus";
 import {
   IconArchive,
@@ -19,8 +20,10 @@ import {
   IconLogout,
   IconMembers,
   IconMenu,
+  IconMoon,
   IconPlus,
   IconSettings,
+  IconSun,
   IconUsers,
 } from "./icons";
 
@@ -72,6 +75,7 @@ export function MobileHeader() {
   const router = useRouter();
   const { user, logout } = useAuth();
   const { notifications } = useUnread();
+  const theme = useTheme();
   const [menuOpen, setMenuOpen] = useState(false);
   const [confirmingLogout, setConfirmingLogout] = useState(false);
   const menuButtonRef = useRef<HTMLButtonElement>(null);
@@ -149,10 +153,10 @@ export function MobileHeader() {
           </p>
         </div>
         {/* Account menu: everything secondary must be reachable on
-            mobile — Settings, Notifications, Groups, Contacts and
-            Create live here (bottom nav has no More item, Martin
-            2026-12-13). No My profile (you are on it), no theme
-            toggle (it lives in Settings). */}
+            mobile — Settings, Notifications, Groups, Contacts,
+            Create and the theme toggle live here (bottom nav has no
+            More item, Martin 2026-12-13). No My profile (you are
+            on it). */}
         <Link
           href="/settings"
           onClick={() => setMenuOpen(false)}
@@ -161,6 +165,19 @@ export function MobileHeader() {
           <IconSettings className="h-5 w-5 text-vk-text-alt dark:text-vk-dark-muted" />
           Settings
         </Link>
+        <button
+          type="button"
+          onClick={() => toggleTheme()}
+          aria-pressed={theme === "dark"}
+          className="dx-menu-item w-full text-left"
+        >
+          {theme === "dark" ? (
+            <IconSun className="h-5 w-5 text-vk-text-alt dark:text-vk-dark-muted" />
+          ) : (
+            <IconMoon className="h-5 w-5 text-vk-text-alt dark:text-vk-dark-muted" />
+          )}
+          {theme === "dark" ? "Light mode" : "Dark mode"}
+        </button>
         <Link
           href="/notifications"
           onClick={() => setMenuOpen(false)}
@@ -298,6 +315,19 @@ export function MobileHeader() {
         <span className="dx-wordmark min-w-0 flex-1 truncate text-center text-[23px] font-extrabold">
           Dixlen
         </span>
+        <button
+          type="button"
+          onClick={() => toggleTheme()}
+          aria-label={theme === "dark" ? "Switch to light mode" : "Switch to dark mode"}
+          aria-pressed={theme === "dark"}
+          className={iconBtn}
+        >
+          {theme === "dark" ? (
+            <IconSun className="h-6 w-6" />
+          ) : (
+            <IconMoon className="h-6 w-6" />
+          )}
+        </button>
         <Link
           href="/notifications"
           aria-label={`Notifications, ${notifications} unread`}

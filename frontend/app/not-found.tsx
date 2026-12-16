@@ -32,20 +32,42 @@ function parsePostRedirect(pathname: string, search: string): string | null {
   return `/posts/?id=${encodeURIComponent(id)}${rest ? `&${rest}` : ""}`;
 }
 
+/** Alias routes people type: /explore, /create, /settings/profile. */
+function parseAliasRedirect(pathname: string, search: string): string | null {
+  let path = pathname || "/";
+  if (path.startsWith("/Dixlen/")) path = path.slice("/Dixlen".length);
+  if (path.length > 1 && path.endsWith("/")) path = path.slice(0, -1);
+  const params = new URLSearchParams(search.startsWith("?") ? search.slice(1) : search);
+  if (path === "/explore" || path === "/discover") {
+    const q = params.get("q");
+    return q ? `/search?q=${encodeURIComponent(q)}` : "/search";
+  }
+  if (path === "/create") {
+    const kind = params.get("kind");
+    return kind ? `/create/?kind=${encodeURIComponent(kind)}` : "/create/";
+  }
+  if (path === "/settings/profile") return "/settings#edit-profile";
+  return null;
+}
+
 export default function NotFound() {
-  const [redirecting, setRedirecting] = useState<"profile" | "post" | null>(null);
+  const [redirecting, setRedirecting] = useState<"profile" | "post" | "page" | null>(null);
 
   useEffect(() => {
     const postTarget = parsePostRedirect(
       window.location.pathname,
       window.location.search,
     );
-    const target = postTarget ?? parseProfileRedirect(
+    const aliasTarget = parseAliasRedirect(
       window.location.pathname,
       window.location.search,
     );
+    const target =
+      postTarget ??
+      aliasTarget ??
+      parseProfileRedirect(window.location.pathname, window.location.search);
     if (!target) return;
-    setRedirecting(postTarget ? "post" : "profile");
+    setRedirecting(postTarget ? "post" : aliasTarget ? "page" : "profile");
     const base = window.location.pathname.startsWith("/Dixlen/")
       ? "/Dixlen"
       : "";
@@ -57,11 +79,11 @@ export default function NotFound() {
       <div
         className="flex min-h-[50dvh] flex-col items-center justify-center gap-4 px-4"
         aria-busy="true"
-        aria-label={redirecting === "post" ? "Opening post" : "Opening profile"}
+        aria-label={redirecting === "post" ? "Opening post" : redirecting === "page" ? "Opening page" : "Opening profile"}
       >
         <span className="h-6 w-6 animate-spin rounded-full border-[3px] border-vk-border border-t-vk-violet dark:border-vk-dark-border dark:border-t-vk-violet" />
         <p className="text-sm font-medium text-vk-text-alt dark:text-vk-dark-muted">
-          {redirecting === "post" ? "Opening post…" : "Opening profile…"}
+          {redirecting === "post" ? "Opening post…" : redirecting === "page" ? "Opening page…" : "Opening profile…"}
         </p>
       </div>
     );
@@ -75,9 +97,14 @@ export default function NotFound() {
       <p className="mx-auto mt-2 max-w-md text-sm leading-6 text-vk-text-alt dark:text-vk-dark-muted">
         The link may be old, or the page may have moved.
       </p>
-      <Link href="/" className="dx-btn dx-btn-primary mt-6">
-        Go to the feed
-      </Link>
+      <div className="mt-6 flex flex-wrap justify-center gap-2">
+        <Link href="/" className="dx-btn dx-btn-primary min-h-11 px-5">
+          Go to the feed
+        </Link>
+        <Link href="/search" className="dx-btn dx-btn-secondary min-h-11 px-5">
+          Explore
+        </Link>
+      </div>
     </div>
   );
 }

@@ -168,6 +168,8 @@ interface UserRow {
   // fetches it (publicUser only emits is_guest when present, so a
   // select that skipped the column never mislabels a guest).
   is_guest?: number;
+  bio_links?: string;
+  cover_key?: string | null;
   guest_expires_at?: number | null;
   // Private account (migration 0016); optional, not every select fetches it.
   is_private?: number;
@@ -557,6 +559,10 @@ function publicUser(row: UserRow, origin: string) {
     ...(row.is_guest === 1
       ? { guest_expires_at: row.guest_expires_at ?? null } : {}),
     is_private: row.is_private === 1,
+    bio_links: (()=>{try{return JSON.parse(row.bio_links||'[]')}catch{return[]}})(),
+    cover_key: row.cover_key ?? null,
+    cover_url: mediaUrl(origin, row.cover_key ?? null),
+    is_founder: row.username === 'mart1n',
     public_key: parsePublicKey(row.public_key),
     created_at: row.created_at,
     joined_at: row.created_at,
@@ -3516,6 +3522,14 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
         return error(request, env, 400, "bad_avatar",
           "Send avatar_key: null to remove the photo, or POST /me/avatar to upload one.");
       }
+      if (body.bio_links !== undefined) {
+        if (!Array.isArray(body.bio_links) || body.bio_links.length > 5 || body.bio_links.some((x:any)=>typeof x!=="string" || !/^https:\/\//.test(x) || x.length>300)) return error(request, env, 400, "bad_bio_links", "bio_links must be up to 5 https URLs.");
+        sets.push("bio_links = ?"); binds.push(JSON.stringify(body.bio_links));
+      }
+      if (body.cover_key !== undefined) {
+        if (body.cover_key !== null && (typeof body.cover_key!=="string" || !/^[A-Za-z0-9][A-Za-z0-9/_.-]*$/.test(body.cover_key))) return error(request, env, 400, "bad_cover", "cover_key must be an uploaded media key or null.");
+        sets.push("cover_key = ?"); binds.push(body.cover_key);
+      }
       if (sets.length === 0 && avatarField === undefined) return error(request, env, 400, "nothing_to_update", "Send display_name, bio, is_private and/or avatar_key: null.");
       if (sets.length > 0) {
         await env.DB.prepare(`UPDATE users SET ${sets.join(", ")} WHERE id = ?`).bind(...binds, me).run();
@@ -4605,6 +4619,62 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
     // derived from captions (no tag table): a "#tag" query matches
     // captions containing it, and the response carries the tag with
     // a visible-post count so the UI can render a tag row.
+
+    if (path === "/trending/hashtags" && method === "GET") {
+      const since = Date.now() - 7*24*3600*1000;
+      const {results} = await env.DB.prepare("SELECT caption FROM posts WHERE kind!='story' AND created_at>? ORDER BY created_at DESC LIMIT 500").bind(since).all<any>();
+      const counts=new Map<string,number>();
+      for(const r of results) for(const m of String(r.caption||"").toLowerCase().matchAll(/#([a-z0-9_\u0600-\u06ff]{1,64})/g)) counts.set(m[1],(counts.get(m[1])||0)+1);
+      return json(request, env, {hashtags:[...counts].map(([tag,post_count])=>({tag,post_count})).sort((a,b)=>b.post_count-a.post_count).slice(0,20)});
+    }
+    if (path === "/suggestions" && method === "GET") {
+      const {results:users} = await env.DB.prepare(`SELECT id,username,display_name,bio,avatar_key,is_bot,is_private,public_key,created_at,bio_links,cover_key FROM users WHERE id!=? AND COALESCE(is_guest,0)=0 AND id NOT IN (SELECT followee_id FROM follows WHERE follower_id=?) ORDER BY is_bot DESC, created_at DESC LIMIT 10`).bind(me,me).all<UserRow>().catch(()=>({results:[] as UserRow[]}));
+      const {results:groups} = await env.DB.prepare(`SELECT c.id,c.kind,c.title,c.avatar_key,(SELECT COUNT(*) FROM participants pp WHERE pp.conversation_id=c.id) AS member_count FROM conversations c WHERE c.kind IN ('group','channel') AND NOT EXISTS(SELECT 1 FROM participants pm WHERE pm.conversation_id=c.id AND pm.user_id=?) ORDER BY member_count DESC LIMIT 10`).bind(me).all<any>();
+      return json(request, env, {users:users.map(u=>publicUser(u,origin)), groups:groups.map((g:any)=>({...g,avatar_url:mediaUrl(origin,g.avatar_key??null)}))});
+    }
+    if (path === "/me/collections" && method === "GET") {
+      const {results} = await env.DB.prepare("SELECT c.*,(SELECT COUNT(*) FROM save_collection_items i WHERE i.collection_id=c.id) AS item_count FROM save_collections c WHERE user_id=? ORDER BY created_at DESC").bind(me).all<any>();
+      return json(request, env, {collections:results});
+    }
+    if (path === "/me/collections" && method === "POST") {
+      const body=await readJson(request); const name=String(body?.name||"").trim().slice(0,60);
+      if(!name) return error(request,env,400,"bad_name","name required");
+      const id=crypto.randomUUID(); await env.DB.prepare("INSERT INTO save_collections (id,user_id,name,created_at) VALUES (?,?,?,?)").bind(id,me,name,Date.now()).run();
+      return json(request,env,{collection:{id,name,item_count:0}},201);
+    }
+    const collMatch = path.match(/^\/me\/collections\/([^/]+)\/items$/);
+    if (collMatch && method === "POST") {
+      const body=await readJson(request);
+      const own=await env.DB.prepare("SELECT id FROM save_collections WHERE id=? AND user_id=?").bind(collMatch[1],me).first();
+      if(!own) return error(request,env,404,"not_found","Collection not found.");
+      await env.DB.prepare("INSERT OR IGNORE INTO save_collection_items (collection_id,post_id,created_at) VALUES (?,?,?)").bind(collMatch[1],String(body?.post_id||""),Date.now()).run();
+      return json(request,env,{ok:true});
+    }
+    const pollMatch = path.match(/^\/posts\/([^/]+)\/poll(?:\/vote)?$/);
+    if (pollMatch && (method==="GET"||method==="POST")) {
+      const poll:any=await env.DB.prepare("SELECT * FROM polls WHERE post_id=?").bind(pollMatch[1]).first();
+      if(!poll) return error(request,env,404,"not_found","No poll on this post.");
+      if(method==="POST"){const body=await readJson(request);await env.DB.prepare("INSERT INTO poll_votes (poll_id,user_id,option_id,created_at) VALUES (?,?,?,?) ON CONFLICT(poll_id,user_id) DO UPDATE SET option_id=excluded.option_id").bind(poll.id,me,String(body?.option_id||""),Date.now()).run();}
+      const {results:opts}=await env.DB.prepare("SELECT o.id,o.label,(SELECT COUNT(*) FROM poll_votes v WHERE v.option_id=o.id) AS votes FROM poll_options o WHERE poll_id=? ORDER BY position").bind(poll.id).all<any>();
+      const mine:any=await env.DB.prepare("SELECT option_id FROM poll_votes WHERE poll_id=? AND user_id=?").bind(poll.id,me).first();
+      return json(request,env,{poll:{...poll,options:opts,my_option_id:mine?.option_id??null}});
+    }
+    if (path === "/me/upgrade-guest" && method === "POST") {
+      const body=await readJson(request);
+      const row:any=await env.DB.prepare("SELECT is_guest FROM users WHERE id=?").bind(me).first();
+      if(!row?.is_guest) return error(request,env,400,"not_guest","Only guest accounts can upgrade.");
+      const username=String(body?.username||"").trim().toLowerCase();
+      const password=String(body?.password||"");
+      if(!/^[a-z0-9_]{3,30}$/.test(username)||username.startsWith("guest_")) return error(request,env,400,"bad_username","Choose a username 3-30 chars.");
+      if(password.length<8) return error(request,env,400,"bad_password","Password must be at least 8 characters.");
+      const taken=await env.DB.prepare("SELECT id FROM users WHERE username=? AND id!=?").bind(username,me).first();
+      if(taken) return error(request,env,409,"username_taken","Username taken.");
+      const hashed=await hashPassword(password);
+      const recoveryCode=generateRecoveryCode();
+      const recoveryCodeHash=await hashRecoveryCode(username, normalizeRecoveryCode(recoveryCode)!);
+      await env.DB.prepare("UPDATE users SET username=?,display_name=?,password_hash=?,password_salt=?,password_iterations=?,recovery_code_hash=?,is_guest=0,guest_expires_at=NULL WHERE id=?").bind(username,username,hashed.hash,hashed.salt,hashed.iterations,recoveryCodeHash,me).run();
+      return json(request,env,{ok:true,username,recovery_code:recoveryCode});
+    }
     if (path === "/search" && method === "GET") {
       const searchLimit = await checkRateLimit(env.DB, `search:${me}`, 60);
       if (!searchLimit.allowed) return rateLimited(request, env, searchLimit);
@@ -5152,11 +5222,12 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
         media_key: mediaKey, media_type: mediaType, created_at: nowMs,
         publish_at: publishAt, views: 0, external_share_count: 0,
         client_id: clientId, poster_key: posterKey,
+        quoted_post_id: typeof body.quoted_post_id==='string'?body.quoted_post_id:null,
       };
       try {
         await env.DB.prepare(
-          "INSERT INTO posts (id, author_id, kind, caption, media_key, media_type, created_at, publish_at, client_id, poster_key) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-        ).bind(post.id, post.author_id, post.kind, post.caption, post.media_key, post.media_type, post.created_at, post.publish_at, post.client_id, post.poster_key).run();
+          "INSERT INTO posts (id, author_id, kind, caption, media_key, media_type, created_at, publish_at, client_id, poster_key, quoted_post_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        ).bind(post.id, post.author_id, post.kind, post.caption, post.media_key, post.media_type, post.created_at, post.publish_at, post.client_id, post.poster_key, post.quoted_post_id).run();
       } catch (err) {
         // Lost the race against a concurrent submit with the same
         // client_id (unique index), or the INSERT committed but
@@ -5174,8 +5245,15 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
       // No post-insert reads: the author was fetched above and a
       // new post's counts/reactions are exactly zero/empty, so
       // nothing after the INSERT can turn success into a 500.
+      let poll:any=null;
+      if (body.poll && Array.isArray(body.poll.options) && body.poll.options.length>=2 && body.poll.options.length<=4) {
+        const pid=crypto.randomUUID();
+        await env.DB.prepare("INSERT INTO polls (id,post_id,question,ends_at,created_at) VALUES (?,?,?,?,?)").bind(pid,post.id,String(body.poll.question||caption||"Poll").slice(0,200), typeof body.poll.ends_at==="number"?body.poll.ends_at:null, nowMs).run();
+        poll={id:pid,post_id:post.id,question:String(body.poll.question||caption||"Poll"),options:[]};
+        for(let i=0;i<body.poll.options.length;i++){const oid=crypto.randomUUID();await env.DB.prepare("INSERT INTO poll_options (id,poll_id,label,position) VALUES (?,?,?,?)").bind(oid,pid,String(body.poll.options[i]).slice(0,80),i).run();poll.options.push({id:oid,label:String(body.poll.options[i]),votes:0});}
+      }
       return json(request, env, {
-        post: serializePost(post, author, origin), deduplicated: false,
+        post: serializePost(post, author, origin), poll, deduplicated: false,
       }, 201);
     }
 
@@ -7377,6 +7455,7 @@ interface PostRow {
   // Idempotency key from POST /posts (migration 0017).
   client_id?: string | null;
   poster_key?: string | null;
+  quoted_post_id?: string | null;
 }
 
 function serializePost(
@@ -7407,6 +7486,7 @@ function serializePost(
     media_url: mediaUrl(origin, post.media_key),
     poster_key: post.poster_key ?? null,
     poster_url: mediaUrl(origin, post.poster_key ?? null),
+    quoted_post_id: post.quoted_post_id ?? null,
     media_type: post.media_type,
     created_at: post.created_at,
     author_id: post.author_id,
