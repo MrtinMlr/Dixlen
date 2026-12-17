@@ -838,6 +838,10 @@ function SearchInner() {
                 </button>
               </p>
             )}
+            {(() => { const tags=[...new Set(exploreRealPosts.flatMap(p=>[...p.caption.matchAll(/#([\p{L}\p{N}_]+)/gu)].map(m=>m[1])))].slice(0,8); return tags.length>0 && (
+              <div className="pb-3"><p className="px-1 text-sm font-bold">Trending on Dixlen</p>
+              <div className="mt-2 flex gap-2 overflow-x-auto pb-1">{tags.map(t=><button key={t} type="button" onClick={()=>{setQuery("#"+t);setView("search");}} className="min-h-11 shrink-0 rounded-full bg-vk-highlight px-4 text-sm font-bold dark:bg-vk-dark-alt">#{t}</button>)}</div>
+              <p className="px-1 pt-1 text-xs text-vk-text-alt dark:text-vk-dark-muted">Shown because these reels are new and getting watched on Dixlen.</p></div>); })()}
             <ExploreGrid>
               {exploreRealPosts.map((post) => (
                 <RealPostTile key={post.id} post={post} />

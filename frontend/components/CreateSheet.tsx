@@ -140,13 +140,13 @@ export function CreateSheet({
   }[] = [
     {
       key: "reel",
-      label: "Reel",
+      label: "Reel", hint: "Short vertical video",
       icon: <IconReels className="h-6 w-6" />,
       onClick: () => pick("reel"),
     },
     {
       key: "post",
-      label: "Post",
+      label: "Post", hint: "Text or photo",
       icon: <IconGrid className="h-6 w-6" />,
       onClick: () => pick("post"),
     },

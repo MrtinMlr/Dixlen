@@ -130,6 +130,7 @@ function PostThumb({ n }: { n: RealNotification }) {
 }
 
 export default function NotificationsPage() {
+  const [filter, setFilter] = useState("all");
   const [items, setItems] = useState<RealNotification[]>([]);
   const [unread, setUnread] = useState(0);
   const [loading, setLoading] = useState(true);
@@ -371,8 +372,12 @@ export default function NotificationsPage() {
 
       {signedIn && items.length > 0 && (
         <>
+          <div className="mb-3 flex gap-2 overflow-x-auto pb-1" role="tablist" aria-label="Notification groups">
+            {([["all","All"],["like","Likes"],["follow","Follows"],["comment","Comments"],["message","Messages"]] as const).map(([k,l])=>(
+              <button key={k} type="button" role="tab" aria-selected={filter===k} onClick={()=>setFilter(k)} className={`min-h-11 shrink-0 rounded-full px-4 text-sm font-bold ${filter===k?"bg-vk-violet text-white":"bg-vk-highlight dark:bg-vk-dark-alt"}`}>{l}</button>))}
+          </div>
           <div className="dx-card divide-y divide-vk-divider overflow-hidden dark:divide-vk-dark-border">
-            {items.map((n) => {
+            {items.filter((n)=>filter==="all"||n.type===filter).map((n) => {
               const name = n.actor.display_name || n.actor.username;
               return (
                 <Link

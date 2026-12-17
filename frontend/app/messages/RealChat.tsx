@@ -714,6 +714,7 @@ export function RealMessagesList() {
 
   // Per-chat drafts (device-local, written by the thread composer)
   // surface in the list like Telegram: "Draft: ..." in red.
+  const [folder, setFolder] = useState("all");
   const [drafts, setDrafts] = useState<Record<string, string>>({});
   useEffect(() => {
     const read = () => {
@@ -736,15 +737,16 @@ export function RealMessagesList() {
     const ordered = [...conversations].sort((a, b) =>
       a.kind === "saved" ? -1 : b.kind === "saved" ? 1 : 0,
     );
+    const inFolder = ordered.filter((c) => folder==="all" || (folder==="unread" ? c.unread>0 : folder==="groups" ? c.kind==="group" : folder==="channels" ? c.kind==="channel" : true));
     const q = query.trim().toLowerCase();
-    if (!q) return ordered;
-    return ordered.filter(
+    if (!q) return inFolder;
+    return inFolder.filter(
       (c) =>
         conversationTitle(c).toLowerCase().includes(q) ||
         (c.other_username ?? "").toLowerCase().includes(q) ||
         (c.last_body ?? "").toLowerCase().includes(q),
     );
-  }, [conversations, query]);
+  }, [conversations, query, folder]);
 
   // Gif bot entry: until a Gif DM exists it sits in the chat list
   // as a starter row (like Saved Messages); once the DM exists the
@@ -858,6 +860,10 @@ export function RealMessagesList() {
         )}
       </div>
 
+      <div className="mt-3 flex gap-2 overflow-x-auto pb-1" role="tablist" aria-label="Chat folders">
+        {([["all","All"],["unread","Unread"],["groups","Groups"],["channels","Channels"]] as const).map(([k,l])=>(
+          <button key={k} type="button" role="tab" aria-selected={folder===k} onClick={()=>setFolder(k)} className={`min-h-11 shrink-0 rounded-full px-4 text-sm font-bold ${folder===k?"bg-vk-violet text-white":"bg-vk-highlight dark:bg-vk-dark-alt"}`}>{l}</button>))}
+      </div>
       {error && conversations.length > 0 && (
         <div role="alert" className="mt-4 rounded-[10px] border border-vk-error/30 bg-red-50 px-4 py-3 text-sm font-medium text-vk-error dark:text-vk-error-light dark:bg-red-950/40">
           <p>{error}</p>

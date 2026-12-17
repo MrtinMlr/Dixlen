@@ -42,7 +42,7 @@ const TITLES: Record<string, string> = {
   members: "Members",
   forums: "Forums",
   events: "Events",
-  streams: "Streams",
+  streams: "Watch",
   blog: "Blog",
   marketplace: "Marketplace",
   badges: "Badges",

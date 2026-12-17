@@ -279,7 +279,7 @@ export function FeedClient({ q }: FeedClientProps) {
   const [error, setError] = useState("");
   const [feedStale, setFeedStale] = useState(false);
   // Home is one simple chronological feed; no tab/sort switchers.
-  const [feedTab] = useState<"home" | "following" | "favorites">("home");
+  const [feedTab, setFeedTab] = useState<"home" | "following" | "favorites">(() => { try { return localStorage.getItem("dixlen-feed-tab")==="following" ? "following" : "home"; } catch { return "home"; } });
   // Newest (default, chronological) vs Top (engagement). Passed to
   // the API as ?sort=top and applied client-side over loaded posts.
   const [feedSort] = useState<"newest" | "top">("newest");
@@ -978,6 +978,15 @@ export function FeedClient({ q }: FeedClientProps) {
         <h1 className="sr-only">Home feed</h1>
 
         {!q && <StoriesRow />}
+        {!q && (
+          <div className="mx-3 mb-2 flex rounded-full bg-vk-highlight p-1 dark:bg-vk-dark-alt" role="tablist" aria-label="Feed">
+            {([["home","For you"],["following","Following"]] as const).map(([key,label]) => (
+              <button key={key} type="button" role="tab" aria-selected={feedTab===key}
+                onClick={() => { setFeedTab(key); try{localStorage.setItem("dixlen-feed-tab",key);}catch{} }}
+                className={`min-h-11 flex-1 rounded-full text-sm font-bold transition ${feedTab===key ? "bg-white text-vk-text shadow dark:bg-vk-dark-card dark:text-vk-dark-text" : "text-vk-text-alt dark:text-vk-dark-muted"}`}>{label}</button>
+            ))}
+          </div>
+        )}
         {feedStale && (
           <p role="status" className="mx-3 rounded-xl bg-amber-500/10 px-3 py-2 text-[13px] text-amber-700 dark:text-amber-300">
             Connection hiccup — showing saved posts while we retry.

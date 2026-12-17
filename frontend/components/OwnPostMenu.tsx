@@ -281,6 +281,9 @@ export function OwnPostMenu({
                 <IconEdit className="h-4 w-4 shrink-0" />
                 Edit caption
               </button>
+              <button type="button" role="menuitem" className="dx-menu-item" onClick={() => { try{ const cur=localStorage.getItem("dixlen-pinned-post"); if(cur===post.id) localStorage.removeItem("dixlen-pinned-post"); else localStorage.setItem("dixlen-pinned-post", post.id);}catch{} setOpen(false); }}>
+                Pin to profile
+              </button>
               <button
                 type="button"
                 role="menuitem"

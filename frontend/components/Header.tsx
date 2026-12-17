@@ -44,7 +44,7 @@ const MORE_LINKS = [
   { href: "/badges", label: "Badges" },
   { href: "/quests", label: "Quests" },
   { href: "/events", label: "Events" },
-  { href: "/streams", label: "Streams" },
+  { href: "/streams", label: "Watch" },
   { href: "/blog", label: "Blog" },
 ];
 

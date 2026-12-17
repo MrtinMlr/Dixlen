@@ -258,6 +258,11 @@ function RealProfile() {
         </p>
       )}
 
+      {(() => { const pinnedId = typeof window!=="undefined" ? localStorage.getItem("dixlen-pinned-post") : null; const pinned=[...(bundlePosts??[]),...(bundleReels??[])].find(p=>p.id===pinnedId); return pinned ? (
+        <section className="mx-1 mt-4 rounded-3xl border border-vk-divider p-4 dark:border-vk-dark-border" aria-label="Pinned post">
+          <p className="text-xs font-black uppercase tracking-wide text-vk-violet-ink dark:text-vk-violet-light">Pinned</p>
+          <p className="mt-1 line-clamp-3 text-sm font-semibold">{pinned.caption || "Pinned post"}</p>
+        </section>) : null; })()}
       <Highlights
         username={realUser.username}
         isOwn
