@@ -294,8 +294,9 @@ export function IconVerified(p: IconProps) {
 // X-style mobile nav glyphs (Martin, 2026-12-18): heavy silhouettes
 // when active, bold outlines otherwise, like the X bottom bar.
 export function IconXHome(p: IconProps & { filled?: boolean }) {
-  if (p.filled) return fillBase(p, <path d="M12 3.2 2.8 11.4c-.4.35-.42 1-.05 1.38.37.38 1 .4 1.4.05L5.6 11.5V20a1.4 1.4 0 0 0 1.4 1.4h3.4v-6.2h3.2v6.2H17A1.4 1.4 0 0 0 18.4 20v-8.5l1.45 1.33c.4.35 1.03.33 1.4-.05.37-.38.35-1.03-.05-1.38L12 3.2z" />);
-  return (<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2.2} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className={p.className ?? "h-6 w-6"}><path d="M3.4 10.8 12 3.4l8.6 7.4" /><path d="M5.6 9.4V20a1.2 1.2 0 0 0 1.2 1.2h3.4v-6h3.6v6h3.4A1.2 1.2 0 0 0 18.4 20V9.4" /></svg>);
+  // X-style minimal house: one roof line, two walls, small door notch.
+  if (p.filled) return fillBase(p, <path fillRule="evenodd" d="M12 3.6 4.2 10.4c-.32.28-.35.76-.07 1.08.28.32.76.35 1.08.07l.79-.7V20.2c0 .66.54 1.2 1.2 1.2h9.6c.66 0 1.2-.54 1.2-1.2v-9.43l.79.7c.32.28.8.25 1.08-.07.28-.32.25-.8-.07-1.08L12 3.6zM10.4 21.4v-5.2c0-.44.36-.8.8-.8h1.6c.44 0 .8.36.8.8v5.2h-3.2z" />);
+  return (<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className={p.className ?? "h-6 w-6"}><path d="M4 10.6 12 3.8l8 6.8" /><path d="M6 9.2v10.6c0 .66.54 1.2 1.2 1.2h3.2v-5.2c0-.44.36-.8.8-.8h1.6c.44 0 .8.36.8.8V21h3.2c.66 0 1.2-.54 1.2-1.2V9.2" /></svg>);
 }
 export function IconXSearch(p: IconProps & { filled?: boolean }) {
   return (<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={p.filled ? 3 : 2.5} strokeLinecap="round" aria-hidden="true" className={p.className ?? "h-6 w-6"}><circle cx="10.8" cy="10.8" r="6.6" /><path d="m15.8 15.8 5 5" /></svg>);
