@@ -17,13 +17,16 @@ import { Avatar } from "./Avatar";
 import {
   activeStories,
   deleteRealPost,
+  toggleLike,
   humanDeleteError,
   listRealPosts,
   listUserPosts,
   visiblePosts,
   type RealPost,
 } from "../lib/posts-api";
-import { IconDots, IconPlus, IconSend, IconX } from "./icons";
+import { IconHeart, IconIgMoreLines, IconPlus, IconSend, IconTkHeart, IconVerified, IconX } from "./icons";
+import { FounderBadge, isFounder } from "./FounderBadge";
+import { profileHref, sharePostUrl } from "../lib/profile-link";
 import { useRouter } from "next/navigation";
 import {
   RealApiError,
@@ -60,6 +63,8 @@ export interface ViewerStory {
   audioUrl?: string | null;
   audioTitle?: string;
   audioOwner?: string;
+  verified?: boolean;
+  liked?: boolean;
 }
 
 export function realToViewerStory(post: RealPost): ViewerStory {
@@ -76,6 +81,8 @@ export function realToViewerStory(post: RealPost): ViewerStory {
     audioUrl: post.audio && post.audio.mode !== "original" ? post.audio.media_url : null,
     audioTitle: post.audio?.title,
     audioOwner: post.audio?.owner_username,
+    verified: Boolean((post.author as { verified?: boolean }).verified),
+    liked: Boolean(post.liked_by_me || post.my_reaction === "like"),
   };
 }
 
@@ -173,6 +180,8 @@ export function StoryViewer({
   const [confirmingDelete, setConfirmingDelete] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [deleteError, setDeleteError] = useState("");
+  const [likedById, setLikedById] = useState<Record<string, boolean>>({});
+  const [shareNotice, setShareNotice] = useState("");
   // Media must actually be on screen before the clock runs: the
   // first view used to sit black while the 5s timer burned.
   const [mediaLoaded, setMediaLoaded] = useState(false);
@@ -382,6 +391,38 @@ export function StoryViewer({
     }
   };
 
+  const storyLiked = likedById[story.id] ?? Boolean(story.liked);
+  const toggleStoryLike = async () => {
+    if (!realUser || isOwnStory) return;
+    const next = !storyLiked;
+    setLikedById((prev) => ({ ...prev, [story.id]: next }));
+    try {
+      const res = await toggleLike(story.id);
+      setLikedById((prev) => ({ ...prev, [story.id]: res.liked }));
+    } catch {
+      setLikedById((prev) => ({ ...prev, [story.id]: !next }));
+      setShareNotice("Could not like that story. Try again.");
+    }
+  };
+  const shareStory = async () => {
+    const url = sharePostUrl(story.id);
+    try {
+      if (navigator.share) {
+        await navigator.share({ title: `${authorName} on Dixlen`, url });
+        return;
+      }
+      throw new Error("no native share");
+    } catch (err) {
+      if (err instanceof DOMException && err.name === "AbortError") return;
+      try {
+        await navigator.clipboard.writeText(url);
+        setShareNotice("Link copied");
+      } catch {
+        setShareNotice(url);
+      }
+    }
+  };
+
   const deleteOwnStory = async () => {
     if (deleting || !isOwnStory) return;
     setDeleting(true);
@@ -424,10 +465,15 @@ export function StoryViewer({
       role="dialog"
       aria-modal="true"
       aria-label={`${authorName}'s story`}
-      className="dx-fade-in fixed inset-0 z-[95] flex h-dvh flex-col bg-black outline-none"
+      className="dx-fade-in fixed inset-0 z-[95] flex h-dvh flex-col bg-black pt-2 outline-none"
     >
+      {/* Instagram story stage: rounded media card, progress and
+          author overlaid on the media, actions in the black bar
+          below (Martin, 2026-12-18). Highlights use the same viewer. */}
+      <div className="relative min-h-0 flex-1 overflow-hidden rounded-[20px] bg-neutral-900 sm:mx-auto sm:w-[min(500px,100%)]">
+      <div aria-hidden="true" className="pointer-events-none absolute inset-x-0 top-0 z-10 h-28 bg-gradient-to-b from-black/55 to-transparent" />
       {/* Progress segments: this author's stories */}
-      <div className="flex gap-1 px-3 pt-3" aria-hidden="true">
+      <div className="absolute inset-x-0 top-0 z-20 flex gap-1 px-3 pt-3" aria-hidden="true">
         {segments.map(({ s, i }) => (
           <span
             key={s.id}
@@ -443,36 +489,32 @@ export function StoryViewer({
         ))}
       </div>
 
-      {/* Header: author, time, pause, close */}
-      <div className="flex items-center gap-2 px-3 pt-2">
+      {/* Header: avatar, username, time, menu */}
+      <div className="absolute inset-x-0 top-4 z-20 flex items-center gap-2.5 px-3">
         <Avatar
           username={story.username}
           displayName={story.displayName}
           avatarUrl={story.avatarUrl}
           isBot={story.isBot}
-          pixelSize={40}
+          pixelSize={34}
           ring={false}
         />
         <span
           title={authorName}
           className="flex min-w-0 flex-1 flex-wrap items-center gap-2 break-words text-sm font-bold text-white"
         >
-          {authorName}
+          {story.username}
           {story.isBot && <AiBadge />}
-          <span className="ml-2 font-medium text-white/60">
+          <FounderBadge username={story.username} />
+          {story.verified && !isFounder(story.username) && (
+            <IconVerified className="h-[18px] w-[18px] shrink-0" />
+          )}
+          <span className="font-medium text-white/70">
             {headerLabel ? `${headerLabel} · ` : ""}
             {timeAgo(story.created_at)}
           </span>
         </span>
-        <button
-          type="button"
-          onClick={() => setPaused((v) => !v)}
-          aria-pressed={paused}
-          className="flex min-h-11 shrink-0 items-center rounded-full px-3 text-sm font-semibold text-white transition-colors hover:bg-white/10"
-        >
-          {paused ? "Play" : "Pause"}
-        </button>
-        {isOwnStory && (
+        {(
           <button
             type="button"
             onClick={() => setMenuOpen((v) => !v)}
@@ -481,7 +523,7 @@ export function StoryViewer({
             aria-expanded={menuOpen}
             className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full text-white transition-colors hover:bg-white/10"
           >
-            <IconDots className="h-6 w-6" />
+            <IconIgMoreLines className="h-7 w-7" />
           </button>
         )}
         <button
@@ -495,9 +537,9 @@ export function StoryViewer({
       </div>
 
       {story.audioUrl && !paused && (<audio key={story.id} src={story.audioUrl} autoPlay loop preload="auto" />)}
-      {story.audioUrl && (<p className="px-4 pb-1 text-center text-xs font-semibold text-white/80">♪ {story.audioTitle} · @{story.audioOwner}</p>)}
+      {story.audioUrl && (<p className="absolute inset-x-0 top-[74px] z-20 px-4 text-center text-xs font-semibold text-white/90 drop-shadow">♪ {story.audioTitle} · @{story.audioOwner}</p>)}
       {/* Media, with tap zones (hold to pause) */}
-      <div className="relative flex min-h-0 flex-1 items-center justify-center sm:p-4">
+      <div className="absolute inset-0 flex items-center justify-center">
         {isVideo ? (
           <video
             key={`${story.id}-${mediaAttempt}`}
@@ -508,7 +550,7 @@ export function StoryViewer({
             playsInline
             preload="auto"
             aria-label={`${authorName}'s story`}
-            className={`h-full max-h-full w-full max-w-full object-contain transition-opacity sm:rounded-lg ${mediaLoaded ? "opacity-100" : "opacity-0"}`}
+            className={`h-full max-h-full w-full max-w-full object-cover transition-opacity ${mediaLoaded ? "opacity-100" : "opacity-0"}`}
             onLoadedData={() => setMediaLoaded(true)}
             onCanPlay={() => setMediaLoaded(true)}
             onError={() => {
@@ -531,7 +573,7 @@ export function StoryViewer({
               setMediaFailed(true);
               setMediaLoaded(true);
             }}
-            className={`h-full max-h-full w-full max-w-full object-contain transition-opacity sm:rounded-lg ${mediaLoaded ? "opacity-100" : "opacity-0"}`}
+            className={`h-full max-h-full w-full max-w-full object-cover transition-opacity ${mediaLoaded ? "opacity-100" : "opacity-0"}`}
           />
         ) : (
           // Full text, never clipped mid-sentence: long captions
@@ -592,16 +634,18 @@ export function StoryViewer({
         // Wrap in full; very long captions scroll in a capped band
         // rather than pushing the reply/controls off screen or
         // being cut mid-sentence.
-        <p className="max-h-28 shrink-0 overflow-y-auto whitespace-pre-wrap break-words px-6 pb-2 text-center text-sm font-medium leading-6 text-white">
+        <p className="absolute inset-x-0 bottom-0 z-20 max-h-28 overflow-y-auto whitespace-pre-wrap break-words bg-gradient-to-t from-black/60 to-transparent px-4 pb-4 pt-10 text-left text-sm font-medium leading-6 text-white">
           {story.caption}
         </p>
       )}
 
-      {/* Reply to this story: lands in the DM with the author as a
-          story_reply card. Never on your own story. */}
-      {canReply && (
-        <div className="px-4 pb-2">
-          <div className="flex items-center gap-2">
+      </div>
+
+      {/* Instagram bottom bar: Send message pill, heart, share.
+          The reply lands in the DM as a story_reply card. */}
+      <div className="shrink-0 px-3 pb-[calc(0.85rem+env(safe-area-inset-bottom))] pt-3 sm:mx-auto sm:w-[min(500px,100%)]">
+        <div className="flex items-center gap-2">
+          {canReply ? (
             <input
               value={reply}
               onChange={(e) => setReply(e.target.value)}
@@ -611,55 +655,59 @@ export function StoryViewer({
                 if (e.key === "Enter") void sendReply();
                 if (e.key === "Escape") e.currentTarget.blur();
               }}
-              placeholder={`Reply to @${story.username}…`}
+              placeholder="Send message"
               aria-label={`Reply to ${authorName}'s story`}
-              className="min-h-11 min-w-0 flex-1 rounded-full border border-white/40 bg-black/30 px-4 text-base text-white outline-none placeholder:text-white/60 focus:border-white"
+              className="min-h-12 min-w-0 flex-1 rounded-full border border-white/35 bg-transparent px-4 text-base text-white outline-none placeholder:text-white/80 focus:border-white"
             />
+          ) : (
+            <span className="flex min-h-12 min-w-0 flex-1 items-center rounded-full border border-white/20 px-4 text-sm font-medium text-white/60">
+              {isOwnStory ? "Your story" : headerLabel ?? "Story"}
+            </span>
+          )}
+          {canReply && reply.trim() && (
             <button
               type="button"
               onClick={() => void sendReply()}
-              disabled={replySending || !reply.trim()}
-              aria-label="Send story reply"
-              className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-vk-violet text-white transition-opacity disabled:opacity-40"
+              disabled={replySending}
+              className="min-h-11 shrink-0 px-1 text-sm font-bold text-white disabled:opacity-40"
             >
-              <IconSend className="h-5 w-5" />
+              {replySending ? "Sending…" : "Send"}
             </button>
-          </div>
-          {replyError && (
-            <p role="alert" className="mt-2 text-sm font-semibold text-red-300">
-              {replyError}
-            </p>
           )}
+          <button
+            type="button"
+            onClick={() => void toggleStoryLike()}
+            disabled={!realUser || isOwnStory}
+            aria-label={storyLiked ? "Unlike story" : "Like story"}
+            aria-pressed={storyLiked}
+            className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full text-white transition-transform active:scale-90 disabled:opacity-40"
+          >
+            {storyLiked ? (
+              <IconTkHeart className="h-8 w-8 text-[#fe2c55]" />
+            ) : (
+              <IconHeart className="h-8 w-8" />
+            )}
+          </button>
+          <button
+            type="button"
+            onClick={() => void shareStory()}
+            aria-label="Share story"
+            className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full text-white transition-transform active:scale-90"
+          >
+            <IconSend className="h-7 w-7" />
+          </button>
         </div>
-      )}
-
-      {/* Labelled controls, so moving between stories never depends
-          on guessing a tap zone. */}
-      <div className="flex items-center justify-between gap-3 px-4 pb-[calc(1rem+env(safe-area-inset-bottom))]">
-        <button
-          type="button"
-          onClick={() => go(-1)}
-          disabled={index === 0}
-          className="flex min-h-11 items-center rounded-full bg-white/10 px-4 text-sm font-semibold text-white transition-colors hover:bg-white/20 disabled:opacity-40"
-        >
-          Previous
-        </button>
-        <span className="text-xs font-medium text-white/60" aria-live="polite">
-          {segments.findIndex(({ i }) => i === index) + 1} of {segments.length}
-        </span>
-        <button
-          type="button"
-          onClick={() => go(1)}
-          className="flex min-h-11 items-center rounded-full bg-white/10 px-4 text-sm font-semibold text-white transition-colors hover:bg-white/20"
-        >
-          {index === stories.length - 1 ? "Finish" : "Next"}
-        </button>
+        {(replyError || shareNotice) && (
+          <p role="status" className="mt-2 break-words text-sm font-semibold text-white/85">
+            {replyError || shareNotice}
+          </p>
+        )}
       </div>
 
       {/* Own-story menu: save to a highlight (before the 24h expiry
           purge -- saved stories are exempt and stay on the profile),
           plus caller rows in the highlight viewer. */}
-      {menuOpen && isOwnStory && (
+      {menuOpen && (
         <div className="absolute inset-0 z-10" role="menu" aria-label="Story options">
           <button
             type="button"
@@ -673,13 +721,38 @@ export function StoryViewer({
               role="menuitem"
               onClick={() => {
                 setMenuOpen(false);
+                setPaused((v) => !v);
+              }}
+              className="flex min-h-12 w-full items-center rounded-2xl px-4 text-left text-[15px] font-semibold text-vk-text transition-colors hover:bg-vk-highlight dark:text-vk-dark-text dark:hover:bg-vk-dark-alt"
+            >
+              {paused ? "Play" : "Pause"}
+            </button>
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                setMenuOpen(false);
+                onClose();
+                router.push(profileHref(story.username));
+              }}
+              className="flex min-h-12 w-full items-center rounded-2xl px-4 text-left text-[15px] font-semibold text-vk-text transition-colors hover:bg-vk-highlight dark:text-vk-dark-text dark:hover:bg-vk-dark-alt"
+            >
+              View profile
+            </button>
+            {isOwnStory && (
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                setMenuOpen(false);
                 setPickerOpen(true);
               }}
               className="flex min-h-12 w-full items-center rounded-2xl px-4 text-left text-[15px] font-semibold text-vk-text transition-colors hover:bg-vk-highlight dark:text-vk-dark-text dark:hover:bg-vk-dark-alt"
             >
               Add to highlight
             </button>
-            {confirmingDelete ? (
+            )}
+            {isOwnStory && (confirmingDelete ? (
               <div className="px-4 py-3">
                 <p className="text-[15px] font-bold text-vk-text dark:text-vk-dark-text">
                   Delete this story?
@@ -722,7 +795,7 @@ export function StoryViewer({
               >
                 Delete story
               </button>
-            )}
+            ))}
             {(menuItems ?? []).map((item) => (
               <button
                 key={item.label}

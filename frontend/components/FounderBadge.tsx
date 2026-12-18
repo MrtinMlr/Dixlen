@@ -1,9 +1,15 @@
 "use client";
 
-// Founder badge: @mart1n built Dixlen. Shown next to the username
-// on post headers, profiles and search rows. Username comparison is
-// case-insensitive, like every other username check in the app.
-import { IconCrown } from "./icons";
+// Founder mark (Martin, 2026-12-18): no "Founder" label any more.
+// Next to @mart1n's name sits the blue verified tick, then the
+// small Dixlen logo; tapping the logo opens the official Dixlen
+// page (@dixlen), like the organisation mark beside a name on X.
+// Username comparison is case-insensitive, like every other
+// username check in the app.
+import { useRouter } from "next/navigation";
+import { profileHref } from "../lib/profile-link";
+import { DixlenLogo } from "./DixlenLogo";
+import { IconVerified } from "./icons";
 
 export function isFounder(username: string | null | undefined): boolean {
   return (username ?? "").trim().replace(/^@/, "").toLowerCase() === "mart1n";
@@ -14,15 +20,31 @@ export function FounderBadge({
 }: {
   username: string | null | undefined;
 }) {
+  const router = useRouter();
   if (!isFounder(username)) return null;
+  const openOfficial = (event: React.SyntheticEvent) => {
+    // The badge can sit inside a profile link (search rows): the
+    // logo must win over the row's own destination.
+    event.preventDefault();
+    event.stopPropagation();
+    router.push(profileHref("dixlen"));
+  };
   return (
-    <span
-      title="Founder of Dixlen"
-      aria-label="Founder of Dixlen"
-      className="inline-flex shrink-0 items-center gap-1 rounded-full bg-vk-violet-soft px-2 py-0.5 text-[11px] font-bold leading-4 text-vk-violet-ink dark:bg-vk-violet/20 dark:text-vk-violet-light"
-    >
-      <IconCrown className="h-3.5 w-3.5" />
-      Founder
+    <span className="inline-flex shrink-0 items-center gap-1">
+      <IconVerified className="h-[18px] w-[18px] shrink-0" />
+      <span
+        role="link"
+        tabIndex={0}
+        title="Dixlen"
+        aria-label="Open the official Dixlen page"
+        onClick={openOfficial}
+        onKeyDown={(event) => {
+          if (event.key === "Enter" || event.key === " ") openOfficial(event);
+        }}
+        className="inline-flex shrink-0 cursor-pointer items-center rounded-[5px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-vk-violet"
+      >
+        <DixlenLogo className="h-[18px] w-[18px]" />
+      </span>
     </span>
   );
 }

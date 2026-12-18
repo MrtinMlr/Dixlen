@@ -517,9 +517,11 @@ export function IconTkBookmark(p: IconProps) {
 }
 
 export function IconTkShare(p: IconProps) {
-  // TikTok's curved forward arrow: thick shaft sweeping up from
-  // the lower-left tail into a broad triangular head on the right.
-  return fillBase(p, <path d="M14.1 2.9v5.3C8.8 8.6 5 12.1 3.4 17.8c-.3 1.1 1 1.9 1.9 1.1 2.2-3 5.1-4.5 8.8-4.6v5.3c0 1 1.2 1.5 1.9.8l6-5.8c.5-.5.5-1.3 0-1.8l-6-5.8c-.7-.7-1.9-.2-1.9.8z" />);
+  // TikTok's share arrow, redrawn clean: a broad arrow head on the
+  // right, a thick shaft that curves down-left into a pointed tail
+  // at the bottom-left, and a concave inner curve so the silhouette
+  // reads as a swoosh at rail size instead of a play triangle.
+  return fillBase(p, <path d="M21.1 10.9 13.6 3.7c-.6-.58-1.6-.15-1.6.68v3.94C7.7 8.86 4.5 12.06 3.06 17.86c-.2.83.85 1.4 1.5.82 2.02-2.9 4.3-4.32 7.44-4.46v3.94c0 .83 1 1.26 1.6.68l7.5-7.2c.5-.47.5-1.27 0-1.74Z" />);
 }
 
 export function IconIgMoreLines(p: IconProps) {

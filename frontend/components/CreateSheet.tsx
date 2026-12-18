@@ -122,6 +122,13 @@ export function CreateSheet({
     };
   }, [open, onClose]);
 
+  // Hooks must run on every render, open or closed: this hook used
+  // to sit below the closed early-return, so tapping + crashed the
+  // sheet ("rendered more hooks") and the Create list never appeared.
+  const drag = useDraggableSheet(() => {
+    if (!publishBusyRef.current) onClose();
+  });
+
   if (!open) return null;
 
   const pick = (kind: RealPostKind) => {
@@ -207,10 +214,6 @@ export function CreateSheet({
           ? "Scheduled"
           : "Published"
         : "Create";
-
-  const drag = useDraggableSheet(() => {
-    if (!publishBusyRef.current) onClose();
-  });
 
   return (
     <div className="fixed inset-0 z-[90]" role="dialog" aria-modal="true" aria-label={title}>

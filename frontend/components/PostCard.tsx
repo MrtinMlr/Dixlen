@@ -45,7 +45,7 @@ import {
 } from "../lib/social-api";
 import { Avatar } from "./Avatar";
 import { LinkPreviewCard } from "./LinkPreviewCard";
-import { FounderBadge } from "./FounderBadge";
+import { FounderBadge, isFounder } from "./FounderBadge";
 import { RichText } from "./RichText";
 import { QuotePostDialog, QuotedPostCard, splitQuotedLink } from "./QuotePost";
 import { useOverlayFocus } from "../lib/use-overlay-focus";
@@ -1515,7 +1515,7 @@ export function PostCard({
                 {(realPost?.author.is_bot ||
                   botForUsername(post.author.username)) && <AiBadge />}
                 <FounderBadge username={post.author.username} />
-                {post.author.verified && (
+                {post.author.verified && !isFounder(post.author.username) && (
                   <IconVerified className="h-4 w-4 shrink-0" aria-label="Verified" />
                 )}
                 <span aria-hidden="true" className="shrink-0 text-vk-text-alt2 dark:text-vk-dark-muted2">•</span>
@@ -1542,7 +1542,7 @@ export function PostCard({
                 {(realPost?.author.is_bot ||
                   botForUsername(post.author.username)) && <AiBadge />}
                 <FounderBadge username={post.author.username} />
-                {post.author.verified && (
+                {post.author.verified && !isFounder(post.author.username) && (
                   <IconVerified className="h-4 w-4 shrink-0" aria-label="Verified" />
                 )}
                 <ActionSentence post={post} />
