@@ -11,12 +11,11 @@
 // only and the Reels tab is reels only, each tab labelled with its
 // own grid count, so no item appears in two tabs.
 import Link from "next/link";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import {
   IconCart,
   IconGrid,
   IconIgEye,
-  IconIgPlay,
   IconIgRepost,
   IconReels,
 } from "./icons";
@@ -35,7 +34,6 @@ import {
 import { fmtK } from "../lib/api";
 import { SafeImage, SafeVideo } from "./SafeMedia";
 import { useAuth } from "../lib/auth";
-import { OwnPostTileMenu } from "./OwnPostMenu";
 import { EmptyState } from "./EmptyState";
 
 export type ProfileTabKey = "posts" | "reels" | "reposts" | "shop";
@@ -247,9 +245,10 @@ export function RepostsPanel({
   }
   return (
     <div className="grid grid-cols-3 gap-[2px]">
-      {reposts.slice(0, 24).map((post) => (
+      {reposts.slice(0, 24).map((post, i) => (
         <RealPostTile
           key={post.id}
+          index={i}
           post={post}
           onDeleted={(id) =>
             setDeletedIds((prev) => new Set(prev).add(id))
@@ -368,20 +367,19 @@ export function ShopPanel({
 export function RealPostTile({
   post,
   tall,
-  onDeleted,
-  onCaptionSaved,
+  index = 99,
 }: {
   post: RealPost;
   tall?: boolean;
+  /** Grid position: first rows load posters first (Martin,
+   *  2026-12-18, thumbnails must paint instantly). */
+  index?: number;
   onDeleted?: (id: string) => void;
   onCaptionSaved?: (id: string, caption: string) => void;
 }) {
-  const videoRef = useRef<HTMLVideoElement>(null);
-  const { user, realUser } = useAuth();
-  const isOwn =
-    (realUser?.username ?? user?.username) === post.author.username &&
-    Boolean(realUser);
+  const [hoverPlay, setHoverPlay] = useState(false);
   const video = isVideoPost(post);
+  const priority = index < 9;
   // Tapping any post/reel tile opens it in the Reels viewer at that
   // item (Martin, 2026-12-12) — photo posts included; the viewer
   // constructs an entry for posts that are not reels. Your own
@@ -394,23 +392,33 @@ export function RealPostTile({
       className={`group relative block w-full overflow-hidden bg-gradient-to-br from-vk-violet-soft to-vk-highlight text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-vk-violet dark:bg-vk-dark-alt ${
         tall ? "row-span-2 h-full" : "aspect-[3/4]"
       }`}
-      onMouseEnter={() => {
-        void videoRef.current?.play().catch(() => {});
-      }}
-      onMouseLeave={() => {
-        videoRef.current?.pause();
-      }}
+      onMouseEnter={() => setHoverPlay(true)}
+      onMouseLeave={() => setHoverPlay(false)}
     >
-      {post.media_url && video ? (
+      {post.media_url && video && post.poster_url && !hoverPlay ? (
+        // Poster as a plain image: paints instantly from cache and
+        // downloads no video bytes until hover/tap (Martin,
+        // 2026-12-18). Hover swaps in the playing video (desktop).
+        <SafeImage
+          src={post.poster_url}
+          alt={`${post.kind} by @${post.author.username}${post.caption ? `: ${post.caption}` : ""}`}
+          caption={post.caption}
+          compact
+          priority={priority}
+          className="absolute inset-0 h-full w-full object-cover"
+        />
+      ) : post.media_url && video ? (
         <SafeVideo
-          videoRef={videoRef}
           src={post.media_url}
           label={`${post.kind} by @${post.author.username}${post.caption ? `: ${post.caption}` : ""}`}
           caption={post.caption}
           compact
-          preload="metadata"
+          preload={hoverPlay || priority ? "metadata" : "none"}
+          lazy={!priority && !hoverPlay}
+          autoPlay={hoverPlay}
           poster={post.poster_url ?? undefined}
           loop
+          muted
           className="absolute inset-0 h-full w-full object-cover"
         />
       ) : post.media_url ? (
@@ -419,6 +427,7 @@ export function RealPostTile({
           alt={`${post.kind} by @${post.author.username}${post.caption ? `: ${post.caption}` : ""}`}
           caption={post.caption}
           compact
+          priority={priority}
           className="absolute inset-0 h-full w-full object-cover"
         />
       ) : (
@@ -426,16 +435,6 @@ export function RealPostTile({
           <span className="line-clamp-6 text-sm font-medium leading-6 text-vk-text dark:text-vk-dark-text">
             {post.caption}
           </span>
-        </span>
-      )}
-      {video && (
-        <span className="pointer-events-none absolute right-2 top-2 text-white drop-shadow-[0_1px_2px_rgba(0,0,0,0.6)]">
-          <IconIgPlay className="h-5 w-5" />
-        </span>
-      )}
-      {post.kind !== "post" && (
-        <span className="pointer-events-none absolute left-2 top-2 rounded-md bg-black/55 px-1.5 py-0.5 text-xs font-semibold capitalize text-white">
-          {post.kind}
         </span>
       )}
       {/* Instagram Explore grammar: eye + real view count bottom-left,
@@ -447,13 +446,6 @@ export function RealPostTile({
         </span>
       </span>
     </Link>
-    {isOwn && (
-      <OwnPostTileMenu
-        post={post}
-        onDeleted={onDeleted}
-        onCaptionSaved={onCaptionSaved}
-      />
-    )}
     </div>
   );
 }
@@ -609,9 +601,10 @@ export function RealPostsPanel({
 
   return (
     <div className="grid grid-cols-3 gap-[2px]">
-      {posts.slice(0, 24).map((post) => (
+      {posts.slice(0, 24).map((post, i) => (
         <RealPostTile
           key={post.id}
+          index={i}
           post={post}
           onDeleted={(id) => {
             setDeletedIds((prev) => new Set(prev).add(id));

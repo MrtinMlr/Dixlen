@@ -135,6 +135,7 @@ export function SafeImage({
   className = "",
   errorClassName,
   loading = "lazy",
+  priority = false,
 }: {
   src: string;
   /**
@@ -150,6 +151,8 @@ export function SafeImage({
   /** Sizing for the error placeholder when the img sizes itself. */
   errorClassName?: string;
   loading?: "lazy" | "eager";
+  /** Above-the-fold grid tile: fetch first, decode async. */
+  priority?: boolean;
 }) {
   const prefs = useLocalPrefs();
   const [failed, setFailed] = useState(false);
@@ -200,7 +203,9 @@ export function SafeImage({
       src={mediaRetryUrl(src, attempt)}
       alt={alt}
       aria-hidden={alt ? undefined : true}
-      loading={loading}
+      loading={priority ? "eager" : loading}
+      fetchPriority={priority ? "high" : "auto"}
+      decoding="async"
       draggable={false}
       onLoad={() => setLoaded(true)}
       onError={() => {
@@ -229,6 +234,8 @@ export function SafeVideo({
   muted = true,
   loop = false,
   preload = "metadata",
+  lazy = false,
+  autoPlay = false,
   videoRef,
 }: {
   src: string;
@@ -243,6 +250,10 @@ export function SafeVideo({
   muted?: boolean;
   loop?: boolean;
   preload?: "none" | "metadata" | "auto";
+  /** Grid tile without a poster: mount the <video> only near the
+   *  viewport so 30 tiles never fight for bandwidth at once. */
+  lazy?: boolean;
+  autoPlay?: boolean;
   videoRef?: RefObject<HTMLVideoElement | null>;
 }) {
   const prefs = useLocalPrefs();
@@ -253,6 +264,18 @@ export function SafeVideo({
   const [loaded, setLoaded] = useState(Boolean(poster));
   const [attempt, setAttempt] = useState(0);
   const ownRef = useRef<HTMLVideoElement>(null);
+  const [nearViewport, setNearViewport] = useState(!lazy);
+  const wrapRef = useRef<HTMLSpanElement>(null);
+  useEffect(() => {
+    if (!lazy || nearViewport) return;
+    const el = wrapRef.current;
+    if (!el || typeof IntersectionObserver === "undefined") { setNearViewport(true); return; }
+    const observer = new IntersectionObserver((entries) => {
+      if (entries.some((e) => e.isIntersecting)) { setNearViewport(true); observer.disconnect(); }
+    }, { rootMargin: "700px 0px" });
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [lazy, nearViewport]);
   // Autoplay (device setting): muted preview while on screen,
   // paused when scrolled away. Tiny thumbs never autoplay, and a
   // caller-managed videoRef (profile viewer) keeps its own control.
@@ -294,13 +317,16 @@ export function SafeVideo({
   // to leave blank gray tiles forever (no error ever fires on a
   // stall). Retry once after 5s, then fall back to the error tile.
   useEffect(() => {
-    if (loaded || failed || poster) return;
+    if (loaded || failed || poster || (lazy && !nearViewport)) return;
     const timer = window.setTimeout(() => {
       if (attempt === 0) setAttempt(1);
       else setFailed(true);
     }, 5_000);
     return () => window.clearTimeout(timer);
-  }, [loaded, failed, poster, attempt, src]);
+  }, [loaded, failed, poster, attempt, src, lazy, nearViewport]);
+  if (lazy && !nearViewport) {
+    return <span ref={wrapRef} aria-hidden="true" className={`${className} block bg-gradient-to-br from-vk-violet-soft to-vk-highlight dark:from-vk-dark-alt dark:to-vk-dark-card`} />;
+  }
   if (failed) {
     return (
       <MediaErrorState
@@ -339,6 +365,7 @@ export function SafeVideo({
       aria-hidden={label ? undefined : true}
       poster={poster}
       muted={muted}
+      autoPlay={autoPlay}
       loop={loop}
       playsInline
       preload={preload}

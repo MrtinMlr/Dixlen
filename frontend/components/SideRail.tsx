@@ -18,6 +18,9 @@ import {
   IconIgChat,
   IconIgHome,
   IconIgSearch,
+  IconXChat,
+  IconXHome,
+  IconXSearch,
   IconMembers,
   IconPlus,
   IconReels,
@@ -352,7 +355,7 @@ export function SideRail() {
         aria-label="Sections"
       >
         <IgNavItem href="/" label="Home" active={homeActive} dark={reelsDark}>
-          <IconIgHome filled={homeActive} className="h-6 w-6" />
+          <IconXHome filled={homeActive} className="h-6 w-6" />
         </IgNavItem>
         <IgNavItem href="/reels" label="Reels" active={reelsActive} dark={reelsDark}>
           <IconReels filled={reelsActive} className="h-6 w-6" />
@@ -364,7 +367,7 @@ export function SideRail() {
           badge={messages}
           dark={reelsDark}
         >
-          <IconIgChat filled={isActive("/messages")} className="h-6 w-6" />
+          <IconXChat filled={isActive("/messages")} className="h-6 w-6" />
         </IgNavItem>
         <IgNavItem
           href="/search"
@@ -378,7 +381,7 @@ export function SideRail() {
               : undefined
           }
         >
-          <IconIgSearch filled={searchActive} className="h-6 w-6" />
+          <IconXSearch filled={searchActive} className="h-6 w-6" />
         </IgNavItem>
         {user ? (
           <Link

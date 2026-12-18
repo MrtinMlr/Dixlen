@@ -205,6 +205,17 @@ function SearchInner() {
     }
   }, []);
 
+  // Warm the first poster images the moment the list lands, so
+  // the grid paints instantly instead of tile by tile.
+  useEffect(() => {
+    for (const post of exploreRealPosts.slice(0, 12)) {
+      if (!post.poster_url) continue;
+      const img = new Image();
+      img.fetchPriority = "high";
+      img.src = post.poster_url;
+    }
+  }, [exploreRealPosts]);
+
   useEffect(() => {
     void loadExplore();
     const onPublished = () => void loadExplore();
@@ -666,18 +677,15 @@ function SearchInner() {
   );
 
   return (
-    <PullToRefresh
-      onRefresh={async () => {
-        if (view === "explore" && !showSaved) await loadExplore();
-      }}
-    >
     <div>
       <h1 className="sr-only">Explore</h1>
 
       {/* Search pill row: back (in search view) + pill + saved. */}
       {/* Fixed-width slots on both sides: the pill never shifts or
           resizes when back/saved swap or the clear button appears. */}
-      <div className="mx-auto flex max-w-5xl items-center gap-1 pb-3">
+      {/* Search + saved stay pinned while pulling to refresh;
+          only the posts below move (Martin, 2026-12-18). */}
+      <div className="sticky top-0 z-40 -mx-4 -mt-4 flex items-center gap-1 bg-white/95 px-4 pb-3 pt-[calc(env(safe-area-inset-top)+1rem)] backdrop-blur dark:bg-vk-dark-bg/95 sm:-mx-6 sm:px-6 lg:top-14 lg:mx-auto lg:mt-0 lg:max-w-5xl lg:bg-transparent lg:px-0 lg:pt-0 lg:backdrop-blur-none lg:dark:bg-transparent">
         {view === "search" ? (
           <button
             type="button"
@@ -736,6 +744,11 @@ function SearchInner() {
         )}
       </div>
 
+      <PullToRefresh
+        onRefresh={async () => {
+          if (view === "explore" && !showSaved) await loadExplore();
+        }}
+      >
       {view === "explore" &&
         (showSaved ? (
           savedPosts.length === 0 ? (
@@ -796,9 +809,9 @@ function SearchInner() {
                 </p>
               )}
               <ExploreGrid>
-                {savedPosts.map((post) => (
+                {savedPosts.map((post, i) => (
                   <div key={post.id} className="relative">
-                    <RealPostTile post={post} />
+                    <RealPostTile post={post} index={i} />
                     <button
                       type="button"
                       onClick={() => void toggleSave(post.id)}
@@ -843,8 +856,8 @@ function SearchInner() {
               <div className="mt-2 flex gap-2 overflow-x-auto pb-1">{tags.map(t=><button key={t} type="button" onClick={()=>{setQuery("#"+t);setView("search");}} className="min-h-11 shrink-0 rounded-full bg-vk-highlight px-4 text-sm font-bold dark:bg-vk-dark-alt">#{t}</button>)}</div>
               <p className="px-1 pt-1 text-xs text-vk-text-alt dark:text-vk-dark-muted">Shown because these reels are new and getting watched on Dixlen.</p></div>); })()}
             <ExploreGrid>
-              {exploreRealPosts.map((post) => (
-                <RealPostTile key={post.id} post={post} />
+              {exploreRealPosts.map((post, i) => (
+                <RealPostTile key={post.id} post={post} index={i} />
               ))}
             </ExploreGrid>
           </section>
@@ -1219,9 +1232,8 @@ function SearchInner() {
 
         </div>
       )}
-
+      </PullToRefresh>
     </div>
-    </PullToRefresh>
   );
 }
 

@@ -6,27 +6,24 @@ import { useEffect, useState } from "react";
 import { useAuth } from "../lib/auth";
 import { normalizePathname } from "../lib/pathname";
 import { useUnread } from "../lib/useUnread";
-import { toggleTheme, useTheme } from "../lib/theme";
 import { AccountSwitcher } from "./AccountSwitcher";
 import {
   IconChevronDown,
   IconChevronLeft,
   IconCompose,
   IconIgBookmark,
-  IconIgHeart,
+  IconXBell,
   IconIgSearch,
   IconMenu,
-  IconMoon,
   IconPlus,
   IconSettings,
-  IconSun,
 } from "./icons";
 
 // Instagram-style mobile header (Martin, 2026-12-12): no logo mark,
 // no global search pill, no bell/avatar bar. Each primary surface
 // gets the header Instagram gives it, and everything else gets a
 // quiet back + title row:
-//   home      +  |  Dixlen wordmark  |  heart (notifications)
+//   home      +  |  Dixlen wordmark centred  |  bell (notifications)
 //   messages  username⌄ centred      |  compose
 //   search    search pill            |  bookmark (saved)
 //   profile   +  |  username⌄ (switcher) |  hamburger -> Settings
@@ -70,7 +67,6 @@ export function MobileHeader() {
   const router = useRouter();
   const { user } = useAuth();
   const { notifications } = useUnread();
-  const theme = useTheme();
   const [switcherOpen, setSwitcherOpen] = useState(false);
   // Own profile is usually NOT /profile: nav links use /@username,
   // which the static export serves via the 404 redirect to
@@ -137,28 +133,18 @@ export function MobileHeader() {
         <button type="button" onClick={create} aria-label="Create" className={iconBtn}>
           <span aria-hidden="true" className="flex h-9 w-9 items-center justify-center rounded-full bg-vk-violet-soft text-[26px] font-light leading-none text-vk-violet-ink dark:bg-vk-violet/20 dark:text-vk-violet-light">+</span>
         </button>
-        <span className="dx-wordmark min-w-0 flex-1 truncate text-center text-[23px] font-extrabold">
+        {/* Wordmark exactly centred (Martin, 2026-12-18): absolute
+            centre, so the + and bell widths never shift it. No
+            day/night toggle in the home header any more. */}
+        <span className="dx-wordmark pointer-events-none absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 truncate text-[23px] font-extrabold">
           Dixlen
         </span>
-        <button
-          type="button"
-          onClick={() => toggleTheme()}
-          aria-label={theme === "dark" ? "Switch to light mode" : "Switch to dark mode"}
-          aria-pressed={theme === "dark"}
-          className={iconBtn}
-        >
-          {theme === "dark" ? (
-            <IconSun className="h-6 w-6" />
-          ) : (
-            <IconMoon className="h-6 w-6" />
-          )}
-        </button>
         <Link
           href="/notifications"
           aria-label={`Notifications, ${notifications} unread`}
-          className={iconBtn}
+          className={`${iconBtn} ml-auto`}
         >
-          <IconIgHeart className="h-6 w-6" />
+          <IconXBell filled={notifications > 0} className="h-6 w-6" />
           <Badge count={notifications} />
         </Link>
       </>

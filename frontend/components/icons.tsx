@@ -280,13 +280,33 @@ export function IconFilm(p: IconProps) {
 }
 
 export function IconVerified(p: IconProps) {
+  // X-style verified seal (Martin, 2026-12-18): scalloped blue
+  // badge, not a plain disc, with a compact white check.
   return (
     <svg viewBox="0 0 24 24" aria-hidden="true" className={p.className ?? "h-5 w-5"}>
-      <circle cx="12" cy="12" r="9" fill="#1ABCFF" />
-      <path d="m7.8 12.4 2.8 2.8 5.6-6.4" stroke="#fff" strokeWidth="2.2"
+      <path fill="#1D9BF0" d="M12 1.8l2.5 2 3.1-.6 1.2 3 3 1.2-.6 3.1 2 2.5-2 2.5.6 3.1-3 1.2-1.2 3-3.1-.6-2.5 2-2.5-2-3.1.6-1.2-3-3-1.2.6-3.1-2-2.5 2-2.5-.6-3.1 3-1.2 1.2-3 3.1.6z" />
+      <path d="m8.4 12.3 2.4 2.4 4.8-5.4" stroke="#fff" strokeWidth="2"
         fill="none" strokeLinecap="round" strokeLinejoin="round" />
     </svg>
   );
+}
+
+// X-style mobile nav glyphs (Martin, 2026-12-18): heavy silhouettes
+// when active, bold outlines otherwise, like the X bottom bar.
+export function IconXHome(p: IconProps & { filled?: boolean }) {
+  if (p.filled) return fillBase(p, <path d="M12 3.2 2.8 11.4c-.4.35-.42 1-.05 1.38.37.38 1 .4 1.4.05L5.6 11.5V20a1.4 1.4 0 0 0 1.4 1.4h3.4v-6.2h3.2v6.2H17A1.4 1.4 0 0 0 18.4 20v-8.5l1.45 1.33c.4.35 1.03.33 1.4-.05.37-.38.35-1.03-.05-1.38L12 3.2z" />);
+  return (<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2.2} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className={p.className ?? "h-6 w-6"}><path d="M3.4 10.8 12 3.4l8.6 7.4" /><path d="M5.6 9.4V20a1.2 1.2 0 0 0 1.2 1.2h3.4v-6h3.6v6h3.4A1.2 1.2 0 0 0 18.4 20V9.4" /></svg>);
+}
+export function IconXSearch(p: IconProps & { filled?: boolean }) {
+  return (<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={p.filled ? 3 : 2.5} strokeLinecap="round" aria-hidden="true" className={p.className ?? "h-6 w-6"}><circle cx="10.8" cy="10.8" r="6.6" /><path d="m15.8 15.8 5 5" /></svg>);
+}
+export function IconXChat(p: IconProps & { filled?: boolean }) {
+  if (p.filled) return fillBase(p, <path d="M12 3.4c5.2 0 9.4 3.9 9.4 8.7s-4.2 8.7-9.4 8.7c-1.1 0-2.2-.18-3.2-.5L3.4 21.6l1.15-4.1C3.35 15.9 2.6 14.1 2.6 12.1 2.6 7.3 6.8 3.4 12 3.4z" />);
+  return (<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2.2} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className={p.className ?? "h-6 w-6"}><path d="M21.4 12.1c0 4.8-4.2 8.7-9.4 8.7-1.1 0-2.2-.18-3.2-.5l-5.4 1.4 1.15-4.1c-1.2-1.6-1.95-3.4-1.95-5.4 0-4.8 4.2-8.7 9.4-8.7s9.4 3.9 9.4 8.7z" /></svg>);
+}
+export function IconXBell(p: IconProps & { filled?: boolean }) {
+  if (p.filled) return fillBase(p, <><path d="M12 22a2.6 2.6 0 0 0 2.6-2.6H9.4A2.6 2.6 0 0 0 12 22z" /><path d="M18.6 16.6v-5.2c0-3.5-1.9-6.3-5.1-7.1V3.6a1.5 1.5 0 1 0-3 0v.7c-3.2.8-5.1 3.6-5.1 7.1v5.2l-1.7 2.6c-.35.55.05 1.2.7 1.2h13c.65 0 1.05-.65.7-1.2l-1.6-2.6z" /></>);
+  return (<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2.1} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className={p.className ?? "h-6 w-6"}><path d="M6 16.8v-5.4a6 6 0 0 1 12 0v5.4l1.5 2.7H4.5L6 16.8z" /><path d="M10 21a2.2 2.2 0 0 0 4 0" /></svg>);
 }
 
 export function IconFlame(p: IconProps) {
