@@ -49,6 +49,7 @@ import { FounderBadge } from "./FounderBadge";
 import { RichText } from "./RichText";
 import { QuotePostDialog, QuotedPostCard, splitQuotedLink } from "./QuotePost";
 import { useOverlayFocus } from "../lib/use-overlay-focus";
+import { SheetHandle, useDraggableSheet } from "./DraggableSheet";
 import { EditCaptionDialog, menuOpensUp } from "./OwnPostMenu";
 import { PostComments } from "./PostComments";
 import { MediaErrorState, SafeImage, SafeVideo } from "./SafeMedia";
@@ -430,6 +431,7 @@ function ShareSheet({
   const [sendingTo, setSendingTo] = useState<string | null>(null);
   const [notice, setNotice] = useState("");
   const panelRef = useOverlayFocus(true, onClose);
+  const drag = useDraggableSheet(onClose);
 
   useEffect(() => {
     const previous = document.body.style.overflow;
@@ -556,12 +558,10 @@ function ShareSheet({
         role="dialog"
         aria-modal="true"
         aria-label={`Share this ${kindNoun}`}
+        style={drag.sheetStyle}
         className="dx-sheet-up relative flex max-h-[82dvh] w-full max-w-md flex-col rounded-t-3xl bg-white pb-[env(safe-area-inset-bottom)] dark:bg-vk-dark-card sm:rounded-3xl"
       >
-        <div
-          aria-hidden="true"
-          className="mx-auto mt-2.5 h-1 w-10 shrink-0 rounded-full bg-vk-border dark:bg-vk-dark-border"
-        />
+        <SheetHandle {...drag.handleProps} className="sm:hidden" />
         <div className="flex shrink-0 items-center justify-between px-5 pb-1 pt-2">
           <h2 className="text-base font-bold text-vk-text dark:text-vk-dark-text">
             Share

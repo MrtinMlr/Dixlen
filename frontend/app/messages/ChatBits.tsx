@@ -57,6 +57,7 @@ import { resolveGifUrl } from "../../lib/chat-gifs";
 import { SafeImage, SafeVideo } from "../../components/SafeMedia";
 import { formatVoiceDuration } from "../../lib/chat-voice";
 import { useOverlayFocus } from "../../lib/use-overlay-focus";
+import { SheetHandle, useDraggableSheet } from "../../components/DraggableSheet";
 import { listRealPosts } from "../../lib/posts-api";
 import {
   REAL_API_URL,
@@ -916,6 +917,7 @@ export function Sheet({
   focusKey?: unknown;
 }) {
   const panelRef = useOverlayFocus(true, onClose, { focusKey });
+  const drag = useDraggableSheet(onClose);
   return (
     <div className="fixed inset-0 z-[90]" role="dialog" aria-modal="true" aria-label={label}>
       <button
@@ -925,8 +927,8 @@ export function Sheet({
         onClick={onClose}
         className="dx-fade-in absolute inset-0 cursor-default bg-black/55"
       />
-      <div ref={panelRef} tabIndex={-1} className="dx-sheet-up absolute inset-x-0 bottom-0 max-h-[86dvh] outline-none overflow-y-auto rounded-t-[28px] bg-white px-5 pb-[calc(1.25rem+env(safe-area-inset-bottom))] pt-3 dark:bg-vk-dark-card sm:inset-x-auto sm:bottom-auto sm:left-1/2 sm:top-1/2 sm:w-full sm:max-w-[480px] sm:-translate-x-1/2 sm:-translate-y-1/2 sm:rounded-[28px]">
-        <div className="mx-auto mb-3 h-1.5 w-12 rounded-full bg-vk-border dark:bg-vk-dark-border sm:hidden" aria-hidden="true" />
+      <div ref={panelRef} tabIndex={-1} style={drag.sheetStyle} className="dx-sheet-up absolute inset-x-0 bottom-0 max-h-[86dvh] outline-none overflow-y-auto rounded-t-[28px] bg-white px-5 pb-[calc(1.25rem+env(safe-area-inset-bottom))] pt-3 dark:bg-vk-dark-card sm:inset-x-auto sm:bottom-auto sm:left-1/2 sm:top-1/2 sm:w-full sm:max-w-[480px] sm:-translate-x-1/2 sm:-translate-y-1/2 sm:rounded-[28px]">
+        <SheetHandle {...drag.handleProps} className="-mt-1 mb-1 sm:hidden" />
         {children}
       </div>
     </div>

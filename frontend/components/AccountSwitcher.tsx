@@ -11,6 +11,7 @@ import { useEffect, useState } from "react";
 import { createPortal } from "react-dom";
 import { Avatar } from "./Avatar";
 import { useOverlayFocus } from "../lib/use-overlay-focus";
+import { SheetHandle, useDraggableSheet } from "./DraggableSheet";
 import {
   TotpChallengeError,
   clearAllSavedAccounts,
@@ -48,6 +49,7 @@ export function AccountSwitcher({ open, onClose }: { open: boolean; onClose: () 
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const panelRef = useOverlayFocus(open, onClose, { mode: "modal" });
+  const drag = useDraggableSheet(onClose);
   const activeId = getStoredRealUser()?.id;
   const activeUser = getStoredRealUser();
 
@@ -129,8 +131,8 @@ export function AccountSwitcher({ open, onClose }: { open: boolean; onClose: () 
   return createPortal(
     <div className="fixed inset-0 z-[95] flex items-end justify-center sm:items-center sm:p-6" role="dialog" aria-modal="true" aria-label="Switch account">
       <button type="button" aria-label="Close" onClick={onClose} className="absolute inset-0 bg-black/50 backdrop-blur-[2px]" />
-      <div ref={panelRef} tabIndex={-1} className="dx-sheet-up relative max-h-[88dvh] w-full overflow-y-auto rounded-t-3xl bg-vk-bg p-4 pb-[calc(1rem+env(safe-area-inset-bottom))] outline-none dark:bg-vk-dark-bg sm:max-w-[440px] sm:rounded-3xl">
-        <div className="mx-auto mb-3 h-1 w-10 rounded-full bg-vk-divider dark:bg-vk-dark-border sm:hidden" />
+      <div ref={panelRef} tabIndex={-1} style={drag.sheetStyle} className="dx-sheet-up relative max-h-[88dvh] w-full overflow-y-auto rounded-t-3xl bg-vk-bg p-4 pb-[calc(1rem+env(safe-area-inset-bottom))] outline-none dark:bg-vk-dark-bg sm:max-w-[440px] sm:rounded-3xl">
+        <SheetHandle {...drag.handleProps} className="-mt-2 mb-1 sm:hidden" />
         <h2 className="text-center text-[17px] font-bold text-vk-text dark:text-vk-dark-text">Switch account</h2>
 
         {recovery ? (

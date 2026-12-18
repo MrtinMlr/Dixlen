@@ -490,6 +490,37 @@ export function IconIgRepost(p: IconProps) {
   return igBase(p, <><path d="M7.2 7h9.6l-2.8-2.8"/><path d="M16.8 17H7.2l2.8 2.8"/><path d="M16.8 7v3M7.2 17v-3"/></>);
 }
 
+// --- TikTok-style filled rail glyphs (Reels right rail) ------------------
+// Solid silhouettes like TikTok's action rail: filled heart, filled
+// speech bubble with three punched-out dots, filled bookmark and the
+// curved share arrow. Same 24 canvas as the rest of the family.
+
+export function IconTkHeart(p: IconProps) {
+  return fillBase(p, <path d="M12 20.8C6.4 17 3 13.6 3 9.8 3 7 5.1 4.8 7.7 4.8c1.7 0 3.3.9 4.3 2.4 1-1.5 2.6-2.4 4.3-2.4 2.6 0 4.7 2.2 4.7 5 0 3.8-3.4 7.2-9 11z" />);
+}
+
+export function IconTkComment(p: IconProps) {
+  // Bubble with a bottom-left tail; the three dots are real holes
+  // (even-odd), so they show the video through them like TikTok.
+  const dot = (cx: number) =>
+    `M${cx - 1.15} 11.4a1.15 1.15 0 1 0 2.3 0a1.15 1.15 0 1 0-2.3 0z`;
+  return fillBase(p, (
+    <path
+      fillRule="evenodd"
+      d={`M12 3.2c5 0 9 3.6 9 8.1s-4 8.1-9 8.1c-1 0-2-.15-2.9-.45L4.2 20.6l.9-3.7C3.8 15.4 3 13.5 3 11.3c0-4.5 4-8.1 9-8.1z${dot(7.6)}${dot(12)}${dot(16.4)}`}
+    />
+  ));
+}
+
+export function IconTkBookmark(p: IconProps) {
+  return fillBase(p, <path d="M6.2 3.4h11.6a.8.8 0 0 1 .8.8v16.1a.7.7 0 0 1-1.13.55L12 16.6l-5.47 4.25a.7.7 0 0 1-1.13-.55V4.2a.8.8 0 0 1 .8-.8z" />);
+}
+
+export function IconTkShare(p: IconProps) {
+  // TikTok's curved forward arrow.
+  return fillBase(p, <path d="M13.2 4.1c.1-.5.6-.8 1.1-.6l6.3 3.1c.5.25.6.95.15 1.35l-5.9 5.1c-.45.4-1.15.05-1.15-.55V9.6c-3.9.35-6.6 2.5-7.9 6.3-.15.45-.8.55-1.1.15C3.1 13.9 4.6 8.9 9.2 6.9c1.25-.55 2.6-.85 4-.9V4.1z" />);
+}
+
 export function IconIgMoreLines(p: IconProps) {
   return igBase(p, <><path d="M4.5 9.2h15"/><path d="M4.5 14.8h15"/></>);
 }

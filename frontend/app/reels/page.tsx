@@ -16,9 +16,7 @@ import {
   IconCheckCircle,
   IconChevronDown,
   IconEdit,
-  IconIgBookmark,
   IconIgChat,
-  IconIgComment,
   IconIgEye,
   IconIgHeart,
   IconIgMoreLines,
@@ -30,6 +28,10 @@ import {
   IconPlus,
   IconReport,
   IconShareNodes,
+  IconTkBookmark,
+  IconTkComment,
+  IconTkHeart,
+  IconTkShare,
   IconSmallView,
   IconUserPlus,
   IconVolume,
@@ -78,11 +80,11 @@ import { purgeSavedPost } from "../../lib/local-social";
 import {
   MediaErrorState,
   SafeImage,
-  SafeVideo,
   mediaRetryUrl,
 } from "../../components/SafeMedia";
 import { EditCaptionDialog } from "../../components/OwnPostMenu";
 import { PostComments } from "../../components/PostComments";
+import { SheetHandle, useDraggableSheet } from "../../components/DraggableSheet";
 import { useOverlayFocus } from "../../lib/use-overlay-focus";
 import { useLocalPrefs } from "../../lib/local-prefs";
 import {
@@ -1769,6 +1771,7 @@ function ReelsInner() {
               sectionRefs.current[index] = el;
             }}
             clearDisplay={clearDisplay && index === active}
+            commentsOpen={sheet === "comments" && index === active}
             onToggleClearDisplay={() => setClearDisplay((v) => !v)}
             autoScroll={autoplayNext}
             onToggleAutoScroll={() => setAutoplayNext((a) => !a)}
@@ -1827,7 +1830,7 @@ function ReelsInner() {
           Hidden in clear-display mode. Theme-aware since
           2026-12-13 (light bar in light mode; gradient scrim +
           white text in dark mode). */}
-      {!clearDisplay && (
+      {!clearDisplay && sheet !== "comments" && (
         <>
           <div
             aria-hidden="true"
@@ -2560,6 +2563,8 @@ const ReelStage = memo(function ReelStage(props: {
   sectionRef: (el: HTMLElement | null) => void;
   /** Clear display: rail, caption and scrub bar hidden. */
   clearDisplay: boolean;
+  /** Comments sheet open on this reel: the same video shrinks up. */
+  commentsOpen: boolean;
   onToggleClearDisplay: () => void;
   /** Auto-scroll: advance to the next reel when this one ends. */
   autoScroll: boolean;
@@ -2861,7 +2866,24 @@ const ReelStage = memo(function ReelStage(props: {
       className="flex h-full snap-start snap-always items-center justify-center bg-white dark:bg-black"
       style={{ scrollSnapAlign: "start", scrollSnapStop: "always" }}
     >
-      <div className="relative h-full w-full overflow-hidden bg-neutral-900 lg:aspect-[9/16] lg:h-[min(100dvh,820px)] lg:w-auto lg:max-w-[calc(100vw_-_8rem)] lg:rounded-2xl xl:max-w-[calc(100vw_-_18rem)]">
+      <div
+        className="relative h-full w-full overflow-hidden bg-neutral-900 lg:aspect-[9/16] lg:h-[min(100dvh,820px)] lg:w-auto lg:max-w-[calc(100vw_-_8rem)] lg:rounded-2xl xl:max-w-[calc(100vw_-_18rem)]"
+        style={
+          props.commentsOpen
+            ? {
+                width: "min(64vw, 340px)",
+                height: "32dvh",
+                borderRadius: 22,
+                transform: "translateY(-27dvh)",
+                transition:
+                  "width .5s cubic-bezier(.32,.72,0,1), height .5s cubic-bezier(.32,.72,0,1), transform .5s cubic-bezier(.32,.72,0,1), border-radius .5s cubic-bezier(.32,.72,0,1)",
+              }
+            : {
+                transition:
+                  "width .5s cubic-bezier(.32,.72,0,1), height .5s cubic-bezier(.32,.72,0,1), transform .5s cubic-bezier(.32,.72,0,1), border-radius .5s cubic-bezier(.32,.72,0,1)",
+              }
+        }
+      >
         <button
           type="button"
           aria-label={
@@ -3075,8 +3097,8 @@ const ReelStage = memo(function ReelStage(props: {
             compact counts, more at the bottom. Repost lives in
             the share sheet. */}
         <div
-          className={`absolute bottom-24 right-2 z-10 flex-col items-center gap-4 ${
-            props.clearDisplay ? "hidden" : "flex"
+          className={`absolute bottom-9 right-2 z-10 flex-col items-center gap-3.5 ${
+            props.clearDisplay || props.commentsOpen ? "hidden" : "flex"
           }`}
         >
           <div
@@ -3165,9 +3187,8 @@ const ReelStage = memo(function ReelStage(props: {
                   {myReactionMeta.emoji}
                 </span>
               ) : (
-                <IconIgHeart
-                  filled={props.liked}
-                  className={`h-8 w-8 ${props.liked ? "text-red-500" : "text-white"}`}
+                <IconTkHeart
+                  className={`h-9 w-9 ${props.liked ? "text-[#fe2c55]" : "text-white"}`}
                 />
               )}
             </RailAction>
@@ -3177,14 +3198,14 @@ const ReelStage = memo(function ReelStage(props: {
             count={fmt(props.commentCount)}
             onClick={props.onComment}
           >
-            <IconIgComment className="h-8 w-8 text-white" />
+            <IconTkComment className="h-9 w-9 text-white" />
           </RailAction>
           <RailAction
             label={`Save, ${countNoun(reel.saves + (props.saved ? 1 : 0), "save")}`}
             count={fmt(reel.saves + (props.saved ? 1 : 0))}
             onClick={props.onSave}
           >
-            <IconIgBookmark filled={props.saved} className="h-8 w-8 text-white" />
+            <IconTkBookmark className={`h-9 w-9 ${props.saved ? "text-[#face15]" : "text-white"}`} />
           </RailAction>
           <div className="relative">
           {quickShare && (
@@ -3235,7 +3256,7 @@ const ReelStage = memo(function ReelStage(props: {
               }).catch(() => setQuickShare([]));
             }}
           >
-            <IconShareNodes className="h-8 w-8 text-white" />
+            <IconTkShare className="h-9 w-9 text-white" />
           </RailAction>
           </div>
           {reel.audio && (
@@ -3252,17 +3273,14 @@ const ReelStage = memo(function ReelStage(props: {
               </span>
             </Link>
           )}
-          <RailAction label="More options" onClick={props.onMore}>
-            <IconIgMoreLines className="h-8 w-8 text-white" />
-          </RailAction>
         </div>
 
         {/* Author + caption: @handle with the follow pill beside
             it (Shorts subscribe-pill pattern); the avatar itself
             lives on the right rail. */}
         <div
-          className={`absolute bottom-12 left-4 right-20 z-10 ${
-            props.clearDisplay ? "hidden" : ""
+          className={`absolute bottom-4 left-4 right-20 z-10 ${
+            props.clearDisplay || props.commentsOpen ? "hidden" : ""
           }`}
         >
           <div className="flex items-center gap-2.5">
@@ -3381,7 +3399,7 @@ const ReelStage = memo(function ReelStage(props: {
 
         {/* Draggable progress: buffered track, played fill, thumb
             and time preview while scrubbing (video only). */}
-        {isVideo && props.isActive && !props.clearDisplay && (
+        {isVideo && props.isActive && !props.clearDisplay && !props.commentsOpen && (
           <div
             className="absolute inset-x-0 bottom-0 z-20 flex h-7 cursor-pointer touch-none items-end"
             role="slider"
@@ -3425,15 +3443,15 @@ const ReelStage = memo(function ReelStage(props: {
             )}
             <div className={`relative w-full bg-white/25 ${scrubRatio !== null ? "h-[5px]" : "h-[3px]"}`}>
               <div
-                className="absolute inset-y-0 left-0 bg-white/40"
+                className="absolute inset-y-0 left-0 bg-white/40 transition-[width] duration-300 ease-linear"
                 style={{ width: `${bufferedRatio * 100}%` }}
               />
               <div
-                className="absolute inset-y-0 left-0 bg-white"
+                className={`absolute inset-y-0 left-0 bg-white ${scrubRatio !== null ? "" : "transition-[width] duration-300 ease-linear"}`}
                 style={{ width: `${shownRatio * 100}%` }}
               />
               <span
-                className={`absolute top-1/2 -translate-x-1/2 -translate-y-1/2 rounded-full bg-white shadow ${scrubRatio !== null ? "h-3.5 w-3.5" : "h-2.5 w-2.5"}`}
+                className={`absolute top-1/2 -translate-x-1/2 -translate-y-1/2 rounded-full bg-white shadow ${scrubRatio !== null ? "h-3.5 w-3.5" : "h-2.5 w-2.5 transition-[left] duration-300 ease-linear"}`}
                 style={{ left: `${shownRatio * 100}%` }}
               />
             </div>
@@ -3550,6 +3568,24 @@ const ReelStage = memo(function ReelStage(props: {
                         props.autoScroll ? "left-[24px]" : "left-1"
                       }`}
                     />
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMenuOpen(false);
+                    props.onMore();
+                  }}
+                  className="flex min-h-14 w-full items-center gap-4 px-1 text-left"
+                >
+                  <IconIgMoreLines className="h-6 w-6 shrink-0" />
+                  <span className="min-w-0 flex-1">
+                    <span className="block text-[15px] font-medium">
+                      More options
+                    </span>
+                    <span className="block text-[13px] text-white/55">
+                      Edit, report and playback settings
+                    </span>
                   </span>
                 </button>
                 {pipSupported && (
@@ -3722,6 +3758,15 @@ function SheetShell(props: {
     focusKey: props.kind,
   });
   const tall = props.kind === "comments" || props.kind === "share";
+  // Draggable by the handle (Martin, 2026-12-18): pull down to
+  // close, pull up to expand the tall sheets, spring snap.
+  // Comments starts lower (60dvh) so the same reel, shrunk up
+  // with rounded corners like Instagram, stays visible above it
+  // -- no second copy of the video is mounted here any more.
+  const drag = useDraggableSheet(props.onClose, {
+    expandableVh:
+      props.kind === "comments" ? [60, 92] : tall ? [68, 94] : undefined,
+  });
   return (
     <div
       className="fixed inset-0 z-[90] flex flex-col justify-end"
@@ -3733,39 +3778,19 @@ function SheetShell(props: {
         type="button"
         aria-label="Close sheet"
         onClick={props.onClose}
-        className="dx-fade-in absolute inset-0 cursor-default bg-black/55"
+        className={`dx-fade-in absolute inset-0 cursor-default ${
+          props.kind === "comments" ? "bg-black/25" : "bg-black/55"
+        }`}
       />
-      {props.kind === "comments" && props.reel.image && (
-        <div className="pointer-events-none relative z-10 mx-auto mb-3 w-52 shrink-0 overflow-hidden rounded-2xl bg-neutral-900 shadow-2xl sm:w-60">
-          {props.reel.mediaType?.startsWith("video/") ? (
-            <SafeVideo
-              src={assetUrl(props.reel.image)}
-              label={`Reel by @${props.reel.author.username}${props.reel.caption ? `: ${props.reel.caption}` : ""}`}
-              caption={props.reel.caption}
-              compact
-              className="aspect-[4/3] w-full object-cover"
-            />
-          ) : (
-            <SafeImage
-              src={assetUrl(props.reel.image)}
-              alt={`Post by @${props.reel.author.username}${props.reel.caption ? `: ${props.reel.caption}` : ""}`}
-              caption={props.reel.caption}
-              compact
-              className="aspect-[4/3] w-full object-cover"
-            />
-          )}
-        </div>
-      )}
       <div
         ref={panelRef}
         tabIndex={-1}
+        style={drag.sheetStyle}
         className={`dx-sheet-up relative z-10 mx-auto flex w-full max-w-[560px] flex-col overflow-hidden rounded-t-[28px] bg-[#16181d] text-white shadow-2xl outline-none ${
-          tall ? "h-[68dvh]" : "max-h-[82dvh]"
+          tall ? "" : "max-h-[82dvh]"
         }`}
       >
-        <div className="flex shrink-0 justify-center pb-1 pt-2.5" aria-hidden="true">
-          <span className="h-1.5 w-12 rounded-full bg-white/35" />
-        </div>
+        <SheetHandle {...drag.handleProps} />
         {props.children}
       </div>
     </div>

@@ -35,6 +35,7 @@ import {
 } from "../lib/video-variants";
 import { RealApiError } from "../lib/real-api";
 import { useOverlayFocus } from "../lib/use-overlay-focus";
+import { SheetHandle, useDraggableSheet } from "./DraggableSheet";
 import { StoryViewer, realToViewerStory } from "./Stories";
 import {
   IconBroadcast,
@@ -207,6 +208,10 @@ export function CreateSheet({
           : "Published"
         : "Create";
 
+  const drag = useDraggableSheet(() => {
+    if (!publishBusyRef.current) onClose();
+  });
+
   return (
     <div className="fixed inset-0 z-[90]" role="dialog" aria-modal="true" aria-label={title}>
       <button
@@ -218,11 +223,8 @@ export function CreateSheet({
         }}
         className="dx-fade-in absolute inset-0 cursor-default bg-black/60"
       />
-      <div ref={panelRef} tabIndex={-1} className="dx-sheet-up absolute inset-x-0 bottom-0 max-h-[92dvh] outline-none overflow-y-auto rounded-t-3xl bg-white px-4 pb-[calc(1rem+env(safe-area-inset-bottom))] pt-2 shadow-vk-over-dark dark:bg-vk-dark-card sm:inset-x-auto sm:bottom-auto sm:left-1/2 sm:top-1/2 sm:w-full sm:max-w-[560px] sm:-translate-x-1/2 sm:-translate-y-1/2 sm:rounded-3xl sm:pb-5 sm:pt-3">
-        <div
-          aria-hidden="true"
-          className="mx-auto mb-1 h-1.5 w-10 rounded-full bg-vk-border dark:bg-vk-dark-border sm:hidden"
-        />
+      <div ref={panelRef} tabIndex={-1} style={drag.sheetStyle} className="dx-sheet-up absolute inset-x-0 bottom-0 max-h-[92dvh] outline-none overflow-y-auto rounded-t-3xl bg-white px-4 pb-[calc(1rem+env(safe-area-inset-bottom))] pt-2 shadow-vk-over-dark dark:bg-vk-dark-card sm:inset-x-auto sm:bottom-auto sm:left-1/2 sm:top-1/2 sm:w-full sm:max-w-[560px] sm:-translate-x-1/2 sm:-translate-y-1/2 sm:rounded-3xl sm:pb-5 sm:pt-3">
+        <SheetHandle {...drag.handleProps} className="-mt-1 sm:hidden" />
         <div className="sticky top-0 z-10 flex items-center gap-1 bg-white pb-2 dark:bg-vk-dark-card">
           {view.name !== "menu" && view.name !== "done" ? (
             <button

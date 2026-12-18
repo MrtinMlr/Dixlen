@@ -17,6 +17,7 @@ import { RealApiError } from "../lib/real-api";
 import { purgeSavedPost } from "../lib/local-social";
 import { IconDelete, IconDots, IconEdit } from "./icons";
 import { useOverlayFocus } from "../lib/use-overlay-focus";
+import { SheetHandle, useDraggableSheet } from "./DraggableSheet";
 
 /** True when a menu of `menuHeight` would spill past the viewport. */
 export function menuOpensUp(button: HTMLElement | null, menuHeight = 220): boolean {
@@ -42,6 +43,7 @@ export function EditCaptionDialog({
   // Focus the caption field on open; Tab trapped, Escape closes,
   // focus returns to the ... button that opened the menu.
   const panelRef = useOverlayFocus(true, onClose, { initial: "input" });
+  const drag = useDraggableSheet(onClose);
 
   const save = async () => {
     if (saving) return;
@@ -72,7 +74,8 @@ export function EditCaptionDialog({
         onClick={onClose}
         className="dx-fade-in absolute inset-0 cursor-default bg-black/55"
       />
-      <div ref={panelRef} tabIndex={-1} className="dx-sheet-up relative z-10 w-full max-w-[520px] outline-none rounded-t-[24px] bg-white p-5 pb-[calc(1.25rem+env(safe-area-inset-bottom))] shadow-2xl dark:bg-vk-dark-card sm:rounded-[24px] sm:pb-5">
+      <div ref={panelRef} tabIndex={-1} style={drag.sheetStyle} className="dx-sheet-up relative z-10 w-full max-w-[520px] outline-none rounded-t-[24px] bg-white p-5 pb-[calc(1.25rem+env(safe-area-inset-bottom))] shadow-2xl dark:bg-vk-dark-card sm:rounded-[24px] sm:pb-5">
+        <SheetHandle {...drag.handleProps} className="-mt-3 sm:hidden" />
         <h2 className="text-[17px] font-bold text-vk-text dark:text-vk-dark-text">
           Edit caption
         </h2>

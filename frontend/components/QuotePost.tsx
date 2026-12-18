@@ -23,6 +23,7 @@ import {
 } from "../lib/posts-api";
 import { profileHref, postHref } from "../lib/profile-link";
 import { useOverlayFocus } from "../lib/use-overlay-focus";
+import { SheetHandle, useDraggableSheet } from "./DraggableSheet";
 import { Avatar } from "./Avatar";
 import { FounderBadge } from "./FounderBadge";
 import { RichText } from "./RichText";
@@ -192,6 +193,9 @@ export function QuotePostDialog({
   const panelRef = useOverlayFocus(true, () => {
     if (!busy) onClose();
   });
+  const drag = useDraggableSheet(() => {
+    if (!busy) onClose();
+  });
 
   const caption = `${text.trim()}\n\n${shareUrl}`;
   const overLimit = caption.length > MAX_CAPTION_CHARS;
@@ -242,8 +246,10 @@ export function QuotePostDialog({
       <div
         ref={panelRef}
         tabIndex={-1}
+        style={drag.sheetStyle}
         className="dx-sheet-up relative max-h-[92dvh] w-full max-w-xl overflow-y-auto rounded-t-3xl bg-white px-4 pb-[calc(1rem+env(safe-area-inset-bottom))] pt-3 shadow-vk-over-dark outline-none dark:bg-vk-dark-card sm:rounded-3xl sm:pb-5"
       >
+        <SheetHandle {...drag.handleProps} className="-mt-1 sm:hidden" />
         <div className="flex items-center gap-2">
           <h2 className="min-w-0 flex-1 text-base font-bold text-vk-text dark:text-vk-dark-text">
             Quote @{quotedAuthor}

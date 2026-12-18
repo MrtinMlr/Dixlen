@@ -8,6 +8,7 @@ import Link from "next/link";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Avatar } from "./Avatar";
 import { useOverlayFocus } from "../lib/use-overlay-focus";
+import { SheetHandle, useDraggableSheet } from "./DraggableSheet";
 import { IconX } from "./icons";
 import { AiBadge } from "../lib/bot-avatar";
 import { profileHref } from "../lib/profile-link";
@@ -59,6 +60,7 @@ export function FollowListSheet({
   }, [load]);
 
   const panelRef = useOverlayFocus(true, onClose);
+  const drag = useDraggableSheet(onClose);
   useEffect(() => {
     const previous = document.body.style.overflow;
     document.body.style.overflow = "hidden";
@@ -80,7 +82,8 @@ export function FollowListSheet({
         onClick={onClose}
         className="dx-fade-in absolute inset-0 cursor-default bg-black/55"
       />
-      <div ref={panelRef} tabIndex={-1} className="dx-sheet-up relative z-10 flex max-h-[82dvh] outline-none w-full max-w-[480px] flex-col overflow-hidden rounded-t-[24px] bg-white shadow-2xl dark:bg-vk-dark-card sm:rounded-[24px]">
+      <div ref={panelRef} tabIndex={-1} style={drag.sheetStyle} className="dx-sheet-up relative z-10 flex max-h-[82dvh] outline-none w-full max-w-[480px] flex-col overflow-hidden rounded-t-[24px] bg-white shadow-2xl dark:bg-vk-dark-card sm:rounded-[24px]">
+        <SheetHandle {...drag.handleProps} className="sm:hidden" />
         <div className="flex items-center gap-2 border-b border-vk-divider px-4 py-2 dark:border-vk-dark-border">
           <h2 className="min-w-0 flex-1 truncate text-[15px] font-bold text-vk-text dark:text-vk-dark-text">
             {title}
