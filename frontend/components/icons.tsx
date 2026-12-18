@@ -517,8 +517,9 @@ export function IconTkBookmark(p: IconProps) {
 }
 
 export function IconTkShare(p: IconProps) {
-  // TikTok's curved forward arrow.
-  return fillBase(p, <path d="M13.6 3.7v5.2c-5 .3-8.4 3.1-9.7 8.1-.2.9.8 1.5 1.5 1 2-2.4 4.8-3.6 8.2-3.7v5.1c0 .8 1 1.3 1.6.7l6.1-5.8c.4-.4.4-1 0-1.4L15.2 3c-.6-.6-1.6-.1-1.6.7z" />);
+  // TikTok's curved forward arrow: thick shaft sweeping up from
+  // the lower-left tail into a broad triangular head on the right.
+  return fillBase(p, <path d="M14.1 2.9v5.3C8.8 8.6 5 12.1 3.4 17.8c-.3 1.1 1 1.9 1.9 1.1 2.2-3 5.1-4.5 8.8-4.6v5.3c0 1 1.2 1.5 1.9.8l6-5.8c.5-.5.5-1.3 0-1.8l-6-5.8c-.7-.7-1.9-.2-1.9.8z" />);
 }
 
 export function IconIgMoreLines(p: IconProps) {

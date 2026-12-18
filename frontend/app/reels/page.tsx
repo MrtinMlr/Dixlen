@@ -12,9 +12,12 @@ import {
   useState,
 } from "react";
 import {
-  IconCheck,
   IconCheckCircle,
   IconChevronDown,
+  IconChevronRight,
+  IconEyeOff,
+  IconMegaphone,
+  IconMusic,
   IconEdit,
   IconIgChat,
   IconIgEye,
@@ -71,6 +74,7 @@ import {
   followSeedOverride,
   isTestUsername,
   listContacts,
+  reportPost,
   searchUsers,
   toggleFollowUser,
   type Contact,
@@ -272,6 +276,16 @@ function ReelsInner() {
   const [reelsError, setReelsError] = useState("");
   // "Not interested" hides the reel for this session.
   const [dismissedIds, setDismissedIds] = useState<Set<string>>(new Set());
+  // "Don't recommend creator" is remembered on this device and
+  // filters that creator out of the Reels feed (their profile and
+  // an explicit deep link still work).
+  const [hiddenCreators, setHiddenCreators] = useState<Set<string>>(new Set());
+  useEffect(() => {
+    try {
+      const rows = JSON.parse(localStorage.getItem("dixlen:not-recommended-creators") || "[]") as string[];
+      setHiddenCreators(new Set(rows.filter((u) => typeof u === "string")));
+    } catch { /* private mode: session-only */ }
+  }, []);
   // Follow state per author username (audit-6): the post payload
   // carries no author is_following, so this set is seeded from the
   // cheap follow-state endpoint per distinct author below. Until an author's state is known their button is
@@ -327,7 +341,9 @@ function ReelsInner() {
   // resurrect their repost orphan (audit-6 #4).
   const deletedIdsRef = useRef<Set<string>>(new Set());
   const reels = useMemo<ReelItem[]>(() => {
-    const visible = realReels.filter((r) => !dismissedIds.has(r.id));
+    const visible = realReels.filter(
+      (r) => !dismissedIds.has(r.id) && !hiddenCreators.has(r.author.username),
+    );
     const myName = realUser?.username ?? user?.username;
     const base: ReelItem[] = followingOnly
       ? visible.filter(
@@ -349,6 +365,7 @@ function ReelsInner() {
     deepItem,
     following,
     dismissedIds,
+    hiddenCreators,
     realUser?.username,
     user?.username,
   ]);
@@ -1627,6 +1644,40 @@ function ReelsInner() {
     showNotice("Got it, showing less like this");
   };
 
+  const dontRecommendCreator = (target: ReelItem) => {
+    setSheet(null);
+    setHiddenCreators((prev) => {
+      const next = new Set(prev).add(target.author.username);
+      try {
+        localStorage.setItem(
+          "dixlen:not-recommended-creators",
+          JSON.stringify([...next]),
+        );
+      } catch { /* private mode: session-only */ }
+      return next;
+    });
+    showNotice(`We won't recommend @${target.author.username} on this device`);
+  };
+
+  const [reportBusy, setReportBusy] = useState(false);
+  const reportReel = async (target: ReelItem) => {
+    if (!realUser) {
+      showNotice("Log in to report");
+      return;
+    }
+    if (reportBusy) return;
+    setReportBusy(true);
+    try {
+      await reportPost(target.author.username, target.id, "Reported from Reels");
+      setSheet(null);
+      showNotice("Report sent. Thanks for telling us");
+    } catch (err) {
+      showNotice(err instanceof Error ? err.message : "Could not send the report");
+    } finally {
+      setReportBusy(false);
+    }
+  };
+
   if (deepState === "pending") {
     return (
       <div className="flex h-dvh items-center justify-center bg-white text-vk-text dark:bg-black dark:text-white">
@@ -1811,8 +1862,10 @@ function ReelsInner() {
             onGoldLike={() => goldLikeReel(item)}
             onComment={() => setSheet("comments")}
             onShare={() => setSheet("share")}
+            onNotInterested={() => dismissReel(item)}
+            onDontRecommendCreator={() => dontRecommendCreator(item)}
+            onReport={() => setSheet("report")}
             reposted={reposted.has(item.id)}
-            onRepost={() => repostReel(item)}
             onSave={() => {
               if (!meUsername) {
                 showNotice("Log in to save");
@@ -2084,8 +2137,8 @@ function ReelsInner() {
                 Report this {nounForKind(reel.kind)}?
               </h2>
               <p className="mt-3 text-[15px] leading-6 text-white/75">
-                Reporting is not connected yet, so confirming will not send
-                anything.
+                This sends a real report about this {nounForKind(reel.kind)} to
+                Dixlen moderation. The creator is not told who reported it.
               </p>
               <div className="mt-5 flex gap-3">
                 <button
@@ -2097,13 +2150,11 @@ function ReelsInner() {
                 </button>
                 <button
                   type="button"
-                  onClick={() => {
-                    setSheet(null);
-                    showNotice("Reporting is not connected yet");
-                  }}
-                  className="min-h-11 flex-1 rounded-full bg-red-500 px-4 font-semibold text-white"
+                  disabled={reportBusy}
+                  onClick={() => void reportReel(reel)}
+                  className="min-h-11 flex-1 rounded-full bg-red-500 px-4 font-semibold text-white disabled:opacity-60"
                 >
-                  Report
+                  {reportBusy ? "Sending…" : "Report"}
                 </button>
               </div>
             </div>
@@ -2612,8 +2663,10 @@ const ReelStage = memo(function ReelStage(props: {
   onGoldLike: () => void;
   onComment: () => void;
   onShare: () => void;
+  onNotInterested: () => void;
+  onDontRecommendCreator: () => void;
+  onReport: () => void;
   reposted: boolean;
-  onRepost: () => void;
   onSave: () => void;
   onMore: () => void;
   onFollow: () => void;
@@ -2621,29 +2674,82 @@ const ReelStage = memo(function ReelStage(props: {
   const { reel } = props;
   const isVideo = isVideoItem(reel);
   const [pickerOpen, setPickerOpen] = useState(false);
-  const [repostPill, setRepostPill] = useState(false);
-  const [quickShare, setQuickShare] = useState<Contact[] | null>(null);
-  const [quickSent, setQuickSent] = useState<Set<string>>(new Set());
-  const [quickSending, setQuickSending] = useState<string | null>(null);
-  // Gold like: first long-press on the heart turns it gold with a
-  // sparkle burst (persisted per reel); holding again brings the
-  // Repost pill back like before.
+  const [quickShareOpen, setQuickShareOpen] = useState(false);
+  const [quickShare, setQuickShare] = useState<Contact[]>([]);
+  const [quickShareLoading, setQuickShareLoading] = useState(false);
+  const [quickShareSelected, setQuickShareSelected] = useState<string | null>(null);
+  const quickShareBarRef = useRef<HTMLDivElement>(null);
+  const quickShareSelectedRef = useRef<string | null>(null);
+  const quickShareGestureRef = useRef({ id: 0, active: false, x: 0, y: 0 });
+  // Gold like: long-press turns the heart gold with a sparkle
+  // burst (persisted per reel). The reaction that existed before
+  // gold is remembered, so tapping the gold heart only removes
+  // the gold and restores that earlier state. Holding gold again
+  // does nothing -- no Repost pill on the heart any more.
   const [goldLike, setGoldLike] = useState(false);
   const [goldBurst, setGoldBurst] = useState(0);
+  const goldPriorRef = useRef<ReactionKey | null | "unknown">("unknown");
   useEffect(() => {
     try {
+      const stored = JSON.parse(localStorage.getItem("dixlen:gold-likes-v2") || "{}") as Record<string, ReactionKey | null>;
+      if (Object.prototype.hasOwnProperty.call(stored, reel.id)) {
+        setGoldLike(true);
+        goldPriorRef.current = stored[reel.id] ?? null;
+        return;
+      }
+      // Migrate the first gold-like format (a bare id list): the
+      // earlier reaction is unknown, so tapping gold will simply
+      // remove the gold and keep the current like.
       const ids = JSON.parse(localStorage.getItem("dixlen:gold-likes") || "[]") as string[];
       setGoldLike(ids.includes(reel.id));
-    } catch { setGoldLike(false); }
-    setRepostPill(false);
+      goldPriorRef.current = "unknown";
+    } catch {
+      setGoldLike(false);
+      goldPriorRef.current = "unknown";
+    }
   }, [reel.id]);
-  const persistGold = (on: boolean) => {
+  const persistGold = (on: boolean, prior?: ReactionKey | null) => {
     setGoldLike(on);
+    if (on) goldPriorRef.current = prior ?? null;
     try {
+      const stored = JSON.parse(localStorage.getItem("dixlen:gold-likes-v2") || "{}") as Record<string, ReactionKey | null>;
+      if (on) stored[reel.id] = prior ?? null;
+      else delete stored[reel.id];
+      localStorage.setItem("dixlen:gold-likes-v2", JSON.stringify(stored));
       const ids = JSON.parse(localStorage.getItem("dixlen:gold-likes") || "[]") as string[];
-      localStorage.setItem("dixlen:gold-likes", JSON.stringify(on ? [...new Set([...ids, reel.id])] : ids.filter((id) => id !== reel.id)));
+      localStorage.setItem("dixlen:gold-likes", JSON.stringify(ids.filter((id) => id !== reel.id)));
     } catch { /* private mode: gold stays for this session */ }
   };
+  const selectQuickShareAt = useCallback((x: number, y: number) => {
+    const bar = quickShareBarRef.current;
+    let found: string | null = null;
+    if (bar) {
+      for (const el of Array.from(bar.querySelectorAll<HTMLElement>("[data-quick-share-username]"))) {
+        const r = el.getBoundingClientRect();
+        if (x >= r.left - 8 && x <= r.right + 8 && y >= r.top - 14 && y <= r.bottom + 14) {
+          found = el.dataset.quickShareUsername ?? null;
+          break;
+        }
+      }
+    }
+    quickShareSelectedRef.current = found;
+    setQuickShareSelected(found);
+  }, []);
+  const sendQuickShare = useCallback(async (person: Contact) => {
+    try {
+      // Contacts already carry their DM id: send straight there
+      // instead of a second create-DM round trip that could fail.
+      const cid = person.conversation_id || await createDm(person.username);
+      await sendPostShare(cid, reel.id);
+      try {
+        const prev = JSON.parse(localStorage.getItem("dixlen:reel-share-recent") || "[]") as string[];
+        localStorage.setItem("dixlen:reel-share-recent", JSON.stringify([person.username, ...prev.filter((u) => u !== person.username)].slice(0, 12)));
+      } catch { /* recents are best-effort */ }
+      props.onNotice(`Sent to @${person.username}`);
+    } catch (err) {
+      props.onNotice(err instanceof Error ? err.message : `Could not send to @${person.username}`);
+    }
+  }, [props, reel.id]);
   const [pickerKeyboard, setPickerKeyboard] = useState(false);
   const [captionOpen, setCaptionOpen] = useState(false);
   // Unfollow needs its inline confirm (audit-6): tapping Following
@@ -2714,6 +2820,7 @@ const ReelStage = memo(function ReelStage(props: {
   const speedRef = useRef(1);
   speedRef.current = speed;
   const [menuOpen, setMenuOpen] = useState(false);
+  const [menuSection, setMenuSection] = useState<"description" | "captions" | "audio" | null>(null);
   // Adaptive quality for THIS reel. `desiredLevel` is what the
   // preference/Auto currently wants; `appliedLevel` is what this
   // stage actually loads. They differ only while this reel is
@@ -3169,12 +3276,6 @@ const ReelStage = memo(function ReelStage(props: {
               }
             }}
           >
-            {repostPill && (
-              <button type="button" onClick={() => { setRepostPill(false); props.onRepost(); }}
-                className="dx-sheet-up absolute bottom-2 right-full z-20 mr-2 flex items-center gap-2 whitespace-nowrap rounded-full bg-[#fe2c55] px-4 py-2.5 text-[15px] font-bold text-white shadow-xl">
-                <IconIgRepost className="h-5 w-5" /> {props.reposted ? "Reposted" : "Repost"}
-              </button>
-            )}
             {pickerOpen && (
               <div
                 ref={pickerPanelRef}
@@ -3217,24 +3318,32 @@ const ReelStage = memo(function ReelStage(props: {
             <RailAction
               label={
                 goldLike
-                  ? `Gold like, ${fmt(props.reactionTotal)}. Tap to remove, long-press again for repost`
+                  ? `Gold like, ${fmt(props.reactionTotal)}. Tap to remove the gold`
                   : myReactionMeta
                     ? `Your reaction is ${myReactionMeta.label}, ${fmt(props.reactionTotal)}. Tap to remove, long-press for a gold like`
                     : `Like, ${fmt(props.reactionTotal)}. Long-press for a gold like`
               }
               count={fmt(props.reactionTotal)}
-              onClick={() => { if (goldLike) persistGold(false); setRepostPill(false); props.onLike(); }}
+              onClick={() => {
+                if (!goldLike) {
+                  props.onLike();
+                  return;
+                }
+                // Tap on gold: only the gold goes away. Restore
+                // whatever reaction was there before it -- no
+                // reaction, the plain like, or another reaction.
+                const prior = goldPriorRef.current;
+                persistGold(false);
+                if (prior === null) props.onLike();
+                else if (prior !== "unknown" && prior !== "like") props.onReact(prior);
+              }}
               expanded={pickerOpen}
               onLongPress={() => {
-                if (!goldLike) {
-                  persistGold(true);
-                  setGoldBurst((n) => n + 1);
-                  setRepostPill(false);
-                  props.onGoldLike();
-                  navigator.vibrate?.(18);
-                } else {
-                  setRepostPill((v) => !v);
-                }
+                if (goldLike) return;
+                persistGold(true, props.myReaction ?? null);
+                setGoldBurst((n) => n + 1);
+                props.onGoldLike();
+                navigator.vibrate?.(18);
               }}
               onKeyboardOpen={() => {
                 pickerPinnedRef.current = true;
@@ -3277,51 +3386,49 @@ const ReelStage = memo(function ReelStage(props: {
             <IconTkBookmark className={`h-9 w-9 ${props.saved ? "text-[#face15]" : "text-white"}`} />
           </RailAction>
           <div className="relative">
-          {quickShare && (
-            <div className="dx-sheet-up absolute bottom-0 right-full z-30 mr-3 flex items-center gap-1.5 rounded-full bg-black/75 p-1.5 shadow-2xl ring-1 ring-white/20 backdrop-blur-md">
-              {quickShare.length === 0 && <span className="whitespace-nowrap px-3 py-2 text-sm font-semibold text-white/80">No recent chats</span>}
-              {quickShare.map((person) => (
-                <button key={person.id} type="button" aria-label={`Send to @${person.username}`}
-                  disabled={quickSent.has(person.username) || quickSending !== null}
-                  onClick={async () => {
-                    if (quickSending) return;
-                    setQuickSending(person.username);
-                    try {
-                      // Contacts already carry their DM id: send
-                      // straight there instead of a second
-                      // create-DM round trip that could fail.
-                      const cid = person.conversation_id || await createDm(person.username);
-                      await sendPostShare(cid, reel.id);
-                      const prev = JSON.parse(localStorage.getItem("dixlen:reel-share-recent") || "[]") as string[];
-                      localStorage.setItem("dixlen:reel-share-recent", JSON.stringify([person.username, ...prev.filter((u) => u !== person.username)].slice(0, 12)));
-                      setQuickSent((prevSet) => new Set(prevSet).add(person.username));
-                      props.onNotice(`Sent to @${person.username}`);
-                    } catch (err) {
-                      props.onNotice(err instanceof Error ? err.message : `Could not send to @${person.username}`);
-                    } finally { setQuickSending(null); }
-                  }}
-                  className={`relative shrink-0 transition-opacity ${quickSending === person.username ? "animate-pulse" : ""} disabled:opacity-60`}>
-                  {realAvatarUrl(person.avatar_url) ? (
-                    <img src={realAvatarUrl(person.avatar_url) as string} alt="" className="h-11 w-11 rounded-full object-cover ring-2 ring-white/70" />
-                  ) : (
-                    <span className="flex h-11 w-11 items-center justify-center rounded-full bg-vk-violet font-bold text-white ring-2 ring-white/70">{person.username.charAt(0).toUpperCase()}</span>
-                  )}
-                  {quickSent.has(person.username) && <span className="absolute -bottom-0.5 -right-0.5 flex h-4 w-4 items-center justify-center rounded-full bg-sky-500 text-white"><IconCheck className="h-3 w-3" /></span>}
-                </button>
-              ))}
-              <button type="button" aria-label="More share options" onClick={() => { setQuickShare(null); props.onShare(); }}
-                className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-white/15 text-white">
-                <IconIgMoreLines className="h-6 w-6" />
-              </button>
+          {quickShareOpen && (
+            <div ref={quickShareBarRef} aria-hidden="true"
+              className="dx-sheet-up pointer-events-none absolute bottom-0 right-full z-30 mr-3 flex items-center gap-1.5 rounded-full bg-black/80 p-1.5 shadow-2xl ring-1 ring-white/20 backdrop-blur-md">
+              {quickShareLoading && <span className="whitespace-nowrap px-3 py-2 text-sm font-semibold text-white/80">Recent chats…</span>}
+              {!quickShareLoading && quickShare.length === 0 && <span className="whitespace-nowrap px-3 py-2 text-sm font-semibold text-white/80">No recent chats</span>}
+              {quickShare.map((person) => {
+                const selected = quickShareSelected === person.username;
+                return (
+                  <span key={person.id} data-quick-share-username={person.username}
+                    className={`relative shrink-0 transition-transform duration-150 ${selected ? "-translate-y-2 scale-125" : "scale-100"}`}>
+                    {realAvatarUrl(person.avatar_url) ? (
+                      <img src={realAvatarUrl(person.avatar_url) as string} alt="" className={`h-11 w-11 rounded-full object-cover ${selected ? "ring-[3px] ring-vk-violet" : "ring-2 ring-white/70"}`} />
+                    ) : (
+                      <span className={`flex h-11 w-11 items-center justify-center rounded-full bg-vk-violet font-bold text-white ${selected ? "ring-[3px] ring-vk-violet" : "ring-2 ring-white/70"}`}>{person.username.charAt(0).toUpperCase()}</span>
+                    )}
+                    {selected && (
+                      <span className="absolute -top-7 left-1/2 -translate-x-1/2 whitespace-nowrap rounded-full bg-white px-2 py-0.5 text-[11px] font-bold text-black shadow-lg">
+                        @{person.username}
+                      </span>
+                    )}
+                  </span>
+                );
+              })}
             </div>
           )}
           <RailAction
-            label={`Share, ${countNoun(reel.shares, "share")}. Long-press for recent people`}
+            label={`Share, ${countNoun(reel.shares, "share")}. Long-press and drag to a recent person, release to send`}
             count={fmt(reel.shares)}
             onClick={props.onShare}
+            dragLongPress
             onLongPress={() => {
-              if (quickShare) { setQuickShare(null); return; }
+              const gesture = quickShareGestureRef.current;
+              gesture.id += 1;
+              gesture.active = true;
+              const gestureId = gesture.id;
+              quickShareSelectedRef.current = null;
+              setQuickShareSelected(null);
+              setQuickShare([]);
+              setQuickShareLoading(true);
+              setQuickShareOpen(true);
+              navigator.vibrate?.(12);
               listContacts().then((rows) => {
+                if (!quickShareGestureRef.current.active || quickShareGestureRef.current.id !== gestureId) return;
                 const recent = JSON.parse(localStorage.getItem("dixlen:reel-share-recent") || "[]") as string[];
                 const clean = rows.filter((u) => !u.is_bot && !isTestUsername(u.username));
                 clean.sort((a, b) => {
@@ -3329,10 +3436,39 @@ const ReelStage = memo(function ReelStage(props: {
                   return (ai === -1 ? 99 : ai) - (bi === -1 ? 99 : bi);
                 });
                 setQuickShare(clean.slice(0, 4));
-              }).catch(() => { setQuickShare(null); props.onNotice("Could not load recent chats"); });
+                setQuickShareLoading(false);
+                // The finger may already be over a recipient by
+                // the time contacts land: select under it now.
+                requestAnimationFrame(() => {
+                  const g = quickShareGestureRef.current;
+                  if (g.active && g.id === gestureId) selectQuickShareAt(g.x, g.y);
+                });
+              }).catch(() => {
+                if (!quickShareGestureRef.current.active || quickShareGestureRef.current.id !== gestureId) return;
+                setQuickShareLoading(false);
+                props.onNotice("Could not load recent chats");
+              });
+            }}
+            onLongPressMove={(x, y) => {
+              quickShareGestureRef.current.x = x;
+              quickShareGestureRef.current.y = y;
+              selectQuickShareAt(x, y);
+            }}
+            onLongPressEnd={(x, y, cancelled) => {
+              const gesture = quickShareGestureRef.current;
+              gesture.active = false;
+              gesture.id += 1;
+              if (!cancelled) selectQuickShareAt(x, y);
+              const username = cancelled ? null : quickShareSelectedRef.current;
+              const person = username ? quickShare.find((u) => u.username === username) : undefined;
+              setQuickShareOpen(false);
+              setQuickShareLoading(false);
+              quickShareSelectedRef.current = null;
+              setQuickShareSelected(null);
+              if (person) void sendQuickShare(person);
             }}
           >
-            <IconTkShare className="h-9 w-9 text-white" />
+            <IconTkShare className="h-[38px] w-[38px] text-white" />
           </RailAction>
           </div>
           {reel.audio && (
@@ -3536,48 +3672,131 @@ const ReelStage = memo(function ReelStage(props: {
           </div>
         )}
 
-        {/* Long-press menu (TikTok pattern): playback speed,
-            clear display, auto-scroll, picture in picture. */}
+        {/* Long-press video settings sheet: description, clear
+            screen, captions, audio track, quality and the
+            recommendation/report actions. Unavailable features
+            say so honestly instead of pretending to work. */}
         {menuOpen && props.isActive && (
           <div className="absolute inset-0 z-40">
             <button
               type="button"
-              aria-label="Close playback options"
+              aria-label="Close video settings"
               onClick={() => setMenuOpen(false)}
               className="dx-fade-in absolute inset-0 cursor-default bg-black/45"
             />
             <div
               role="menu"
-              aria-label="Playback options"
+              aria-label="Video settings"
               className="dx-sheet-up absolute inset-x-3 bottom-3 max-h-[calc(100%-1.5rem)] overflow-y-auto rounded-3xl bg-[#16181d]/95 p-4 text-white shadow-2xl backdrop-blur"
             >
               <div className="flex items-center justify-between gap-3 px-1">
                 <h2 className="text-[15px] font-bold">Playback speed</h2>
-                <span className="text-xs text-white/55">
-                  Hold right side for 2×
-                </span>
+                <span className="text-xs text-white/55">Hold right side for 2×</span>
               </div>
-              <div
-                role="group"
-                aria-label="Playback speed"
-                className="mt-2.5 flex gap-1.5"
-              >
+              <div role="group" aria-label="Playback speed" className="mt-2.5 flex gap-1.5">
                 {[0.5, 0.75, 1, 1.25, 1.5, 2].map((value) => (
-                  <button
-                    key={value}
-                    type="button"
-                    aria-pressed={speed === value}
+                  <button key={value} type="button" aria-pressed={speed === value}
                     onClick={() => setSpeed(value)}
-                    className={`min-h-11 flex-1 rounded-full text-sm font-bold transition-colors ${
-                      speed === value
-                        ? "bg-white text-black"
-                        : "bg-white/10 text-white hover:bg-white/20"
-                    }`}
-                  >
+                    className={`min-h-11 flex-1 rounded-full text-sm font-bold transition-colors ${speed === value ? "bg-white text-black" : "bg-white/10 text-white hover:bg-white/20"}`}>
                     {value}×
                   </button>
                 ))}
               </div>
+
+              <div className="mt-2 divide-y divide-white/10">
+                <div>
+                  <button type="button" aria-expanded={menuSection === "description"}
+                    onClick={() => setMenuSection(menuSection === "description" ? null : "description")}
+                    className="flex min-h-14 w-full items-center gap-4 px-1 text-left">
+                    <IconInfoCircle className="h-6 w-6 shrink-0" />
+                    <span className="min-w-0 flex-1">
+                      <span className="block text-[15px] font-medium">Description</span>
+                      <span className="block truncate text-[13px] text-white/55">
+                        {reel.caption || `By @${reel.author.username}`}
+                      </span>
+                    </span>
+                    <IconChevronRight className={`h-5 w-5 shrink-0 text-white/50 transition-transform ${menuSection === "description" ? "rotate-90" : ""}`} />
+                  </button>
+                  {menuSection === "description" && (
+                    <div className="px-1 pb-4 pl-10 text-[14px] leading-6 text-white/80">
+                      <p className="font-semibold text-white">@{reel.author.username}</p>
+                      <p className="mt-1 whitespace-pre-wrap break-words">
+                        {reel.caption || "No description was added to this video."}
+                      </p>
+                    </div>
+                  )}
+                </div>
+
+                <button type="button" role="switch" aria-checked={props.clearDisplay}
+                  onClick={() => { props.onToggleClearDisplay(); setMenuOpen(false); }}
+                  className="flex min-h-14 w-full items-center gap-4 px-1 text-left">
+                  <IconIgEye className="h-6 w-6 shrink-0" />
+                  <span className="min-w-0 flex-1">
+                    <span className="block text-[15px] font-medium">Clear Screen</span>
+                    <span className="block text-[13px] text-white/55">Hide buttons and caption</span>
+                  </span>
+                  <span aria-hidden="true" className={`relative h-8 w-[52px] shrink-0 rounded-full transition-colors ${props.clearDisplay ? "bg-sky-500" : "bg-white/25"}`}>
+                    <span className={`absolute top-1 h-6 w-6 rounded-full bg-white transition-all ${props.clearDisplay ? "left-[24px]" : "left-1"}`} />
+                  </span>
+                </button>
+
+                <div>
+                  <button type="button" aria-expanded={menuSection === "captions"}
+                    onClick={() => setMenuSection(menuSection === "captions" ? null : "captions")}
+                    className="flex min-h-14 w-full items-center gap-4 px-1 text-left">
+                    <IconIgChat className="h-6 w-6 shrink-0" />
+                    <span className="min-w-0 flex-1">
+                      <span className="block text-[15px] font-medium">Captions</span>
+                      <span className="block text-[13px] text-white/55">Not available for this video</span>
+                    </span>
+                    <IconChevronRight className={`h-5 w-5 shrink-0 text-white/50 transition-transform ${menuSection === "captions" ? "rotate-90" : ""}`} />
+                  </button>
+                  {menuSection === "captions" && (
+                    <p className="px-1 pb-4 pl-10 text-[14px] leading-6 text-white/70">
+                      This video has no caption track yet, so there are no
+                      subtitles to turn on. The creator&apos;s description is
+                      under Description above.
+                    </p>
+                  )}
+                </div>
+
+                <div>
+                  <button type="button" aria-expanded={menuSection === "audio"}
+                    onClick={() => setMenuSection(menuSection === "audio" ? null : "audio")}
+                    className="flex min-h-14 w-full items-center gap-4 px-1 text-left">
+                    <IconMusic className="h-6 w-6 shrink-0" />
+                    <span className="min-w-0 flex-1">
+                      <span className="block text-[15px] font-medium">Audio Track</span>
+                      <span className="block truncate text-[13px] text-white/55">
+                        {reel.audio ? `${reel.audio.title} · @${reel.audio.owner_username}` : `Original audio · @${reel.author.username}`}
+                      </span>
+                    </span>
+                    <IconChevronRight className={`h-5 w-5 shrink-0 text-white/50 transition-transform ${menuSection === "audio" ? "rotate-90" : ""}`} />
+                  </button>
+                  {menuSection === "audio" && (
+                    <div className="px-1 pb-4 pl-10 text-[14px] leading-6 text-white/70">
+                      <p>
+                        {reel.audio
+                          ? `${reel.audio.mode === "mix" ? "Mixed with the video sound" : reel.audio.mode === "replace" ? "Replaces the video sound" : "Original sound from this video"} · used in ${fmt(reel.audio.use_count)} ${reel.audio.use_count === 1 ? "reel" : "reels"}`
+                          : "This video uses its own original sound. There is no separate audio track to switch to."}
+                      </p>
+                      <div className="mt-3 flex flex-wrap gap-2">
+                        <button type="button" onClick={props.onToggleSound}
+                          className="min-h-11 rounded-full bg-white/10 px-4 text-sm font-semibold text-white">
+                          {props.muted ? "Unmute" : "Mute"}
+                        </button>
+                        {reel.audio && (
+                          <Link href={`/audio/?id=${encodeURIComponent(reel.audio.id)}`}
+                            className="flex min-h-11 items-center rounded-full bg-white px-4 text-sm font-semibold text-black">
+                            Open audio page
+                          </Link>
+                        )}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              </div>
+
               <div className="mt-4">
                 <QualitySelector
                   pref={props.qualityPref}
@@ -3586,103 +3805,78 @@ const ReelStage = memo(function ReelStage(props: {
                   onChange={props.onQualityPrefChange}
                 />
               </div>
+
               <div className="mt-2 divide-y divide-white/10">
-                <button
-                  type="button"
-                  role="switch"
-                  aria-checked={props.clearDisplay}
-                  onClick={() => {
-                    props.onToggleClearDisplay();
-                    setMenuOpen(false);
-                  }}
-                  className="flex min-h-14 w-full items-center gap-4 px-1 text-left"
-                >
-                  <IconIgEye className="h-6 w-6 shrink-0" />
+                {!props.isOwn && (
+                  <>
+                    <button type="button"
+                      onClick={() => { setMenuOpen(false); props.onNotInterested(); }}
+                      className="flex min-h-14 w-full items-center gap-4 px-1 text-left">
+                      <IconXCircle className="h-6 w-6 shrink-0" />
+                      <span className="min-w-0 flex-1">
+                        <span className="block text-[15px] font-medium">Not interested</span>
+                        <span className="block text-[13px] text-white/55">Hide this video and show less like it</span>
+                      </span>
+                    </button>
+                    <button type="button"
+                      onClick={() => { setMenuOpen(false); props.onDontRecommendCreator(); }}
+                      className="flex min-h-14 w-full items-center gap-4 px-1 text-left">
+                      <IconEyeOff className="h-6 w-6 shrink-0" />
+                      <span className="min-w-0 flex-1">
+                        <span className="block text-[15px] font-medium">Don&apos;t recommend creator</span>
+                        <span className="block truncate text-[13px] text-white/55">Stop recommending @{reel.author.username} on this device</span>
+                      </span>
+                    </button>
+                    <button type="button"
+                      onClick={() => { setMenuOpen(false); props.onReport(); }}
+                      className="flex min-h-14 w-full items-center gap-4 px-1 text-left text-red-400">
+                      <IconReport className="h-6 w-6 shrink-0" />
+                      <span className="min-w-0 flex-1">
+                        <span className="block text-[15px] font-medium">Report</span>
+                        <span className="block text-[13px] text-red-300/70">Send this video to moderation</span>
+                      </span>
+                    </button>
+                  </>
+                )}
+                <a href="https://github.com/MrtinMlr/Dixlen/issues/new" target="_blank" rel="noreferrer"
+                  className="flex min-h-14 w-full items-center gap-4 px-1 text-left">
+                  <IconMegaphone className="h-6 w-6 shrink-0" />
                   <span className="min-w-0 flex-1">
-                    <span className="block text-[15px] font-medium">
-                      Clear display
-                    </span>
-                    <span className="block text-[13px] text-white/55">
-                      Hide buttons and caption
-                    </span>
+                    <span className="block text-[15px] font-medium">Send feedback</span>
+                    <span className="block text-[13px] text-white/55">Opens the public Dixlen issue tracker</span>
                   </span>
-                  <span
-                    aria-hidden="true"
-                    className={`relative h-8 w-[52px] shrink-0 rounded-full transition-colors ${
-                      props.clearDisplay ? "bg-sky-500" : "bg-white/25"
-                    }`}
-                  >
-                    <span
-                      className={`absolute top-1 h-6 w-6 rounded-full bg-white transition-all ${
-                        props.clearDisplay ? "left-[24px]" : "left-1"
-                      }`}
-                    />
-                  </span>
-                </button>
-                <button
-                  type="button"
-                  role="switch"
-                  aria-checked={props.autoScroll}
+                </a>
+                <button type="button" role="switch" aria-checked={props.autoScroll}
                   onClick={props.onToggleAutoScroll}
-                  className="flex min-h-14 w-full items-center gap-4 px-1 text-left"
-                >
+                  className="flex min-h-14 w-full items-center gap-4 px-1 text-left">
                   <IconPlayCircle className="h-6 w-6 shrink-0" />
                   <span className="min-w-0 flex-1">
-                    <span className="block text-[15px] font-medium">
-                      Auto-scroll
-                    </span>
-                    <span className="block text-[13px] text-white/55">
-                      Next reel when this one ends
-                    </span>
+                    <span className="block text-[15px] font-medium">Auto-scroll</span>
+                    <span className="block text-[13px] text-white/55">Next reel when this one ends</span>
                   </span>
-                  <span
-                    aria-hidden="true"
-                    className={`relative h-8 w-[52px] shrink-0 rounded-full transition-colors ${
-                      props.autoScroll ? "bg-sky-500" : "bg-white/25"
-                    }`}
-                  >
-                    <span
-                      className={`absolute top-1 h-6 w-6 rounded-full bg-white transition-all ${
-                        props.autoScroll ? "left-[24px]" : "left-1"
-                      }`}
-                    />
-                  </span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setMenuOpen(false);
-                    props.onMore();
-                  }}
-                  className="flex min-h-14 w-full items-center gap-4 px-1 text-left"
-                >
-                  <IconIgMoreLines className="h-6 w-6 shrink-0" />
-                  <span className="min-w-0 flex-1">
-                    <span className="block text-[15px] font-medium">
-                      More options
-                    </span>
-                    <span className="block text-[13px] text-white/55">
-                      Edit, report and playback settings
-                    </span>
+                  <span aria-hidden="true" className={`relative h-8 w-[52px] shrink-0 rounded-full transition-colors ${props.autoScroll ? "bg-sky-500" : "bg-white/25"}`}>
+                    <span className={`absolute top-1 h-6 w-6 rounded-full bg-white transition-all ${props.autoScroll ? "left-[24px]" : "left-1"}`} />
                   </span>
                 </button>
                 {pipSupported && (
-                  <button
-                    type="button"
-                    onClick={() => void togglePictureInPicture()}
-                    className="flex min-h-14 w-full items-center gap-4 px-1 text-left"
-                  >
+                  <button type="button" onClick={() => void togglePictureInPicture()}
+                    className="flex min-h-14 w-full items-center gap-4 px-1 text-left">
                     <IconSmallView className="h-6 w-6 shrink-0" />
                     <span className="min-w-0 flex-1">
-                      <span className="block text-[15px] font-medium">
-                        Picture in picture
-                      </span>
-                      <span className="block text-[13px] text-white/55">
-                        Keep watching in a floating window
-                      </span>
+                      <span className="block text-[15px] font-medium">Picture in picture</span>
+                      <span className="block text-[13px] text-white/55">Keep watching in a floating window</span>
                     </span>
                   </button>
                 )}
+                <button type="button"
+                  onClick={() => { setMenuOpen(false); props.onMore(); }}
+                  className="flex min-h-14 w-full items-center gap-4 px-1 text-left">
+                  <IconIgMoreLines className="h-6 w-6 shrink-0" />
+                  <span className="min-w-0 flex-1">
+                    <span className="block text-[15px] font-medium">More options</span>
+                    <span className="block text-[13px] text-white/55">Edit and playback settings</span>
+                  </span>
+                </button>
               </div>
             </div>
           </div>
@@ -3742,6 +3936,12 @@ function RailAction(props: {
   count?: string;
   onClick: () => void;
   onLongPress?: () => void;
+  /** Hold-then-drag selection (quick share): movement before the
+   *  long-press fires does not cancel it, moves after it are
+   *  reported, and release reports the final point. */
+  dragLongPress?: boolean;
+  onLongPressMove?: (x: number, y: number) => void;
+  onLongPressEnd?: (x: number, y: number, cancelled: boolean) => void;
   onKeyboardOpen?: () => void;
   expanded?: boolean;
   children: React.ReactNode;
@@ -3749,11 +3949,19 @@ function RailAction(props: {
   const timerRef = useRef<number | null>(null);
   const suppressRef = useRef(false);
   const startRef = useRef<{ x: number; y: number } | null>(null);
+  const latestRef = useRef<{ x: number; y: number } | null>(null);
+  const longPressActiveRef = useRef(false);
   const cancel = () => {
     if (timerRef.current) {
       window.clearTimeout(timerRef.current);
       timerRef.current = null;
     }
+  };
+  const finishLongPress = (x: number, y: number, cancelled: boolean) => {
+    cancel();
+    if (!longPressActiveRef.current) return;
+    longPressActiveRef.current = false;
+    props.onLongPressEnd?.(x, y, cancelled);
   };
   return (
     <button
@@ -3774,16 +3982,30 @@ function RailAction(props: {
         // Fresh gesture clears a stale suppress flag (long-press
         // released off-button), so the next tap still likes.
         suppressRef.current = false;
+        longPressActiveRef.current = false;
         startRef.current = { x: event.clientX, y: event.clientY };
+        latestRef.current = { x: event.clientX, y: event.clientY };
+        if (props.dragLongPress) {
+          try { event.currentTarget.setPointerCapture(event.pointerId); } catch { /* capture is best-effort */ }
+        }
         cancel();
         // 420ms, inside the 400-450ms deliberate-press window.
         timerRef.current = window.setTimeout(() => {
           timerRef.current = null;
           suppressRef.current = true;
+          longPressActiveRef.current = true;
           props.onLongPress?.();
+          const latest = latestRef.current;
+          if (latest) props.onLongPressMove?.(latest.x, latest.y);
         }, 420);
       }}
       onPointerMove={(event) => {
+        latestRef.current = { x: event.clientX, y: event.clientY };
+        if (longPressActiveRef.current) {
+          props.onLongPressMove?.(event.clientX, event.clientY);
+          return;
+        }
+        if (props.dragLongPress) return;
         // Swiping to the next reel starting on the heart must not
         // open the picker mid-scroll.
         const start = startRef.current;
@@ -3795,11 +4017,11 @@ function RailAction(props: {
           cancel();
         }
       }}
-      onPointerUp={cancel}
+      onPointerUp={(event) => finishLongPress(event.clientX, event.clientY, false)}
       onPointerLeave={(event) => {
-        if (event.pointerType === "mouse") cancel();
+        if (event.pointerType === "mouse" && !props.dragLongPress) cancel();
       }}
-      onPointerCancel={cancel}
+      onPointerCancel={(event) => finishLongPress(event.clientX, event.clientY, true)}
       onContextMenu={(e) => {
         if (props.onLongPress) e.preventDefault();
       }}
@@ -3812,7 +4034,7 @@ function RailAction(props: {
           props.onKeyboardOpen();
         }
       }}
-      className="flex min-h-11 min-w-11 touch-manipulation select-none flex-col items-center justify-center gap-1 text-white drop-shadow-[0_1px_6px_rgba(0,0,0,0.65)] transition-transform [-webkit-touch-callout:none] active:scale-90"
+      className={`flex min-h-11 min-w-11 select-none flex-col items-center justify-center gap-1 text-white drop-shadow-[0_1px_6px_rgba(0,0,0,0.65)] transition-transform [-webkit-touch-callout:none] active:scale-90 ${props.dragLongPress ? "touch-none" : "touch-manipulation"}`}
     >
       {props.children}
       {props.count && (
@@ -3847,6 +4069,7 @@ function SheetShell(props: {
       props.kind === "comments" ? [60, 92] : tall ? [68, 94] : undefined,
   });
   const { onDragChange } = props;
+  const [entered, setEntered] = useState(false);
   useEffect(() => {
     onDragChange?.(drag.offset, drag.extra, drag.dragging);
   }, [onDragChange, drag.offset, drag.extra, drag.dragging]);
@@ -3869,11 +4092,18 @@ function SheetShell(props: {
         ref={panelRef}
         tabIndex={-1}
         style={drag.sheetStyle}
-        className={`dx-sheet-up relative z-10 mx-auto flex w-full max-w-[560px] flex-col overflow-hidden rounded-t-[28px] bg-[#16181d] text-white shadow-2xl outline-none ${
+        onAnimationEnd={() => setEntered(true)}
+        className={`${entered ? "" : "dx-sheet-up"} relative z-10 mx-auto flex w-full max-w-[560px] flex-col overflow-hidden rounded-t-[28px] bg-[#16181d] text-white shadow-2xl outline-none ${
           tall ? "" : "max-h-[82dvh]"
         }`}
       >
-        <SheetHandle {...drag.handleProps} />
+        <SheetHandle
+          {...drag.handleProps}
+          onPointerDown={(event) => {
+            setEntered(true);
+            drag.handleProps.onPointerDown(event);
+          }}
+        />
         {props.children}
       </div>
     </div>

@@ -438,6 +438,19 @@ export function followSeedOverride(
     : null;
 }
 
+/** Report a real post/reel to moderation (backend reports table). */
+export async function reportPost(
+  username: string,
+  postId: string,
+  reason: string,
+): Promise<{ report_id: string }> {
+  const res = await request<{ report_id?: string }>(
+    `/users/${encodeURIComponent(username.trim().toLowerCase())}/report`,
+    { method: "POST", body: { reason, kind: "post", post_id: postId } },
+  );
+  return { report_id: res.report_id ?? "" };
+}
+
 /** Toggle following a real user. Defensive: surfaces the server error. */
 export async function toggleFollowUser(
   username: string,

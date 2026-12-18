@@ -971,7 +971,9 @@ summary:focus-visible,
 .dx-row-in { animation: dx-row-in 0.4s var(--dx-ease-out) both; }
 .dx-msg-in { animation: dx-msg-in 0.18s ease-out both; }
 .dx-pop { animation: dx-pop 0.26s var(--dx-spring-soft) both; }
-.dx-sheet-up { animation: dx-sheet-up 0.38s cubic-bezier(0.32,0.72,0,1) both; will-change: transform; }
+/* backwards, never both: a retained final transform would override
+   the inline drag transform and the sheet would not follow the finger. */
+.dx-sheet-up { animation: dx-sheet-up 0.38s cubic-bezier(0.32,0.72,0,1) backwards; will-change: transform; }
 .dx-reaction-pop { animation: dx-reaction-pop 0.36s var(--dx-spring) both; }
 .dx-fab-in, .dx-fab-pop { animation-timing-function: var(--dx-spring-soft); }
 
