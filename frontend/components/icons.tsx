@@ -513,12 +513,12 @@ export function IconTkComment(p: IconProps) {
 }
 
 export function IconTkBookmark(p: IconProps) {
-  return fillBase(p, <path d="M6.2 3.4h11.6a.8.8 0 0 1 .8.8v16.1a.7.7 0 0 1-1.13.55L12 16.6l-5.47 4.25a.7.7 0 0 1-1.13-.55V4.2a.8.8 0 0 1 .8-.8z" />);
+  return fillBase(p, <path d="M7.4 3.6h9.2c1.1 0 2 .9 2 2v13.9c0 1-1.1 1.6-1.9 1L12 17l-4.7 3.5c-.8.6-1.9 0-1.9-1V5.6c0-1.1.9-2 2-2z" />);
 }
 
 export function IconTkShare(p: IconProps) {
   // TikTok's curved forward arrow.
-  return fillBase(p, <path d="M13.2 4.1c.1-.5.6-.8 1.1-.6l6.3 3.1c.5.25.6.95.15 1.35l-5.9 5.1c-.45.4-1.15.05-1.15-.55V9.6c-3.9.35-6.6 2.5-7.9 6.3-.15.45-.8.55-1.1.15C3.1 13.9 4.6 8.9 9.2 6.9c1.25-.55 2.6-.85 4-.9V4.1z" />);
+  return fillBase(p, <path d="M13.6 3.7v5.2c-5 .3-8.4 3.1-9.7 8.1-.2.9.8 1.5 1.5 1 2-2.4 4.8-3.6 8.2-3.7v5.1c0 .8 1 1.3 1.6.7l6.1-5.8c.4-.4.4-1 0-1.4L15.2 3c-.6-.6-1.6-.1-1.6.7z" />);
 }
 
 export function IconIgMoreLines(p: IconProps) {

@@ -132,6 +132,8 @@ export function useDraggableSheet(
   return {
     sheetStyle,
     dragging,
+    offset,
+    extra,
     handleProps: {
       onPointerDown,
       onPointerMove,

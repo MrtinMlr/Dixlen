@@ -73,6 +73,7 @@ import {
   listContacts,
   searchUsers,
   toggleFollowUser,
+  type Contact,
   type SocialUser,
 } from "../../lib/social-api";
 import { profileHref, shareReelUrl, postHref } from "../../lib/profile-link";
@@ -747,6 +748,20 @@ function ReelsInner() {
   // Playback progress is local to each ReelStage: timeupdate
   // (~4x/s) re-renders only that stage, never this whole page.
   const [sheet, setSheet] = useState<Sheet>(null);
+  // Live comments-sheet drag (offset down / extra up / dragging),
+  // fed by SheetShell so the same video grows back smoothly while
+  // the sheet is pulled down, not only after it closes.
+  const [commentDrag, setCommentDrag] = useState({ offset: 0, extra: 0, dragging: false });
+  const onCommentDrag = useCallback((offset: number, extra: number, dragging: boolean) => {
+    setCommentDrag((prev) => prev.offset === offset && prev.extra === extra && prev.dragging === dragging ? prev : { offset, extra, dragging });
+  }, []);
+  const commentProgress = (() => {
+    if (sheet !== "comments") return 0;
+    const vh = typeof window === "undefined" ? 800 : window.innerHeight;
+    const base = 0.6 * vh;
+    const raw = 1 - commentDrag.offset / base + (commentDrag.extra / (0.32 * vh)) * 0.12;
+    return Math.min(1.12, Math.max(0, raw));
+  })();
   // Clear display (long-press menu): hides tabs, rail, caption
   // and scrub bar for the active reel; resets on reel change.
   const [clearDisplay, setClearDisplay] = useState(false);
@@ -1407,6 +1422,12 @@ function ReelsInner() {
     [myReactionFor, reactReel],
   );
 
+  // Gold like (long-press heart): ensure a plain like is on
+  // (never toggle an existing like off, convert other reactions).
+  const goldLikeReel = useCallback((target: ReelItem) => {
+    if (myReactionFor(target) !== "like") reactReel(target, "like");
+  }, [myReactionFor, reactReel]);
+
   const repostReel = useCallback(
     (target: ReelItem) => {
       if (!realUser) {
@@ -1772,6 +1793,8 @@ function ReelsInner() {
             }}
             clearDisplay={clearDisplay && index === active}
             commentsOpen={sheet === "comments" && index === active}
+            commentProgress={index === active ? commentProgress : 0}
+            commentDragging={index === active && commentDrag.dragging}
             onToggleClearDisplay={() => setClearDisplay((v) => !v)}
             autoScroll={autoplayNext}
             onToggleAutoScroll={() => setAutoplayNext((a) => !a)}
@@ -1785,6 +1808,7 @@ function ReelsInner() {
             onNotice={showNotice}
             onMediaTap={() => onMediaTap(item, index)}
             onLike={() => likeReel(item)}
+            onGoldLike={() => goldLikeReel(item)}
             onComment={() => setSheet("comments")}
             onShare={() => setSheet("share")}
             reposted={reposted.has(item.id)}
@@ -1969,6 +1993,7 @@ function ReelsInner() {
           reel={reel}
           kind={sheet}
           onClose={() => setSheet(null)}
+          onDragChange={sheet === "comments" ? onCommentDrag : undefined}
         >
           {sheet === "comments" && (
             <>
@@ -2565,6 +2590,9 @@ const ReelStage = memo(function ReelStage(props: {
   clearDisplay: boolean;
   /** Comments sheet open on this reel: the same video shrinks up. */
   commentsOpen: boolean;
+  /** 0 = full-screen video, 1 = shrunk above the comments sheet. */
+  commentProgress: number;
+  commentDragging: boolean;
   onToggleClearDisplay: () => void;
   /** Auto-scroll: advance to the next reel when this one ends. */
   autoScroll: boolean;
@@ -2581,6 +2609,7 @@ const ReelStage = memo(function ReelStage(props: {
   onNotice: (text: string) => void;
   onMediaTap: () => void;
   onLike: () => void;
+  onGoldLike: () => void;
   onComment: () => void;
   onShare: () => void;
   reposted: boolean;
@@ -2593,8 +2622,28 @@ const ReelStage = memo(function ReelStage(props: {
   const isVideo = isVideoItem(reel);
   const [pickerOpen, setPickerOpen] = useState(false);
   const [repostPill, setRepostPill] = useState(false);
-  const [quickShare, setQuickShare] = useState<SocialUser[] | null>(null);
+  const [quickShare, setQuickShare] = useState<Contact[] | null>(null);
   const [quickSent, setQuickSent] = useState<Set<string>>(new Set());
+  const [quickSending, setQuickSending] = useState<string | null>(null);
+  // Gold like: first long-press on the heart turns it gold with a
+  // sparkle burst (persisted per reel); holding again brings the
+  // Repost pill back like before.
+  const [goldLike, setGoldLike] = useState(false);
+  const [goldBurst, setGoldBurst] = useState(0);
+  useEffect(() => {
+    try {
+      const ids = JSON.parse(localStorage.getItem("dixlen:gold-likes") || "[]") as string[];
+      setGoldLike(ids.includes(reel.id));
+    } catch { setGoldLike(false); }
+    setRepostPill(false);
+  }, [reel.id]);
+  const persistGold = (on: boolean) => {
+    setGoldLike(on);
+    try {
+      const ids = JSON.parse(localStorage.getItem("dixlen:gold-likes") || "[]") as string[];
+      localStorage.setItem("dixlen:gold-likes", JSON.stringify(on ? [...new Set([...ids, reel.id])] : ids.filter((id) => id !== reel.id)));
+    } catch { /* private mode: gold stays for this session */ }
+  };
   const [pickerKeyboard, setPickerKeyboard] = useState(false);
   const [captionOpen, setCaptionOpen] = useState(false);
   // Unfollow needs its inline confirm (audit-6): tapping Following
@@ -2868,21 +2917,19 @@ const ReelStage = memo(function ReelStage(props: {
     >
       <div
         className="relative h-full w-full overflow-hidden bg-neutral-900 lg:aspect-[9/16] lg:h-[min(100dvh,820px)] lg:w-auto lg:max-w-[calc(100vw_-_8rem)] lg:rounded-2xl xl:max-w-[calc(100vw_-_18rem)]"
-        style={
-          props.commentsOpen
-            ? {
-                width: "min(64vw, 340px)",
-                height: "32dvh",
-                borderRadius: 22,
-                transform: "translateY(-27dvh)",
-                transition:
-                  "width .5s cubic-bezier(.32,.72,0,1), height .5s cubic-bezier(.32,.72,0,1), transform .5s cubic-bezier(.32,.72,0,1), border-radius .5s cubic-bezier(.32,.72,0,1)",
-              }
-            : {
-                transition:
-                  "width .5s cubic-bezier(.32,.72,0,1), height .5s cubic-bezier(.32,.72,0,1), transform .5s cubic-bezier(.32,.72,0,1), border-radius .5s cubic-bezier(.32,.72,0,1)",
-              }
-        }
+        style={(() => {
+          const p = props.commentProgress;
+          if (p === 0) return { transition: "width .48s cubic-bezier(.32,.72,0,1), height .48s cubic-bezier(.32,.72,0,1), transform .48s cubic-bezier(.32,.72,0,1), border-radius .48s cubic-bezier(.32,.72,0,1)" };
+          return {
+            width: `calc(100% - ${p} * (100% - min(64vw, 340px)))`,
+            height: `calc(100% - ${p} * (100% - 32dvh))`,
+            borderRadius: 22 * Math.min(1, p),
+            transform: `translateY(${-27 * p}dvh)`,
+            transition: props.commentDragging
+              ? "none"
+              : "width .48s cubic-bezier(.32,.72,0,1), height .48s cubic-bezier(.32,.72,0,1), transform .48s cubic-bezier(.32,.72,0,1), border-radius .48s cubic-bezier(.32,.72,0,1)",
+          };
+        })()}
       >
         <button
           type="button"
@@ -3097,8 +3144,9 @@ const ReelStage = memo(function ReelStage(props: {
             compact counts, more at the bottom. Repost lives in
             the share sheet. */}
         <div
+          style={{ opacity: props.commentsOpen ? 0 : 1, pointerEvents: props.commentsOpen ? "none" : undefined, transition: "opacity .3s ease" }}
           className={`absolute bottom-9 right-2 z-10 flex-col items-center gap-3.5 ${
-            props.clearDisplay || props.commentsOpen ? "hidden" : "flex"
+            props.clearDisplay ? "hidden" : "flex"
           }`}
         >
           <div
@@ -3168,29 +3216,50 @@ const ReelStage = memo(function ReelStage(props: {
             )}
             <RailAction
               label={
-                myReactionMeta
-                  ? `Your reaction is ${myReactionMeta.label}, ${fmt(props.reactionTotal)}. Tap to remove, long-press to change`
-                  : `Like, ${fmt(props.reactionTotal)}. Long-press for more reactions`
+                goldLike
+                  ? `Gold like, ${fmt(props.reactionTotal)}. Tap to remove, long-press again for repost`
+                  : myReactionMeta
+                    ? `Your reaction is ${myReactionMeta.label}, ${fmt(props.reactionTotal)}. Tap to remove, long-press for a gold like`
+                    : `Like, ${fmt(props.reactionTotal)}. Long-press for a gold like`
               }
               count={fmt(props.reactionTotal)}
-              onClick={props.onLike}
+              onClick={() => { if (goldLike) persistGold(false); setRepostPill(false); props.onLike(); }}
               expanded={pickerOpen}
-              onLongPress={() => setRepostPill(true)}
+              onLongPress={() => {
+                if (!goldLike) {
+                  persistGold(true);
+                  setGoldBurst((n) => n + 1);
+                  setRepostPill(false);
+                  props.onGoldLike();
+                  navigator.vibrate?.(18);
+                } else {
+                  setRepostPill((v) => !v);
+                }
+              }}
               onKeyboardOpen={() => {
                 pickerPinnedRef.current = true;
                 setPickerKeyboard(true);
                 setPickerOpen(true);
               }}
             >
-              {myReactionMeta && myReactionMeta.key !== "like" ? (
-                <span aria-hidden="true" className="flex h-8 w-8 items-center justify-center text-[28px] leading-none">
-                  {myReactionMeta.emoji}
-                </span>
-              ) : (
-                <IconTkHeart
-                  className={`h-9 w-9 ${props.liked ? "text-[#fe2c55]" : "text-white"}`}
-                />
-              )}
+              <span className="relative flex items-center justify-center">
+                {goldBurst > 0 && (
+                  <span key={goldBurst} aria-hidden="true" className="pointer-events-none absolute inset-0">
+                    {Array.from({ length: 10 }).map((_, i) => (
+                      <span key={i} className="dx-gold-spark" style={{ ["--a" as string]: `${i * 36}deg`, animationDelay: `${(i % 3) * 35}ms` }} />
+                    ))}
+                  </span>
+                )}
+                {myReactionMeta && myReactionMeta.key !== "like" && !goldLike ? (
+                  <span aria-hidden="true" className="flex h-8 w-8 items-center justify-center text-[28px] leading-none">
+                    {myReactionMeta.emoji}
+                  </span>
+                ) : (
+                  <IconTkHeart
+                    className={"h-9 w-9 " + (goldLike ? (goldBurst > 0 ? "dx-gold-heart " : "") + "text-[#f5b301] drop-shadow-[0_0_10px_rgba(245,179,1,0.75)]" : props.liked ? "text-[#fe2c55]" : "text-white")}
+                  />
+                )}
+              </span>
             </RailAction>
           </div>
           <RailAction
@@ -3209,33 +3278,40 @@ const ReelStage = memo(function ReelStage(props: {
           </RailAction>
           <div className="relative">
           {quickShare && (
-            <div className="dx-sheet-up absolute bottom-1 right-full z-20 mr-2 flex items-center gap-1 rounded-full bg-white p-1.5 shadow-2xl">
-              {quickShare.length === 0 && <span className="px-3 py-2 text-sm font-semibold text-black/60">No recent chats</span>}
+            <div className="dx-sheet-up absolute bottom-0 right-full z-30 mr-3 flex items-center gap-1.5 rounded-full bg-black/75 p-1.5 shadow-2xl ring-1 ring-white/20 backdrop-blur-md">
+              {quickShare.length === 0 && <span className="whitespace-nowrap px-3 py-2 text-sm font-semibold text-white/80">No recent chats</span>}
               {quickShare.map((person) => (
                 <button key={person.id} type="button" aria-label={`Send to @${person.username}`}
-                  disabled={quickSent.has(person.username)}
+                  disabled={quickSent.has(person.username) || quickSending !== null}
                   onClick={async () => {
+                    if (quickSending) return;
+                    setQuickSending(person.username);
                     try {
-                      const cid = await createDm(person.username);
-                      await sendPostShare(cid, reel.id, { caption: reel.caption.trim() || undefined });
+                      // Contacts already carry their DM id: send
+                      // straight there instead of a second
+                      // create-DM round trip that could fail.
+                      const cid = person.conversation_id || await createDm(person.username);
+                      await sendPostShare(cid, reel.id);
                       const prev = JSON.parse(localStorage.getItem("dixlen:reel-share-recent") || "[]") as string[];
                       localStorage.setItem("dixlen:reel-share-recent", JSON.stringify([person.username, ...prev.filter((u) => u !== person.username)].slice(0, 12)));
                       setQuickSent((prevSet) => new Set(prevSet).add(person.username));
                       props.onNotice(`Sent to @${person.username}`);
-                    } catch { props.onNotice(`Could not send to @${person.username}`); }
+                    } catch (err) {
+                      props.onNotice(err instanceof Error ? err.message : `Could not send to @${person.username}`);
+                    } finally { setQuickSending(null); }
                   }}
-                  className="relative shrink-0 disabled:opacity-50">
+                  className={`relative shrink-0 transition-opacity ${quickSending === person.username ? "animate-pulse" : ""} disabled:opacity-60`}>
                   {realAvatarUrl(person.avatar_url) ? (
-                    <img src={realAvatarUrl(person.avatar_url) as string} alt="" className="h-11 w-11 rounded-full object-cover" />
+                    <img src={realAvatarUrl(person.avatar_url) as string} alt="" className="h-11 w-11 rounded-full object-cover ring-2 ring-white/70" />
                   ) : (
-                    <span className="flex h-11 w-11 items-center justify-center rounded-full bg-vk-violet font-bold text-white">{person.username.charAt(0).toUpperCase()}</span>
+                    <span className="flex h-11 w-11 items-center justify-center rounded-full bg-vk-violet font-bold text-white ring-2 ring-white/70">{person.username.charAt(0).toUpperCase()}</span>
                   )}
                   {quickSent.has(person.username) && <span className="absolute -bottom-0.5 -right-0.5 flex h-4 w-4 items-center justify-center rounded-full bg-sky-500 text-white"><IconCheck className="h-3 w-3" /></span>}
                 </button>
               ))}
               <button type="button" aria-label="More share options" onClick={() => { setQuickShare(null); props.onShare(); }}
-                className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-black/5 text-black">
-                <IconIgChat className="h-6 w-6" />
+                className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-white/15 text-white">
+                <IconIgMoreLines className="h-6 w-6" />
               </button>
             </div>
           )}
@@ -3253,7 +3329,7 @@ const ReelStage = memo(function ReelStage(props: {
                   return (ai === -1 ? 99 : ai) - (bi === -1 ? 99 : bi);
                 });
                 setQuickShare(clean.slice(0, 4));
-              }).catch(() => setQuickShare([]));
+              }).catch(() => { setQuickShare(null); props.onNotice("Could not load recent chats"); });
             }}
           >
             <IconTkShare className="h-9 w-9 text-white" />
@@ -3279,8 +3355,9 @@ const ReelStage = memo(function ReelStage(props: {
             it (Shorts subscribe-pill pattern); the avatar itself
             lives on the right rail. */}
         <div
-          className={`absolute bottom-4 left-4 right-20 z-10 ${
-            props.clearDisplay || props.commentsOpen ? "hidden" : ""
+          style={{ opacity: props.commentsOpen ? 0 : 1, pointerEvents: props.commentsOpen ? "none" : undefined, transition: "opacity .3s ease, bottom .3s ease" }}
+          className={`absolute left-4 right-20 z-10 ${reel.caption ? "bottom-4" : "bottom-[4.25rem]"} ${
+            props.clearDisplay ? "hidden" : ""
           }`}
         >
           <div className="flex items-center gap-2.5">
@@ -3399,8 +3476,9 @@ const ReelStage = memo(function ReelStage(props: {
 
         {/* Draggable progress: buffered track, played fill, thumb
             and time preview while scrubbing (video only). */}
-        {isVideo && props.isActive && !props.clearDisplay && !props.commentsOpen && (
+        {isVideo && props.isActive && !props.clearDisplay && (
           <div
+            style={{ opacity: props.commentsOpen ? 0 : 1, pointerEvents: props.commentsOpen ? "none" : undefined, transition: "opacity .3s ease" }}
             className="absolute inset-x-0 bottom-0 z-20 flex h-7 cursor-pointer touch-none items-end"
             role="slider"
             tabIndex={0}
@@ -3750,6 +3828,7 @@ function SheetShell(props: {
   reel: ReelItem;
   kind: Exclude<Sheet, null>;
   onClose: () => void;
+  onDragChange?: (offset: number, extra: number, dragging: boolean) => void;
   children: React.ReactNode;
 }) {
   // Focus the panel on open, Tab trapped inside the sheet,
@@ -3767,6 +3846,10 @@ function SheetShell(props: {
     expandableVh:
       props.kind === "comments" ? [60, 92] : tall ? [68, 94] : undefined,
   });
+  const { onDragChange } = props;
+  useEffect(() => {
+    onDragChange?.(drag.offset, drag.extra, drag.dragging);
+  }, [onDragChange, drag.offset, drag.extra, drag.dragging]);
   return (
     <div
       className="fixed inset-0 z-[90] flex flex-col justify-end"
@@ -3890,9 +3973,7 @@ function ShareSheet(props: {
       // Native post_share card in the DM (thumbnail + author, tap
       // opens the reel), not a text link. Copy link / WhatsApp /
       // native share below still send the plain URL.
-      await sendPostShare(conversationId, props.reel.id, {
-        caption: props.reel.caption.trim() || undefined,
-      });
+      await sendPostShare(conversationId, props.reel.id);
       setSentTo((prev) => new Set(prev).add(person.username));
       props.onNotice(`Sent to @${person.username}`);
     } catch (err) {
