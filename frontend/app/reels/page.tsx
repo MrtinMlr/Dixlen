@@ -85,6 +85,23 @@ import { EditCaptionDialog } from "../../components/OwnPostMenu";
 import { PostComments } from "../../components/PostComments";
 import { useOverlayFocus } from "../../lib/use-overlay-focus";
 import { useLocalPrefs } from "../../lib/local-prefs";
+import {
+  QUALITY_OPTIONS,
+  autoQualityCeiling,
+  formatQualityStatus,
+  getConnection,
+  initialAutoQuality,
+  loadQualityPref,
+  nextHigherQuality,
+  nextLowerQuality,
+  normalizeMediaVariants,
+  pickQualitySource,
+  qualityRank,
+  saveQualityPref,
+  type MediaVariant,
+  type QualityLevel,
+  type QualityPref,
+} from "../../lib/adaptive-quality";
 
 // A reel in the stage: real reels only, from GET /posts?kind=reel
 // (a deep-linked real photo post opens here too). `reposts` is the
@@ -113,6 +130,9 @@ interface ReelItem {
   friend: boolean;
   commentCount: number;
   mediaUrl?: string | null;
+  /** Transcoded renditions (360p/720p) when the backend has them;
+   *  empty for old reels, which only have the original mediaUrl. */
+  mediaVariants: MediaVariant[];
   mediaType?: string | null;
   posterUrl?: string | null;
   kind: RealPost["kind"];
@@ -155,6 +175,11 @@ function realToReel(post: RealPost): ReelItem {
     friend: false,
     commentCount: post.comment_count ?? post.comments_count ?? 0,
     mediaUrl: post.media_url,
+    // Adaptive ladder from the backend; older payloads/reels
+    // simply have no variants and play the original.
+    mediaVariants: normalizeMediaVariants(
+      (post as RealPost & { media_variants?: unknown }).media_variants,
+    ),
     mediaType: post.media_type,
     kind: post.kind,
     myReaction: myReactionOf(post),
@@ -164,7 +189,10 @@ function realToReel(post: RealPost): ReelItem {
 }
 
 function isVideoItem(item: ReelItem): boolean {
-  return Boolean(item.mediaType?.startsWith("video/") && item.mediaUrl);
+  return Boolean(
+    item.mediaType?.startsWith("video/") &&
+      (item.mediaUrl || item.mediaVariants.length > 0),
+  );
 }
 
 type Sheet = "comments" | "more" | "share" | "playback" | "why" | "report" | null;
@@ -616,6 +644,104 @@ function ReelsInner() {
   // Default: the active reel loops (Martin, 2026-12-12). The
   // playback sheet can still opt into advancing at the end.
   const [autoplayNext, setAutoplayNext] = useState(false);
+  // Adaptive quality: the persisted preference (Auto/360p/720p/
+  // Original) plus, for Auto, the level the player is currently
+  // adapting at. Auto starts from the connection estimate
+  // (saveData/2G -> 360p, fast 4G -> Original, else 720p), steps
+  // DOWN immediately when the active reel stalls, and steps UP
+  // only for following reels after sustained fast buffering (the
+  // active stage freezes its applied level against upgrades, so
+  // an upgrade never re-buffers the reel being watched; the next
+  // reel's preload is the first thing fetched at the new level).
+  // Lazy-init like the sound pref: reels load async, so reading
+  // localStorage/navigator here cannot mismatch prerendered HTML.
+  const [qualityPref, setQualityPref] = useState<QualityPref>(() =>
+    loadQualityPref(),
+  );
+  const [autoQuality, setAutoQuality] = useState<QualityLevel>(() =>
+    initialAutoQuality(),
+  );
+  // What the active reel is actually playing ("Auto · 360p"),
+  // reported by its stage: the applied level can lag autoQuality
+  // while an upgrade waits for the next reel.
+  const [activeQualityStatus, setActiveQualityStatus] = useState("");
+  const qualityPrefRef = useRef(qualityPref);
+  qualityPrefRef.current = qualityPref;
+  const autoQualityRef = useRef(autoQuality);
+  autoQualityRef.current = autoQuality;
+  const lastQualityDowngradeRef = useRef(0);
+  const lastQualityUpgradeRef = useRef(0);
+  const changeQualityPref = useCallback((pref: QualityPref) => {
+    setQualityPref(pref);
+    qualityPrefRef.current = pref;
+    saveQualityPref(pref);
+    if (pref === "auto") {
+      // Re-entering Auto re-reads the connection instead of
+      // reviving a level adapted to an older network.
+      const fresh = initialAutoQuality();
+      autoQualityRef.current = fresh;
+      setAutoQuality(fresh);
+    }
+  }, []);
+  // The active reel stalled (>2.5s waiting, reported by ReelVideo
+  // through its stage): step Auto one level below what that reel
+  // was actually playing. Manual choices are never overridden.
+  const onQualityStall = useCallback((applied: QualityLevel) => {
+    if (qualityPrefRef.current !== "auto") return;
+    const lower = nextLowerQuality(applied) ?? applied;
+    lastQualityDowngradeRef.current = Date.now();
+    if (qualityRank(lower) < qualityRank(autoQualityRef.current)) {
+      autoQualityRef.current = lower;
+      setAutoQuality(lower);
+    }
+  }, []);
+  // Sustained fast buffering on the active reel: raise Auto one
+  // level for the NEXT reels (never the one playing). Hysteresis:
+  // no upgrade within 20s of a downgrade or 15s of the last
+  // upgrade, and never past the connection ceiling (data-saver
+  // stays at 360p). A pending upgrade is not stacked further
+  // until a reel actually plays at the raised level.
+  const onQualityUpgradeEligible = useCallback((applied: QualityLevel) => {
+    if (qualityPrefRef.current !== "auto") return;
+    const now = Date.now();
+    if (now - lastQualityDowngradeRef.current < 20_000) return;
+    if (now - lastQualityUpgradeRef.current < 15_000) return;
+    if (qualityRank(autoQualityRef.current) > qualityRank(applied)) return;
+    const higher = nextHigherQuality(applied);
+    if (!higher) return;
+    if (qualityRank(higher) > qualityRank(autoQualityCeiling())) return;
+    lastQualityUpgradeRef.current = now;
+    autoQualityRef.current = higher;
+    setAutoQuality(higher);
+  }, []);
+  const onActiveQualityChange = useCallback((status: string) => {
+    setActiveQualityStatus((prev) => (prev === status ? prev : status));
+  }, []);
+  // A connection change mid-session (Wi-Fi drop, data-saver on):
+  // a worse estimate downgrades right away, a better one only
+  // raises the level following reels start at, and not while a
+  // recent stall says the estimate is optimistic.
+  useEffect(() => {
+    const connection = getConnection();
+    if (!connection?.addEventListener) return;
+    const onChange = () => {
+      if (qualityPrefRef.current !== "auto") return;
+      const fresh = initialAutoQuality(connection);
+      if (qualityRank(fresh) < qualityRank(autoQualityRef.current)) {
+        lastQualityDowngradeRef.current = Date.now();
+        autoQualityRef.current = fresh;
+        setAutoQuality(fresh);
+      } else if (
+        qualityRank(fresh) > qualityRank(autoQualityRef.current) &&
+        Date.now() - lastQualityDowngradeRef.current > 30_000
+      ) {
+        autoQualityRef.current = fresh;
+        setAutoQuality(fresh);
+      }
+    };
+    connection.addEventListener("change", onChange);
+    return () => connection.removeEventListener?.("change", onChange);
+  }, []);
   // Playback progress is local to each ReelStage: timeupdate
   // (~4x/s) re-renders only that stage, never this whole page.
   const [sheet, setSheet] = useState<Sheet>(null);
@@ -713,9 +839,7 @@ function ReelsInner() {
 
   const reel = reels[Math.min(active, reels.length - 1)] ?? reels[0];
   const playing = reel ? !pausedIds.has(reel.id) : true;
-  const activeIsVideo = Boolean(
-    reel?.mediaType?.startsWith("video/") && reel?.mediaUrl,
-  );
+  const activeIsVideo = Boolean(reel && isVideoItem(reel));
   const setPlaying = useCallback(
     (next: boolean | ((prev: boolean) => boolean)) => {
       if (!reel) return;
@@ -1649,6 +1773,12 @@ function ReelsInner() {
             autoScroll={autoplayNext}
             onToggleAutoScroll={() => setAutoplayNext((a) => !a)}
             onLongPressMenuChange={setStageMenuOpen}
+            qualityPref={qualityPref}
+            autoQuality={autoQuality}
+            onQualityPrefChange={changeQualityPref}
+            onQualityStall={onQualityStall}
+            onQualityUpgradeEligible={onQualityUpgradeEligible}
+            onActiveQualityChange={onActiveQualityChange}
             onNotice={showNotice}
             onMediaTap={() => onMediaTap(item, index)}
             onLike={() => likeReel(item)}
@@ -1898,6 +2028,10 @@ function ReelsInner() {
               playing={playing}
               muted={effectiveMuted}
               autoplayNext={autoplayNext}
+              qualityPref={qualityPref}
+              qualityStatus={activeQualityStatus}
+              hasVariants={reel.mediaVariants.length > 0}
+              onQualityPrefChange={changeQualityPref}
               onTogglePlaying={() => setPlaying((p) => !p)}
               onToggleMuted={toggleSound}
               onToggleAutoplay={() => setAutoplayNext((a) => !a)}
@@ -1969,6 +2103,9 @@ function ReelsInner() {
 
 function ReelVideo(props: {
   src: string;
+  /** Original url: a variant that errors falls back to this
+   *  (same position) instead of the error tile. */
+  fallbackSrc?: string | null;
   poster?: string;
   caption?: string;
   isActive: boolean;
@@ -1985,6 +2122,11 @@ function ReelVideo(props: {
   onDuration: (d: number) => void;
   onBuffered: (ratio: number) => void;
   onWaitingChange: (waiting: boolean) => void;
+  /** Active+playing but waiting/stalled for >2.5s: Auto should
+   *  step down (the stage/parent decide; manual ignores it). */
+  onStall?: () => void;
+  /** The chosen variant errored and the original took over. */
+  onSourceFallback?: () => void;
   onEnded: () => void;
 }) {
   const ref = useRef<HTMLVideoElement>(null);
@@ -1995,6 +2137,37 @@ function ReelVideo(props: {
   const [failed, setFailed] = useState(false);
   const [attempt, setAttempt] = useState(0);
   const [buffering, setBuffering] = useState(false);
+  // The url actually on the element. props.src changes (quality
+  // switch, stall downgrade, manual pick) are applied through
+  // state one render later so the effect below can capture the
+  // playback position from the OLD source first -- setting the
+  // src attribute directly resets currentTime to 0, and by the
+  // time an effect ran after that commit the position was gone.
+  const [displayedSrc, setDisplayedSrc] = useState(props.src);
+  const displayedSrcRef = useRef(props.src);
+  displayedSrcRef.current = displayedSrc;
+  // True once the source has switched (quality/fallback/retry):
+  // the #t=0.1 first-frame fragment below is only for the very
+  // first source, and must never reappear afterwards -- toggling
+  // it would change the src attribute and reload the video.
+  const [hasSwitched, setHasSwitched] = useState(false);
+  const prevSrcRef = useRef(props.src);
+  // Position/intent to restore after a src switch: seek back to
+  // `time` once metadata lands, keep playing iff it was playing,
+  // keep the playback rate (long-press speed / hold-2x).
+  const pendingResumeRef = useRef<{
+    time: number;
+    play: boolean;
+    rate: number;
+  } | null>(null);
+  // A quality switch is in flight: the element's pause/timeupdate
+  // -to-0 noise during the reload must not report "paused" (the
+  // preload chain would flap) or rewind the progress bar.
+  const switchingRef = useRef(false);
+  const lastTimeRef = useRef(0);
+  // props.src value whose variant already fell back to the
+  // original, so a second error lands on the error tile.
+  const fallbackForRef = useRef<string | null>(null);
   // Latest intent for event handlers (canplay etc.), which fire
   // outside the effect below.
   const intentRef = useRef(props);
@@ -2003,15 +2176,86 @@ function ReelVideo(props: {
     setBuffering(waiting);
     intentRef.current.onWaitingChange(waiting);
   }, []);
+
+  const captureResume = useCallback(() => {
+    const video = ref.current;
+    const time =
+      video && Number.isFinite(video.currentTime) && video.currentTime > 0
+        ? video.currentTime
+        : lastTimeRef.current;
+    pendingResumeRef.current = {
+      time,
+      play: intentRef.current.isActive && intentRef.current.playing,
+      rate: video?.playbackRate ?? 1,
+    };
+    switchingRef.current = intentRef.current.isActive;
+  }, []);
+
+  // Apply a new chosen source (quality change). While active the
+  // position/play intent is captured first and restored on the
+  // new source; while inactive (the preloaded next reel) the new
+  // source simply replaces the preload -- only the chosen quality
+  // is ever fetched for it.
   useEffect(() => {
+    if (prevSrcRef.current === props.src) return;
+    prevSrcRef.current = props.src;
+    fallbackForRef.current = null;
+    if (props.src === displayedSrcRef.current) {
+      // Already playing this url (a variant fell back to the
+      // original and Original was then chosen): no reload, and
+      // no pending resume to wait for an onPlaying that will
+      // never refire.
+      pendingResumeRef.current = null;
+      switchingRef.current = false;
+      setFailed(false);
+      return;
+    }
+    if (intentRef.current.isActive) captureResume();
+    else {
+      pendingResumeRef.current = null;
+      switchingRef.current = false;
+      lastTimeRef.current = 0;
+    }
     setFailed(false);
     setAttempt(0);
-  }, [props.src]);
+    setHasSwitched(true);
+    setDisplayedSrc(props.src);
+    if (intentRef.current.isActive && intentRef.current.playing)
+      setWaiting(true);
+  }, [props.src, captureResume, setWaiting]);
+
+  // Stall downgrade: waiting/stalled for over 2.5s while this
+  // reel should be playing asks Auto to step down one level; the
+  // resulting src switch preserves position via captureResume.
+  // Each step gets its own 2.5s grace (buffering/src change
+  // re-arms the timer), so it walks down, never cascades.
+  useEffect(() => {
+    if (!props.isActive || !props.playing || !buffering || failed) return;
+    const timer = window.setTimeout(() => {
+      const video = ref.current;
+      if (!video || video.ended) return;
+      if (document.visibilityState === "hidden") return;
+      // A wait that starts at the very end (loop wrap / advance)
+      // is not a bandwidth stall.
+      if (
+        Number.isFinite(video.duration) &&
+        video.duration > 0 &&
+        video.duration - video.currentTime < 0.5
+      )
+        return;
+      intentRef.current.onStall?.();
+    }, 2_500);
+    return () => window.clearTimeout(timer);
+  }, [props.isActive, props.playing, buffering, displayedSrc, failed]);
+
   // Buffering timeout: a stall that never errors (dead Range
   // fetch, dropped connection) used to spin forever over black.
   // If playback has not advanced within 15s of becoming
   // active+playing (or of a retry), fall to the error tile with
   // its Retry instead. Pausing/inactivating cancels the timer.
+  // Still-buffering at fire time also fails: after a quality
+  // switch the resume seek alone counts as "advanced", so the
+  // position check by itself would let a dead variant spin.
   useEffect(() => {
     if (!props.isActive || !props.playing || failed) return;
     const startAt = ref.current?.currentTime ?? 0;
@@ -2019,18 +2263,44 @@ function ReelVideo(props: {
       const video = ref.current;
       if (!video) return;
       const advanced = Math.abs(video.currentTime - startAt) > 0.25;
-      if (!advanced && video.readyState < 3) {
+      if ((buffering || !advanced) && video.readyState < 3) {
+        switchingRef.current = false;
+        pendingResumeRef.current = null;
         intentRef.current.onWaitingChange(false);
         setFailed(true);
       }
     }, 15_000);
     return () => window.clearTimeout(timer);
-  }, [props.isActive, props.playing, props.src, attempt, failed, buffering]);
+  }, [props.isActive, props.playing, displayedSrc, attempt, failed, buffering]);
+
+  // Seek back to the captured position on the new source. Runs
+  // on loadedmetadata (before first frame/play) and again from
+  // attemptPlay/canplay in case metadata raced the switch.
+  const applyPendingResume = useCallback(() => {
+    const video = ref.current;
+    const pending = pendingResumeRef.current;
+    if (!video || !pending || video.readyState < 1) return;
+    if (video.playbackRate !== pending.rate)
+      video.playbackRate = pending.rate;
+    const duration = video.duration;
+    const target =
+      Number.isFinite(duration) && duration > 0
+        ? Math.min(pending.time, Math.max(0, duration - 0.05))
+        : pending.time;
+    if (Math.abs(video.currentTime - target) > 0.25) {
+      try {
+        video.currentTime = target;
+      } catch {
+        /* seek queues once metadata arrives; canplay retries */
+      }
+    }
+  }, []);
 
   const attemptPlay = useCallback(() => {
     const video = ref.current;
     if (!video || !intentRef.current.playing || !intentRef.current.isActive)
       return;
+    applyPendingResume();
     video.muted = intentRef.current.muted;
     const promise = video.play();
     if (promise) {
@@ -2049,7 +2319,7 @@ function ReelVideo(props: {
         // instead of leaving a black rectangle.
       });
     }
-  }, []);
+  }, [applyPendingResume]);
 
   useEffect(() => {
     const video = ref.current;
@@ -2061,6 +2331,9 @@ function ReelVideo(props: {
     if (!props.isActive) {
       // Inactive: paused, muted (prop), and reset so it restarts
       // from 0 when it becomes active again.
+      switchingRef.current = false;
+      pendingResumeRef.current = null;
+      lastTimeRef.current = 0;
       video.pause();
       try {
         if (video.currentTime !== 0) video.currentTime = 0;
@@ -2077,6 +2350,7 @@ function ReelVideo(props: {
       } catch {
         /* seek queues once metadata arrives */
       }
+      lastTimeRef.current = 0;
       wasActiveRef.current = true;
     }
     // Metadata may have loaded while inactive (no event refires):
@@ -2084,16 +2358,31 @@ function ReelVideo(props: {
     if (Number.isFinite(video.duration) && video.duration > 0) {
       props.onDuration(video.duration);
     }
+    // Active with nothing buffered yet (first play, or a quality
+    // switch): report waiting so the spinner shows and the 2.5s
+    // stall timer is armed even if no `waiting` event fires.
+    if (props.playing && video.paused && video.readyState < 3)
+      setWaiting(true);
     if (props.playing) attemptPlay();
     else video.pause();
-  }, [props.isActive, props.playing, props.muted, props.src, attemptPlay]);
+    // displayedSrc: re-assert play/pause intent on the element
+    // after a quality switch commits the new source. wasActiveRef
+    // is already true then, so this never rewinds to 0.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [props.isActive, props.playing, props.muted, displayedSrc, attemptPlay, setWaiting]);
 
   // With a server poster_url the <video poster> paints instantly;
   // without one the #t=0.1 media fragment makes browsers paint the
   // first frame before playback (Safari shows black otherwise).
-  const retrySrc = mediaRetryUrl(props.src, attempt);
+  // The fragment is only for a from-0 start: after a quality
+  // switch it would fight the resume seek, so switched sources
+  // never carry it (see hasSwitched).
+  const retrySrc = mediaRetryUrl(displayedSrc, attempt);
   const srcWithFirstFrame =
-    !props.poster && retrySrc.startsWith("http") && !retrySrc.includes("#")
+    !props.poster &&
+    !hasSwitched &&
+    retrySrc.startsWith("http") &&
+    !retrySrc.includes("#")
       ? `${retrySrc}#t=0.1`
       : retrySrc;
   const attached = props.audio && props.audio.mode !== "original" ? props.audio : null;
@@ -2116,6 +2405,9 @@ function ReelVideo(props: {
         message="This video could not be played. It may have been removed, or your connection dropped."
         className="h-full w-full"
         onRetry={() => {
+          // Retry resumes where playback died, not from 0.
+          captureResume();
+          setHasSwitched(true);
           setAttempt((n) => n + 1);
           setFailed(false);
         }}
@@ -2146,9 +2438,18 @@ function ReelVideo(props: {
       onLoadedMetadata={(e) => {
         const d = e.currentTarget.duration;
         if (Number.isFinite(d) && d > 0) props.onDuration(d);
+        applyPendingResume();
       }}
       onLoadedData={attemptPlay}
       onCanPlay={() => {
+        applyPendingResume();
+        // A switch made while paused is complete once the seek
+        // lands; don't leave a pending resume suppressing
+        // timeupdates from a later scrub.
+        if (!intentRef.current.playing) {
+          pendingResumeRef.current = null;
+          switchingRef.current = false;
+        }
         setWaiting(false);
         attemptPlay();
       }}
@@ -2162,20 +2463,62 @@ function ReelVideo(props: {
       }}
       onWaiting={() => setWaiting(true)}
       onStalled={() => setWaiting(true)}
-      onPlaying={() => { setWaiting(false); props.onPlayingChange?.(true); syncAudio(true); }}
-      onPause={() => { setWaiting(false); props.onPlayingChange?.(false); syncAudio(false); }}
+      onPlaying={() => {
+        // Playback (re)started on the current source: the switch
+        // is complete and its captured position is live.
+        switchingRef.current = false;
+        pendingResumeRef.current = null;
+        setWaiting(false);
+        props.onPlayingChange?.(true);
+        syncAudio(true);
+      }}
+      onPause={() => {
+        // The element pauses itself while a new source loads;
+        // that is not the user pausing and must not flap the
+        // preload chain or the attached audio.
+        if (switchingRef.current) return;
+        setWaiting(false);
+        props.onPlayingChange?.(false);
+        syncAudio(false);
+      }}
       onCanPlayThrough={() => setWaiting(false)}
       onTimeUpdate={(e) => {
-        if (props.isActive) props.onTime(e.currentTarget.currentTime);
+        const t = e.currentTarget.currentTime;
+        const pending = pendingResumeRef.current;
+        // Suppress the new source's from-0 timeupdates until the
+        // resume seek lands, so progress never rewinds on switch.
+        if (pending && t < pending.time - 1) return;
+        lastTimeRef.current = t;
+        if (props.isActive) props.onTime(t);
       }}
       onEnded={props.onEnded}
       onError={(e) => {
-        // MEDIA_ERR_ABORTED (1) is a pause/seek interrupting a
-        // load, not a dead file; everything else is a real error.
-        if (e.currentTarget.error?.code !== 1) {
-          setWaiting(false);
-          setFailed(true);
+        // MEDIA_ERR_ABORTED (1) is a pause/seek/src-switch
+        // interrupting a load, not a dead file.
+        if (e.currentTarget.error?.code === 1) return;
+        // A variant that errors (missing transcode, bad Range)
+        // falls back to the original at the same position
+        // instead of the error tile; only if the original also
+        // errors is the reel actually unplayable.
+        const fallback = intentRef.current.fallbackSrc;
+        if (
+          fallback &&
+          displayedSrc !== fallback &&
+          fallbackForRef.current !== intentRef.current.src
+        ) {
+          fallbackForRef.current = intentRef.current.src;
+          if (intentRef.current.isActive) captureResume();
+          setHasSwitched(true);
+          setDisplayedSrc(fallback);
+          intentRef.current.onSourceFallback?.();
+          if (intentRef.current.isActive && intentRef.current.playing)
+            setWaiting(true);
+          return;
         }
+        switchingRef.current = false;
+        pendingResumeRef.current = null;
+        setWaiting(false);
+        setFailed(true);
       }}
       className="h-full w-full select-none bg-gradient-to-br from-vk-violet to-neutral-900 object-cover [-webkit-touch-callout:none]"
     />
@@ -2220,6 +2563,14 @@ const ReelStage = memo(function ReelStage(props: {
   autoScroll: boolean;
   onToggleAutoScroll: () => void;
   onLongPressMenuChange: (open: boolean) => void;
+  /** Adaptive quality: persisted preference + Auto's current
+   *  level, and the reports this stage makes back to the page. */
+  qualityPref: QualityPref;
+  autoQuality: QualityLevel;
+  onQualityPrefChange: (pref: QualityPref) => void;
+  onQualityStall: (applied: QualityLevel) => void;
+  onQualityUpgradeEligible: (applied: QualityLevel) => void;
+  onActiveQualityChange: (status: string) => void;
   onNotice: (text: string) => void;
   onMediaTap: () => void;
   onLike: () => void;
@@ -2302,6 +2653,95 @@ const ReelStage = memo(function ReelStage(props: {
   const speedRef = useRef(1);
   speedRef.current = speed;
   const [menuOpen, setMenuOpen] = useState(false);
+  // Adaptive quality for THIS reel. `desiredLevel` is what the
+  // preference/Auto currently wants; `appliedLevel` is what this
+  // stage actually loads. They differ only while this reel is
+  // active and Auto wants to go UP: upgrades apply to following
+  // reels (their preload fetches the new level) and never
+  // re-buffer the reel being watched. Downgrades (stall, worse
+  // connection) and any manual preference change apply at once,
+  // preserving position in ReelVideo. Inactive stages always
+  // follow desired, so the preloaded next reel only ever fetches
+  // the currently chosen quality.
+  const desiredLevel: QualityLevel =
+    props.qualityPref === "auto" ? props.autoQuality : props.qualityPref;
+  const [appliedLevel, setAppliedLevel] = useState<QualityLevel>(desiredLevel);
+  const prevQualityPrefRef = useRef(props.qualityPref);
+  useEffect(() => {
+    const prefChanged = prevQualityPrefRef.current !== props.qualityPref;
+    prevQualityPrefRef.current = props.qualityPref;
+    if (
+      !props.isActive ||
+      prefChanged ||
+      props.qualityPref !== "auto" ||
+      qualityRank(desiredLevel) < qualityRank(appliedLevel)
+    ) {
+      setAppliedLevel(desiredLevel);
+    }
+  }, [desiredLevel, appliedLevel, props.isActive, props.qualityPref]);
+  // The one source this stage loads: a variant at the applied
+  // level, or the original for old variant-less reels.
+  const chosenSource = isVideo
+    ? pickQualitySource(reel.mediaVariants, reel.mediaUrl, appliedLevel)
+    : null;
+  const chosenUrl = chosenSource?.url ?? null;
+  // The chosen variant errored and ReelVideo fell back to the
+  // original: the status label must say so, not claim 360p.
+  const [sourceFellBack, setSourceFellBack] = useState(false);
+  useEffect(() => {
+    setSourceFellBack(false);
+  }, [reel.id, chosenUrl]);
+  const qualityStatus = chosenSource
+    ? formatQualityStatus(
+        props.qualityPref,
+        sourceFellBack
+          ? { level: "original" as QualityLevel, label: "Original" }
+          : chosenSource,
+      )
+    : "";
+  const { onActiveQualityChange } = props;
+  useEffect(() => {
+    if (props.isActive && qualityStatus)
+      onActiveQualityChange(qualityStatus);
+  }, [props.isActive, qualityStatus, onActiveQualityChange]);
+  // A source switch invalidates the buffered ratio: the preload
+  // chain must not treat the old quality's buffer as the new
+  // one's when deciding to preload the reel after next.
+  // (Via ref: the page passes an inline callback, and depending
+  // on its identity would reset the ratio on every page render.)
+  const onBufferedChangeRef = useRef(props.onBufferedChange);
+  onBufferedChangeRef.current = props.onBufferedChange;
+  useEffect(() => {
+    setBufferedRatio(0);
+    onBufferedChangeRef.current(0);
+  }, [chosenUrl]);
+  // Sustained fast buffering earns an upgrade for following
+  // reels: playing with no waiting and a deep buffer ahead (8s+,
+  // or essentially the whole reel) continuously for 10s. Any
+  // stall/pause/scroll-away resets the clock. The page applies
+  // cooldowns and the connection ceiling.
+  const bufferedAhead =
+    duration > 0 ? bufferedRatio * duration - elapsed : 0;
+  const healthyBuffer =
+    props.isActive &&
+    props.playing &&
+    !waiting &&
+    duration > 0 &&
+    (bufferedAhead >= 8 || bufferedRatio >= 0.95);
+  const { onQualityUpgradeEligible } = props;
+  useEffect(() => {
+    if (!healthyBuffer || props.qualityPref !== "auto") return;
+    const timer = window.setTimeout(
+      () => onQualityUpgradeEligible(appliedLevel),
+      10_000,
+    );
+    return () => window.clearTimeout(timer);
+  }, [
+    healthyBuffer,
+    props.qualityPref,
+    appliedLevel,
+    onQualityUpgradeEligible,
+  ]);
   const holdTimerRef = useRef<number | null>(null);
   const longPressTimerRef = useRef<number | null>(null);
   const holdStartRef = useRef<{ x: number; y: number } | null>(null);
@@ -2486,7 +2926,7 @@ const ReelStage = memo(function ReelStage(props: {
           }}
           className="absolute inset-0 h-full w-full cursor-pointer touch-pan-y select-none [-webkit-touch-callout:none]"
         >
-          {reel.mediaType?.startsWith("video/") && reel.mediaUrl && !props.mountMedia ? (
+          {isVideo && chosenUrl && !props.mountMedia ? (
             // Far from the active reel: poster/placeholder only, no
             // mounted <video> (unbounded videos in the DOM was the
             // old behaviour). The stage height is unchanged.
@@ -2519,9 +2959,12 @@ const ReelStage = memo(function ReelStage(props: {
                 </span>
               </span>
             )
-          ) : reel.mediaType?.startsWith("video/") && reel.mediaUrl ? (
+          ) : isVideo && chosenUrl ? (
             <ReelVideo
-              src={reel.mediaUrl}
+              src={chosenUrl}
+              fallbackSrc={reel.mediaUrl}
+              onStall={() => props.onQualityStall(appliedLevel)}
+              onSourceFallback={() => setSourceFellBack(true)}
               caption={reel.caption}
               poster={
                 reel.posterUrl
@@ -2966,7 +3409,7 @@ const ReelStage = memo(function ReelStage(props: {
             <div
               role="menu"
               aria-label="Playback options"
-              className="dx-sheet-up absolute inset-x-3 bottom-3 rounded-3xl bg-[#16181d]/95 p-4 text-white shadow-2xl backdrop-blur"
+              className="dx-sheet-up absolute inset-x-3 bottom-3 max-h-[calc(100%-1.5rem)] overflow-y-auto rounded-3xl bg-[#16181d]/95 p-4 text-white shadow-2xl backdrop-blur"
             >
               <div className="flex items-center justify-between gap-3 px-1">
                 <h2 className="text-[15px] font-bold">Playback speed</h2>
@@ -2994,6 +3437,14 @@ const ReelStage = memo(function ReelStage(props: {
                     {value}×
                   </button>
                 ))}
+              </div>
+              <div className="mt-4">
+                <QualitySelector
+                  pref={props.qualityPref}
+                  status={qualityStatus}
+                  hasVariants={reel.mediaVariants.length > 0}
+                  onChange={props.onQualityPrefChange}
+                />
               </div>
               <div className="mt-2 divide-y divide-white/10">
                 <button
@@ -3082,6 +3533,51 @@ const ReelStage = memo(function ReelStage(props: {
     </section>
   );
 });
+
+/** Quality picker shared by the long-press menu and the Playback
+ *  sheet. The heading shows what is actually playing right now
+ *  ("Auto · 360p"); the buttons are the persisted preference. */
+function QualitySelector(props: {
+  pref: QualityPref;
+  status: string;
+  hasVariants: boolean;
+  onChange: (pref: QualityPref) => void;
+}) {
+  return (
+    <div>
+      <div className="flex items-center justify-between gap-3 px-1">
+        <h2 className="text-[15px] font-bold">Quality</h2>
+        {props.status && (
+          <span className="text-xs text-white/55">{props.status}</span>
+        )}
+      </div>
+      <div role="group" aria-label="Video quality" className="mt-2.5 flex gap-1.5">
+        {QUALITY_OPTIONS.map((option) => (
+          <button
+            key={option.value}
+            type="button"
+            aria-pressed={props.pref === option.value}
+            onClick={() => props.onChange(option.value)}
+            className={`min-h-11 flex-1 rounded-full text-sm font-bold transition-colors ${
+              props.pref === option.value
+                ? "bg-white text-black"
+                : "bg-white/10 text-white hover:bg-white/20"
+            }`}
+          >
+            {option.label}
+          </button>
+        ))}
+      </div>
+      <p className="px-1 pt-2 text-[13px] text-white/55">
+        {props.hasVariants
+          ? props.pref === "auto"
+            ? "Adjusts to your connection"
+            : "Applies to every reel"
+          : "This reel is only available in Original"}
+      </p>
+    </div>
+  );
+}
 
 function RailAction(props: {
   label: string;
@@ -3651,6 +4147,10 @@ function PlaybackSheet(props: {
   playing: boolean;
   muted: boolean;
   autoplayNext: boolean;
+  qualityPref: QualityPref;
+  qualityStatus: string;
+  hasVariants: boolean;
+  onQualityPrefChange: (pref: QualityPref) => void;
   onTogglePlaying: () => void;
   onToggleMuted: () => void;
   onToggleAutoplay: () => void;
@@ -3679,8 +4179,16 @@ function PlaybackSheet(props: {
     },
   ];
   return (
-    <div className="px-2 pb-[calc(1rem_+_env(safe-area-inset-bottom))]">
+    <div className="overflow-y-auto px-2 pb-[calc(1rem_+_env(safe-area-inset-bottom))]">
       <h2 className="px-5 pb-1 pt-1 text-lg font-bold">Playback</h2>
+      <div className="px-4 pb-2 pt-2">
+        <QualitySelector
+          pref={props.qualityPref}
+          status={props.qualityStatus}
+          hasVariants={props.hasVariants}
+          onChange={props.onQualityPrefChange}
+        />
+      </div>
       {rows.map((row) => (
         <button
           key={row.label}

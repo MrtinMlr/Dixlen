@@ -57,6 +57,9 @@ export interface ViewerStory {
   mediaType?: string | null;
   created_at: string;
   caption?: string;
+  audioUrl?: string | null;
+  audioTitle?: string;
+  audioOwner?: string;
 }
 
 export function realToViewerStory(post: RealPost): ViewerStory {
@@ -70,6 +73,9 @@ export function realToViewerStory(post: RealPost): ViewerStory {
     mediaType: post.media_type,
     created_at: new Date(post.created_at).toISOString(),
     caption: post.caption || undefined,
+    audioUrl: post.audio && post.audio.mode !== "original" ? post.audio.media_url : null,
+    audioTitle: post.audio?.title,
+    audioOwner: post.audio?.owner_username,
   };
 }
 
@@ -488,6 +494,8 @@ export function StoryViewer({
         </button>
       </div>
 
+      {story.audioUrl && !paused && (<audio key={story.id} src={story.audioUrl} autoPlay loop preload="auto" />)}
+      {story.audioUrl && (<p className="px-4 pb-1 text-center text-xs font-semibold text-white/80">♪ {story.audioTitle} · @{story.audioOwner}</p>)}
       {/* Media, with tap zones (hold to pause) */}
       <div className="relative flex min-h-0 flex-1 items-center justify-center sm:p-4">
         {isVideo ? (

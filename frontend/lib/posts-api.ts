@@ -81,6 +81,28 @@ export interface ReelAudio {
   id: string; title: string; owner_username: string;
   media_url: string | null; mode: "original" | "replace" | "mix";
   volume: number; use_count: number;
+  // Enriched audio-page fields (0034); absent on post payloads.
+  owner_id?: string;
+  owner_display_name?: string;
+  owner_avatar_url?: string | null;
+  source_post_id?: string;
+  source_poster_url?: string | null;
+  poster_url?: string | null;
+  duration_ms?: number | null;
+  recent_use_count?: number;
+  trending?: boolean;
+  save_count?: number;
+  saved_by_me?: boolean;
+  saved?: boolean;
+  created_at?: number;
+}
+
+/** One rung of a video post's adaptive ladder (0034), smallest
+ *  first; the original's height is unknown server-side (null). */
+export interface MediaVariant {
+  label: "360p" | "720p" | "original" | string;
+  height: number | null;
+  url: string | null;
 }
 export interface RealPost {
   id: string;
@@ -107,6 +129,13 @@ export interface RealPost {
   save_count?: number;
   poster_key?: string | null;
   poster_url?: string | null;
+  /** Adaptive variants (0034): client-transcoded 360p/720p copies. */
+  media_360_key?: string | null;
+  media_360_url?: string | null;
+  media_720_key?: string | null;
+  media_720_url?: string | null;
+  media_duration_ms?: number | null;
+  media_variants?: MediaVariant[];
   audio?: ReelAudio | null;
   saved_by_me?: boolean;
   publish_at?: number;
@@ -702,6 +731,11 @@ export async function createRealPost(input: {
   clientId?: string;
   /** Client-captured reel poster frame (uploaded image key). */
   posterKey?: string;
+  /** Client-transcoded adaptive variant keys (uploaded videos). */
+  media360Key?: string;
+  media720Key?: string;
+  /** Client-probed source duration. */
+  mediaDurationMs?: number;
   audioId?: string; audioMode?: "replace" | "mix"; audioVolume?: number;
 }): Promise<RealPost> {
   // A reel is video-only; never send a photo as one (audit-6). The
@@ -726,6 +760,10 @@ export async function createRealPost(input: {
       ...(input.mediaType ? { media_type: input.mediaType } : {}),
       ...(input.publishAt ? { publish_at: input.publishAt } : {}),
       ...(input.posterKey ? { poster_key: input.posterKey } : {}),
+      ...(input.media360Key ? { media_360_key: input.media360Key } : {}),
+      ...(input.media720Key ? { media_720_key: input.media720Key } : {}),
+      ...(input.mediaDurationMs
+        ? { media_duration_ms: Math.round(input.mediaDurationMs) } : {}),
       ...(input.audioId ? { audio_id: input.audioId, audio_mode: input.audioMode ?? "replace", audio_volume: input.audioVolume ?? 100 } : {}),
     },
   });
@@ -1580,6 +1618,21 @@ export function formatPostDate(createdAt: number): string {
   });
 }
 
-export async function getReelAudio(id: string): Promise<{ audio: ReelAudio & { owner_display_name: string; owner_avatar_url: string | null; source_post_id: string }; reels: RealPost[] }> {
+export type ReelAudioDetail = ReelAudio & {
+  owner_display_name: string;
+  owner_avatar_url: string | null;
+  source_post_id: string;
+};
+
+export async function getReelAudio(id: string): Promise<{ audio: ReelAudioDetail; reels: RealPost[] }> {
   return request(`/audios/${encodeURIComponent(id)}`);
+}
+
+/** Toggle saving a reel audio (0034 saved_audios). */
+export async function saveReelAudio(id: string): Promise<{
+  audio_id: string; saved: boolean; saved_by_me: boolean; save_count: number;
+}> {
+  return request(`/reel-audios/${encodeURIComponent(id)}/save`, {
+    method: "POST", body: {},
+  });
 }

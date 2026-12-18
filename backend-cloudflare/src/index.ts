@@ -1141,23 +1141,27 @@ async function deleteUnreferencedMedia(
 ): Promise<void> {
   const unique = [...new Set(keys.filter(
     (k): k is string => typeof k === "string" && k.length > 0))].slice(0, cap);
-  // Chunked: ONE reference-check query + one delete batch per 20
+  // Chunked: ONE reference-check query + one delete batch per 10
   // keys (was 3 queries per key, which blew the 50-queries-per-
   // invocation cap on account/group deletion). A key still used
-  // by any post (media/poster), message, avatar, cover or
-  // conversation avatar/wallpaper is kept.
-  for (let i = 0; i < unique.length; i += 20) {
-    const chunk = unique.slice(i, i + 20);
+  // by any post (media/poster/360p/720p variant), reel audio,
+  // message, avatar, cover or conversation avatar/wallpaper is kept.
+  // 10 keys x 10 reference unions = 100 bound params (D1 cap).
+  for (let i = 0; i < unique.length; i += 10) {
+    const chunk = unique.slice(i, i + 10);
     const ph = chunk.map(() => "?").join(",");
     const { results: referenced } = await env.DB.prepare(
       `SELECT media_key AS k FROM posts WHERE media_key IN (${ph})
        UNION SELECT poster_key FROM posts WHERE poster_key IN (${ph})
+       UNION SELECT media_360_key FROM posts WHERE media_360_key IN (${ph})
+       UNION SELECT media_720_key FROM posts WHERE media_720_key IN (${ph})
+       UNION SELECT media_key FROM reel_audios WHERE media_key IN (${ph})
        UNION SELECT media_key FROM messages WHERE media_key IN (${ph})
        UNION SELECT avatar_key FROM users WHERE avatar_key IN (${ph})
        UNION SELECT cover_key FROM users WHERE cover_key IN (${ph})
        UNION SELECT avatar_key FROM conversations WHERE avatar_key IN (${ph})
        UNION SELECT wallpaper_key FROM conversations WHERE wallpaper_key IN (${ph})`,
-    ).bind(...chunk, ...chunk, ...chunk, ...chunk, ...chunk, ...chunk, ...chunk)
+    ).bind(...chunk, ...chunk, ...chunk, ...chunk, ...chunk, ...chunk, ...chunk, ...chunk, ...chunk, ...chunk)
       .all<{ k: string }>().catch(() => ({ results: chunk.map((k) => ({ k })) }));
     const referencedSet = new Set(referenced.map((r) => r.k));
     const dead = chunk.filter((k) => !referencedSet.has(k));
@@ -1257,11 +1261,19 @@ async function purgeExpiredStories(env: Env, force = false): Promise<void> {
   // bytes must not stay fetchable at their public /media/<key> URL
   // (a story_reply snapshot referencing the same key keeps it).
   const { results: mediaRows } = await env.DB.prepare(
-    `SELECT media_key, poster_key FROM posts WHERE id IN (${expired})
-       AND (media_key IS NOT NULL OR poster_key IS NOT NULL) LIMIT 200`,
-  ).bind(cutoff).all<{ media_key: string | null; poster_key: string | null }>()
-    .catch(() => ({
-      results: [] as Array<{ media_key: string | null; poster_key: string | null }>,
+    `SELECT media_key, poster_key, media_360_key, media_720_key
+       FROM posts WHERE id IN (${expired})
+       AND (media_key IS NOT NULL OR poster_key IS NOT NULL
+         OR media_360_key IS NOT NULL OR media_720_key IS NOT NULL)
+       LIMIT 200`,
+  ).bind(cutoff).all<{
+    media_key: string | null; poster_key: string | null;
+    media_360_key: string | null; media_720_key: string | null;
+  }>().catch(() => ({
+      results: [] as Array<{
+        media_key: string | null; poster_key: string | null;
+        media_360_key: string | null; media_720_key: string | null;
+      }>,
     }));
   await env.DB.batch([
     // Notifications first: notifications.comment_id references
@@ -1278,8 +1290,9 @@ async function purgeExpiredStories(env: Env, force = false): Promise<void> {
     env.DB.prepare(`UPDATE messages SET post_id = NULL WHERE post_id IN (${expired}) AND kind != 'story_reply'`).bind(cutoff),
     env.DB.prepare(`DELETE FROM posts WHERE id IN (${expired})`).bind(cutoff),
   ]);
-  await deleteUnreferencedMedia(
-    env, mediaRows.flatMap((r) => [r.media_key, r.poster_key]));
+  await deleteUnreferencedMedia(env, mediaRows.flatMap((r) => [
+    r.media_key, r.poster_key, r.media_360_key, r.media_720_key,
+  ]));
 }
 
 // Targeted version of the story purge for highlight deletion: the
@@ -1299,15 +1312,18 @@ async function purgeOrphanedExpiredStories(
   if (ids.length === 0) return;
   const placeholders = ids.map(() => "?").join(",");
   const { results: doomed } = await env.DB.prepare(
-    `SELECT id, media_key, poster_key FROM posts
+    `SELECT id, media_key, poster_key, media_360_key, media_720_key
+       FROM posts
      WHERE id IN (${placeholders}) AND kind = 'story'
        AND created_at <= ?
        AND id NOT IN (SELECT post_id FROM highlight_items)`,
   ).bind(...ids, storyCutoff()).all<{
     id: string; media_key: string | null; poster_key: string | null;
+    media_360_key: string | null; media_720_key: string | null;
   }>().catch(() => ({
     results: [] as Array<{
       id: string; media_key: string | null; poster_key: string | null;
+      media_360_key: string | null; media_720_key: string | null;
     }>,
   }));
   if (doomed.length === 0) return;
@@ -1337,8 +1353,9 @@ async function purgeOrphanedExpiredStories(
     env.DB.prepare(
       `DELETE FROM posts WHERE id IN (${dp})`).bind(...doomedIds),
   ]);
-  await deleteUnreferencedMedia(
-    env, doomed.flatMap((r) => [r.media_key, r.poster_key]));
+  await deleteUnreferencedMedia(env, doomed.flatMap((r) => [
+    r.media_key, r.poster_key, r.media_360_key, r.media_720_key,
+  ]));
 }
 
 // Expired-guest purge (migration 0026 left this as future work):
@@ -1369,10 +1386,14 @@ async function purgeExpiredGuests(env: Env): Promise<void> {
          WHERE author_id IN (${ph}) AND media_key IS NOT NULL
        UNION SELECT poster_key FROM posts
          WHERE author_id IN (${ph}) AND poster_key IS NOT NULL
+       UNION SELECT media_360_key FROM posts
+         WHERE author_id IN (${ph}) AND media_360_key IS NOT NULL
+       UNION SELECT media_720_key FROM posts
+         WHERE author_id IN (${ph}) AND media_720_key IS NOT NULL
        UNION SELECT media_key FROM messages
          WHERE sender_id IN (${ph}) AND media_key IS NOT NULL
        LIMIT 200`,
-    ).bind(...ids, ...ids, ...ids, ...ids).all<{ key: string }>()
+    ).bind(...ids, ...ids, ...ids, ...ids, ...ids, ...ids).all<{ key: string }>()
       .catch(() => ({ results: [] as Array<{ key: string }> }));
     const q = (sql: string, binds: unknown[] = ids) =>
       env.DB.prepare(sql).bind(...binds);
@@ -1399,6 +1420,11 @@ async function purgeExpiredGuests(env: Env): Promise<void> {
       q(`DELETE FROM post_saves WHERE user_id IN (${ph}) OR post_id IN (${guestPosts})`, [...ids, ...ids]),
       q(`DELETE FROM post_comments WHERE author_id IN (${ph}) OR post_id IN (${guestPosts})`, [...ids, ...ids]),
       q(`UPDATE messages SET post_id = NULL WHERE post_id IN (${guestPosts})`),
+      q(`DELETE FROM saved_audios WHERE user_id IN (${ph})
+           OR audio_id IN (SELECT id FROM reel_audios WHERE owner_id IN (${ph}))`, [...ids, ...ids]),
+      q(`UPDATE posts SET audio_id = NULL, audio_mode = 'original'
+           WHERE audio_id IN (SELECT id FROM reel_audios WHERE owner_id IN (${ph}))`),
+      q(`DELETE FROM reel_audios WHERE owner_id IN (${ph})`),
       q(`DELETE FROM posts WHERE author_id IN (${ph})`),
       q(`DELETE FROM follows WHERE follower_id IN (${ph}) OR followee_id IN (${ph})`, [...ids, ...ids]),
       q(`DELETE FROM blocks WHERE blocker_id IN (${ph}) OR blocked_id IN (${ph})`, [...ids, ...ids]),
@@ -4307,12 +4333,16 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
            WHERE author_id = ? AND media_key IS NOT NULL
          UNION SELECT poster_key FROM posts
            WHERE author_id = ? AND poster_key IS NOT NULL
+         UNION SELECT media_360_key FROM posts
+           WHERE author_id = ? AND media_360_key IS NOT NULL
+         UNION SELECT media_720_key FROM posts
+           WHERE author_id = ? AND media_720_key IS NOT NULL
          UNION SELECT media_key FROM messages
            WHERE sender_id = ? AND media_key IS NOT NULL
          UNION SELECT avatar_key FROM users
            WHERE id = ? AND avatar_key IS NOT NULL
          LIMIT 200`,
-      ).bind(me, me, me, me).all<{ key: string }>()
+      ).bind(me, me, me, me, me, me).all<{ key: string }>()
         .catch(() => ({ results: [] as Array<{ key: string }> }));
       const myPosts = "SELECT id FROM posts WHERE author_id = ?";
       const myMessages = "SELECT id FROM messages WHERE sender_id = ?";
@@ -4374,6 +4404,19 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
           `UPDATE messages SET post_id = NULL
            WHERE post_id IN (${myPosts})`,
         ).bind(me),
+        // Saved audios (mine, and anyone's saves of my audios) and
+        // my reel-audio entities go; other people's reels that used
+        // my sound lose the attribution rather than keep pointing
+        // at deleted media.
+        env.DB.prepare(
+          `DELETE FROM saved_audios WHERE user_id = ?
+             OR audio_id IN (SELECT id FROM reel_audios WHERE owner_id = ?)`,
+        ).bind(me, me),
+        env.DB.prepare(
+          `UPDATE posts SET audio_id = NULL, audio_mode = 'original'
+           WHERE audio_id IN (SELECT id FROM reel_audios WHERE owner_id = ?)`,
+        ).bind(me),
+        env.DB.prepare("DELETE FROM reel_audios WHERE owner_id = ?").bind(me),
         env.DB.prepare("DELETE FROM posts WHERE author_id = ?").bind(me),
         // Messages: reactions/refs first, then the rows. Context
         // snapshots on other people's story/note replies that name
@@ -4420,6 +4463,16 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
         env.DB.prepare(
           `UPDATE posts SET poster_key = NULL
            WHERE author_id != ? AND poster_key IN (
+             SELECT key FROM media_objects WHERE owner_id = ?)`,
+        ).bind(me, me),
+        env.DB.prepare(
+          `UPDATE posts SET media_360_key = NULL
+           WHERE author_id != ? AND media_360_key IN (
+             SELECT key FROM media_objects WHERE owner_id = ?)`,
+        ).bind(me, me),
+        env.DB.prepare(
+          `UPDATE posts SET media_720_key = NULL
+           WHERE author_id != ? AND media_720_key IN (
              SELECT key FROM media_objects WHERE owner_id = ?)`,
         ).bind(me, me),
         env.DB.prepare(
@@ -5729,29 +5782,93 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
       }, 201);
     }
 
-    const audioMatch = path.match(/^\/audios\/([^/]+)$/);
+    // Reel audio page data (0033) enriched (0034): owner avatar /
+    // display name, source reel poster + duration, my saved state
+    // and a trending flag (>=3 uses in the last 7 days).
+    // /audios/:id is the original route; /reel-audios/:id aliases it.
+    const audioMatch = path.match(/^\/(?:audios|reel-audios)\/([^/]+)$/);
     if (audioMatch && method === "GET") {
       const audio = await env.DB.prepare(
         `SELECT ra.id, ra.owner_id, ra.source_post_id, ra.title, ra.media_key, ra.created_at,
                 u.username AS owner_username, u.display_name AS owner_display_name,
                 u.avatar_key AS owner_avatar_key,
-                (SELECT COUNT(*) FROM posts ap WHERE ap.audio_id = ra.id) AS use_count
-         FROM reel_audios ra JOIN users u ON u.id = ra.owner_id WHERE ra.id = ?`,
-      ).bind(decodeURIComponent(audioMatch[1])).first<any>();
+                sp.poster_key AS source_poster_key,
+                sp.media_duration_ms AS source_duration_ms,
+                (SELECT COUNT(*) FROM posts ap WHERE ap.audio_id = ra.id) AS use_count,
+                (SELECT COUNT(*) FROM posts ap WHERE ap.audio_id = ra.id
+                   AND ap.created_at > ?) AS recent_use_count,
+                (SELECT COUNT(*) FROM saved_audios sa WHERE sa.audio_id = ra.id) AS save_count,
+                EXISTS(SELECT 1 FROM saved_audios sa2
+                       WHERE sa2.audio_id = ra.id AND sa2.user_id = ?) AS saved_by_me
+         FROM reel_audios ra JOIN users u ON u.id = ra.owner_id
+         LEFT JOIN posts sp ON sp.id = ra.source_post_id
+         WHERE ra.id = ?`,
+      ).bind(Date.now() - 7 * 24 * 60 * 60 * 1000, me,
+        decodeURIComponent(audioMatch[1])).first<any>();
       if (!audio || !(await canViewAuthor(env, audio.owner_id, me))) {
         return error(request, env, 404, "not_found", "No such audio.");
       }
       const reels = await fetchPosts(env, origin, me,
         "p.audio_id = ? AND p.kind = 'reel'", [audio.id], 60);
+      const sourcePosterUrl = mediaUrl(origin, audio.source_poster_key ?? null);
       return json(request, env, { audio: {
         id: audio.id, title: audio.title,
+        owner_id: audio.owner_id,
         owner_username: audio.owner_username,
         owner_display_name: audio.owner_display_name,
         owner_avatar_url: mediaUrl(origin, audio.owner_avatar_key),
         source_post_id: audio.source_post_id,
+        source_poster_url: sourcePosterUrl,
+        poster_url: sourcePosterUrl,
+        duration_ms: audio.source_duration_ms ?? null,
         media_url: mediaUrl(origin, audio.media_key),
-        use_count: audio.use_count, created_at: audio.created_at,
+        use_count: audio.use_count,
+        recent_use_count: audio.recent_use_count ?? 0,
+        trending: (audio.recent_use_count ?? 0) >= 3,
+        save_count: audio.save_count ?? 0,
+        saved_by_me: audio.saved_by_me === 1,
+        saved: audio.saved_by_me === 1,
+        created_at: audio.created_at,
       }, reels });
+    }
+
+    // Save/unsave a reel audio (0034 saved_audios): POST toggles,
+    // same privacy/block gate as viewing the audio.
+    const audioSaveMatch = path.match(
+      /^\/(?:audios|reel-audios)\/([^/]+)\/save$/);
+    if (audioSaveMatch && method === "POST") {
+      const limit = await checkRateLimit(env.DB, `audio_saves:${me}`, 60);
+      if (!limit.allowed) return rateLimited(request, env, limit);
+      const audioId = decodeURIComponent(audioSaveMatch[1]);
+      const audio = await env.DB.prepare(
+        "SELECT id, owner_id FROM reel_audios WHERE id = ?",
+      ).bind(audioId).first<{ id: string; owner_id: string }>();
+      if (!audio || !(await canViewAuthor(env, audio.owner_id, me))) {
+        return error(request, env, 404, "not_found", "No such audio.");
+      }
+      const existing = await env.DB.prepare(
+        "SELECT 1 AS ok FROM saved_audios WHERE user_id = ? AND audio_id = ?",
+      ).bind(me, audioId).first();
+      if (existing) {
+        await env.DB.prepare(
+          "DELETE FROM saved_audios WHERE user_id = ? AND audio_id = ?",
+        ).bind(me, audioId).run();
+      } else {
+        await env.DB.prepare(
+          "INSERT OR IGNORE INTO saved_audios (user_id, audio_id, created_at) VALUES (?, ?, ?)",
+        ).bind(me, audioId, Date.now()).run();
+      }
+      const state = await env.DB.prepare(
+        `SELECT (SELECT COUNT(*) FROM saved_audios WHERE audio_id = ?) AS n,
+                EXISTS(SELECT 1 FROM saved_audios
+                       WHERE audio_id = ? AND user_id = ?) AS saved`,
+      ).bind(audioId, audioId, me).first<{ n: number; saved: number }>();
+      return json(request, env, {
+        audio_id: audioId,
+        saved: state?.saved === 1,
+        saved_by_me: state?.saved === 1,
+        save_count: state?.n ?? 0,
+      });
     }
 
     // --- Posts ----------------------------------------------------------
@@ -5901,6 +6018,51 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
         }
         posterKey = body.poster_key;
       }
+      // Adaptive variants (0034): optional client-transcoded
+      // 360p/720p copies of the same video, uploaded via POST
+      // /media first. Each must be an existing VIDEO media object
+      // owned by me, distinct from the original and each other;
+      // variants only make sense on a video post. Duration is the
+      // client-probed source length (the Worker cannot decode).
+      let media360Key: string | null = null;
+      let media720Key: string | null = null;
+      let mediaDurationMs: number | null = null;
+      for (const [field, assign] of [
+        ["media_360_key", (k: string) => { media360Key = k; }],
+        ["media_720_key", (k: string) => { media720Key = k; }],
+      ] as Array<[string, (k: string) => void]>) {
+        const raw = body[field];
+        if (raw === undefined || raw === null) continue;
+        if (typeof raw !== "string" || !raw ||
+            !/^[A-Za-z0-9][A-Za-z0-9/_.-]*$/.test(raw) ||
+            raw.includes("..") || raw === mediaKey ||
+            raw === media360Key || raw === media720Key ||
+            !mediaType?.startsWith("video/")) {
+          return error(request, env, 400, "bad_variant_key",
+            `${field} must be a video key returned by POST /media, distinct from media_key.`);
+        }
+        const variant = await env.DB.prepare(
+          "SELECT content_type, owner_id FROM media_objects WHERE key = ?",
+        ).bind(raw).first<{ content_type: string; owner_id: string }>()
+          .catch(() => null);
+        if (!variant || variant.owner_id !== me ||
+            !variant.content_type.startsWith("video/")) {
+          return error(request, env, 400, "bad_variant_key",
+            `${field} must be an uploaded video.`);
+        }
+        assign(raw);
+      }
+      if (body.media_duration_ms !== undefined &&
+          body.media_duration_ms !== null) {
+        const raw = body.media_duration_ms;
+        if (typeof raw !== "number" || !Number.isFinite(raw) ||
+            raw <= 0 || raw > 6 * 60 * 60 * 1000 ||
+            !mediaType?.startsWith("video/")) {
+          return error(request, env, 400, "bad_duration",
+            "media_duration_ms must be a positive duration for a video post.");
+        }
+        mediaDurationMs = Math.round(raw);
+      }
       let quotedPostId: string | null = null;
       if (body.quoted_post_id !== undefined && body.quoted_post_id !== null) {
         if (typeof body.quoted_post_id !== "string" ||
@@ -5954,8 +6116,8 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
       let audioOwnerUsername: string | null = null;
       let audioMediaKey: string | null = null;
       if (body.audio_id !== undefined && body.audio_id !== null) {
-        if (kind !== "reel" || typeof body.audio_id !== "string" || body.audio_id.length > 128) {
-          return error(request, env, 400, "bad_audio", "audio_id is only for reels.");
+        if ((kind !== "reel" && kind !== "story") || typeof body.audio_id !== "string" || body.audio_id.length > 128) {
+          return error(request, env, 400, "bad_audio", "audio_id is only for reels and stories.");
         }
         const mode = body.audio_mode ?? "replace";
         if (mode !== "replace" && mode !== "mix") {
@@ -5981,6 +6143,8 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
         media_key: mediaKey, media_type: mediaType, created_at: nowMs,
         publish_at: publishAt, views: 0, external_share_count: 0,
         client_id: clientId, poster_key: posterKey,
+        media_360_key: media360Key, media_720_key: media720Key,
+        media_duration_ms: mediaDurationMs,
         quoted_post_id: quotedPostId,
         audio_id: audioId, audio_mode: audioMode, audio_volume: audioVolume,
         audio_title: audioTitle, audio_owner_username: audioOwnerUsername,
@@ -5988,8 +6152,8 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
       };
       try {
         await env.DB.prepare(
-          "INSERT INTO posts (id, author_id, kind, caption, media_key, media_type, created_at, publish_at, client_id, poster_key, quoted_post_id, audio_id, audio_mode, audio_volume) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-        ).bind(post.id, post.author_id, post.kind, post.caption, post.media_key, post.media_type, post.created_at, post.publish_at, post.client_id, post.poster_key, post.quoted_post_id, post.audio_id, post.audio_mode, post.audio_volume).run();
+          "INSERT INTO posts (id, author_id, kind, caption, media_key, media_type, created_at, publish_at, client_id, poster_key, media_360_key, media_720_key, media_duration_ms, quoted_post_id, audio_id, audio_mode, audio_volume) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        ).bind(post.id, post.author_id, post.kind, post.caption, post.media_key, post.media_type, post.created_at, post.publish_at, post.client_id, post.poster_key, post.media_360_key, post.media_720_key, post.media_duration_ms, post.quoted_post_id, post.audio_id, post.audio_mode, post.audio_volume).run();
       } catch (err) {
         // Lost the race against a concurrent submit with the same
         // client_id (unique index), or the INSERT committed but
@@ -6762,9 +6926,26 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
         env.DB.prepare("DELETE FROM polls WHERE post_id = ?").bind(post.id),
         env.DB.prepare("DELETE FROM save_collection_items WHERE post_id = ?").bind(post.id),
         env.DB.prepare("UPDATE posts SET quoted_post_id = NULL WHERE quoted_post_id = ?").bind(post.id),
+        // This post's original-audio entity (and saves of it) go
+        // with it; reels that reused the sound lose the attribution
+        // instead of pointing at deleted media.
+        env.DB.prepare(
+          `DELETE FROM saved_audios WHERE audio_id IN (
+             SELECT id FROM reel_audios WHERE source_post_id = ?)`,
+        ).bind(post.id),
+        env.DB.prepare(
+          `UPDATE posts SET audio_id = NULL, audio_mode = 'original'
+           WHERE id != ? AND audio_id IN (
+             SELECT id FROM reel_audios WHERE source_post_id = ?)`,
+        ).bind(post.id, post.id),
+        env.DB.prepare(
+          "DELETE FROM reel_audios WHERE source_post_id = ?").bind(post.id),
         env.DB.prepare("DELETE FROM posts WHERE id = ?").bind(post.id),
       ]);
-      await deleteUnreferencedMedia(env, [post.media_key, post.poster_key]);
+      await deleteUnreferencedMedia(env, [
+        post.media_key, post.poster_key,
+        post.media_360_key, post.media_720_key,
+      ]);
       return json(request, env, { ok: true, id: post.id });
     }
 
@@ -8569,6 +8750,11 @@ interface PostRow {
   // Idempotency key from POST /posts (migration 0017).
   client_id?: string | null;
   poster_key?: string | null;
+  // Adaptive variants (0034): client-transcoded 360p/720p keys +
+  // client-probed source duration.
+  media_360_key?: string | null;
+  media_720_key?: string | null;
+  media_duration_ms?: number | null;
   quoted_post_id?: string | null;
   audio_id?: string | null;
   audio_mode?: string | null;
@@ -8605,6 +8791,27 @@ function serializePost(
     caption: post.caption,
     media_key: post.media_key,
     media_url: mediaUrl(origin, post.media_key),
+    media_360_key: post.media_360_key ?? null,
+    media_360_url: mediaUrl(origin, post.media_360_key ?? null),
+    media_720_key: post.media_720_key ?? null,
+    media_720_url: mediaUrl(origin, post.media_720_key ?? null),
+    media_duration_ms: post.media_duration_ms ?? null,
+    // Adaptive ladder for video posts, smallest first; original
+    // height is unknown server-side (null). Images/text get [].
+    media_variants: post.media_type?.startsWith("video/") && post.media_key
+      ? [
+          ...(post.media_360_key && post.media_360_key !== post.media_key
+            ? [{ label: "360p", height: 360,
+                 url: mediaUrl(origin, post.media_360_key) }]
+            : []),
+          ...(post.media_720_key && post.media_720_key !== post.media_key
+            ? [{ label: "720p", height: 720,
+                 url: mediaUrl(origin, post.media_720_key) }]
+            : []),
+          { label: "original", height: null as number | null,
+            url: mediaUrl(origin, post.media_key) },
+        ]
+      : [],
     poster_key: post.poster_key ?? null,
     poster_url: mediaUrl(origin, post.poster_key ?? null),
     quoted_post_id: post.quoted_post_id ?? null,

@@ -29,6 +29,10 @@ import {
   type RealPostKind,
 } from "../lib/posts-api";
 import { uploadReelPoster } from "../lib/reel-poster";
+import {
+  createVideoVariants,
+  type VideoVariantFile,
+} from "../lib/video-variants";
 import { RealApiError } from "../lib/real-api";
 import { useOverlayFocus } from "../lib/use-overlay-focus";
 import { StoryViewer, realToViewerStory } from "./Stories";
@@ -435,13 +439,15 @@ function RealComposer({
   const [audioMode, setAudioMode] = useState<"replace"|"mix">("replace");
   const [audioVolume, setAudioVolume] = useState(100);
   useEffect(() => {
-    if (initialKind !== "reel") return;
+    if (initialKind !== "reel" && initialKind !== "story") return;
     try { const raw = window.sessionStorage.getItem("dixlen:use-audio");
       if (raw) setAttachedAudio(JSON.parse(raw)); } catch {}
   }, [initialKind]);
   const [scheduleValue, setScheduleValue] = useState("");
   const [progress, setProgress] = useState<number | null>(null);
   const [preparing, setPreparing] = useState(false);
+  // Realtime 360p/720p transcode pass before a reel uploads.
+  const [transcoding, setTranscoding] = useState(false);
   const libraryRef = useRef<HTMLInputElement>(null);
   const cameraRef = useRef<HTMLInputElement>(null);
   // Draft identity for idempotent publish: one client_id per draft,
@@ -456,6 +462,16 @@ function RealComposer({
     fileKey: string;
     mediaKey: string;
     mediaType: string;
+    media360Key?: string;
+    media720Key?: string;
+    mediaDurationMs?: number;
+  } | null>(null);
+  // Transcoded variant files for this file, kept across a retry
+  // so a failed upload does not pay the realtime pass again.
+  const variantFilesRef = useRef<{
+    fileKey: string;
+    durationMs: number | null;
+    variants: VideoVariantFile[];
   } | null>(null);
   // Synchronous double-submit guard (state updates are async, so a
   // fast double tap could otherwise start two publishes).
@@ -622,11 +638,51 @@ function RealComposer({
     try {
       let mediaKey: string | undefined;
       let mediaType: string | undefined;
+      let media360Key: string | undefined;
+      let media720Key: string | undefined;
+      let mediaDurationMs: number | undefined;
       if (file) {
         if (uploadedRef.current?.fileKey === fileKey) {
           mediaKey = uploadedRef.current.mediaKey;
           mediaType = uploadedRef.current.mediaType;
+          media360Key = uploadedRef.current.media360Key;
+          media720Key = uploadedRef.current.media720Key;
+          mediaDurationMs = uploadedRef.current.mediaDurationMs;
         } else {
+          // Reels: transcode 360p/720p variants on-device first
+          // (one realtime pass), then upload original + variants.
+          // Any failure falls back to publishing the original
+          // only; variants never block the reel.
+          let variantFiles: VideoVariantFile[] = [];
+          if (kind === "reel" && fileMime.startsWith("video/")) {
+            if (variantFilesRef.current?.fileKey === fileKey) {
+              variantFiles = variantFilesRef.current.variants;
+              mediaDurationMs =
+                variantFilesRef.current.durationMs ?? undefined;
+            } else {
+              setTranscoding(true);
+              setProgress(0);
+              setNotice(
+                "Preparing smaller 360p/720p versions for slow connections. This plays through the video once; keep this open.",
+              );
+              try {
+                const result = await createVideoVariants(file, (fraction) =>
+                  setProgress(fraction));
+                variantFiles = result.variants;
+                mediaDurationMs = result.durationMs ?? undefined;
+              } catch {
+                variantFiles = [];
+              }
+              variantFilesRef.current = {
+                fileKey, durationMs: mediaDurationMs ?? null, variants: variantFiles,
+              };
+              setTranscoding(false);
+              setProgress(null);
+              setNotice(variantFiles.length
+                ? `Uploading your reel with ${variantFiles.map((v) => v.label).join(" and ")} versions for slow connections.`
+                : "");
+            }
+          }
           setPreparing(file.type.startsWith("image/"));
           setProgress(0);
           const uploaded = await uploadMedia(file, (fraction) => {
@@ -636,7 +692,22 @@ function RealComposer({
           setPreparing(false);
           mediaKey = uploaded.key;
           mediaType = uploaded.content_type;
-          uploadedRef.current = { fileKey, mediaKey, mediaType };
+          for (const variant of variantFiles) {
+            try {
+              setNotice(`Uploading the ${variant.label} version…`);
+              const uploadedVariant = await uploadMedia(
+                variant.file, (fraction) => setProgress(fraction));
+              if (variant.label === "360p") media360Key = uploadedVariant.key;
+              else media720Key = uploadedVariant.key;
+            } catch {
+              // One variant failing never blocks the reel.
+            }
+          }
+          if (variantFiles.length) setNotice("");
+          uploadedRef.current = {
+            fileKey, mediaKey, mediaType,
+            media360Key, media720Key, mediaDurationMs,
+          };
           persistDraftIdentity();
           setProgress(null);
         }
@@ -655,11 +726,15 @@ function RealComposer({
         publishAt,
         clientId,
         posterKey: posterKey ?? undefined,
-        ...(kind === "reel" && attachedAudio ? { audioId: attachedAudio.id, audioMode, audioVolume } : {}),
+        media360Key,
+        media720Key,
+        mediaDurationMs,
+        ...((kind === "reel" || kind === "story") && attachedAudio ? { audioId: attachedAudio.id, audioMode, audioVolume } : {}),
       });
       // Success is only ever shown on the server's confirmed post.
       draftRef.current = null;
       uploadedRef.current = null;
+      variantFilesRef.current = null;
       try {
         window.sessionStorage.removeItem("dixlen:create-draft");
         window.localStorage.removeItem(captionDraftKey);
@@ -670,6 +745,7 @@ function RealComposer({
       onPublished(post);
     } catch (err) {
       setPreparing(false);
+      setTranscoding(false);
       setProgress(null);
       const detail =
         err instanceof RealApiError
@@ -804,7 +880,7 @@ function RealComposer({
         </button>
       )}
 
-      {kind === "reel" && attachedAudio && (
+      {(kind === "reel" || kind === "story") && attachedAudio && (
         <div className="mt-4 rounded-[14px] bg-vk-highlight px-4 py-3 dark:bg-vk-dark-alt">
           <div className="flex items-center justify-between gap-3">
             <p className="text-sm font-semibold">♪ {attachedAudio.title} · @{attachedAudio.owner}</p>
@@ -917,9 +993,11 @@ function RealComposer({
             />
           </div>
           <p className="mt-1.5 text-[13px] font-medium text-vk-text-alt dark:text-vk-dark-muted">
-            {preparing
-              ? "Preparing your photo…"
-              : `Uploading… ${Math.round(progress * 100)}%`}
+            {transcoding
+              ? `Preparing 360p/720p versions… ${Math.round(progress * 100)}%`
+              : preparing
+                ? "Preparing your photo…"
+                : `Uploading… ${Math.round(progress * 100)}%`}
           </p>
         </div>
       )}
@@ -974,13 +1052,15 @@ function RealComposer({
           className="dx-btn dx-btn-primary min-h-12 w-full text-[15px]"
         >
           {publishing
-            ? preparing
-              ? "Preparing photo…"
-              : progress !== null
-                ? "Uploading…"
-                : scheduleOn && kind !== "story"
-                  ? "Scheduling…"
-                  : "Publishing…"
+            ? transcoding
+              ? "Preparing versions…"
+              : preparing
+                ? "Preparing photo…"
+                : progress !== null
+                  ? "Uploading…"
+                  : scheduleOn && kind !== "story"
+                    ? "Scheduling…"
+                    : "Publishing…"
             : scheduleOn && kind !== "story"
               ? `Schedule ${KIND_LABEL[kind].toLowerCase()}`
               : kind === "post"
