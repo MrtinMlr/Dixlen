@@ -219,7 +219,7 @@ export default function RealProfileView({
 
   return (
     <div className="mx-auto w-full min-w-0 max-w-2xl">
-      <div className="flex items-center gap-5 px-1 pt-2 sm:gap-8">
+      <div className="flex items-center gap-5 px-1 sm:gap-8">
         <ProfileNoteWrap
           username={username}
           displayName={displayName}
@@ -282,7 +282,7 @@ export default function RealProfileView({
         </dl>
       </div>
 
-      <div className="px-1 pt-4">
+      <div className="px-1 pt-3">
         <h1 className="flex min-w-0 items-center gap-2 text-[15px] font-bold text-vk-text dark:text-vk-dark-text">
           <span className="truncate">{displayName}</span>
           {isBot && <AiBadge username={username} />}
@@ -320,7 +320,7 @@ export default function RealProfileView({
         )}
       </div>
 
-      <div className="flex flex-wrap gap-2 px-1 pt-4">
+      <div className="flex flex-wrap gap-2 px-1 pt-3">
         {isOwn ? (
           <>
             <button
@@ -434,7 +434,7 @@ export default function RealProfileView({
         initialHighlights={bundle.highlights}
       />
 
-      <div className="mt-6">
+      <div className="mt-3">
         <ProfileTabBar
           tab={tab}
           onChange={setTab}

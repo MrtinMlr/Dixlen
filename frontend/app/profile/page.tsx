@@ -149,7 +149,7 @@ function RealProfile() {
 
   return (
     <div className="mx-auto w-full min-w-0 max-w-2xl">
-      <div className="flex items-center gap-5 px-1 pt-2 sm:gap-8">
+      <div className="flex items-center gap-5 px-1 sm:gap-8">
         <ProfileNoteWrap
           username={realUser.username}
           displayName={displayName}
@@ -208,7 +208,7 @@ function RealProfile() {
         </dl>
       </div>
 
-      <div className="px-1 pt-4">
+      <div className="px-1 pt-3">
         <h1 className="flex min-w-0 items-center gap-2 text-[15px] font-bold text-vk-text dark:text-vk-dark-text">
           <span className="truncate">{displayName || realUser.username}</span>
           <FounderBadge username={realUser.username} />
@@ -232,7 +232,7 @@ function RealProfile() {
         )}
       </div>
 
-      <div className="flex gap-2 px-1 pt-4">
+      <div className="flex gap-2 px-1 pt-3">
         <button
           type="button"
           onClick={() => setEditOpen(true)}
@@ -269,7 +269,7 @@ function RealProfile() {
         initialHighlights={highlights}
       />
 
-      <div className="mt-6">
+      <div className="mt-3">
         <ProfileTabBar
           tab={tab}
           onChange={(t) => { setTab(t); setVisited((v) => new Set(v).add(t)); }}

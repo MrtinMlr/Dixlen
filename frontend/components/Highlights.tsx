@@ -240,7 +240,7 @@ export function Highlights({
   if (isOwn && !loaded && highlights.length === 0) return null;
 
   return (
-    <div className="px-1 pt-5">
+    <div className="px-1 pt-4">
       <div
         className="dx-no-scrollbar flex gap-4 overflow-x-auto py-1"
         role="list"
