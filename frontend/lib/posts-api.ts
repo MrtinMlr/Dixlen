@@ -77,6 +77,11 @@ export type ReactionsSummary =
   | Partial<Record<ReactionKey, number>>
   | { reaction: string; count: number }[];
 
+export interface ReelAudio {
+  id: string; title: string; owner_username: string;
+  media_url: string | null; mode: "original" | "replace" | "mix";
+  volume: number; use_count: number;
+}
 export interface RealPost {
   id: string;
   kind: RealPostKind;
@@ -102,6 +107,7 @@ export interface RealPost {
   save_count?: number;
   poster_key?: string | null;
   poster_url?: string | null;
+  audio?: ReelAudio | null;
   saved_by_me?: boolean;
   publish_at?: number;
   scheduled?: boolean;
@@ -696,6 +702,7 @@ export async function createRealPost(input: {
   clientId?: string;
   /** Client-captured reel poster frame (uploaded image key). */
   posterKey?: string;
+  audioId?: string; audioMode?: "replace" | "mix"; audioVolume?: number;
 }): Promise<RealPost> {
   // A reel is video-only; never send a photo as one (audit-6). The
   // server enforces this too, from the stored media type.
@@ -719,6 +726,7 @@ export async function createRealPost(input: {
       ...(input.mediaType ? { media_type: input.mediaType } : {}),
       ...(input.publishAt ? { publish_at: input.publishAt } : {}),
       ...(input.posterKey ? { poster_key: input.posterKey } : {}),
+      ...(input.audioId ? { audio_id: input.audioId, audio_mode: input.audioMode ?? "replace", audio_volume: input.audioVolume ?? 100 } : {}),
     },
   });
   if (!res.post?.id) {
@@ -1570,4 +1578,8 @@ export function formatPostDate(createdAt: number): string {
     month: "short",
     year: date.getFullYear() === new Date().getFullYear() ? undefined : "numeric",
   });
+}
+
+export async function getReelAudio(id: string): Promise<{ audio: ReelAudio & { owner_display_name: string; owner_avatar_url: string | null; source_post_id: string }; reels: RealPost[] }> {
+  return request(`/audios/${encodeURIComponent(id)}`);
 }

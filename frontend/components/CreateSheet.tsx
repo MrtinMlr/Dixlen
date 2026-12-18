@@ -431,6 +431,14 @@ function RealComposer({
   const [error, setError] = useState("");
   const [publishing, setPublishing] = useState(false);
   const [scheduleOn, setScheduleOn] = useState(false);
+  const [attachedAudio, setAttachedAudio] = useState<{id:string;title:string;owner:string}|null>(null);
+  const [audioMode, setAudioMode] = useState<"replace"|"mix">("replace");
+  const [audioVolume, setAudioVolume] = useState(100);
+  useEffect(() => {
+    if (initialKind !== "reel") return;
+    try { const raw = window.sessionStorage.getItem("dixlen:use-audio");
+      if (raw) setAttachedAudio(JSON.parse(raw)); } catch {}
+  }, [initialKind]);
   const [scheduleValue, setScheduleValue] = useState("");
   const [progress, setProgress] = useState<number | null>(null);
   const [preparing, setPreparing] = useState(false);
@@ -647,6 +655,7 @@ function RealComposer({
         publishAt,
         clientId,
         posterKey: posterKey ?? undefined,
+        ...(kind === "reel" && attachedAudio ? { audioId: attachedAudio.id, audioMode, audioVolume } : {}),
       });
       // Success is only ever shown on the server's confirmed post.
       draftRef.current = null;
@@ -795,6 +804,26 @@ function RealComposer({
         </button>
       )}
 
+      {kind === "reel" && attachedAudio && (
+        <div className="mt-4 rounded-[14px] bg-vk-highlight px-4 py-3 dark:bg-vk-dark-alt">
+          <div className="flex items-center justify-between gap-3">
+            <p className="text-sm font-semibold">♪ {attachedAudio.title} · @{attachedAudio.owner}</p>
+            <button type="button" className="min-h-11 text-sm font-semibold text-red-500"
+              onClick={() => { setAttachedAudio(null); try{window.sessionStorage.removeItem("dixlen:use-audio")}catch{} }}>Remove</button>
+          </div>
+          <div className="mt-1 flex gap-2">
+            {(["replace","mix"] as const).map((m) => (
+              <button key={m} type="button" onClick={() => setAudioMode(m)}
+                className={`min-h-11 flex-1 rounded-full text-sm font-bold ${audioMode===m ? "bg-vk-violet text-white" : "bg-black/5 dark:bg-white/10"}`}>
+                {m === "replace" ? "Replace my sound" : "Mix with my sound"}
+              </button>))}
+          </div>
+          <label className="mt-2 block text-[13px]">Audio volume {audioVolume}%
+            <input type="range" min={0} max={100} value={audioVolume}
+              onChange={(e)=>setAudioVolume(Number(e.target.value))} className="w-full" />
+          </label>
+        </div>
+      )}
       <label htmlFor={`create-caption-${kind}`} className="dx-label mt-4">
         Caption{needsMedia ? "" : " (or media, or both)"}
       </label>

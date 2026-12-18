@@ -677,6 +677,10 @@ interface PostJoined extends PostRow {
   // Highlight join fields (fetchHighlights only).
   highlight_id?: string;
   highlight_added_at?: number;
+  audio_title?: string | null;
+  audio_owner_username?: string | null;
+  audio_media_key?: string | null;
+  audio_use_count?: number;
 }
 
 function postSelect(extra = ""): string {
@@ -696,9 +700,12 @@ function postSelect(extra = ""): string {
                    FROM (SELECT reaction, COUNT(*) AS cnt FROM post_reactions
                          WHERE post_id = p.id GROUP BY reaction)), '[]') AS reactions_json,
                  (SELECT reaction FROM post_reactions
-                   WHERE post_id = p.id AND user_id = ?) AS my_reaction
+                   WHERE post_id = p.id AND user_id = ?) AS my_reaction,
+                 ra.title AS audio_title, au.username AS audio_owner_username,
+                 ra.media_key AS audio_media_key,
+                 (SELECT COUNT(*) FROM posts ap WHERE ap.audio_id = p.audio_id) AS audio_use_count
                  ${extra}
-          FROM posts p JOIN users u ON u.id = p.author_id`;
+          FROM posts p JOIN users u ON u.id = p.author_id LEFT JOIN reel_audios ra ON ra.id = p.audio_id LEFT JOIN users au ON au.id = ra.owner_id`;
 }
 
 function serializeJoinedPost(post: PostJoined, origin: string) {
@@ -2206,7 +2213,10 @@ function parseMediaRange(
   }
   const start = Number(match[1]);
   if (!Number.isSafeInteger(start) || start >= size) return "unsatisfiable";
-  const end = match[2] === "" ? size - 1 : Math.min(Number(match[2]), size - 1);
+  // Cap each 206 window at 1 MiB: an open-ended bytes=0- otherwise
+  // drags the whole D1-stored video before first frame. Browsers
+  // simply request the next window as playback advances.
+  const end = Math.min(match[2] === "" ? size - 1 : Number(match[2]), size - 1, start + 1048575);
   if (!Number.isSafeInteger(end) || end < start) return "unsatisfiable";
   return { start, end };
 }
@@ -5719,6 +5729,31 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
       }, 201);
     }
 
+    const audioMatch = path.match(/^\/audios\/([^/]+)$/);
+    if (audioMatch && method === "GET") {
+      const audio = await env.DB.prepare(
+        `SELECT ra.id, ra.owner_id, ra.source_post_id, ra.title, ra.media_key, ra.created_at,
+                u.username AS owner_username, u.display_name AS owner_display_name,
+                u.avatar_key AS owner_avatar_key,
+                (SELECT COUNT(*) FROM posts ap WHERE ap.audio_id = ra.id) AS use_count
+         FROM reel_audios ra JOIN users u ON u.id = ra.owner_id WHERE ra.id = ?`,
+      ).bind(decodeURIComponent(audioMatch[1])).first<any>();
+      if (!audio || !(await canViewAuthor(env, audio.owner_id, me))) {
+        return error(request, env, 404, "not_found", "No such audio.");
+      }
+      const reels = await fetchPosts(env, origin, me,
+        "p.audio_id = ? AND p.kind = 'reel'", [audio.id], 60);
+      return json(request, env, { audio: {
+        id: audio.id, title: audio.title,
+        owner_username: audio.owner_username,
+        owner_display_name: audio.owner_display_name,
+        owner_avatar_url: mediaUrl(origin, audio.owner_avatar_key),
+        source_post_id: audio.source_post_id,
+        media_url: mediaUrl(origin, audio.media_key),
+        use_count: audio.use_count, created_at: audio.created_at,
+      }, reels });
+    }
+
     // --- Posts ----------------------------------------------------------
     // POST /posts is idempotent when the client sends client_id
     // (migration 0017): a retry / double-submit with the same
@@ -5909,17 +5944,52 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
         }
         pollInput = { question, options, endsAt: endsAt as number | null };
       }
+      // Reusable audio (0033): attach another reel's original
+      // sound to a new reel, replace or mix. Privacy/block gate
+      // on the audio owner, same as viewing their content.
+      let audioId: string | null = null;
+      let audioMode = "original";
+      let audioVolume = 100;
+      let audioTitle: string | null = null;
+      let audioOwnerUsername: string | null = null;
+      let audioMediaKey: string | null = null;
+      if (body.audio_id !== undefined && body.audio_id !== null) {
+        if (kind !== "reel" || typeof body.audio_id !== "string" || body.audio_id.length > 128) {
+          return error(request, env, 400, "bad_audio", "audio_id is only for reels.");
+        }
+        const mode = body.audio_mode ?? "replace";
+        if (mode !== "replace" && mode !== "mix") {
+          return error(request, env, 400, "bad_audio_mode", "audio_mode must be replace or mix.");
+        }
+        const vol = body.audio_volume ?? 100;
+        if (typeof vol !== "number" || !Number.isFinite(vol) || vol < 0 || vol > 100) {
+          return error(request, env, 400, "bad_audio_volume", "audio_volume must be 0-100.");
+        }
+        const audio = await env.DB.prepare(
+          `SELECT ra.id, ra.owner_id, ra.title, ra.media_key, u.username AS owner_username
+           FROM reel_audios ra JOIN users u ON u.id = ra.owner_id WHERE ra.id = ?`,
+        ).bind(body.audio_id).first<{id:string;owner_id:string;title:string;media_key:string;owner_username:string}>();
+        if (!audio || !(await canViewAuthor(env, audio.owner_id, me))) {
+          return error(request, env, 404, "not_found", "No such audio.");
+        }
+        audioId = audio.id; audioMode = mode; audioVolume = Math.round(vol);
+        audioTitle = audio.title; audioOwnerUsername = audio.owner_username;
+        audioMediaKey = audio.media_key;
+      }
       const post: PostRow = {
         id: crypto.randomUUID(), author_id: me, kind, caption,
         media_key: mediaKey, media_type: mediaType, created_at: nowMs,
         publish_at: publishAt, views: 0, external_share_count: 0,
         client_id: clientId, poster_key: posterKey,
         quoted_post_id: quotedPostId,
+        audio_id: audioId, audio_mode: audioMode, audio_volume: audioVolume,
+        audio_title: audioTitle, audio_owner_username: audioOwnerUsername,
+        audio_media_key: audioMediaKey, audio_use_count: audioId ? 2 : undefined,
       };
       try {
         await env.DB.prepare(
-          "INSERT INTO posts (id, author_id, kind, caption, media_key, media_type, created_at, publish_at, client_id, poster_key, quoted_post_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-        ).bind(post.id, post.author_id, post.kind, post.caption, post.media_key, post.media_type, post.created_at, post.publish_at, post.client_id, post.poster_key, post.quoted_post_id).run();
+          "INSERT INTO posts (id, author_id, kind, caption, media_key, media_type, created_at, publish_at, client_id, poster_key, quoted_post_id, audio_id, audio_mode, audio_volume) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        ).bind(post.id, post.author_id, post.kind, post.caption, post.media_key, post.media_type, post.created_at, post.publish_at, post.client_id, post.poster_key, post.quoted_post_id, post.audio_id, post.audio_mode, post.audio_volume).run();
       } catch (err) {
         // Lost the race against a concurrent submit with the same
         // client_id (unique index), or the INSERT committed but
@@ -5933,6 +6003,17 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
           if (existing) return existingPostResponse(existing);
         }
         throw err;
+      }
+      if (kind === "reel" && mediaKey && !audioId) {
+        const ownAudioId = `aud_${post.id}`;
+        await env.DB.batch([
+          env.DB.prepare("INSERT OR IGNORE INTO reel_audios (id, owner_id, source_post_id, title, media_key, created_at) VALUES (?, ?, ?, 'Original audio', ?, ?)")
+            .bind(ownAudioId, me, post.id, mediaKey, nowMs),
+          env.DB.prepare("UPDATE posts SET audio_id = ? WHERE id = ?").bind(ownAudioId, post.id),
+        ]).catch(() => {});
+        post.audio_id = ownAudioId; post.audio_title = "Original audio";
+        post.audio_owner_username = author.username;
+        post.audio_media_key = mediaKey; post.audio_use_count = 1;
       }
       // No post-insert reads: the author was fetched above and a
       // new post's counts/reactions are exactly zero/empty, so
@@ -8489,6 +8570,13 @@ interface PostRow {
   client_id?: string | null;
   poster_key?: string | null;
   quoted_post_id?: string | null;
+  audio_id?: string | null;
+  audio_mode?: string | null;
+  audio_volume?: number | null;
+  audio_title?: string | null;
+  audio_owner_username?: string | null;
+  audio_media_key?: string | null;
+  audio_use_count?: number;
 }
 
 function serializePost(
@@ -8520,6 +8608,15 @@ function serializePost(
     poster_key: post.poster_key ?? null,
     poster_url: mediaUrl(origin, post.poster_key ?? null),
     quoted_post_id: post.quoted_post_id ?? null,
+    audio: post.audio_id ? {
+      id: post.audio_id,
+      title: post.audio_title ?? "Original audio",
+      owner_username: post.audio_owner_username ?? author.username,
+      media_url: mediaUrl(origin, post.audio_media_key ?? post.media_key),
+      mode: post.audio_mode ?? "original",
+      volume: post.audio_volume ?? 100,
+      use_count: post.audio_use_count ?? 1,
+    } : null,
     media_type: post.media_type,
     created_at: post.created_at,
     author_id: post.author_id,

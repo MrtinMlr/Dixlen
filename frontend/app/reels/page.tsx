@@ -118,6 +118,7 @@ interface ReelItem {
   kind: RealPost["kind"];
   myReaction: ReactionKey | null;
   reactionCounts: Record<string, number>;
+  audio: RealPost["audio"];
 }
 
 const REEL_REACTIONS: { key: ReactionKey; emoji: string; label: string }[] = [
@@ -158,6 +159,7 @@ function realToReel(post: RealPost): ReelItem {
     kind: post.kind,
     myReaction: myReactionOf(post),
     reactionCounts: reactionCountsOf(post),
+    audio: post.audio ?? null,
   };
 }
 
@@ -540,6 +542,12 @@ function ReelsInner() {
   }, [targetId, deepAttempt]);
 
   const [active, setActive] = useState(0);
+  // Preload chain: nothing competes with the first/active video.
+  // Once it is actually playing, the next reel preloads; once the
+  // next has a few seconds buffered, the one after gets metadata,
+  // sequentially.
+  const [playingIds, setPlayingIds] = useState<Set<string>>(new Set());
+  const [bufferedMap, setBufferedMap] = useState<Record<string, number>>({});
   // Pause is per reel id, never one global flag: pausing one reel
   // must not leave every following reel stopped (Martin, 2026-12-12).
   const [pausedIds, setPausedIds] = useState<Set<string>>(new Set());
@@ -1597,7 +1605,20 @@ function ReelsInner() {
             loop={!autoplayNext || index >= reels.length - 1}
             onToggleSound={toggleSound}
             onAutoplayBlocked={onAutoplayBlocked}
-            mountMedia={Math.abs(index - active) <= 1}
+            mountMedia={index >= active - 1 && index <= active + 2}
+            preloadLevel={
+              index === active ? "auto"
+              : index === active + 1 && playingIds.has(reels[active]?.id ?? "") ? "auto"
+              : index === active + 2 && (bufferedMap[reels[active + 1]?.id ?? ""] ?? 0) >= 0.15 ? "metadata"
+              : "none"}
+            onPlayingChange={(playing) => setPlayingIds((prev) => {
+              if (playing === prev.has(item.id)) return prev;
+              const next = new Set(prev);
+              if (playing) next.add(item.id); else next.delete(item.id);
+              return next;
+            })}
+            onBufferedChange={(ratio) => setBufferedMap((prev) =>
+              Math.abs((prev[item.id] ?? 0) - ratio) < 0.05 ? prev : { ...prev, [item.id]: ratio })}
             onVideoEnded={() => {
               if (index === active && autoplayNext) goTo(active + 1);
             }}
@@ -1952,6 +1973,9 @@ function ReelVideo(props: {
   caption?: string;
   isActive: boolean;
   isNext: boolean;
+  preloadLevel: "auto" | "metadata" | "none";
+  audio?: RealPost["audio"];
+  onPlayingChange?: (playing: boolean) => void;
   playing: boolean;
   muted: boolean;
   loop: boolean;
@@ -1964,6 +1988,7 @@ function ReelVideo(props: {
   onEnded: () => void;
 }) {
   const ref = useRef<HTMLVideoElement>(null);
+  const audioRef = useRef<HTMLAudioElement>(null);
   const wasActiveRef = useRef(false);
   // A dead media URL must never sit as a black stage: error state
   // with a retry that cache-busts and remounts the element.
@@ -2031,8 +2056,8 @@ function ReelVideo(props: {
     if (!video) return;
     // Set the property directly: React's muted attribute does not
     // reliably update the element's muted state after mount.
-    video.muted = props.muted;
-    video.volume = 1;
+    video.muted = props.muted || attached?.mode === "replace";
+    video.volume = attached?.mode === "mix" ? 0.6 : 1;
     if (!props.isActive) {
       // Inactive: paused, muted (prop), and reset so it restarts
       // from 0 when it becomes active again.
@@ -2071,6 +2096,18 @@ function ReelVideo(props: {
     !props.poster && retrySrc.startsWith("http") && !retrySrc.includes("#")
       ? `${retrySrc}#t=0.1`
       : retrySrc;
+  const attached = props.audio && props.audio.mode !== "original" ? props.audio : null;
+  const syncAudio = (play: boolean) => {
+    const a = audioRef.current; const v = ref.current;
+    if (!a || !attached) return;
+    a.muted = props.muted;
+    a.volume = Math.min(1, Math.max(0, (attached.volume ?? 100) / 100));
+    if (v && Math.abs(a.currentTime - v.currentTime) > 0.4) {
+      try { a.currentTime = v.currentTime % (a.duration || v.currentTime || 1); } catch {}
+    }
+    if (play && props.isActive) void a.play().catch(() => {});
+    else a.pause();
+  };
   if (failed) {
     return (
       <MediaErrorState
@@ -2086,6 +2123,10 @@ function ReelVideo(props: {
     );
   }
   return (
+    <>
+    {attached?.media_url && props.isActive && (
+      <audio ref={audioRef} src={attached.media_url} loop preload="auto" />
+    )}
     <video
       key={attempt}
       ref={(el) => {
@@ -2098,7 +2139,7 @@ function ReelVideo(props: {
       loop={props.loop}
       playsInline
       autoPlay={props.playing && props.isActive}
-      preload={props.isActive || props.isNext ? "auto" : "metadata"}
+      preload={props.preloadLevel}
       controlsList="nodownload"
       draggable={false}
       onContextMenu={(e) => e.preventDefault()}
@@ -2121,8 +2162,8 @@ function ReelVideo(props: {
       }}
       onWaiting={() => setWaiting(true)}
       onStalled={() => setWaiting(true)}
-      onPlaying={() => setWaiting(false)}
-      onPause={() => setWaiting(false)}
+      onPlaying={() => { setWaiting(false); props.onPlayingChange?.(true); syncAudio(true); }}
+      onPause={() => { setWaiting(false); props.onPlayingChange?.(false); syncAudio(false); }}
       onCanPlayThrough={() => setWaiting(false)}
       onTimeUpdate={(e) => {
         if (props.isActive) props.onTime(e.currentTarget.currentTime);
@@ -2138,6 +2179,7 @@ function ReelVideo(props: {
       }}
       className="h-full w-full select-none bg-gradient-to-br from-vk-violet to-neutral-900 object-cover [-webkit-touch-callout:none]"
     />
+    </>
   );
 }
 
@@ -2154,6 +2196,9 @@ const ReelStage = memo(function ReelStage(props: {
   isNext: boolean;
   /** Only nearby stages mount a <video>; far ones show the poster. */
   mountMedia: boolean;
+  preloadLevel: "auto" | "metadata" | "none";
+  onPlayingChange: (playing: boolean) => void;
+  onBufferedChange: (ratio: number) => void;
   playing: boolean;
   burst: number;
   liked: boolean;
@@ -2487,10 +2532,13 @@ const ReelStage = memo(function ReelStage(props: {
               }
               isActive={props.isActive}
               isNext={props.isNext}
+              preloadLevel={props.preloadLevel}
+              audio={reel.audio}
+              onPlayingChange={props.onPlayingChange}
               videoRef={(el) => {
                 videoElRef.current = el;
               }}
-              onBuffered={setBufferedRatio}
+              onBuffered={(r) => { setBufferedRatio(r); props.onBufferedChange(r); }}
               onWaitingChange={setWaiting}
               playing={props.playing && props.isActive}
               muted={props.muted}
@@ -2825,6 +2873,13 @@ const ReelStage = memo(function ReelStage(props: {
           )}
         </div>
 
+        {reel.audio && (
+          <Link href={`/audio/?id=${encodeURIComponent(reel.audio.id)}`}
+            className="absolute bottom-2 left-4 z-10 flex min-h-6 items-center gap-1.5 text-[13px] font-semibold text-white/90 drop-shadow-[0_1px_6px_rgba(0,0,0,0.7)]">
+            ♪ {reel.audio.title} · @{reel.audio.owner_username}
+            {reel.audio.use_count > 1 ? ` · ${fmt(reel.audio.use_count)} reels` : ""}
+          </Link>
+        )}
         {/* Clear display exit: the one control that stays. */}
         {props.clearDisplay && props.isActive && (
           <button
