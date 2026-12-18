@@ -1784,6 +1784,8 @@ function ReelsInner() {
             onLike={() => likeReel(item)}
             onComment={() => setSheet("comments")}
             onShare={() => setSheet("share")}
+            reposted={reposted.has(item.id)}
+            onRepost={() => repostReel(item)}
             onSave={() => {
               if (!meUsername) {
                 showNotice("Log in to save");
@@ -2576,6 +2578,8 @@ const ReelStage = memo(function ReelStage(props: {
   onLike: () => void;
   onComment: () => void;
   onShare: () => void;
+  reposted: boolean;
+  onRepost: () => void;
   onSave: () => void;
   onMore: () => void;
   onFollow: () => void;
@@ -2583,6 +2587,9 @@ const ReelStage = memo(function ReelStage(props: {
   const { reel } = props;
   const isVideo = isVideoItem(reel);
   const [pickerOpen, setPickerOpen] = useState(false);
+  const [repostPill, setRepostPill] = useState(false);
+  const [quickShare, setQuickShare] = useState<SocialUser[] | null>(null);
+  const [quickSent, setQuickSent] = useState<Set<string>>(new Set());
   const [pickerKeyboard, setPickerKeyboard] = useState(false);
   const [captionOpen, setCaptionOpen] = useState(false);
   // Unfollow needs its inline confirm (audit-6): tapping Following
@@ -3068,35 +3075,10 @@ const ReelStage = memo(function ReelStage(props: {
             compact counts, more at the bottom. Repost lives in
             the share sheet. */}
         <div
-          className={`absolute bottom-20 right-2.5 z-10 flex-col items-center gap-3 ${
+          className={`absolute bottom-24 right-2 z-10 flex-col items-center gap-4 ${
             props.clearDisplay ? "hidden" : "flex"
           }`}
         >
-          <div className="relative mb-1.5">
-            <Link
-              href={profileHref(reel.author.username)}
-              aria-label={`${reel.author.username} profile`}
-              className="block"
-            >
-              {reel.author.is_bot || botForUsername(reel.author.username) ? (
-                <BotAvatar username={reel.author.username} size={48} />
-              ) : reel.author.avatar_url ? (
-                <img
-                  src={assetUrl(reel.author.avatar_url)}
-                  alt=""
-                  aria-hidden="true"
-                  className="h-12 w-12 rounded-full border-2 border-white object-cover"
-                />
-              ) : (
-                <span className="flex h-12 w-12 items-center justify-center rounded-full border-2 border-white bg-vk-violet text-base font-bold text-white">
-                  {reel.author.username.charAt(0).toUpperCase()}
-                </span>
-              )}
-            </Link>
-            {/* No follow badge on the rail avatar: the Follow /
-                Following pill beside the handle is the one control
-                (two Following buttons per reel was a reported bug). */}
-          </div>
           <div
             className="relative"
             ref={pickerWrapRef}
@@ -3117,6 +3099,12 @@ const ReelStage = memo(function ReelStage(props: {
               }
             }}
           >
+            {repostPill && (
+              <button type="button" onClick={() => { setRepostPill(false); props.onRepost(); }}
+                className="dx-sheet-up absolute bottom-2 right-full z-20 mr-2 flex items-center gap-2 whitespace-nowrap rounded-full bg-[#fe2c55] px-4 py-2.5 text-[15px] font-bold text-white shadow-xl">
+                <IconIgRepost className="h-5 w-5" /> {props.reposted ? "Reposted" : "Repost"}
+              </button>
+            )}
             {pickerOpen && (
               <div
                 ref={pickerPanelRef}
@@ -3165,10 +3153,7 @@ const ReelStage = memo(function ReelStage(props: {
               count={fmt(props.reactionTotal)}
               onClick={props.onLike}
               expanded={pickerOpen}
-              onLongPress={() => {
-                pickerPinnedRef.current = true;
-                setPickerOpen(true);
-              }}
+              onLongPress={() => setRepostPill(true)}
               onKeyboardOpen={() => {
                 pickerPinnedRef.current = true;
                 setPickerKeyboard(true);
@@ -3201,13 +3186,72 @@ const ReelStage = memo(function ReelStage(props: {
           >
             <IconIgBookmark filled={props.saved} className="h-8 w-8 text-white" />
           </RailAction>
+          <div className="relative">
+          {quickShare && (
+            <div className="dx-sheet-up absolute bottom-1 right-full z-20 mr-2 flex items-center gap-1 rounded-full bg-white p-1.5 shadow-2xl">
+              {quickShare.length === 0 && <span className="px-3 py-2 text-sm font-semibold text-black/60">No recent chats</span>}
+              {quickShare.map((person) => (
+                <button key={person.id} type="button" aria-label={`Send to @${person.username}`}
+                  disabled={quickSent.has(person.username)}
+                  onClick={async () => {
+                    try {
+                      const cid = await createDm(person.username);
+                      await sendPostShare(cid, reel.id, { caption: reel.caption.trim() || undefined });
+                      const prev = JSON.parse(localStorage.getItem("dixlen:reel-share-recent") || "[]") as string[];
+                      localStorage.setItem("dixlen:reel-share-recent", JSON.stringify([person.username, ...prev.filter((u) => u !== person.username)].slice(0, 12)));
+                      setQuickSent((prevSet) => new Set(prevSet).add(person.username));
+                      props.onNotice(`Sent to @${person.username}`);
+                    } catch { props.onNotice(`Could not send to @${person.username}`); }
+                  }}
+                  className="relative shrink-0 disabled:opacity-50">
+                  {realAvatarUrl(person.avatar_url) ? (
+                    <img src={realAvatarUrl(person.avatar_url) as string} alt="" className="h-11 w-11 rounded-full object-cover" />
+                  ) : (
+                    <span className="flex h-11 w-11 items-center justify-center rounded-full bg-vk-violet font-bold text-white">{person.username.charAt(0).toUpperCase()}</span>
+                  )}
+                  {quickSent.has(person.username) && <span className="absolute -bottom-0.5 -right-0.5 flex h-4 w-4 items-center justify-center rounded-full bg-sky-500 text-white"><IconCheck className="h-3 w-3" /></span>}
+                </button>
+              ))}
+              <button type="button" aria-label="More share options" onClick={() => { setQuickShare(null); props.onShare(); }}
+                className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-black/5 text-black">
+                <IconIgChat className="h-6 w-6" />
+              </button>
+            </div>
+          )}
           <RailAction
-            label={`Share, ${countNoun(reel.shares, "share")}`}
+            label={`Share, ${countNoun(reel.shares, "share")}. Long-press for recent people`}
             count={fmt(reel.shares)}
             onClick={props.onShare}
+            onLongPress={() => {
+              if (quickShare) { setQuickShare(null); return; }
+              listContacts().then((rows) => {
+                const recent = JSON.parse(localStorage.getItem("dixlen:reel-share-recent") || "[]") as string[];
+                const clean = rows.filter((u) => !u.is_bot && !isTestUsername(u.username));
+                clean.sort((a, b) => {
+                  const ai = recent.indexOf(a.username), bi = recent.indexOf(b.username);
+                  return (ai === -1 ? 99 : ai) - (bi === -1 ? 99 : bi);
+                });
+                setQuickShare(clean.slice(0, 4));
+              }).catch(() => setQuickShare([]));
+            }}
           >
-            <IconIgChat className="h-8 w-8 text-white" />
+            <IconShareNodes className="h-8 w-8 text-white" />
           </RailAction>
+          </div>
+          {reel.audio && (
+            <Link href={`/audio/?id=${encodeURIComponent(reel.audio.id)}`} aria-label={`Audio: ${reel.audio.title}`}
+              className="mt-1 block shrink-0">
+              <span className="relative block h-11 w-11 overflow-hidden rounded-full border-[3px] border-neutral-800 bg-neutral-900 shadow-lg"
+                style={{ animation: "dx-disc-spin 6s linear infinite", animationPlayState: props.playing && props.isActive ? "running" : "paused" }}>
+                {reel.author.avatar_url ? (
+                  <img src={assetUrl(reel.author.avatar_url)} alt="" className="h-full w-full rounded-full object-cover" />
+                ) : (
+                  <span className="flex h-full w-full items-center justify-center rounded-full bg-vk-violet text-sm font-bold text-white">{reel.audio.owner_username.charAt(0).toUpperCase()}</span>
+                )}
+                <span className="absolute left-1/2 top-1/2 h-2.5 w-2.5 -translate-x-1/2 -translate-y-1/2 rounded-full bg-black ring-2 ring-white/40" />
+              </span>
+            </Link>
+          )}
           <RailAction label="More options" onClick={props.onMore}>
             <IconIgMoreLines className="h-8 w-8 text-white" />
           </RailAction>
@@ -3217,12 +3261,19 @@ const ReelStage = memo(function ReelStage(props: {
             it (Shorts subscribe-pill pattern); the avatar itself
             lives on the right rail. */}
         <div
-          className={`absolute bottom-7 left-4 right-20 z-10 ${
+          className={`absolute bottom-12 left-4 right-20 z-10 ${
             props.clearDisplay ? "hidden" : ""
           }`}
         >
           <div className="flex items-center gap-2.5">
             <>
+              <Link href={profileHref(reel.author.username)} aria-label={`${reel.author.username} profile`} className="shrink-0">
+                {reel.author.avatar_url ? (
+                  <img src={assetUrl(reel.author.avatar_url)} alt="" className="h-9 w-9 rounded-full border border-white/70 object-cover" />
+                ) : (
+                  <span className="flex h-9 w-9 items-center justify-center rounded-full border border-white/70 bg-vk-violet text-sm font-bold text-white">{reel.author.username.charAt(0).toUpperCase()}</span>
+                )}
+              </Link>
               <Link
                 href={profileHref(reel.author.username)}
                 className="truncate text-[15px] font-bold text-white drop-shadow-[0_1px_6px_rgba(0,0,0,0.7)]"
@@ -3316,13 +3367,6 @@ const ReelStage = memo(function ReelStage(props: {
           )}
         </div>
 
-        {reel.audio && (
-          <Link href={`/audio/?id=${encodeURIComponent(reel.audio.id)}`}
-            className="absolute bottom-2 left-4 z-10 flex min-h-6 items-center gap-1.5 text-[13px] font-semibold text-white/90 drop-shadow-[0_1px_6px_rgba(0,0,0,0.7)]">
-            ♪ {reel.audio.title} · @{reel.audio.owner_username}
-            {reel.audio.use_count > 1 ? ` · ${fmt(reel.audio.use_count)} reels` : ""}
-          </Link>
-        )}
         {/* Clear display exit: the one control that stays. */}
         {props.clearDisplay && props.isActive && (
           <button

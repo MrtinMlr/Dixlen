@@ -1436,3 +1436,5 @@ html.dx-reduce-motion .dx-btn[aria-busy="true"]::before {
 .dx-slide-next { animation: dx-slide-next .34s cubic-bezier(.32,.72,0,1) both; }
 .dx-slide-prev { animation: dx-slide-prev .34s cubic-bezier(.32,.72,0,1) both; }
 @media (prefers-reduced-motion: reduce) { .dx-slide-next, .dx-slide-prev { animation: none; } }
+
+@keyframes dx-disc-spin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
