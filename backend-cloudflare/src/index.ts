@@ -689,6 +689,8 @@ interface PostJoined extends PostRow {
   audio_owner_username?: string | null;
   audio_media_key?: string | null;
   audio_use_count?: number;
+  archived_at?: number | null;
+  deleted_at?: number | null;
 }
 
 function postSelect(extra = ""): string {
@@ -762,6 +764,7 @@ async function fetchPosts(
   // Only the author's own scheduled list and the single-post author
   // preview may see not-yet-due posts; everything else is filtered.
   includeScheduled = false,
+  includeHidden = false,
 ) {
   // Private accounts (0016): a private author's posts are visible
   // only to the author and their followers, on every surface that
@@ -772,6 +775,7 @@ async function fetchPosts(
   const clauses = [
     ...(where ? [`(${where})`] : []),
     ...(includeScheduled ? [] : [publishedSql("p")]),
+    ...(includeHidden ? [] : ["p.archived_at IS NULL AND p.deleted_at IS NULL"]),
     ...(me
       ? [`(u.is_private = 0 OR p.author_id = ? OR EXISTS (
            SELECT 1 FROM follows pf
@@ -813,16 +817,16 @@ async function fetchPosts(
 async function userCounts(env: Env, userId: string) {
   const row = await env.DB.prepare(
     `SELECT
-       (SELECT COUNT(*) FROM posts WHERE author_id = ? AND kind = 'post' AND ${publishedSql("posts")}) AS posts,
-       (SELECT COUNT(*) FROM posts WHERE author_id = ? AND kind = 'reel' AND ${publishedSql("posts")}) AS reels,
+       (SELECT COUNT(*) FROM posts WHERE author_id = ? AND kind = 'post' AND archived_at IS NULL AND deleted_at IS NULL AND ${publishedSql("posts")}) AS posts,
+       (SELECT COUNT(*) FROM posts WHERE author_id = ? AND kind = 'reel' AND archived_at IS NULL AND deleted_at IS NULL AND ${publishedSql("posts")}) AS reels,
        (SELECT COUNT(*) FROM posts WHERE author_id = ? AND kind = 'story' AND created_at > ?) AS stories,
        (SELECT COUNT(*) FROM reposts r JOIN posts rp ON rp.id = r.post_id
-         WHERE r.user_id = ? AND ${publishedSql("rp")}) AS reposts,
+         WHERE r.user_id = ? AND rp.archived_at IS NULL AND rp.deleted_at IS NULL AND ${publishedSql("rp")}) AS reposts,
        (SELECT COUNT(*) FROM follows WHERE followee_id = ?) AS followers,
        (SELECT COUNT(*) FROM follows WHERE follower_id = ?) AS following,
        (SELECT COUNT(*) FROM highlights WHERE user_id = ?) AS highlights,
        (SELECT COUNT(*) FROM post_reactions pr JOIN posts lp ON lp.id = pr.post_id
-         WHERE lp.author_id = ? AND lp.kind IN ('post', 'reel')) AS likes`,
+         WHERE lp.author_id = ? AND lp.kind IN ('post', 'reel') AND lp.archived_at IS NULL AND lp.deleted_at IS NULL) AS likes`,
   ).bind(userId, userId, userId, storyCutoff(), userId, userId, userId, userId, userId).first<{
     posts: number; reels: number; stories: number; reposts: number;
     followers: number; following: number; highlights: number; likes: number;
@@ -4790,6 +4794,337 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
       });
     }
 
+    // --- Settings + Activity expansion (migration 0036) -------------
+    // Account-wide preferences are an allowlisted JSON map. The UI
+    // groups these into Instagram/TikTok/X/YouTube/Telegram-style
+    // pages; enforcement below covers comments and new DMs, while
+    // display/feed preferences are consumed by the web client.
+    const SETTINGS_DEFAULTS: Record<string, unknown> = {
+      comments_audience: "everyone",
+      mentions_audience: "everyone",
+      direct_messages: "everyone",
+      story_replies: "everyone",
+      reuse_content: true,
+      downloads: true,
+      following_list_visibility: "everyone",
+      liked_videos_visibility: "only_me",
+      profile_viewers: true,
+      display_profile_on_share: true,
+      contacts_sync: false,
+      location_sharing: false,
+      default_audience: "everyone",
+      like_share_counts: true,
+      hide_story_from: [],
+      limit_interactions: "off",
+      sensitive_content: "standard",
+      default_feed: "for_you",
+      chronological_feed: false,
+      explore_personalized: true,
+      daily_limit_minutes: 0,
+      break_reminder_minutes: 0,
+      quiet_hours: false,
+      chat_enter_to_send: false,
+      chat_message_preview: true,
+      notification_sound: true,
+      notification_badge: true,
+      media_auto_download: "wifi",
+      captions_enabled: false,
+      caption_size: "medium",
+      external_link_warning: true,
+      read_receipts: true,
+      presence: "everyone",
+      show_online: true,
+    };
+    const SETTINGS_ENUMS: Record<string, string[]> = {
+      comments_audience: ["everyone", "followers", "following", "close_friends", "nobody"],
+      mentions_audience: ["everyone", "followers", "following", "close_friends", "nobody"],
+      direct_messages: ["everyone", "followers", "following", "close_friends", "nobody"],
+      story_replies: ["everyone", "followers", "following", "close_friends", "nobody"],
+      following_list_visibility: ["everyone", "followers", "only_me"],
+      liked_videos_visibility: ["everyone", "followers", "only_me"],
+      default_audience: ["everyone", "followers", "close_friends"],
+      limit_interactions: ["off", "non_followers", "new_accounts"],
+      sensitive_content: ["less", "standard", "more"],
+      default_feed: ["for_you", "following", "favorites"],
+      media_auto_download: ["never", "wifi", "always"],
+      caption_size: ["small", "medium", "large"],
+      presence: ["everyone", "nobody"],
+    };
+    const loadUserSettings = async (userId: string) => {
+      const { results } = await env.DB.prepare(
+        "SELECT key, value FROM user_settings WHERE user_id = ?",
+      ).bind(userId).all<{ key: string; value: string }>();
+      const out: Record<string, unknown> = { ...SETTINGS_DEFAULTS };
+      for (const row of results) {
+        if (!(row.key in SETTINGS_DEFAULTS)) continue;
+        try { out[row.key] = JSON.parse(row.value); } catch { /* keep default */ }
+      }
+      return out;
+    };
+    const audienceAllows = async (
+      ownerId: string, actorId: string, audience: unknown,
+    ): Promise<boolean> => {
+      if (ownerId === actorId || audience === "everyone" || audience === undefined) return true;
+      if (audience === "nobody" || audience === "only_me") return false;
+      if (audience === "followers") {
+        return Boolean(await env.DB.prepare(
+          "SELECT 1 AS ok FROM follows WHERE follower_id = ? AND followee_id = ?",
+        ).bind(actorId, ownerId).first());
+      }
+      if (audience === "following") {
+        return Boolean(await env.DB.prepare(
+          "SELECT 1 AS ok FROM follows WHERE follower_id = ? AND followee_id = ?",
+        ).bind(ownerId, actorId).first());
+      }
+      if (audience === "close_friends") {
+        return Boolean(await env.DB.prepare(
+          "SELECT 1 AS ok FROM close_friends WHERE user_id = ? AND friend_id = ?",
+        ).bind(ownerId, actorId).first());
+      }
+      return true;
+    };
+
+    if (path === "/me/settings" && method === "GET") {
+      return json(request, env, { settings: await loadUserSettings(me) });
+    }
+    if ((path === "/me/settings" || path === "/me/privacy-prefs") &&
+        (method === "PATCH" || method === "PUT")) {
+      const body = await readJson(request);
+      if (!body || typeof body !== "object") {
+        return error(request, env, 400, "bad_json", "Invalid JSON body.");
+      }
+      const entries = Object.entries(body as Record<string, unknown>);
+      if (entries.length === 0 || entries.length > 40) {
+        return error(request, env, 400, "bad_settings", "Send 1-40 settings.");
+      }
+      for (const [key, value] of entries) {
+        if (!(key in SETTINGS_DEFAULTS)) {
+          return error(request, env, 400, "unknown_setting", `Unknown setting: ${key}`);
+        }
+        const def = SETTINGS_DEFAULTS[key];
+        if (SETTINGS_ENUMS[key] && !SETTINGS_ENUMS[key].includes(String(value))) {
+          return error(request, env, 400, "bad_setting", `Invalid value for ${key}.`);
+        }
+        if (typeof def === "boolean" && typeof value !== "boolean") {
+          return error(request, env, 400, "bad_setting", `${key} must be true or false.`);
+        }
+        if (typeof def === "number" &&
+            (typeof value !== "number" || !Number.isFinite(value) || value < 0 || value > 1440)) {
+          return error(request, env, 400, "bad_setting", `${key} must be 0-1440.`);
+        }
+        if (Array.isArray(def) &&
+            (!Array.isArray(value) || value.length > 500 ||
+             value.some((v) => typeof v !== "string" || v.length > 64))) {
+          return error(request, env, 400, "bad_setting", `${key} must be a list of usernames.`);
+        }
+      }
+      const now = Date.now();
+      await env.DB.batch(entries.map(([key, value]) =>
+        env.DB.prepare(
+          `INSERT INTO user_settings (user_id, key, value, updated_at)
+           VALUES (?, ?, ?, ?)
+           ON CONFLICT(user_id, key) DO UPDATE SET value = excluded.value,
+             updated_at = excluded.updated_at`,
+        ).bind(me, key, JSON.stringify(value), now),
+      ));
+      return json(request, env, { ok: true, settings: await loadUserSettings(me) });
+    }
+
+    if (path === "/me/restricted" && method === "GET") {
+      const { results } = await env.DB.prepare(
+        `SELECT u.id, u.username, u.display_name, u.bio, u.avatar_key,
+                u.is_bot, u.is_private, u.public_key, u.created_at,
+                r.created_at AS added_at
+         FROM restricted_users r JOIN users u ON u.id = r.restricted_id
+         WHERE r.user_id = ? ORDER BY r.created_at DESC LIMIT 500`,
+      ).bind(me).all<UserRow & { added_at: number }>();
+      return json(request, env, {
+        restricted: results.map((u) => ({ ...publicUser(u, origin), added_at: u.added_at })),
+      });
+    }
+    if (path === "/me/restricted" && (method === "POST" || method === "DELETE")) {
+      const body = await readJson(request);
+      const username = typeof body?.username === "string"
+        ? body.username.trim().toLowerCase().replace(/^@/, "") : "";
+      const target = await env.DB.prepare(
+        "SELECT id, username, display_name, bio, avatar_key, is_bot, is_private, public_key, created_at FROM users WHERE username = ?",
+      ).bind(username).first<UserRow>();
+      if (!target) return error(request, env, 404, "not_found", "No such user.");
+      if (target.id === me) return error(request, env, 400, "self_action", "You cannot restrict yourself.");
+      if (method === "DELETE") {
+        await env.DB.prepare(
+          "DELETE FROM restricted_users WHERE user_id = ? AND restricted_id = ?",
+        ).bind(me, target.id).run();
+        return json(request, env, { ok: true, username: target.username, restricted: false });
+      }
+      await env.DB.prepare(
+        "INSERT OR IGNORE INTO restricted_users (user_id, restricted_id, created_at) VALUES (?, ?, ?)",
+      ).bind(me, target.id, Date.now()).run();
+      return json(request, env, {
+        ok: true, username: target.username, restricted: true,
+        user: publicUser(target, origin),
+      }, 201);
+    }
+
+    if (path === "/me/support-feedback" && method === "POST") {
+      const limit = await checkRateLimit(env.DB, `support_feedback:${me}`, 20);
+      if (!limit.allowed) return rateLimited(request, env, limit);
+      const body = await readJson(request);
+      const kind = typeof body?.kind === "string" ? body.kind : "feedback";
+      const text = typeof body?.body === "string" ? body.body.trim() : "";
+      if (!["question", "feedback", "problem"].includes(kind) || !text || text.length > 4000) {
+        return error(request, env, 400, "bad_feedback", "Write 1-4000 characters.");
+      }
+      const id = crypto.randomUUID();
+      await env.DB.prepare(
+        "INSERT INTO support_feedback (id, user_id, kind, body, created_at) VALUES (?, ?, ?, ?, ?)",
+      ).bind(id, me, kind, text, Date.now()).run();
+      return json(request, env, { ok: true, id }, 201);
+    }
+
+    if (path === "/me/reviews" && method === "POST") {
+      const limit = await checkRateLimit(env.DB, `reviews:${me}`, 30);
+      if (!limit.allowed) return rateLimited(request, env, limit);
+      const body = await readJson(request);
+      const username = typeof body?.username === "string"
+        ? body.username.trim().toLowerCase().replace(/^@/, "") : "";
+      const rating = Number(body?.rating);
+      const text = typeof body?.body === "string" ? body.body.trim() : "";
+      if (!Number.isInteger(rating) || rating < 1 || rating > 5 || text.length > 1000) {
+        return error(request, env, 400, "bad_review", "Choose 1-5 stars and keep the review under 1000 characters.");
+      }
+      const target = await env.DB.prepare(
+        "SELECT id, username FROM users WHERE username = ?",
+      ).bind(username).first<{ id: string; username: string }>();
+      if (!target) return error(request, env, 404, "not_found", "No such user.");
+      if (target.id === me) return error(request, env, 400, "self_action", "You cannot review yourself.");
+      const now = Date.now();
+      await env.DB.prepare(
+        `INSERT INTO user_reviews (id, author_id, target_id, rating, body, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(author_id, target_id) DO UPDATE SET
+           rating = excluded.rating, body = excluded.body, updated_at = excluded.updated_at`,
+      ).bind(crypto.randomUUID(), me, target.id, rating, text, now, now).run();
+      return json(request, env, { ok: true, username: target.username, rating }, 201);
+    }
+    const reviewDeleteMatch = path.match(/^\/me\/reviews\/([^/]+)$/);
+    if (reviewDeleteMatch && method === "DELETE") {
+      await env.DB.prepare("DELETE FROM user_reviews WHERE id = ? AND author_id = ?")
+        .bind(decodeURIComponent(reviewDeleteMatch[1]), me).run();
+      return json(request, env, { ok: true });
+    }
+
+    const activityMatch = path.match(/^\/me\/activity\/([a-z-]+)$/);
+    if (activityMatch && method === "GET") {
+      const kind = activityMatch[1];
+      const limit = Math.min(Math.max(parseInt(url.searchParams.get("limit") ?? "50", 10) || 50, 1), 100);
+      const postItems = async (where: string, binds: unknown[], order: string,
+                               extraFrom = "", includeHidden = false) => {
+        const posts = await fetchPosts(
+          env, origin, me, where, binds, limit, order, "", extraFrom,
+          false, includeHidden,
+        );
+        return posts.map((post) => ({
+          id: post.id, type: "post", post,
+          title: post.caption || `${post.kind} by @${post.author.username}`,
+          subtitle: `@${post.author.username} · ${post.kind}`,
+          username: post.author.username,
+          media_url: post.poster_url ?? post.media_url,
+          created_at: post.created_at,
+        }));
+      };
+      let items: unknown[] = [];
+      if (kind === "likes") {
+        items = await postItems("pl.user_id = ?", [me], "pl.created_at DESC, p.id DESC",
+          "JOIN post_likes pl ON pl.post_id = p.id");
+      } else if (kind === "reposts") {
+        items = await postItems("rp2.user_id = ?", [me], "rp2.created_at DESC, p.id DESC",
+          "JOIN reposts rp2 ON rp2.post_id = p.id");
+      } else if (kind === "posts" || kind === "reels") {
+        items = await postItems("p.author_id = ? AND p.kind = ?",
+          [me, kind === "posts" ? "post" : "reel"],
+          "COALESCE(p.publish_at, p.created_at) DESC, p.id DESC");
+      } else if (kind === "archived") {
+        items = await postItems("p.author_id = ? AND p.archived_at IS NOT NULL AND p.deleted_at IS NULL",
+          [me], "p.archived_at DESC, p.id DESC", "", true);
+      } else if (kind === "recently-deleted") {
+        items = await postItems(
+          "p.author_id = ? AND p.deleted_at IS NOT NULL AND p.deleted_at > ?",
+          [me, Date.now() - 30 * 24 * 60 * 60 * 1000],
+          "p.deleted_at DESC, p.id DESC", "", true);
+      } else if (kind === "interested" || kind === "not-interested") {
+        items = await postItems("cf.user_id = ? AND cf.signal = ?",
+          [me, kind === "interested" ? "interested" : "not_interested"],
+          "cf.created_at DESC, p.id DESC",
+          "JOIN content_feedback cf ON cf.post_id = p.id");
+      } else if (kind === "tags") {
+        const mine = await myRow();
+        const needle = `%@${mine?.username ?? auth.username}%`;
+        items = await postItems("p.author_id != ? AND lower(p.caption) LIKE lower(?)",
+          [me, needle], "p.created_at DESC, p.id DESC");
+      } else if (kind === "comments") {
+        const { results } = await env.DB.prepare(
+          `SELECT c.id, c.body, c.created_at, c.post_id, p.caption, p.kind,
+                  p.poster_key, p.media_key, u.username
+           FROM post_comments c JOIN posts p ON p.id = c.post_id
+           JOIN users u ON u.id = p.author_id
+           WHERE c.author_id = ? AND p.archived_at IS NULL AND p.deleted_at IS NULL
+           ORDER BY c.created_at DESC LIMIT ?`,
+        ).bind(me, limit).all<Record<string, unknown>>();
+        items = results.map((r) => ({
+          id: r.id, type: "comment", post_id: r.post_id,
+          title: r.body, subtitle: `On @${r.username}'s ${r.kind}${r.caption ? `: ${r.caption}` : ""}`,
+          username: r.username,
+          media_url: mediaUrl(origin, (r.poster_key ?? r.media_key) as string | null),
+          created_at: r.created_at,
+        }));
+      } else if (kind === "sticker-responses") {
+        const { results } = await env.DB.prepare(
+          `SELECT m.id, m.created_at, m.sticker_id, m.media_key, m.conversation_id,
+                  c.title, c.kind AS conv_kind
+           FROM messages m JOIN conversations c ON c.id = m.conversation_id
+           WHERE m.sender_id = ? AND m.kind = 'sticker' AND m.deleted_at IS NULL
+           ORDER BY m.created_at DESC LIMIT ?`,
+        ).bind(me, limit).all<Record<string, unknown>>();
+        items = results.map((r) => ({
+          id: r.id, type: "sticker", conversation_id: r.conversation_id,
+          title: "Sticker sent",
+          subtitle: r.title ? `In ${r.title}` : `In a ${r.conv_kind} chat`,
+          media_url: mediaUrl(origin, r.media_key as string | null),
+          created_at: r.created_at,
+        }));
+      } else if (kind === "reviews") {
+        const { results } = await env.DB.prepare(
+          `SELECT r.id, r.rating, r.body, r.updated_at, u.username, u.display_name, u.avatar_key
+           FROM user_reviews r JOIN users u ON u.id = r.target_id
+           WHERE r.author_id = ? ORDER BY r.updated_at DESC LIMIT ?`,
+        ).bind(me, limit).all<Record<string, unknown>>();
+        items = results.map((r) => ({
+          id: r.id, type: "review", rating: r.rating,
+          title: `${"★".repeat(Number(r.rating))}${"☆".repeat(5 - Number(r.rating))} ${r.display_name}`,
+          subtitle: r.body || `@${r.username}`,
+          username: r.username,
+          media_url: mediaUrl(origin, r.avatar_key as string | null),
+          created_at: r.updated_at,
+        }));
+      } else if (kind === "highlights") {
+        const { results } = await env.DB.prepare(
+          `SELECT h.id, h.title, h.created_at, COUNT(hi.post_id) AS item_count,
+                  COALESCE(h.cover_post_id, MIN(hi.post_id)) AS cover_post_id
+           FROM highlights h LEFT JOIN highlight_items hi ON hi.highlight_id = h.id
+           WHERE h.user_id = ? GROUP BY h.id ORDER BY h.created_at DESC LIMIT ?`,
+        ).bind(me, limit).all<Record<string, unknown>>();
+        items = results.map((r) => ({
+          id: r.id, type: "highlight", title: r.title,
+          subtitle: `${r.item_count} ${Number(r.item_count) === 1 ? "story" : "stories"}`,
+          created_at: r.created_at,
+        }));
+      } else {
+        return error(request, env, 404, "unknown_activity", "No such activity list.");
+      }
+      return json(request, env, { kind, items, count: items.length });
+    }
+
     // --- Scheduled posts + insights (author-only) ---------------------
     // GET /me/scheduled: my not-yet-due posts/reels, soonest first.
     // Cancel = DELETE /posts/:id (existing, author-only) or publish
@@ -5329,7 +5664,7 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
         return error(request, env, 400, "bad_post_id", "Send post_id.");
       }
       const post = await env.DB.prepare(
-        "SELECT id, author_id, kind, created_at, publish_at FROM posts WHERE id = ?",
+        "SELECT id, author_id, kind, created_at, publish_at, archived_at, deleted_at FROM posts WHERE id = ?",
       ).bind(postId).first<{ id: string; author_id: string; kind: string; created_at: number; publish_at: number | null }>();
       if (!post || isExpiredStory(post.kind, post.created_at) ||
           isScheduledPost(post.publish_at) ||
@@ -5358,7 +5693,7 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
       // may see the author (private/block). A poll on a hidden
       // post is itself hidden.
       const post = await env.DB.prepare(
-        "SELECT id, author_id, kind, created_at, publish_at FROM posts WHERE id = ?",
+        "SELECT id, author_id, kind, created_at, publish_at, archived_at, deleted_at FROM posts WHERE id = ?",
       ).bind(postId).first<{ id: string; author_id: string; kind: string; created_at: number; publish_at: number | null }>();
       if (!post || isExpiredStory(post.kind, post.created_at) ||
           isScheduledPost(post.publish_at) ||
@@ -6106,7 +6441,7 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
           return error(request, env, 400, "bad_quoted_post", "quoted_post_id must be a post id.");
         }
         const quoted = await env.DB.prepare(
-          "SELECT id, author_id, kind, created_at, publish_at FROM posts WHERE id = ?",
+          "SELECT id, author_id, kind, created_at, publish_at, archived_at, deleted_at FROM posts WHERE id = ?",
         ).bind(body.quoted_post_id).first<{
           id: string; author_id: string; kind: string;
           created_at: number; publish_at: number | null;
@@ -6714,12 +7049,14 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
          FROM post_comments c JOIN users u ON u.id = c.author_id`;
     const commentablePost = async (postId: string) => {
       const post = await env.DB.prepare(
-        "SELECT id, author_id, kind, created_at, publish_at FROM posts WHERE id = ?",
+        "SELECT id, author_id, kind, created_at, publish_at, archived_at, deleted_at FROM posts WHERE id = ?",
       ).bind(postId).first<{
         id: string; author_id: string; kind: string;
         created_at: number; publish_at: number | null;
+        archived_at: number | null; deleted_at: number | null;
       }>();
-      if (!post || isExpiredStory(post.kind, post.created_at) ||
+      if (!post || post.archived_at || post.deleted_at ||
+          isExpiredStory(post.kind, post.created_at) ||
           isScheduledPost(post.publish_at)) return null;
       // Private author (0016): comments read/write 404 for
       // non-followers, same as the post itself.
@@ -6775,6 +7112,14 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
               OR (blocker_id = ? AND blocked_id = ?)`,
         ).bind(me, post.author_id, post.author_id, me).first();
         if (blocked) return error(request, env, 403, "blocked", "You cannot comment on this post.");
+        const ownerSettings = await loadUserSettings(post.author_id);
+        if (!(await audienceAllows(post.author_id, me, ownerSettings.comments_audience))) {
+          return error(request, env, 403, "comments_limited", "This account limits who can comment.");
+        }
+        const restricted = await env.DB.prepare(
+          "SELECT 1 AS ok FROM restricted_users WHERE user_id = ? AND restricted_id = ?",
+        ).bind(post.author_id, me).first();
+        if (restricted) return error(request, env, 403, "restricted", "This account limits interactions from you.");
       }
       let parentId: string | null = null;
       if (typeof body?.parent_id === "string" && body.parent_id) {
@@ -6933,12 +7278,63 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
       });
     }
 
+    const postStateMatch = path.match(/^\/posts\/([^/]+)\/(archive|restore|feedback)$/);
+    if (postStateMatch && method === "POST") {
+      const postId = decodeURIComponent(postStateMatch[1]);
+      const action = postStateMatch[2];
+      const post = await env.DB.prepare("SELECT * FROM posts WHERE id = ?")
+        .bind(postId).first<PostRow>();
+      if (!post) return error(request, env, 404, "not_found", "No such post.");
+      const body = await readJson(request).catch(() => null);
+      if (action === "feedback") {
+        const signal = body?.signal;
+        if (signal === null || signal === "none") {
+          await env.DB.prepare(
+            "DELETE FROM content_feedback WHERE user_id = ? AND post_id = ?",
+          ).bind(me, post.id).run();
+          return json(request, env, { ok: true, signal: null });
+        }
+        if (signal !== "interested" && signal !== "not_interested") {
+          return error(request, env, 400, "bad_signal", "signal must be interested, not_interested or null.");
+        }
+        await env.DB.prepare(
+          `INSERT INTO content_feedback (user_id, post_id, signal, created_at)
+           VALUES (?, ?, ?, ?)
+           ON CONFLICT(user_id, post_id) DO UPDATE SET signal = excluded.signal,
+             created_at = excluded.created_at`,
+        ).bind(me, post.id, signal, Date.now()).run();
+        return json(request, env, { ok: true, signal });
+      }
+      if (post.author_id !== me) {
+        return error(request, env, 403, "not_yours", "Only the author can change this post.");
+      }
+      if (action === "archive") {
+        const archived = body?.archived !== false;
+        await env.DB.prepare(
+          "UPDATE posts SET archived_at = ? WHERE id = ? AND author_id = ?",
+        ).bind(archived ? Date.now() : null, post.id, me).run();
+        return json(request, env, { ok: true, id: post.id, archived });
+      }
+      await env.DB.prepare(
+        "UPDATE posts SET deleted_at = NULL WHERE id = ? AND author_id = ?",
+      ).bind(post.id, me).run();
+      return json(request, env, { ok: true, id: post.id, restored: true });
+    }
+
     const postMatch = path.match(/^\/posts\/([^/]+)$/);
     if (postMatch && method === "DELETE") {
       const post = await env.DB.prepare("SELECT * FROM posts WHERE id = ?")
         .bind(decodeURIComponent(postMatch[1])).first<PostRow>();
       if (!post) return error(request, env, 404, "not_found", "No such post.");
       if (post.author_id !== me) return error(request, env, 403, "not_yours", "Only the author can delete this post.");
+      if (url.searchParams.get("permanent") !== "1") {
+        await env.DB.prepare(
+          "UPDATE posts SET deleted_at = ? WHERE id = ? AND author_id = ?",
+        ).bind(Date.now(), post.id, me).run();
+        return json(request, env, {
+          ok: true, id: post.id, deleted: true, recoverable_days: 30,
+        });
+      }
       await env.DB.batch([
         // Deleting a story outright also removes it from every
         // highlight (cover falls back to the first remaining item).
@@ -6961,6 +7357,7 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
         env.DB.prepare("DELETE FROM poll_options WHERE poll_id IN (SELECT id FROM polls WHERE post_id = ?)").bind(post.id),
         env.DB.prepare("DELETE FROM polls WHERE post_id = ?").bind(post.id),
         env.DB.prepare("DELETE FROM save_collection_items WHERE post_id = ?").bind(post.id),
+        env.DB.prepare("DELETE FROM content_feedback WHERE post_id = ?").bind(post.id),
         env.DB.prepare("UPDATE posts SET quoted_post_id = NULL WHERE quoted_post_id = ?").bind(post.id),
         // This post's original-audio entity (and saves of it) go
         // with it; reels that reused the sound lose the attribution
@@ -7225,6 +7622,22 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
       ).bind(other.id, me, me, other.id).first();
       if (blockedByOther) {
         return error(request, env, 403, "blocked", "You cannot message this user.");
+      }
+      {
+        const [a0, b0] = [me, other.id].sort();
+        const existingDm = await env.DB.prepare(
+          "SELECT id FROM conversations WHERE id = ?",
+        ).bind(`dm:${a0}:${b0}`).first();
+        if (!existingDm) {
+          const ownerSettings = await loadUserSettings(other.id);
+          if (!(await audienceAllows(other.id, me, ownerSettings.direct_messages))) {
+            return error(request, env, 403, "messages_limited", "This account limits who can start a direct message.");
+          }
+          const restricted = await env.DB.prepare(
+            "SELECT 1 AS ok FROM restricted_users WHERE user_id = ? AND restricted_id = ?",
+          ).bind(other.id, me).first();
+          if (restricted) return error(request, env, 403, "restricted", "This account limits interactions from you.");
+        }
       }
       // Deterministic id makes get-or-create idempotent without a race.
       const [a, b] = [me, other.id].sort();
@@ -8799,6 +9212,8 @@ interface PostRow {
   audio_owner_username?: string | null;
   audio_media_key?: string | null;
   audio_use_count?: number;
+  archived_at?: number | null;
+  deleted_at?: number | null;
 }
 
 function serializePost(
@@ -8824,6 +9239,8 @@ function serializePost(
   return {
     id: post.id,
     kind: post.kind,
+    archived_at: post.archived_at ?? null,
+    deleted_at: post.deleted_at ?? null,
     caption: post.caption,
     media_key: post.media_key,
     media_url: mediaUrl(origin, post.media_key),

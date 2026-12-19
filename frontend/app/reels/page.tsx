@@ -81,6 +81,7 @@ import {
   type SocialUser,
 } from "../../lib/social-api";
 import { profileHref, shareReelUrl, postHref } from "../../lib/profile-link";
+import { setContentFeedback } from "../../lib/settings-api";
 import { purgeSavedPost } from "../../lib/local-social";
 import {
   MediaErrorState,
@@ -1642,6 +1643,7 @@ function ReelsInner() {
     setSheet(null);
     setDismissedIds((prev) => new Set(prev).add(target.id));
     showNotice("Got it, showing less like this");
+    if (realUser) void setContentFeedback(target.id, "not_interested").catch(() => {});
   };
 
   const dontRecommendCreator = (target: ReelItem) => {
@@ -2101,6 +2103,7 @@ function ReelsInner() {
               onInterested={() => {
                 setSheet(null);
                 showNotice("Thanks, we will show more like this");
+                if (realUser) void setContentFeedback(reel.id, "interested").catch(() => {});
               }}
               onNotInterested={() => dismissReel(reel)}
               onReport={() => setSheet("report")}

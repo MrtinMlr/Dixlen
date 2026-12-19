@@ -41,6 +41,23 @@ import {
 } from "../../components/ReauthDialog";
 import { EditProfile } from "../../components/EditProfile";
 import {
+  ActivityListPanel,
+  ArchivePanel,
+  CrosspostingPanel,
+  DevicePermissionsPanel,
+  FreeSpacePanel,
+  HideStoryPanel,
+  ManagePostsPanel,
+  OfflineVideosPanel,
+  ProfileToolsPanel,
+  RestrictedPanel,
+  ReviewsPanel,
+  ShareProfilePanel,
+  SupportPanel,
+  WallpaperPanel,
+  YourActivityPanel,
+} from "../../components/SettingsActivity";
+import {
   InsightsPanel,
   ScheduledPanel,
 } from "../../components/ScheduledInsights";
@@ -81,6 +98,22 @@ import {
   IconSendInvites,
   IconTranslate,
   IconUserCheck,
+  IconCamera,
+  IconDownload,
+  IconGlobe,
+  IconGrid,
+  IconHeart,
+  IconIgRepost,
+  IconLocationPin,
+  IconMessage,
+  IconMic,
+  IconReport,
+  IconSettings,
+  IconShare,
+  IconSmile,
+  IconSticker,
+  IconUsers,
+  IconVideo,
 } from "../../components/icons";
 import { api, ApiError } from "../../lib/api";
 import { loginHref } from "../../lib/login-href";
@@ -116,6 +149,9 @@ import {
   setNotificationPrefs,
   unblockUser,
   unmuteChat,
+  getAccountSettings,
+  setAccountSettings,
+  type AccountSettings,
   type MutedChat,
   type MyInvites,
   type NotificationPrefs,
@@ -320,8 +356,7 @@ const sectionHref = (section: string) =>
 // named a category, or the saved row (a link out to Explore),
 // land on the owning category list.
 const HASH_SECTIONS: Record<string, string> = {
-  account: "account", "edit-profile": "edit-profile",
-  username: "username", invite: "invite", activity: "activity",
+  account: "account", invite: "invite", activity: "activity",
   scheduled: "scheduled", insights: "insights", saved: "account",
   archive: "archive",
   "chat-settings": "chat-settings", appearance: "appearance",
@@ -339,6 +374,32 @@ const HASH_SECTIONS: Record<string, string> = {
   "power-saving": "power-saving", language: "language",
   playback: "playback", accessibility: "accessibility",
   help: "help", about: "about", "delete-account": "delete-account",
+  "manage-posts": "manage-posts", "share-profile": "share-profile",
+  "profile-tools": "profile-tools", crossposting: "crossposting",
+  interactions: "interactions", comments: "comments", mentions: "mentions",
+  "messages-story-replies": "messages-story-replies",
+  "sharing-reuse": "sharing-reuse", restricted: "restricted",
+  "limit-interactions": "limit-interactions", "hidden-words": "hidden-words",
+  "hide-story": "hide-story", "following-list": "following-list",
+  "liked-videos": "liked-videos", viewers: "viewers",
+  "display-share": "display-share", downloads: "downloads",
+  "audience-control": "audience-control",
+  "content-preferences": "content-preferences", timeline: "timeline",
+  "explore-settings": "explore-settings", captions: "captions",
+  display: "display", "chat-controls": "chat-controls",
+  wallpaper: "wallpaper", "time-wellbeing": "time-wellbeing",
+  "contacts-location": "contacts-location",
+  "device-permissions": "device-permissions",
+  "website-permissions": "website-permissions",
+  "offline-videos": "offline-videos", "free-space": "free-space",
+  "ask-question": "ask-question", feedback: "feedback",
+  "report-problem": "report-problem", "privacy-center": "privacy-center",
+  terms: "terms", "profile-status": "profile-status",
+  "security-access": "security-access", general: "general",
+  history: "history", "activity-center": "activity-center",
+  "inbox-messaging": "inbox-messaging",
+  "like-share-counts": "like-share-counts",
+  "archiving-downloading": "archiving-downloading",
 };
 
 function SettingsInner() {
@@ -420,6 +481,9 @@ function SettingsInner() {
     archived: [],
   });
   const [invites, setInvites] = useState<MyInvites | null>(null);
+  const [accountSettings, setAccountSettingsState] =
+    useState<AccountSettings | null>(null);
+  const [accountSettingsError, setAccountSettingsError] = useState("");
   const [inviteCopied, setInviteCopied] = useState(false);
   const [exportBusy, setExportBusy] = useState(false);
   const [exportDecrypt, setExportDecrypt] = useState(true);
@@ -518,13 +582,15 @@ function SettingsInner() {
       listMutedChats(),
       getNotificationPrefs(),
       getMyInvites(),
-    ]).then(([privacy, blockedRes, closeRes, mutedRes, prefsRes, invitesRes]) => {
+      getAccountSettings(),
+    ]).then(([privacy, blockedRes, closeRes, mutedRes, prefsRes, invitesRes, settingsRes]) => {
       if (cancelled) return;
       if (privacy.status === "fulfilled") setIsPrivate(privacy.value);
       if (blockedRes.status === "fulfilled") setBlocked(blockedRes.value);
       if (closeRes.status === "fulfilled") setCloseFriends(closeRes.value);
       if (mutedRes.status === "fulfilled") setMutedChats(mutedRes.value);
       if (invitesRes.status === "fulfilled") setInvites(invitesRes.value);
+      if (settingsRes.status === "fulfilled") setAccountSettingsState(settingsRes.value);
       if (prefsRes.status === "fulfilled") {
         setPrefs(prefsRes.value);
         savePrefsCache(prefsRes.value);
@@ -1037,17 +1103,6 @@ function SettingsInner() {
         keywords: "account profile username invite activity scheduled insights saved archive",
         rows: [
           {
-            id: "edit-profile", label: "Edit profile", sub: "Photo, display name and bio",
-            icon: <IconEdit className={iconCls} />, tile: "#615dfa",
-            keywords: "edit profile photo avatar name bio",
-            panel: "edit-profile",
-          },
-          {
-            id: "username", label: "Username", value: `@${user.username}`,
-            icon: <IconAtSign className={iconCls} />, tile: "#2f7de1",
-            keywords: "username handle account name", panel: "username",
-          },
-          {
             id: "invite", label: "Invite friends", sub: "Your personal invite link",
             value: realUser && invites && invites.invite_count > 0 ? `${invites.invite_count} joined` : undefined,
             icon: <IconSendInvites className={iconCls} />, tile: "#22a06b",
@@ -1079,6 +1134,31 @@ function SettingsInner() {
             icon: <IconArchive className={iconCls} />, tile: "#98a2b3",
             keywords: "archive archived posts stories chats", panel: "archive",
           },
+          {
+            id: "manage-posts", label: "Manage posts", sub: "Archive or review posts and reels",
+            icon: <IconGrid className={iconCls} />, tile: "#5b6472",
+            keywords: "manage posts reels archive delete content", panel: "manage-posts",
+          },
+          {
+            id: "share-profile", label: "Share profile", sub: "Copy or send your profile link",
+            icon: <IconShare className={iconCls} />, tile: "#2f7de1",
+            keywords: "share profile link copy send", panel: "share-profile",
+          },
+          {
+            id: "profile-tools", label: "Profile type and tools", sub: "Professional account, insights and scheduling",
+            icon: <IconSettings className={iconCls} />, tile: "#615dfa",
+            keywords: "profile type tools professional creator dashboard", panel: "profile-tools",
+          },
+          {
+            id: "crossposting", label: "Crossposting", sub: "Share your Dixlen link to other apps",
+            icon: <IconGlobe className={iconCls} />, tile: "#0091c8",
+            keywords: "crossposting share x telegram whatsapp other apps", panel: "crossposting",
+          },
+          {
+            id: "add-profile", label: "Add profile", sub: "Create another Dixlen account",
+            icon: <IconUser className={iconCls} />, tile: "#22a06b",
+            keywords: "add profile account switch create login", href: "/register",
+          },
         ],
       },
       {
@@ -1109,6 +1189,36 @@ function SettingsInner() {
             value: mutedCount > 0 ? String(mutedCount) : undefined,
             icon: <IconEyeOff className={iconCls} />, tile: "#e8930c",
             keywords: "muted mute chats accounts", panel: "muted",
+          },
+          {
+            id: "content-preferences", label: "Content preferences", sub: "Sensitive content and suggested content",
+            icon: <IconEye className={iconCls} />, tile: "#5b6472",
+            keywords: "content preferences sensitive suggested recommendations", panel: "content-preferences",
+          },
+          {
+            id: "timeline", label: "Timeline", sub: "Default feed and chronological order",
+            icon: <IconClock className={iconCls} />, tile: "#2f7de1",
+            keywords: "timeline feed for you following chronological favorites", panel: "timeline",
+          },
+          {
+            id: "explore-settings", label: "Explore", sub: "Personalized suggestions",
+            icon: <IconSearch className={iconCls} />, tile: "#0091c8",
+            keywords: "explore discover suggested personalized recommendations", panel: "explore-settings",
+          },
+          {
+            id: "captions", label: "Captions", sub: "Caption display for videos that have them",
+            icon: <IconChat className={iconCls} />, tile: "#5b6472",
+            keywords: "captions subtitles cc video text size", panel: "captions",
+          },
+          {
+            id: "like-share-counts", label: "Like and share counts", sub: "Show counts on posts and reels",
+            icon: <IconHeart className={iconCls} />, tile: "#e5488d",
+            keywords: "like share counts hide numbers", panel: "like-share-counts",
+          },
+          {
+            id: "wallpaper", label: "Wallpaper", sub: "Default chat background on this device",
+            icon: <IconFilm className={iconCls} />, tile: "#8e5bd6",
+            keywords: "wallpaper chat background theme", panel: "wallpaper",
           },
         ],
       },
@@ -1173,6 +1283,51 @@ function SettingsInner() {
             icon: <IconLock className={iconCls} />, tile: "#8e5bd6",
             keywords: "key backup encryption e2e messages restore passphrase", panel: "key-backup",
           },
+          {
+            id: "security-access", label: "Security and access", sub: "Password, two-factor, recovery and devices",
+            icon: <IconLock className={iconCls} />, tile: "#22a06b",
+            keywords: "security access password sessions devices login", panel: "security-access",
+          },
+          {
+            id: "hide-story", label: "Hide story and live", sub: "People excluded from your story",
+            icon: <IconEyeOff className={iconCls} />, tile: "#5b6472",
+            keywords: "hide story live audience exclude", panel: "hide-story",
+          },
+          {
+            id: "following-list", label: "Following list", value: accountSettings ? String(accountSettings.following_list_visibility).replace("_", " ") : undefined,
+            sub: "Who can see who you follow",
+            icon: <IconUsers className={iconCls} />, tile: "#2f7de1",
+            keywords: "following list visibility everyone followers only me", panel: "following-list",
+          },
+          {
+            id: "liked-videos", label: "Liked videos", value: accountSettings ? String(accountSettings.liked_videos_visibility).replace("_", " ") : undefined,
+            sub: "Who can see videos you liked",
+            icon: <IconHeart className={iconCls} />, tile: "#e5488d",
+            keywords: "liked videos visibility privacy", panel: "liked-videos",
+          },
+          {
+            id: "viewers", label: "Viewers", value: accountSettings ? (accountSettings.profile_viewers ? "On" : "Off") : undefined,
+            sub: "Profile viewer history",
+            icon: <IconEye className={iconCls} />, tile: "#0091c8",
+            keywords: "viewers profile views history", panel: "viewers",
+          },
+          {
+            id: "display-share", label: "Display profile when sharing links",
+            value: accountSettings ? (accountSettings.display_profile_on_share ? "On" : "Off") : undefined,
+            icon: <IconShare className={iconCls} />, tile: "#5b6472",
+            keywords: "display profile sharing links preview", panel: "display-share",
+          },
+          {
+            id: "downloads", label: "Downloads", value: accountSettings ? (accountSettings.downloads ? "On" : "Off") : undefined,
+            sub: "Allow downloads of your content",
+            icon: <IconDownload className={iconCls} />, tile: "#0e9594",
+            keywords: "downloads allow save video content", panel: "downloads",
+          },
+          {
+            id: "audience-control", label: "Audience control", sub: "Default audience for new content",
+            icon: <IconUsers className={iconCls} />, tile: "#615dfa",
+            keywords: "audience control default everyone followers close friends", panel: "audience-control",
+          },
         ],
       },
       {
@@ -1212,6 +1367,26 @@ function SettingsInner() {
             id: "export-data", label: "Download your data", sub: "Export your account as JSON",
             icon: <IconList className={iconCls} />, tile: "#2f7de1",
             keywords: "download export data json backup copy account", panel: "export-data",
+          },
+          {
+            id: "offline-videos", label: "Offline videos", sub: "Download your reels to this device",
+            icon: <IconDownload className={iconCls} />, tile: "#0091c8",
+            keywords: "offline videos download reels", panel: "offline-videos",
+          },
+          {
+            id: "free-space", label: "Free up space", sub: "Clear cached files on this device",
+            icon: <IconDelete className={iconCls} />, tile: "#5b6472",
+            keywords: "free up space clear cache storage", panel: "free-space",
+          },
+          {
+            id: "history", label: "Manage all history", sub: "Likes, comments, reposts and more",
+            icon: <IconClock className={iconCls} />, tile: "#e8930c",
+            keywords: "history activity likes comments reposts tags", panel: "history",
+          },
+          {
+            id: "archiving-downloading", label: "Archiving and downloading", sub: "Archived content and your data copy",
+            icon: <IconArchive className={iconCls} />, tile: "#98a2b3",
+            keywords: "archiving downloading archive export data", panel: "archiving-downloading",
           },
         ],
       },
@@ -1300,6 +1475,74 @@ function SettingsInner() {
         keywords: "language english persian farsi translation",
         panel: "language",
       },
+      {
+        id: "activity-root",
+        group: "Your account",
+        label: "Your activity",
+        sub: "Likes, comments, reposts, tags and shared content",
+        icon: <IconClock className={iconCls} />,
+        tile: "#e8930c",
+        keywords: "your activity likes comments reposts tags sticker reviews deleted archived posts reels highlights interested",
+        panel: "activity",
+      },
+      {
+        id: "interactions",
+        group: "Who can see and reach you",
+        label: "Interactions",
+        sub: "Comments, mentions, messages and limits",
+        icon: <IconMessage className={iconCls} />,
+        tile: "#2f7de1",
+        keywords: "interactions comments mentions tags direct messages story replies restricted limit hidden words sharing reuse",
+        rows: [
+          { id: "comments", label: "Comments", sub: "Who can comment on your content", icon: <IconChat className={iconCls} />, tile: "#2f7de1", keywords: "comments who can comment audience", panel: "comments" },
+          { id: "mentions", label: "Mentions", sub: "Who can mention you", icon: <IconAtSign className={iconCls} />, tile: "#615dfa", keywords: "mentions tags who can mention", panel: "mentions" },
+          { id: "messages-story-replies", label: "Messages and story replies", sub: "Who can start a DM or reply to your story", icon: <IconMessage className={iconCls} />, tile: "#0091c8", keywords: "direct messages dm story replies inbox messaging", panel: "messages-story-replies" },
+          { id: "sharing-reuse", label: "Sharing and reuse", sub: "Reposts, quotes and reuse of your content", icon: <IconIgRepost className={iconCls} />, tile: "#22a06b", keywords: "sharing reuse repost quote duet stitch content", panel: "sharing-reuse" },
+          { id: "restricted", label: "Restricted", sub: "Limit comments and new messages quietly", icon: <IconEyeOff className={iconCls} />, tile: "#e8930c", keywords: "restricted limit accounts quiet", panel: "restricted" },
+          { id: "limit-interactions", label: "Limit interactions", value: accountSettings ? String(accountSettings.limit_interactions).replace("_", " ") : undefined, icon: <IconInfoCircle className={iconCls} />, tile: "#5b6472", keywords: "limit interactions non followers new accounts", panel: "limit-interactions" },
+          { id: "hidden-words", label: "Hidden Words", sub: "Words hidden from your feed on this device", icon: <IconEyeOff className={iconCls} />, tile: "#8e5bd6", keywords: "hidden words muted keywords filter", panel: "hidden-words" },
+        ],
+      },
+      {
+        id: "chat-controls-root",
+        group: "Content and display",
+        label: "Chat Settings",
+        sub: "Wallpaper, previews, folders and muted chats",
+        icon: <IconChat className={iconCls} />,
+        tile: "#2f7de1",
+        keywords: "chat settings wallpaper previews enter send folders muted notifications",
+        panel: "chat-controls",
+      },
+      {
+        id: "time-wellbeing",
+        group: "Content and display",
+        label: "Time and well-being",
+        sub: "Daily limit, break reminders and quiet hours",
+        icon: <IconClock className={iconCls} />,
+        tile: "#22a06b",
+        keywords: "time management wellbeing daily limit break reminder quiet hours",
+        panel: "time-wellbeing",
+      },
+      {
+        id: "contacts-location-root",
+        group: "Who can see and reach you",
+        label: "Contacts and location",
+        sub: "Contact sync and location sharing choices",
+        icon: <IconLocationPin className={iconCls} />,
+        tile: "#e5488d",
+        keywords: "contacts location sync sharing permissions",
+        panel: "contacts-location",
+      },
+      {
+        id: "device-permissions-root",
+        group: "Data and storage",
+        label: "Device permissions",
+        sub: "Camera, microphone, location and notifications",
+        icon: <IconCamera className={iconCls} />,
+        tile: "#5b6472",
+        keywords: "device permissions camera microphone location notifications contacts photos",
+        panel: "device-permissions",
+      },
     ];
     const extraSections = [
       {
@@ -1315,6 +1558,14 @@ function SettingsInner() {
             icon: <IconInfoCircle className={iconCls} />, tile: "#98a2b3",
             keywords: "about version privacy terms legal", panel: "about",
           },
+          { id: "ask-question", label: "Ask a Question", sub: "Message the Dixlen team", icon: <IconHelpCircle className={iconCls} />, tile: "#e8930c", keywords: "ask question help support", panel: "ask-question" },
+          { id: "feedback", label: "Send feedback", sub: "What should Dixlen improve?", icon: <IconMessage className={iconCls} />, tile: "#2f7de1", keywords: "send feedback improve suggestion", panel: "feedback" },
+          { id: "report-problem", label: "Report a problem", sub: "Something broken or unsafe", icon: <IconReport className={iconCls} />, tile: "#e5484d", keywords: "report problem bug broken safety", panel: "report-problem" },
+          { id: "privacy-center", label: "Privacy Center", sub: "Encryption, metadata and your controls", icon: <IconLock className={iconCls} />, tile: "#22a06b", keywords: "privacy center encryption metadata controls", panel: "privacy-center" },
+          { id: "terms", label: "Terms and Policies", sub: "Rules, terms and community guidelines", icon: <IconInfoCircle className={iconCls} />, tile: "#5b6472", keywords: "terms policies rules guidelines legal", panel: "terms" },
+          { id: "profile-status", label: "Profile status", sub: "Account standing and visibility", icon: <IconUserCheck className={iconCls} />, tile: "#0091c8", keywords: "profile status account standing visibility", panel: "profile-status" },
+          { id: "general", label: "General", sub: "Language, appearance and accessibility", icon: <IconSettings className={iconCls} />, tile: "#615dfa", keywords: "general language appearance accessibility display", panel: "general" },
+          { id: "website-permissions", label: "Website permissions", sub: "External links and browser permissions", icon: <IconGlobe className={iconCls} />, tile: "#5b6472", keywords: "website permissions external links browser", panel: "website-permissions" },
         ],
       },
       {
@@ -1349,7 +1600,7 @@ function SettingsInner() {
     // doLogoutEverywhere is re-created each render; the confirm
     // dialog it opens is the behaviour that matters here.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [user, realUser, theme, chatLists, isPrivate, blocked, closeFriends, mutedChats, invites, prefs, prefsState, folders, reduceAnimations, localPrefs.autoplayVideos, storageUsage, qualityPref, logout, router]);
+  }, [user, realUser, theme, chatLists, isPrivate, blocked, closeFriends, mutedChats, invites, prefs, prefsState, folders, reduceAnimations, localPrefs.autoplayVideos, storageUsage, qualityPref, accountSettings, logout, router]);
 
   const q = query.trim().toLowerCase();
   // Search flattens categories: every sub-row (and every direct
@@ -1401,6 +1652,97 @@ function SettingsInner() {
     </div>
   );
 
+  const updateAccountSetting = async (key: string, value: unknown) => {
+    if (!realUser) return;
+    const previous = accountSettings;
+    setAccountSettingsState((cur) => (cur ? { ...cur, [key]: value } : cur));
+    setAccountSettingsError("");
+    try {
+      setAccountSettingsState(await setAccountSettings({ [key]: value }));
+    } catch (err) {
+      setAccountSettingsState(previous);
+      setAccountSettingsError(
+        err instanceof Error ? err.message : "That setting could not be saved.",
+      );
+    }
+  };
+
+  const choicePanel = (
+    key: string,
+    options: [string, string, string?][],
+    note: string,
+  ) => {
+    if (!realUser) return <p className="text-sm text-vk-text-alt dark:text-vk-dark-muted">Log in with a real account to change this.</p>;
+    if (!accountSettings) return <p className="text-sm text-vk-text-alt dark:text-vk-dark-muted">Loading from the server…</p>;
+    const current = String(accountSettings[key] ?? "");
+    return (
+      <div>
+        <ul className="divide-y divide-vk-divider dark:divide-vk-dark-border">
+          {options.map(([value, label, hint]) => (
+            <li key={value}>
+              <button type="button" aria-pressed={current === value}
+                onClick={() => void updateAccountSetting(key, value)}
+                className="flex min-h-14 w-full items-center gap-3 py-2 text-left">
+                <span className="min-w-0 flex-1">
+                  <span className="block text-[15px] font-medium text-vk-text dark:text-vk-dark-text">{label}</span>
+                  {hint && <span className="block text-[13px] text-vk-text-alt dark:text-vk-dark-muted">{hint}</span>}
+                </span>
+                {current === value && <IconCheck className="h-5 w-5 shrink-0 text-vk-violet-ink dark:text-vk-violet-light" />}
+              </button>
+            </li>
+          ))}
+        </ul>
+        <p className="mt-3 text-[13px] leading-5 text-vk-text-alt dark:text-vk-dark-muted">{note}</p>
+        {accountSettingsError && <p role="alert" className="mt-2 text-sm font-medium text-vk-error">{accountSettingsError}</p>}
+      </div>
+    );
+  };
+
+  const switchPanel = (key: string, label: string, note: string) => {
+    if (!realUser) return <p className="text-sm text-vk-text-alt dark:text-vk-dark-muted">Log in with a real account to change this.</p>;
+    if (!accountSettings) return <p className="text-sm text-vk-text-alt dark:text-vk-dark-muted">Loading from the server…</p>;
+    return (
+      <div>
+        <label className="flex min-h-14 cursor-pointer items-center justify-between gap-4 py-1">
+          <span className="text-[15px] font-semibold text-vk-text dark:text-vk-dark-text">{label}</span>
+          <input type="checkbox" role="switch" className="dx-switch shrink-0"
+            checked={Boolean(accountSettings[key])}
+            onChange={(e) => void updateAccountSetting(key, e.target.checked)}
+            aria-label={label} />
+        </label>
+        <p className="mt-2 text-[13px] leading-5 text-vk-text-alt dark:text-vk-dark-muted">{note}</p>
+        {accountSettingsError && <p role="alert" className="mt-2 text-sm font-medium text-vk-error">{accountSettingsError}</p>}
+      </div>
+    );
+  };
+
+  const audienceOptions: [string, string, string?][] = [
+    ["everyone", "Everyone"],
+    ["followers", "Your followers"],
+    ["following", "People you follow"],
+    ["close_friends", "Close Friends"],
+    ["nobody", "Nobody"],
+  ];
+  const visibilityOptions: [string, string, string?][] = [
+    ["everyone", "Everyone"],
+    ["followers", "Your followers"],
+    ["only_me", "Only you"],
+  ];
+  const linkRows = (rows: [string, string, string][]) => (
+    <div className="divide-y divide-vk-divider dark:divide-vk-dark-border">
+      {rows.map(([href, label, sub]) => (
+        <Link key={href + label} href={href}
+          className="flex min-h-14 items-center gap-3 py-2">
+          <span className="min-w-0 flex-1">
+            <span className="block text-[15px] font-medium text-vk-text dark:text-vk-dark-text">{label}</span>
+            <span className="block text-[13px] text-vk-text-alt dark:text-vk-dark-muted">{sub}</span>
+          </span>
+          <IconChevronRight className="h-5 w-5 shrink-0 text-vk-text-alt2 dark:text-vk-dark-muted2" />
+        </Link>
+      ))}
+    </div>
+  );
+
   const panelBody = (id: string): React.ReactNode => {
     if (
       isGuest &&
@@ -1418,6 +1760,11 @@ function SettingsInner() {
               ? "Two-factor authentication"
               : "Account deletion",
       );
+    }
+    if (id.startsWith("activity-")) {
+      const kind = id.slice("activity-".length);
+      if (!realUser) return <p className="text-sm text-vk-text-alt dark:text-vk-dark-muted">Log in to see your activity.</p>;
+      return kind === "reviews" ? <ReviewsPanel /> : <ActivityListPanel kind={kind} />;
     }
     switch (id) {
       case "edit-profile":
@@ -2004,54 +2351,9 @@ function SettingsInner() {
           </p>
         );
       case "archive":
-        return (
-          <div className="space-y-3 text-sm leading-6 text-vk-text-alt dark:text-vk-dark-muted">
-            <p>
-              Archiving posts and stories is not connected yet. Everything
-              you publish stays on your profile until you delete it.
-            </p>
-            {chatLists.archived.length > 0 ? (
-              <>
-                <p className="font-semibold text-vk-text dark:text-vk-dark-text">
-                  Archived chats on this device
-                </p>
-                <ul className="divide-y divide-vk-divider dark:divide-vk-dark-border">
-                  {chatLists.archived.map((id) => (
-                    <li key={id} className="flex min-h-11 items-center justify-between gap-3 py-1">
-                      <span className="truncate">{chatLabel(id)}</span>
-                      <Link href="/messages" className="shrink-0 font-semibold text-vk-violet-ink hover:underline dark:text-vk-violet-light">
-                        Open Messages
-                      </Link>
-                    </li>
-                  ))}
-                </ul>
-              </>
-            ) : (
-              <p>No archived chats on this device.</p>
-            )}
-            <Link href="/profile" className="inline-flex min-h-11 items-center font-semibold text-vk-violet-ink hover:underline dark:text-vk-violet-light">
-              View your profile
-            </Link>
-          </div>
-        );
+        return realUser ? <ArchivePanel /> : <p className="text-sm text-vk-text-alt dark:text-vk-dark-muted">Log in with a real account to see archived content.</p>;
       case "activity":
-        return (
-          <div className="space-y-2 text-sm leading-6 text-vk-text-alt dark:text-vk-dark-muted">
-            {realUser ? (
-              <p>{activity || "Counting what you have published…"}</p>
-            ) : (
-              <p>Log in to see your activity.</p>
-            )}
-            <div className="flex flex-wrap gap-x-5">
-              <Link href="/profile" className="inline-flex min-h-11 items-center font-semibold text-vk-violet-ink hover:underline dark:text-vk-violet-light">
-                Your profile
-              </Link>
-              <Link href="/notifications" className="inline-flex min-h-11 items-center font-semibold text-vk-violet-ink hover:underline dark:text-vk-violet-light">
-                Notifications
-              </Link>
-            </div>
-          </div>
-        );
+        return realUser ? <YourActivityPanel /> : <p className="text-sm text-vk-text-alt dark:text-vk-dark-muted">Log in to see your activity.</p>;
       case "scheduled":
         return realUser ? (
           <ScheduledPanel />
@@ -2124,6 +2426,23 @@ function SettingsInner() {
                 Try again
               </button>
             )}
+            <div className="mt-2 divide-y divide-vk-divider border-t border-vk-divider dark:divide-vk-dark-border dark:border-vk-dark-border">
+              {([
+                ["notification_sound", "Sounds", "Play a sound for new notifications on this account"],
+                ["notification_badge", "Badges", "Show unread counts on Dixlen icons"],
+              ] as const).map(([key, label, hint]) => (
+                <label key={key} className="flex min-h-14 cursor-pointer items-center justify-between gap-4 py-3">
+                  <span>
+                    <span className="block text-sm font-semibold text-vk-text dark:text-vk-dark-text">{label}</span>
+                    <span className="block text-[13px] text-vk-text-alt dark:text-vk-dark-muted">{hint}</span>
+                  </span>
+                  <input type="checkbox" role="switch" className="dx-switch shrink-0"
+                    checked={Boolean(accountSettings?.[key])} disabled={!accountSettings}
+                    onChange={(e) => void updateAccountSetting(key, e.target.checked)}
+                    aria-label={label} />
+                </label>
+              ))}
+            </div>
             {prefsError && (
               <p role="alert" className="mt-2 text-[13px] font-medium text-vk-error dark:text-vk-error-light">
                 {prefsError}
@@ -2627,6 +2946,232 @@ function SettingsInner() {
             </p>
           </div>
         );
+      case "manage-posts":
+        return realUser ? <ManagePostsPanel /> : <p className="text-sm text-vk-text-alt dark:text-vk-dark-muted">Log in with a real account to manage posts.</p>;
+      case "share-profile":
+        return <ShareProfilePanel username={user.username} />;
+      case "crossposting":
+        return <CrosspostingPanel username={user.username} />;
+      case "profile-tools":
+        return realUser ? <ProfileToolsPanel /> : <p className="text-sm text-vk-text-alt dark:text-vk-dark-muted">Log in with a real account.</p>;
+      case "comments":
+        return choicePanel("comments_audience", audienceOptions, "Saved on the server and enforced when someone comments on your posts, reels and stories.");
+      case "mentions":
+        return choicePanel("mentions_audience", audienceOptions, "Saved on the server. Tags in your activity only list mentions from people allowed here.");
+      case "messages-story-replies":
+        return (
+          <div className="space-y-6">
+            <section>
+              <h3 className="mb-1 text-sm font-bold text-vk-text dark:text-vk-dark-text">Direct messages</h3>
+              {choicePanel("direct_messages", audienceOptions, "Enforced when someone starts a new direct message with you. Existing chats are not deleted.")}
+            </section>
+            <section>
+              <h3 className="mb-1 text-sm font-bold text-vk-text dark:text-vk-dark-text">Story replies</h3>
+              {choicePanel("story_replies", audienceOptions, "Saved on the server for story reply controls.")}
+            </section>
+          </div>
+        );
+      case "sharing-reuse":
+        return switchPanel("reuse_content", "Allow reuse of my content", "When off, other people should not reuse your posts and reels in quotes or remixes. Saved on the server.");
+      case "restricted":
+        return realUser ? <RestrictedPanel /> : <p className="text-sm text-vk-text-alt dark:text-vk-dark-muted">Log in with a real account.</p>;
+      case "limit-interactions":
+        return choicePanel("limit_interactions", [
+          ["off", "Off"],
+          ["non_followers", "People who do not follow you"],
+          ["new_accounts", "New accounts"],
+        ], "Saved on the server as your interaction limit. Restricted and blocked accounts are always limited.");
+      case "hidden-words":
+        return <ContentPrivacyPanel />;
+      case "hide-story":
+        return realUser ? <HideStoryPanel /> : <p className="text-sm text-vk-text-alt dark:text-vk-dark-muted">Log in with a real account.</p>;
+      case "following-list":
+        return choicePanel("following_list_visibility", visibilityOptions, "Saved on the server and used for your following list visibility.");
+      case "liked-videos":
+        return choicePanel("liked_videos_visibility", visibilityOptions, "Saved on the server. Your own Likes list in Your activity is always private to you.");
+      case "viewers":
+        return switchPanel("profile_viewers", "Profile viewers", "When on, Dixlen can show profile viewer history where that surface exists. Saved on the server.");
+      case "display-share":
+        return switchPanel("display_profile_on_share", "Display profile when sharing links", "Controls whether shared Dixlen links include your profile preview. Saved on the server.");
+      case "downloads":
+        return switchPanel("downloads", "Allow downloads", "When off, download controls for your content are disabled for other people. Saved on the server.");
+      case "audience-control":
+        return choicePanel("default_audience", [
+          ["everyone", "Everyone"],
+          ["followers", "Your followers"],
+          ["close_friends", "Close Friends"],
+        ], "Your default audience for new content. You can still change audience when posting where the composer offers it.");
+      case "content-preferences":
+        return (
+          <div className="space-y-6">
+            <section>
+              <h3 className="mb-1 text-sm font-bold text-vk-text dark:text-vk-dark-text">Sensitive content</h3>
+              {choicePanel("sensitive_content", [
+                ["less", "Less", "Show less potentially sensitive content"],
+                ["standard", "Standard"],
+                ["more", "More", "Show more potentially sensitive content"],
+              ], "Saved on the server and used by suggested content.")}
+            </section>
+            {linkRows([
+              [sectionHref("activity-not-interested"), "Not interested", "Content you asked to see less of"],
+              [sectionHref("activity-interested"), "Interested", "Content you asked to see more of"],
+              [sectionHref("hidden-words"), "Hidden Words", "Words hidden from your feed"],
+            ])}
+          </div>
+        );
+      case "timeline":
+        return (
+          <div className="space-y-6">
+            <section>
+              <h3 className="mb-1 text-sm font-bold text-vk-text dark:text-vk-dark-text">Default feed</h3>
+              {choicePanel("default_feed", [
+                ["for_you", "For you"],
+                ["following", "Following"],
+                ["favorites", "Favorites"],
+              ], "Saved on the server. Following is chronological.")}
+            </section>
+            {switchPanel("chronological_feed", "Chronological feed", "Prefer newest first in feed surfaces that support it.")}
+          </div>
+        );
+      case "explore-settings":
+        return (
+          <div className="space-y-4">
+            {switchPanel("explore_personalized", "Personalized Explore", "Use your Interested and Not interested signals to tune Explore.")}
+            {linkRows([
+              ["/explore", "Open Explore", "See suggested reels"],
+              [sectionHref("activity-not-interested"), "Not interested", "Review and remove signals"],
+            ])}
+          </div>
+        );
+      case "captions":
+        return (
+          <div className="space-y-6">
+            {switchPanel("captions_enabled", "Show captions when available", "Videos without a caption track honestly show that no captions exist.")}
+            <section>
+              <h3 className="mb-1 text-sm font-bold text-vk-text dark:text-vk-dark-text">Caption size</h3>
+              {choicePanel("caption_size", [["small", "Small"], ["medium", "Medium"], ["large", "Large"]], "Saved on the server.")}
+            </section>
+          </div>
+        );
+      case "like-share-counts":
+        return switchPanel("like_share_counts", "Show like and share counts", "Saved on the server for post and reel count display.");
+      case "wallpaper":
+        return <WallpaperPanel />;
+      case "chat-controls":
+        return (
+          <div className="space-y-6">
+            {switchPanel("chat_enter_to_send", "Enter to send", "Saved on the server for chat composers that support it.")}
+            {switchPanel("chat_message_preview", "Message previews", "Show message text in chat list previews.")}
+            {linkRows([
+              [sectionHref("wallpaper"), "Wallpaper", "Default chat background"],
+              [sectionHref("chat-folders"), "Chat Folders", "Organize chats"],
+              [sectionHref("muted"), "Muted chats", "Chats you silenced"],
+              [sectionHref("content-privacy"), "Read receipts and presence", "Chat privacy controls"],
+              ["/messages", "Open Messages", "Your inbox"],
+            ])}
+          </div>
+        );
+      case "inbox-messaging":
+        return linkRows([
+          ["/messages", "Inbox", "All conversations"],
+          [sectionHref("messages-story-replies"), "Messages and story replies", "Who can reach you"],
+          [sectionHref("muted"), "Muted chats", "Silenced conversations"],
+          [sectionHref("chat-folders"), "Chat Folders", "Organize your inbox"],
+        ]);
+      case "time-wellbeing":
+        return (
+          <div className="space-y-5">
+            <p className="text-sm leading-6 text-vk-text-alt dark:text-vk-dark-muted">Set gentle limits for yourself. These are reminders, not locks.</p>
+            {([
+              ["daily_limit_minutes", "Daily limit (minutes)"],
+              ["break_reminder_minutes", "Break reminder every (minutes)"],
+            ] as const).map(([key, label]) => (
+              <label key={key} className="block">
+                <span className="dx-label">{label}</span>
+                <input type="number" min={0} max={1440} className="dx-input"
+                  value={Number(accountSettings?.[key] ?? 0)}
+                  disabled={!accountSettings}
+                  onChange={(e) => void updateAccountSetting(key, Math.max(0, Math.min(1440, Number(e.target.value) || 0)))} />
+                <span className="mt-1 block text-[13px] text-vk-text-alt dark:text-vk-dark-muted">0 means off.</span>
+              </label>
+            ))}
+            {switchPanel("quiet_hours", "Quiet hours", "Batch non-urgent notifications during quiet hours where supported.")}
+          </div>
+        );
+      case "contacts-location":
+        return (
+          <div className="space-y-6">
+            {switchPanel("contacts_sync", "Contacts sync", "Off by default. The web cannot read your phone contacts without the contact picker; turning this on only records your choice.")}
+            {switchPanel("location_sharing", "Location sharing", "Off by default. Location is only sent when you explicitly send it in a chat.")}
+            {linkRows([[sectionHref("device-permissions"), "Device permissions", "Camera, microphone, location and notifications"]])}
+          </div>
+        );
+      case "device-permissions":
+        return <DevicePermissionsPanel />;
+      case "website-permissions":
+        return (
+          <div className="space-y-5">
+            {switchPanel("external_link_warning", "Warn before opening external links", "Saved on the server for link-opening surfaces.")}
+            {linkRows([[sectionHref("device-permissions"), "Device permissions", "Browser permissions for Dixlen"]])}
+          </div>
+        );
+      case "offline-videos":
+        return realUser ? <OfflineVideosPanel /> : <p className="text-sm text-vk-text-alt dark:text-vk-dark-muted">Log in with a real account.</p>;
+      case "free-space":
+        return <FreeSpacePanel />;
+      case "history":
+      case "activity-center":
+        return <YourActivityPanel />;
+      case "archiving-downloading":
+        return linkRows([
+          [sectionHref("archive"), "Archived", "Hidden posts and reels"],
+          [sectionHref("export-data"), "Download your data", "Export your account as JSON"],
+          [sectionHref("offline-videos"), "Offline videos", "Download your reels"],
+        ]);
+      case "security-access":
+        return linkRows([
+          [sectionHref("change-password"), "Change password", "Signs out every other device"],
+          [sectionHref("two-factor"), "Two-factor authentication", "Authenticator app code"],
+          [sectionHref("recovery-code"), "Recovery code", "The way back in if you forget your password"],
+          [sectionHref("devices"), "Devices", "Sessions and account activity"],
+          [sectionHref("key-backup"), "Message key backup", "Encrypted backup of your chat key"],
+        ]);
+      case "general":
+      case "display":
+        return linkRows([
+          [sectionHref("appearance"), "Appearance", theme === "dark" ? "Dark" : "Light"],
+          [sectionHref("language"), "Language", "English · Persian coming soon"],
+          [sectionHref("accessibility"), "Accessibility", "Motion, text size and contrast"],
+          [sectionHref("playback"), "Playback and data", "Autoplay, quality and data saver"],
+        ]);
+      case "ask-question":
+        return <SupportPanel kind="question" />;
+      case "feedback":
+        return <SupportPanel kind="feedback" />;
+      case "report-problem":
+        return <SupportPanel kind="problem" />;
+      case "privacy-center":
+        return linkRows([
+          ["/privacy-dashboard", "Privacy dashboard", "Which chats are encrypted and what metadata exists"],
+          ["/privacy", "Privacy policy", "What Dixlen stores and why"],
+          [sectionHref("privacy"), "Profile privacy", isPrivate ? "Private account" : "Public account"],
+          [sectionHref("export-data"), "Download your data", "Export your account"],
+        ]);
+      case "terms":
+        return linkRows([
+          ["/terms", "Terms of Service", "Rules for using Dixlen"],
+          ["/guidelines", "Community guidelines", "What is allowed here"],
+          ["/privacy", "Privacy policy", "Your data and controls"],
+        ]);
+      case "profile-status":
+        return (
+          <div className="space-y-3 text-sm leading-6 text-vk-text-alt dark:text-vk-dark-muted">
+            <p><strong className="text-vk-text dark:text-vk-dark-text">Account:</strong> @{user.username}{isGuest ? " · guest account" : ""}</p>
+            <p><strong className="text-vk-text dark:text-vk-dark-text">Visibility:</strong> {isPrivate === null ? "Loading…" : isPrivate ? "Private" : "Public"}</p>
+            <p>No restrictions are recorded on this account in Dixlen. If that changes, this page is where the reason and appeal path will appear.</p>
+            {linkRows([[sectionHref("privacy"), "Profile privacy", "Who can see your content"]])}
+          </div>
+        );
       default:
         return null;
     }
@@ -2687,9 +3232,6 @@ function SettingsInner() {
       </button>
     );
   };
-
-  const displayName = realProfile?.display_name ?? user.display_name ?? user.username;
-  const bio = realProfile?.bio ?? user.bio;
 
   const confirmDialog = confirmAction && (
       <div
@@ -2793,6 +3335,20 @@ function SettingsInner() {
         break;
       }
     }
+    if (!panelView && section.startsWith("activity-")) {
+      const labels: Record<string, string> = {
+        "activity-likes": "Likes", "activity-comments": "Comments",
+        "activity-reposts": "Reposts", "activity-tags": "Tags",
+        "activity-sticker-responses": "Sticker responses",
+        "activity-reviews": "Reviews",
+        "activity-recently-deleted": "Recently deleted",
+        "activity-archived": "Archived", "activity-posts": "Posts",
+        "activity-reels": "Reels", "activity-highlights": "Highlights",
+        "activity-not-interested": "Not interested",
+        "activity-interested": "Interested",
+      };
+      panelView = { panel: section, title: labels[section] ?? "Your activity", parent: "account" };
+    }
     if (!panelView) {
       for (const extra of extraSections) {
         const row = extra.rows.find((r) => r.panel === section);
@@ -2884,41 +3440,6 @@ function SettingsInner() {
         />
       </div>
 
-      {!q && (
-        <div className="mt-4 flex items-center gap-3.5 rounded-[16px] border border-vk-divider bg-vk-violet-soft px-4 py-4 dark:border-vk-dark-border dark:bg-vk-dark-card">
-          <button
-            type="button"
-            onClick={() => (realUser ? setEditOpen(true) : router.push("/profile"))}
-            aria-label={`Edit profile for ${displayName}`}
-            className="flex min-w-0 flex-1 items-center gap-3.5 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-vk-violet rounded-[12px]"
-          >
-            <Avatar
-              username={user.username}
-              displayName={displayName}
-              avatarUrl={realProfile?.avatar_url ?? user.avatar_url}
-              size="lg" pixelSize={64} ring={false}
-            />
-            <span className="min-w-0 flex-1">
-              <span className="block truncate text-[18px] font-bold leading-6 text-vk-text dark:text-vk-dark-text">{displayName}</span>
-              <span className="block truncate text-[14px] font-medium text-vk-violet-ink dark:text-vk-violet-light">@{user.username}</span>
-              {bio ? (
-                <span className="mt-0.5 block truncate text-[13px] text-vk-text-alt dark:text-vk-dark-muted">{bio}</span>
-              ) : (
-                <span className="mt-0.5 block truncate text-[13px] text-vk-text-alt dark:text-vk-dark-muted">
-                  {realUser && isPrivate !== null ? (isPrivate ? "Private account" : "Public account") : "Your Dixlen account"}
-                </span>
-              )}
-            </span>
-          </button>
-          <button
-            type="button"
-            onClick={() => (realUser ? setEditOpen(true) : router.push("/profile"))}
-            className="dx-btn dx-btn-primary min-h-11 shrink-0 px-4"
-          >
-            Edit
-          </button>
-        </div>
-      )}
 
       {q ? (
         searchRows.length === 0 ? (

@@ -552,3 +552,138 @@ export async function syncPrivacyPrefs(prefs: {
     return false;
   }
 }
+
+// --- Account settings + Your activity (migration 0036) ----------------
+export type AccountSettings = Record<string, unknown> & {
+  comments_audience: string;
+  mentions_audience: string;
+  direct_messages: string;
+  story_replies: string;
+  reuse_content: boolean;
+  downloads: boolean;
+  following_list_visibility: string;
+  liked_videos_visibility: string;
+  profile_viewers: boolean;
+  display_profile_on_share: boolean;
+  contacts_sync: boolean;
+  location_sharing: boolean;
+  default_audience: string;
+  like_share_counts: boolean;
+  hide_story_from: string[];
+  limit_interactions: string;
+  sensitive_content: string;
+  default_feed: string;
+  chronological_feed: boolean;
+  explore_personalized: boolean;
+  daily_limit_minutes: number;
+  break_reminder_minutes: number;
+  quiet_hours: boolean;
+  chat_enter_to_send: boolean;
+  chat_message_preview: boolean;
+  notification_sound: boolean;
+  notification_badge: boolean;
+  media_auto_download: string;
+  captions_enabled: boolean;
+  caption_size: string;
+  external_link_warning: boolean;
+};
+
+export async function getAccountSettings(): Promise<AccountSettings> {
+  const res = await request<{ settings: AccountSettings }>("/me/settings");
+  return res.settings;
+}
+
+export async function setAccountSettings(
+  patch: Record<string, unknown>,
+): Promise<AccountSettings> {
+  const res = await request<{ settings: AccountSettings }>("/me/settings", {
+    method: "PATCH",
+    body: patch,
+  });
+  return res.settings;
+}
+
+export interface ActivityItem {
+  id: string;
+  type: string;
+  title: string;
+  subtitle?: string;
+  username?: string;
+  media_url?: string | null;
+  created_at: number;
+  post_id?: string;
+  conversation_id?: string;
+  rating?: number;
+  post?: {
+    id: string;
+    kind: string;
+    caption?: string;
+    media_url?: string | null;
+    poster_url?: string | null;
+    author?: { username?: string };
+  };
+}
+
+export async function getActivity(kind: string): Promise<ActivityItem[]> {
+  const res = await request<{ items: ActivityItem[] }>(
+    `/me/activity/${encodeURIComponent(kind)}?limit=100`,
+  );
+  return (res.items ?? []).map((item) => ({
+    ...item,
+    media_url: realAvatarUrl(item.media_url),
+    post: item.post
+      ? {
+          ...item.post,
+          media_url: realAvatarUrl(item.post.media_url),
+          poster_url: realAvatarUrl(item.post.poster_url),
+        }
+      : undefined,
+  }));
+}
+
+export async function archivePost(id: string, archived: boolean) {
+  return request(`/posts/${encodeURIComponent(id)}/archive`, {
+    method: "POST",
+    body: { archived },
+  });
+}
+export async function restorePost(id: string) {
+  return request(`/posts/${encodeURIComponent(id)}/restore`, { method: "POST", body: {} });
+}
+export async function permanentlyDeletePost(id: string) {
+  return request(`/posts/${encodeURIComponent(id)}?permanent=1`, { method: "DELETE" });
+}
+export async function setContentFeedback(
+  id: string,
+  signal: "interested" | "not_interested" | null,
+) {
+  return request(`/posts/${encodeURIComponent(id)}/feedback`, {
+    method: "POST",
+    body: { signal },
+  });
+}
+export async function listRestricted(): Promise<SettingsUser[]> {
+  const res = await request<{ restricted: SettingsUser[] }>("/me/restricted");
+  return (res.restricted ?? []).map(withAvatar);
+}
+export async function setRestricted(username: string, restricted: boolean) {
+  return request("/me/restricted", {
+    method: restricted ? "POST" : "DELETE",
+    body: { username: username.trim().toLowerCase().replace(/^@/, "") },
+  });
+}
+export async function sendSupportFeedback(
+  kind: "question" | "feedback" | "problem",
+  body: string,
+) {
+  return request("/me/support-feedback", { method: "POST", body: { kind, body } });
+}
+export async function saveReview(username: string, rating: number, body: string) {
+  return request("/me/reviews", {
+    method: "POST",
+    body: { username: username.trim().toLowerCase().replace(/^@/, ""), rating, body },
+  });
+}
+export async function deleteReview(id: string) {
+  return request(`/me/reviews/${encodeURIComponent(id)}`, { method: "DELETE" });
+}
