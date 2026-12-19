@@ -1,4 +1,5 @@
 @import "tailwindcss";
+@import "./design-tokens.css";
 
 /* Class-based dark mode (toggled by adding `.dark` to <html>). */
 @custom-variant dark (&:where(.dark, .dark *));
@@ -33,16 +34,16 @@
   --font-display: var(--font-inter), ui-sans-serif, system-ui, sans-serif;
 
   /* Violet, the only primary accent */
-  --color-vk-violet: #615dfa;
-  --color-vk-violet-hover: #504ce0;
-  --color-vk-violet-dark: #45437f;
-  --color-vk-violet-soft: #eeeeff;
+  --color-vk-violet: var(--dixlen-color-accent);
+  --color-vk-violet-hover: var(--dixlen-color-accent-hover);
+  --color-vk-violet-dark: var(--dixlen-color-accent-dark);
+  --color-vk-violet-soft: var(--dixlen-color-accent-soft);
   /* Violet as TEXT: brand #615dfa is only 4.14:1 on the dark bg and
      4.11:1 on violet-soft, below WCAG AA for normal text. Ink is
      7.15:1 on white / 6.24:1 on violet-soft; light is 8.5:1 on the
      dark bg / 7.13:1 on dark-alt. Use these for violet text/links. */
-  --color-vk-violet-ink: #453fd6;
-  --color-vk-violet-light: #a5a1ff;
+  --color-vk-violet-ink: var(--dixlen-color-accent-ink);
+  --color-vk-violet-light: var(--dixlen-color-accent-light);
   /* Cyan: legacy token only, not a second accent */
   --color-vk-cyan: #23d2e2;
   --color-vk-cyan-hover: #1bc5d4;
@@ -51,28 +52,28 @@
   /* Red (destructive / error): #c81e2b is >= 4.5:1 as text on
      every light surface incl. red-50/100, and white on it is 5.71:1.
      On dark surfaces use error-light instead (see below). */
-  --color-vk-red: #c81e2b;
-  --color-vk-red-hover: #b91f2c;
+  --color-vk-red: var(--dixlen-color-danger);
+  --color-vk-red-hover: var(--dixlen-color-danger-hover);
   /* Surfaces, light */
-  --color-vk-bg: #fafafa;
-  --color-vk-card: #ffffff;
-  --color-vk-card-alt: #f5f5f7;
-  --color-vk-highlight: #f0f0f3;
-  --color-vk-hover: #e9e9ee;
+  --color-vk-bg: var(--dixlen-color-bg);
+  --color-vk-card: var(--dixlen-color-surface);
+  --color-vk-card-alt: var(--dixlen-color-surface-alt);
+  --color-vk-highlight: var(--dixlen-color-highlight);
+  --color-vk-hover: var(--dixlen-color-surface-hover);
   /* Text, light (all AA on white / bg) */
-  --color-vk-text: #17171c;
-  --color-vk-text-alt: #4f525e;
-  --color-vk-text-alt2: #646874;
+  --color-vk-text: var(--dixlen-color-text);
+  --color-vk-text-alt: var(--dixlen-color-text-muted);
+  --color-vk-text-alt2: var(--dixlen-color-text-faint);
   /* Lines, light */
-  --color-vk-border: #e2e2e8;
-  --color-vk-divider: #ececf0;
+  --color-vk-border: var(--dixlen-color-border);
+  --color-vk-divider: var(--dixlen-color-divider);
   /* Progress */
-  --color-vk-progress-track: #e6e6ec;
+  --color-vk-progress-track: var(--dixlen-color-progress-track);
   /* Status */
-  --color-vk-error: #c81e2b;
+  --color-vk-error: var(--dixlen-color-danger);
   /* Error text on dark surfaces (#c81e2b is ~3.4:1 there). */
-  --color-vk-error-light: #ff8a94;
-  --color-vk-online: #1a9e4b;
+  --color-vk-error-light: var(--dixlen-color-danger);
+  --color-vk-online: var(--dixlen-color-success);
   /* Social brand colours (auth/share surfaces only) */
   --color-vk-fb: #3763d2;
   --color-vk-twitter: #1abcff;
@@ -82,13 +83,13 @@
   --color-vk-patreon: #ff7a51;
   --color-vk-discord: #7289da;
   /* Dark mode, first-class */
-  --color-vk-dark-bg: #0c0c0f;
-  --color-vk-dark-card: #141419;
-  --color-vk-dark-alt: #1f1f26;
-  --color-vk-dark-border: #282830;
-  --color-vk-dark-text: #f2f2f4;
-  --color-vk-dark-muted: #b8b8c2;
-  --color-vk-dark-muted2: #9696a2;
+  --color-vk-dark-bg: var(--dixlen-color-bg);
+  --color-vk-dark-card: var(--dixlen-color-surface);
+  --color-vk-dark-alt: var(--dixlen-color-surface-alt);
+  --color-vk-dark-border: var(--dixlen-color-border);
+  --color-vk-dark-text: var(--dixlen-color-text);
+  --color-vk-dark-muted: var(--dixlen-color-text-muted);
+  --color-vk-dark-muted2: var(--dixlen-color-text-faint);
 
   /* Shadows: surfaces are flat; only floating menus/dialogs lift. */
   --shadow-vk-card: 0 1px 2px 0 rgba(16, 17, 20, 0.04);
@@ -100,8 +101,8 @@
   --shadow-vk-btn-red: 0 0 #0000;
   --shadow-vk-btn-dark: 0 0 #0000;
 
-  --radius-vk-card: 14px;
-  --radius-vk-btn: 10px;
+  --radius-vk-card: var(--dixlen-radius-card);
+  --radius-vk-btn: var(--dixlen-radius-control);
 }
 
 /* NOTE: body background/color come from the Tailwind classes on <body> in
@@ -1138,67 +1139,67 @@ body{font-variant-numeric:tabular-nums}
    Semantic layer over the vk-* palette above: new code should read
    --dx-* (theme-aware) instead of hard-coding hex, while existing
    vk-* Tailwind classes keep resolving unchanged. Full reference:
-   docs/design-tokens.md (repo root). Additive only — nothing above
+   design/README.md (repo root); values are generated from design/tokens.json. Additive only — nothing above
    is redefined except where a state was previously missing.
    ================================================================== */
 :root {
   /* Colour, semantic (light). Values alias the @theme palette so
      there is still exactly one source for each hue. */
-  --dx-bg: var(--color-vk-bg);
-  --dx-surface: var(--color-vk-card);
-  --dx-surface-alt: var(--color-vk-card-alt);
-  --dx-surface-hover: var(--color-vk-hover);
-  --dx-text: var(--color-vk-text);
-  --dx-text-muted: var(--color-vk-text-alt);
-  --dx-text-faint: var(--color-vk-text-alt2);
-  --dx-border: var(--color-vk-border);
-  --dx-divider: var(--color-vk-divider);
-  --dx-accent: var(--color-vk-violet);
-  --dx-accent-hover: var(--color-vk-violet-hover);
-  --dx-accent-ink: var(--color-vk-violet-ink);
-  --dx-accent-soft: var(--color-vk-violet-soft);
+  --dx-bg: var(--dixlen-color-bg);
+  --dx-surface: var(--dixlen-color-surface);
+  --dx-surface-alt: var(--dixlen-color-surface-alt);
+  --dx-surface-hover: var(--dixlen-color-surface-hover);
+  --dx-text: var(--dixlen-color-text);
+  --dx-text-muted: var(--dixlen-color-text-muted);
+  --dx-text-faint: var(--dixlen-color-text-faint);
+  --dx-border: var(--dixlen-color-border);
+  --dx-divider: var(--dixlen-color-divider);
+  --dx-accent: var(--dixlen-color-accent);
+  --dx-accent-hover: var(--dixlen-color-accent-hover);
+  --dx-accent-ink: var(--dixlen-color-accent-ink);
+  --dx-accent-soft: var(--dixlen-color-accent-soft);
   --dx-on-accent: #ffffff;
-  --dx-danger: var(--color-vk-red);
-  --dx-danger-hover: var(--color-vk-red-hover);
+  --dx-danger: var(--dixlen-color-danger);
+  --dx-danger-hover: var(--dixlen-color-danger-hover);
   --dx-danger-soft: #fdf0f1;
   --dx-on-danger: #ffffff;
-  --dx-success: var(--color-vk-online);
-  --dx-focus: var(--color-vk-violet);
+  --dx-success: var(--dixlen-color-success);
+  --dx-focus: var(--dixlen-color-accent);
 
   /* Type scale. Body is 15px (0.9375rem, set on body above);
      secondary 13px; titles 20-24px. Line heights pair with sizes. */
-  --dx-text-xs: 0.75rem;       /* 12px captions, badges */
-  --dx-text-sm: 0.8125rem;     /* 13px secondary */
-  --dx-text-base: 0.9375rem;   /* 15px body */
-  --dx-text-md: 1rem;          /* 16px emphasised body / inputs */
-  --dx-text-lg: 1.125rem;      /* 18px card titles */
-  --dx-text-xl: 1.25rem;       /* 20px page titles */
-  --dx-text-2xl: 1.5rem;       /* 24px large page titles */
+  --dx-text-xs: var(--dixlen-type-caption);       /* 12px captions, badges */
+  --dx-text-sm: var(--dixlen-type-secondary);     /* 13px secondary */
+  --dx-text-base: var(--dixlen-type-body);   /* 15px body */
+  --dx-text-md: var(--dixlen-type-body-emphasis);          /* 16px emphasised body / inputs */
+  --dx-text-lg: var(--dixlen-type-card-title);      /* 18px card titles */
+  --dx-text-xl: var(--dixlen-type-page-title);       /* 20px page titles */
+  --dx-text-2xl: var(--dixlen-type-large-title);       /* 24px large page titles */
   --dx-text-display: clamp(1.75rem, 5vw, 2.5rem);
-  --dx-leading-tight: 1.2;
-  --dx-leading-snug: 1.35;
-  --dx-leading-body: 1.5;
-  --dx-weight-regular: 400;
-  --dx-weight-medium: 500;
-  --dx-weight-semibold: 600;
-  --dx-weight-bold: 700;
+  --dx-leading-tight: var(--dixlen-type-leading-tight);
+  --dx-leading-snug: var(--dixlen-type-leading-snug);
+  --dx-leading-body: var(--dixlen-type-leading-body);
+  --dx-weight-regular: var(--dixlen-type-weight-regular);
+  --dx-weight-medium: var(--dixlen-type-weight-medium);
+  --dx-weight-semibold: var(--dixlen-type-weight-semibold);
+  --dx-weight-bold: var(--dixlen-type-weight-bold);
 
   /* Spacing, 4px base. */
-  --dx-space-1: 0.25rem;
-  --dx-space-2: 0.5rem;
-  --dx-space-3: 0.75rem;
-  --dx-space-4: 1rem;
-  --dx-space-5: 1.25rem;
-  --dx-space-6: 1.5rem;
-  --dx-space-8: 2rem;
-  --dx-space-10: 2.5rem;
-  --dx-space-12: 3rem;
+  --dx-space-1: var(--dixlen-space-1);
+  --dx-space-2: var(--dixlen-space-2);
+  --dx-space-3: var(--dixlen-space-3);
+  --dx-space-4: var(--dixlen-space-4);
+  --dx-space-5: var(--dixlen-space-5);
+  --dx-space-6: var(--dixlen-space-6);
+  --dx-space-8: var(--dixlen-space-8);
+  --dx-space-10: var(--dixlen-space-10);
+  --dx-space-12: var(--dixlen-space-12);
 
   /* Radius + elevation (flat surfaces; only floating layers lift). */
-  --dx-radius-control: 10px;
-  --dx-radius-card: 14px;
-  --dx-radius-sheet: 20px;
-  --dx-radius-pill: 999px;
+  --dx-radius-control: var(--dixlen-radius-control);
+  --dx-radius-card: var(--dixlen-radius-card);
+  --dx-radius-sheet: var(--dixlen-radius-sheet);
+  --dx-radius-pill: var(--dixlen-radius-pill);
   --dx-shadow-card: var(--shadow-vk-card);
   --dx-shadow-over: var(--shadow-vk-over);
 
@@ -1211,12 +1212,12 @@ body{font-variant-numeric:tabular-nums}
   --dx-z-skip: 100;
 
   /* Motion durations (easings: --dx-ease / --dx-spring* above). */
-  --dx-duration-fast: 120ms;
-  --dx-duration-base: 180ms;
-  --dx-duration-slow: 320ms;
+  --dx-duration-fast: var(--dixlen-motion-fast-ms);
+  --dx-duration-base: var(--dixlen-motion-base-ms);
+  --dx-duration-slow: var(--dixlen-motion-slow-ms);
 
   /* Minimum touch target for primary controls. */
-  --dx-touch: 2.75rem;
+  --dx-touch: var(--dixlen-component-touch-target);
 }
 .dark {
   --dx-bg: var(--color-vk-dark-bg);
@@ -1289,11 +1290,11 @@ body{font-variant-numeric:tabular-nums}
   box-shadow: none;
 }
 .dx-btn-destructive {
-  background: var(--color-vk-red);
+  background: var(--dixlen-color-danger);
   color: #ffffff;
 }
 .dx-btn-destructive:hover:not(:disabled):not([aria-disabled="true"]) {
-  background: var(--color-vk-red-hover);
+  background: var(--dixlen-color-danger-hover);
 }
 .dx-btn-destructive:active:not(:disabled):not([aria-disabled="true"]) {
   transform: scale(0.965);

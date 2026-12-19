@@ -104,6 +104,7 @@ dixlen/
 ├── backend-cloudflare/   Cloudflare Worker API + D1 migrations + Durable Objects (production)
 ├── frontend/             Next.js 16 App Router + React 19 + Tailwind (static export → GitHub Pages)
 ├── backend/              Rust (Axum) + PostgreSQL — legacy, not production; possible future VPS path
+├── design/               Shared web/Android design tokens + parity checklist
 ├── docs/                 ADRs (docs/adr/), self-hosting guide, security architecture, design reference
 ├── scripts/              DB backup + seed scripts
 └── .github/workflows/    CI: build the frontend export and deploy it to GitHub Pages

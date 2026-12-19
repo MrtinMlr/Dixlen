@@ -7,7 +7,9 @@
     "build": "node scripts/generate-icons.mjs && next build",
     "build:demo": "node scripts/build-demo.mjs",
     "start": "next start",
-    "lint": "eslint"
+    "lint": "eslint",
+    "design:tokens": "node ../design/generate.mjs --target=web",
+    "design:check": "node ../design/generate.mjs --target=web --check"
   },
   "dependencies": {
     "gifenc": "^1.0.3",
