@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { usePathname } from "next/navigation";
+import { usePathname, useRouter } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
 import { useAuth } from "../lib/auth";
 import { useTheme } from "../lib/theme";
@@ -83,6 +83,7 @@ const MORE_LINKS = MORE_GROUPS.flatMap((g) => g.links);
 
 export function SideRail() {
   const { user } = useAuth();
+  const router = useRouter();
   const pathname = normalizePathname(usePathname());
   const { messages, notifications } = useUnread();
   const [createOpen, setCreateOpen] = useState(false);
@@ -410,6 +411,17 @@ export function SideRail() {
           <Link
             href={profileHref(user.username)}
             prefetch
+            onClick={(e) => {
+              // Explicit push, not just the Link: the profile page
+              // rewrites the address bar to /@username with
+              // replaceState, which can leave the router believing
+              // it is already on /u/?username= and swallow this tap
+              // after leaving the profile (Martin, 2026-12-19).
+              if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+              e.preventDefault();
+              prefetchProfileBundle(user.username);
+              router.push(profileHref(user.username));
+            }}
             onPointerDown={() => prefetchProfileBundle(user.username)}
             onMouseEnter={() => prefetchProfileBundle(user.username)}
             aria-label="Profile"

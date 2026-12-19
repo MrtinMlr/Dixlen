@@ -12,6 +12,7 @@ import { BootSplash } from "./BootSplash";
 import { normalizePathname } from "../lib/pathname";
 import { getRealToken } from "../lib/real-api";
 import { loginHref } from "../lib/login-href";
+import { profileHref } from "../lib/profile-link";
 import { GuestBanner } from "./GuestBanner";
 
 // Shared shell (2026-12-06 rebuild): a slim top bar on EVERY app
@@ -87,7 +88,14 @@ export function Shell({ children }: { children: React.ReactNode }) {
 
   useEffect(() => {
     if (!user || window.innerWidth >= 1024) return;
-    const pages = ["/", "/reels", "/messages", "/search", `/@${user.username}`];
+    // Profile must use the real static route (/u/?username=), like the
+    // bottom nav: /@username is not an exported route, so pushing it
+    // fell into the 404 page, full-reloaded the app (the 1-2s
+    // loading Martin saw swiping in from Search) and left the router
+    // desynced from the address bar, which then swallowed bottom-nav
+    // profile taps. The address bar still shows /@username via the
+    // canonical rewrite on the profile page itself.
+    const pages = ["/", "/reels", "/messages", "/search", profileHref(user.username)];
     const current = pathname === "/" || pathname === "/feed" ? 0
       : pathname === "/reels" ? 1
       : pathname === "/messages" ? 2
