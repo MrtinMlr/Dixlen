@@ -410,7 +410,7 @@ export function Shell({ children }: { children: React.ReactNode }) {
           className={`mx-auto w-full min-w-0 max-w-[1120px] overflow-x-clip px-4 pt-4 sm:px-6 lg:pb-12 lg:pt-6 2xl:max-w-[1280px] ${
             isThread
               ? "pb-0"
-              : "pb-[calc(4.5rem+env(safe-area-inset-bottom))]"
+              : "pb-[calc(3.5rem+env(safe-area-inset-bottom))]"
           }`}
         >
           {/* Not inside a chat thread: it is full-height and its

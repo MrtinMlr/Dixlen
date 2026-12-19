@@ -47,6 +47,7 @@ import {
   IconPause,
   IconLockSmall,
   IconLockOff,
+  IconMusic,
 } from "../../components/icons";
 export { IconForward, IconCopy, IconDownload, IconFileDoc, IconLocationPin, IconPlay, IconPause, IconLockSmall, IconLockOff };
 import { EMOJI_LIST, REACTION_EMOJIS } from "../../components/StickerPanel";
@@ -75,6 +76,7 @@ import {
   listStickerPacks,
   realAvatarUrl,
   realMediaUrl,
+  realListConversations,
   type StickerPack,
   type RealPostSummary,
   type SavedGif,
@@ -1192,14 +1194,17 @@ export function SwipeToReply({
 }
 
 // --- Attach sheet --------------------------------------------------------
-// Telegram's attach sheet (Martin, 2026-12-19): Gallery is the
-// in-app media library grid — camera tile, Recents, photos AND
-// videos, multi-select with order badges, crop/edit per photo,
-// caption + send — with Gallery / File / Location / Contact tabs
-// pinned at the bottom. Location and Contact are honestly
-// labelled not connected.
+// Telegram's attach sheet (Martin, 2026-12-19): floating pill tabs
+// Gallery / File / Location / Contact / Music. Permissions are asked
+// on demand, exactly when a tab is opened: the browser prompt for
+// location, the contact picker where the browser has one, and the
+// native device picker for gallery/music (the web cannot read the
+// whole phone gallery or music library; the user picks, and picks
+// stay in the in-app library). Contact falls back to Dixlen chats.
 
-type AttachTab = "gallery" | "file" | "location" | "contact";
+type AttachTab = "gallery" | "file" | "location" | "contact" | "music";
+
+interface DeviceContact { name?: string[]; tel?: string[]; email?: string[] }
 
 export function AttachSheet({
   open,
@@ -1208,14 +1213,15 @@ export function AttachSheet({
   onClose,
   onSendImages,
   onSendFiles,
+  onSendText,
 }: {
   open: boolean;
   busy?: boolean;
-  /** Shown at the top, e.g. media is not end-to-end encrypted. */
   mediaWarning?: string;
   onClose: () => void;
   onSendImages: (files: File[], caption: string) => void;
   onSendFiles: (files: File[]) => void;
+  onSendText: (text: string) => void;
 }) {
   const [tab, setTab] = useState<AttachTab>("gallery");
   const [selected, setSelected] = useState<PickedMedia[]>([]);
@@ -1223,6 +1229,19 @@ export function AttachSheet({
   const [files, setFiles] = useState<File[]>([]);
   const [caption, setCaption] = useState("");
   const fileInput = useRef<HTMLInputElement>(null);
+  const musicInput = useRef<HTMLInputElement>(null);
+  const [music, setMusic] = useState<File[]>([]);
+  const [musicQuery, setMusicQuery] = useState("");
+  const [playingIdx, setPlayingIdx] = useState<number | null>(null);
+  const audioRef = useRef<HTMLAudioElement | null>(null);
+  const [loc, setLoc] = useState<{ lat: number; lng: number; acc: number } | null>(null);
+  const [locState, setLocState] = useState<"idle" | "asking" | "denied" | "error">("idle");
+  const [liveUntil, setLiveUntil] = useState<number | null>(null);
+  const liveWatch = useRef<number | null>(null);
+  const liveTimer = useRef<ReturnType<typeof setInterval> | null>(null);
+  const [contactQuery, setContactQuery] = useState("");
+  const [chats, setChats] = useState<{ name: string; username: string }[]>([]);
+  const [contactNote, setContactNote] = useState("");
 
   useEffect(() => {
     if (open) {
@@ -1231,19 +1250,103 @@ export function AttachSheet({
       setEditing(null);
       setFiles([]);
       setCaption("");
+      setLoc(null);
+      setLocState("idle");
+      setContactNote("");
     }
-  }, [open ]);
+  }, [open]);
 
+  const askLocation = () => {
+    if (!("geolocation" in navigator)) { setLocState("error"); return; }
+    setLocState("asking");
+    navigator.geolocation.getCurrentPosition(
+      (p) => {
+        setLoc({ lat: p.coords.latitude, lng: p.coords.longitude, acc: p.coords.accuracy });
+        setLocState("idle");
+      },
+      (e) => setLocState(e.code === e.PERMISSION_DENIED ? "denied" : "error"),
+      { enableHighAccuracy: true, timeout: 15000 },
+    );
+  };
+
+  const stopLive = () => {
+    if (liveWatch.current !== null) navigator.geolocation.clearWatch(liveWatch.current);
+    if (liveTimer.current) clearInterval(liveTimer.current);
+    liveWatch.current = null;
+    liveTimer.current = null;
+    setLiveUntil(null);
+  };
+
+  const startLive = (minutes: number) => {
+    if (!loc) return;
+    const until = Date.now() + minutes * 60000;
+    setLiveUntil(until);
+    onSendText(`📍 Live location for ${minutes} min\nhttps://maps.google.com/?q=${loc.lat},${loc.lng}`);
+    let latest = loc;
+    liveWatch.current = navigator.geolocation.watchPosition(
+      (p) => { latest = { lat: p.coords.latitude, lng: p.coords.longitude, acc: p.coords.accuracy }; },
+      () => undefined,
+      { enableHighAccuracy: true },
+    );
+    liveTimer.current = setInterval(() => {
+      if (Date.now() >= until) { stopLive(); return; }
+      onSendText(`📍 Live location update\nhttps://maps.google.com/?q=${latest.lat},${latest.lng}`);
+    }, 120000);
+    onClose();
+  };
+
+  const openTab = (t: AttachTab) => {
+    setTab(t);
+    if (t === "location" && !loc && locState === "idle") askLocation();
+    if (t === "contact" && chats.length === 0) {
+      realListConversations()
+        .then((list) => setChats(list
+          .filter((c) => c.other_username)
+          .map((c) => ({ name: c.other_display_name || c.other_username!, username: c.other_username! }))))
+        .catch(() => undefined);
+    }
+  };
+
+  const pickDeviceContact = async () => {
+    const nav = navigator as Navigator & {
+      contacts?: { select: (props: string[], opts?: { multiple?: boolean }) => Promise<DeviceContact[]> };
+    };
+    if (!nav.contacts?.select) {
+      setContactNote("This browser has no contact picker, so your Dixlen chats are shown below.");
+      return;
+    }
+    try {
+      const picked = await nav.contacts.select(["name", "tel", "email"], { multiple: false });
+      const c = picked[0];
+      if (!c) return;
+      const lines = [c.name?.[0], c.tel?.[0], c.email?.[0]].filter(Boolean);
+      if (lines.length) { onSendText(`👤 ${lines.join("\n")}`); onClose(); }
+    } catch {
+      setContactNote("Contact access was not given. Your Dixlen chats are shown below.");
+    }
+  };
 
   if (!open) return null;
 
-
   const tabs: { key: AttachTab; label: string; icon: ReactNode }[] = [
-    { key: "gallery", label: "Gallery", icon: <IconGallery className="h-5 w-5 shrink-0" /> },
-    { key: "file", label: "File", icon: <IconAttach className="h-5 w-5 shrink-0" /> },
-    { key: "location", label: "Location", icon: <IconLocationPin className="h-5 w-5 shrink-0" /> },
-    { key: "contact", label: "Contact", icon: <IconUser className="h-5 w-5 shrink-0" /> },
+    { key: "gallery", label: "Gallery", icon: <IconGallery className="h-6 w-6" /> },
+    { key: "file", label: "File", icon: <IconFileDoc className="h-6 w-6" /> },
+    { key: "location", label: "Location", icon: <IconLocationPin className="h-6 w-6" /> },
+    { key: "contact", label: "Contact", icon: <IconUser className="h-6 w-6" /> },
+    { key: "music", label: "Music", icon: <IconMusic className="h-6 w-6" /> },
   ];
+
+  const searchRow = (value: string, set: (v: string) => void, ph: string) => (
+    <label className="mt-3 flex h-12 items-center gap-2 rounded-full bg-vk-highlight px-4 dark:bg-vk-dark-alt">
+      <IconSearch className="h-5 w-5 shrink-0 text-vk-text-alt2 dark:text-vk-dark-muted2" />
+      <input value={value} onChange={(e) => set(e.target.value)} placeholder={ph} aria-label={ph}
+        className="min-w-0 flex-1 bg-transparent text-base text-vk-text outline-none placeholder:text-vk-text-alt2 dark:text-vk-dark-text dark:placeholder:text-vk-dark-muted2" />
+    </label>
+  );
+
+  const shownChats = chats.filter((c) =>
+    `${c.name} ${c.username}`.toLowerCase().includes(contactQuery.trim().toLowerCase()));
+  const shownMusic = music.filter((f) => f.name.toLowerCase().includes(musicQuery.trim().toLowerCase()));
 
   return (
     <Sheet label="Attach" onClose={onClose}>
@@ -1254,11 +1357,8 @@ export function AttachSheet({
         </button>
       </div>
 
-      {mediaWarning && (
-        <p
-          role="note"
-          className="mt-3 flex items-start gap-2 rounded-[16px] bg-amber-50 px-4 py-3 text-[13px] font-medium leading-5 text-amber-900 dark:bg-amber-950/50 dark:text-amber-100"
-        >
+      {mediaWarning && tab === "gallery" && (
+        <p role="note" className="mt-3 flex items-start gap-2 rounded-[16px] bg-amber-50 px-4 py-3 text-[13px] font-medium leading-5 text-amber-900 dark:bg-amber-950/50 dark:text-amber-100">
           <IconLockOff className="mt-0.5 h-4 w-4 shrink-0" />
           <span>{mediaWarning}</span>
         </p>
@@ -1266,139 +1366,252 @@ export function AttachSheet({
 
       {tab === "gallery" && (
         <div className="mt-2">
-          <MediaLibraryGrid
-            accept="image/*,video/*"
-            multiple
-            maxSelection={10}
-            selected={selected}
-            onSelectedChange={setSelected}
-            onEdit={setEditing}
-          />
+          <MediaLibraryGrid accept="image/*,video/*" multiple maxSelection={10}
+            selected={selected} onSelectedChange={setSelected} onEdit={setEditing} />
           {selected.length > 0 && (
-            <div className="sticky bottom-[68px] z-10 mt-3 flex items-center gap-2 bg-white py-1 dark:bg-vk-dark-card">
-              <input
-                type="text"
-                value={caption}
-                onChange={(e) => setCaption(e.target.value)}
-                placeholder="Add a caption…"
-                aria-label="Media caption"
-                maxLength={1000}
-                className="h-12 min-w-0 flex-1 rounded-full bg-vk-highlight px-4 text-base text-vk-text outline-none placeholder:text-vk-text-alt2 dark:bg-vk-dark-alt dark:text-vk-dark-text dark:placeholder:text-vk-dark-muted2"
-              />
-              <button
-                type="button"
-                disabled={busy}
+            <div className="sticky bottom-[76px] z-10 mt-3 flex items-center gap-2 bg-white py-1 dark:bg-vk-dark-card">
+              <input type="text" value={caption} onChange={(e) => setCaption(e.target.value)}
+                placeholder="Add a caption…" aria-label="Media caption" maxLength={1000}
+                className="h-12 min-w-0 flex-1 rounded-full bg-vk-highlight px-4 text-base text-vk-text outline-none placeholder:text-vk-text-alt2 dark:bg-vk-dark-alt dark:text-vk-dark-text dark:placeholder:text-vk-dark-muted2" />
+              <button type="button" disabled={busy}
                 onClick={() => onSendImages(selected.map((i) => i.file), caption.trim())}
                 aria-label={`Send ${selected.length} item${selected.length === 1 ? "" : "s"}`}
-                className="dx-press flex h-12 w-12 shrink-0 items-center justify-center rounded-full bg-vk-violet text-white disabled:opacity-60"
-              >
+                className="dx-press flex h-12 w-12 shrink-0 items-center justify-center rounded-full bg-vk-violet text-white disabled:opacity-60">
                 <IconSend className="h-5 w-5" />
               </button>
             </div>
           )}
           {editing && (
-            <ImageEditorSheet
-              file={editing.file}
-              aspects={POST_ASPECTS}
-              initialAspect={null}
+            <ImageEditorSheet file={editing.file} aspects={POST_ASPECTS} initialAspect={null}
               onCancel={() => setEditing(null)}
               onDone={(file) => {
                 setSelected((prev) => prev.map((item) =>
-                  item.id === editing.id
-                    ? { ...item, file, url: URL.createObjectURL(file) }
-                    : item));
+                  item.id === editing.id ? { ...item, file, url: URL.createObjectURL(file) } : item));
                 setEditing(null);
-              }}
-            />
+              }} />
           )}
         </div>
       )}
 
       {tab === "file" && (
-        <div className="mt-3">
-          {files.length === 0 ? (
-            <button
-              type="button"
-              onClick={() => fileInput.current?.click()}
-              className="dx-press flex min-h-28 w-full flex-col items-center justify-center gap-2 rounded-[20px] bg-vk-highlight px-4 py-5 text-sm font-semibold text-vk-text dark:bg-vk-dark-alt dark:text-vk-dark-text"
-            >
-              <IconAttach className="h-7 w-7 text-vk-violet-ink dark:text-vk-cyan-light" />
-              Choose files
+        <div className="mt-3 space-y-3">
+          <div className="overflow-hidden rounded-[20px] bg-vk-highlight dark:bg-vk-dark-alt">
+            <button type="button" onClick={() => fileInput.current?.click()}
+              className="dx-press flex w-full items-center gap-3 px-4 py-3.5 text-left">
+              <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-emerald-500 text-white"><IconFileDoc className="h-5 w-5" /></span>
+              <span className="min-w-0">
+                <span className="block text-[15px] font-semibold text-vk-text dark:text-vk-dark-text">Internal Storage</span>
+                <span className="block text-[13px] text-vk-text-alt dark:text-vk-dark-muted">Browse your file system</span>
+              </span>
             </button>
-          ) : (
+            <button type="button" onClick={() => fileInput.current?.click()}
+              className="dx-press flex w-full items-center gap-3 border-t border-vk-divider px-4 py-3.5 text-left dark:border-vk-dark-border">
+              <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-amber-500 text-white"><IconGallery className="h-5 w-5" /></span>
+              <span className="min-w-0">
+                <span className="block text-[15px] font-semibold text-vk-text dark:text-vk-dark-text">Gallery</span>
+                <span className="block text-[13px] text-vk-text-alt dark:text-vk-dark-muted">To send images without compression</span>
+              </span>
+            </button>
+          </div>
+          {files.length > 0 && (
             <>
+              <p className="px-1 text-sm font-semibold text-vk-violet-ink dark:text-vk-cyan-light">Recent files</p>
               <ul className="divide-y divide-vk-divider dark:divide-vk-dark-border">
                 {files.map((file, i) => (
                   <li key={`${file.name}-${i}`} className="flex items-center gap-3 py-2.5">
-                    <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-vk-violet-soft text-vk-violet-ink dark:bg-vk-dark-alt dark:text-vk-cyan-light">
-                      <IconFileDoc className="h-5 w-5" />
-                    </span>
+                    <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-[12px] bg-vk-violet-soft text-vk-violet-ink dark:bg-vk-dark-alt dark:text-vk-cyan-light"><IconFileDoc className="h-5 w-5" /></span>
                     <span className="min-w-0 flex-1">
-                      <span className="block truncate text-[15px] font-semibold text-vk-text dark:text-vk-dark-text">
-                        {file.name}
-                      </span>
-                      <span className="block text-xs text-vk-text-alt dark:text-vk-dark-muted">
-                        {fileSize(file.size)}
-                      </span>
+                      <span className="block truncate text-[15px] font-semibold text-vk-text dark:text-vk-dark-text">{file.name}</span>
+                      <span className="block text-xs text-vk-text-alt dark:text-vk-dark-muted">{fileSize(file.size)}</span>
                     </span>
-                    <button
-                      type="button"
-                      aria-label={`Remove ${file.name}`}
-                      onClick={() => setFiles((prev) => prev.filter((_, j) => j !== i))}
-                      className="dx-icon-btn shrink-0"
-                    >
+                    <button type="button" aria-label={`Remove ${file.name}`}
+                      onClick={() => setFiles((prev) => prev.filter((_, j) => j !== i))} className="dx-icon-btn shrink-0">
                       <IconX className="h-5 w-5" />
                     </button>
                   </li>
                 ))}
               </ul>
-              <button
-                type="button"
-                disabled={busy}
-                onClick={() => onSendFiles(files)}
-                className="dx-btn dx-btn-primary mt-3 w-full"
-              >
+              <button type="button" disabled={busy} onClick={() => onSendFiles(files)} className="dx-btn dx-btn-primary w-full">
                 {busy ? "Uploading…" : `Send ${files.length} file${files.length === 1 ? "" : "s"}`}
               </button>
             </>
           )}
-          <input
-            ref={fileInput}
-            type="file"
-            multiple
-            hidden
-            aria-label="Choose files from your device"
+          <input ref={fileInput} type="file" multiple hidden aria-label="Choose files from your device"
             onChange={(e) => {
               if (e.target.files) setFiles((prev) => [...prev, ...Array.from(e.target.files!)]);
               e.target.value = "";
-            }}
-          />
+            }} />
         </div>
       )}
 
-      {(tab === "location" || tab === "contact") && (
-        <p className="mt-3 rounded-[20px] bg-vk-highlight px-4 py-5 text-center text-sm leading-6 text-vk-text-alt dark:bg-vk-dark-alt dark:text-vk-dark-muted">
-          {tab === "location" ? "Location sharing" : "Contact sharing"} is not
-          connected yet. Nothing was sent.
-        </p>
+      {tab === "location" && (
+        <div className="mt-3 space-y-3">
+          <div className="flex h-44 items-center justify-center rounded-[20px] bg-vk-highlight text-center dark:bg-vk-dark-alt">
+            {locState === "asking" ? (
+              <p className="px-6 text-sm text-vk-text-alt dark:text-vk-dark-muted">Waiting for location permission…</p>
+            ) : loc ? (
+              <div className="px-6">
+                <IconLocationPin className="mx-auto h-9 w-9 text-vk-violet-ink dark:text-vk-cyan-light" />
+                <p className="mt-2 text-sm font-semibold text-vk-text dark:text-vk-dark-text">
+                  {loc.lat.toFixed(5)}, {loc.lng.toFixed(5)}
+                </p>
+                <p className="text-xs text-vk-text-alt dark:text-vk-dark-muted">Accurate to about {Math.round(loc.acc)} m</p>
+              </div>
+            ) : (
+              <div className="px-6">
+                <p className="text-sm leading-6 text-vk-text-alt dark:text-vk-dark-muted">
+                  {locState === "denied"
+                    ? "Location permission was not given. Allow it in the browser prompt or site settings, then try again."
+                    : "Your location could not be read."}
+                </p>
+                <button type="button" onClick={askLocation} className="dx-btn dx-btn-primary mt-3">Try again</button>
+              </div>
+            )}
+          </div>
+          {loc && (
+            <div className="overflow-hidden rounded-[20px] bg-vk-highlight dark:bg-vk-dark-alt">
+              <button type="button"
+                onClick={() => { onSendText(`📍 https://maps.google.com/?q=${loc.lat},${loc.lng}`); onClose(); }}
+                className="dx-press flex w-full items-center gap-3 px-4 py-3.5 text-left">
+                <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-sky-500 text-white"><IconLocationPin className="h-5 w-5" /></span>
+                <span>
+                  <span className="block text-[15px] font-semibold text-sky-600 dark:text-sky-400">Send selected location</span>
+                  <span className="block text-[13px] text-vk-text-alt dark:text-vk-dark-muted">{loc.lat.toFixed(5)}, {loc.lng.toFixed(5)}</span>
+                </span>
+              </button>
+              {liveUntil ? (
+                <button type="button" onClick={stopLive}
+                  className="dx-press flex w-full items-center gap-3 border-t border-vk-divider px-4 py-3.5 text-left dark:border-vk-dark-border">
+                  <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-red-500 text-white"><IconLocationPin className="h-5 w-5" /></span>
+                  <span>
+                    <span className="block text-[15px] font-semibold text-red-600 dark:text-red-400">Stop live location</span>
+                    <span className="block text-[13px] text-vk-text-alt dark:text-vk-dark-muted">Sharing until {clockTime(liveUntil)}</span>
+                  </span>
+                </button>
+              ) : (
+                [15, 60, 480].map((m) => (
+                  <button key={m} type="button" onClick={() => startLive(m)}
+                    className="dx-press flex w-full items-center gap-3 border-t border-vk-divider px-4 py-3.5 text-left dark:border-vk-dark-border">
+                    <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-emerald-500 text-white"><IconLocationPin className="h-5 w-5" /></span>
+                    <span>
+                      <span className="block text-[15px] font-semibold text-emerald-600 dark:text-emerald-400">
+                        Share My Live Location for {m === 480 ? "8 hours" : m === 60 ? "1 hour" : "15 minutes"}
+                      </span>
+                      <span className="block text-[13px] text-vk-text-alt dark:text-vk-dark-muted">Updated in real time as you move</span>
+                    </span>
+                  </button>
+                ))
+              )}
+            </div>
+          )}
+        </div>
       )}
 
-      <div className="sticky bottom-0 z-10 mt-4 flex gap-1 rounded-full bg-vk-highlight p-1 shadow-[0_-8px_20px_rgba(0,0,0,0.08)] dark:bg-vk-dark-alt" role="tablist" aria-label="Attach type">
+      {tab === "contact" && (
+        <div className="mt-1">
+          {searchRow(contactQuery, setContactQuery, "Search contacts")}
+          <button type="button" onClick={() => void pickDeviceContact()}
+            className="dx-press mt-3 flex w-full items-center gap-3 rounded-[20px] bg-vk-highlight px-4 py-3.5 text-left dark:bg-vk-dark-alt">
+            <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-vk-violet text-white"><IconUser className="h-5 w-5" /></span>
+            <span>
+              <span className="block text-[15px] font-semibold text-vk-text dark:text-vk-dark-text">Choose from phone contacts</span>
+              <span className="block text-[13px] text-vk-text-alt dark:text-vk-dark-muted">The browser asks permission first</span>
+            </span>
+          </button>
+          {contactNote && <p className="mt-2 px-1 text-[13px] leading-5 text-vk-text-alt dark:text-vk-dark-muted">{contactNote}</p>}
+          <p className="mt-4 px-1 text-sm font-semibold text-vk-violet-ink dark:text-vk-cyan-light">Your Dixlen chats</p>
+          <ul className="mt-1 divide-y divide-vk-divider dark:divide-vk-dark-border">
+            {shownChats.map((c) => (
+              <li key={c.username}>
+                <button type="button"
+                  onClick={() => { onSendText(`👤 ${c.name}\n@${c.username}`); onClose(); }}
+                  className="dx-press flex w-full items-center gap-3 py-2.5 text-left">
+                  <span className="flex h-12 w-12 shrink-0 items-center justify-center rounded-full bg-vk-violet-soft text-base font-bold text-vk-violet-ink dark:bg-vk-dark-alt dark:text-vk-cyan-light">
+                    {c.name.slice(0, 1).toUpperCase()}
+                  </span>
+                  <span className="min-w-0">
+                    <span className="block truncate text-[15px] font-semibold text-vk-text dark:text-vk-dark-text">{c.name}</span>
+                    <span className="block text-[13px] text-vk-text-alt dark:text-vk-dark-muted">@{c.username}</span>
+                  </span>
+                </button>
+              </li>
+            ))}
+            {shownChats.length === 0 && (
+              <li className="py-4 text-center text-sm text-vk-text-alt dark:text-vk-dark-muted">No Dixlen chats yet.</li>
+            )}
+          </ul>
+        </div>
+      )}
+
+      {tab === "music" && (
+        <div className="mt-1">
+          {searchRow(musicQuery, setMusicQuery, "Search music")}
+          <button type="button" onClick={() => musicInput.current?.click()}
+            className="dx-press mt-3 flex w-full items-center gap-3 rounded-[20px] bg-vk-highlight px-4 py-3.5 text-left dark:bg-vk-dark-alt">
+            <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-vk-violet text-white"><IconMusic className="h-5 w-5" /></span>
+            <span>
+              <span className="block text-[15px] font-semibold text-vk-text dark:text-vk-dark-text">Choose music from device</span>
+              <span className="block text-[13px] text-vk-text-alt dark:text-vk-dark-muted">The browser picker opens; nothing uploads until you send</span>
+            </span>
+          </button>
+          <ul className="mt-2 divide-y divide-vk-divider dark:divide-vk-dark-border">
+            {shownMusic.map((f) => {
+              const idx = music.indexOf(f);
+              return (
+                <li key={`${f.name}-${idx}`} className="flex items-center gap-3 py-2.5">
+                  <button type="button" aria-label={playingIdx === idx ? `Pause ${f.name}` : `Play ${f.name}`}
+                    onClick={() => {
+                      if (playingIdx === idx) { audioRef.current?.pause(); setPlayingIdx(null); return; }
+                      audioRef.current?.pause();
+                      const a = new Audio(URL.createObjectURL(f));
+                      audioRef.current = a;
+                      void a.play();
+                      a.onended = () => setPlayingIdx(null);
+                      setPlayingIdx(idx);
+                    }}
+                    className="dx-press flex h-12 w-12 shrink-0 items-center justify-center rounded-full bg-vk-violet-soft text-vk-violet-ink dark:bg-vk-dark-alt dark:text-vk-cyan-light">
+                    {playingIdx === idx ? <IconPause className="h-5 w-5" /> : <IconPlay className="h-5 w-5" />}
+                  </button>
+                  <span className="min-w-0 flex-1">
+                    <span className="block truncate text-[15px] font-semibold text-vk-text dark:text-vk-dark-text">
+                      {f.name.replace(/\.[^.]+$/, "")}
+                    </span>
+                    <span className="block text-[13px] text-vk-text-alt dark:text-vk-dark-muted">{fileSize(f.size)}</span>
+                  </span>
+                  <button type="button" disabled={busy} onClick={() => onSendFiles([f])}
+                    aria-label={`Send ${f.name}`}
+                    className="dx-press flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-vk-violet text-white disabled:opacity-60">
+                    <IconSend className="h-4 w-4" />
+                  </button>
+                </li>
+              );
+            })}
+            {shownMusic.length === 0 && (
+              <li className="py-4 text-center text-sm text-vk-text-alt dark:text-vk-dark-muted">
+                No music chosen yet.
+              </li>
+            )}
+          </ul>
+          <input ref={musicInput} type="file" accept="audio/*" multiple hidden aria-label="Choose music from your device"
+            onChange={(e) => {
+              if (e.target.files) setMusic((prev) => [...prev, ...Array.from(e.target.files!)]);
+              e.target.value = "";
+            }} />
+        </div>
+      )}
+
+      <div className="sticky bottom-0 z-10 mt-4 flex gap-1 rounded-full bg-white/95 p-1.5 shadow-[0_-4px_24px_rgba(0,0,0,0.12)] backdrop-blur dark:bg-vk-dark-card/95"
+        role="tablist" aria-label="Attach type">
         {tabs.map((t) => (
-          <button
-            key={t.key}
-            type="button"
-            role="tab"
-            aria-selected={tab === t.key}
-            onClick={() => setTab(t.key)}
-            className={`dx-press flex h-11 min-w-0 flex-1 items-center justify-center gap-1 whitespace-nowrap rounded-full px-1 text-xs font-semibold sm:text-[13px] ${
+          <button key={t.key} type="button" role="tab" aria-selected={tab === t.key}
+            onClick={() => openTab(t.key)}
+            className={`dx-press flex min-w-0 flex-1 flex-col items-center justify-center gap-0.5 rounded-full px-1 py-1.5 text-[11px] font-semibold ${
               tab === t.key
-                ? "bg-vk-violet text-white"
-                : "text-vk-text-alt hover:bg-vk-hover dark:text-vk-dark-muted dark:hover:bg-vk-dark-border"
-            }`}
-          >
+                ? "bg-vk-violet-soft text-vk-violet-ink dark:bg-vk-dark-alt dark:text-vk-cyan-light"
+                : "text-vk-text-alt dark:text-vk-dark-muted"
+            }`}>
             {t.icon}
-            {t.label}
+            <span className="max-w-full truncate">{t.label}</span>
           </button>
         ))}
       </div>

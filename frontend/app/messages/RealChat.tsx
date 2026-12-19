@@ -2432,6 +2432,32 @@ export function RealThread({
     else setAttachOpen(false);
   };
 
+
+  // Location/contact cards from the attach sheet: plain text through
+  // the same encrypted body path as a typed message.
+  const sendAttachText = async (text: string) => {
+    if (peerKeyChangeBlocksSend()) return;
+    const clientId = newClientId();
+    upsertMessage({
+      id: `tmp-${clientId}`, conversation_id: id, sender_id: realUser?.id ?? "",
+      body: text, kind: "text", reply_to_id: null, forwarded_from_id: null,
+      sticker_id: null, media_key: null, media_url: null, media_name: null,
+      media_mime: null, media_size: null, client_id: clientId, edited_at: null,
+      deleted_at: null, created_at: Date.now(), sender_username: realUser?.username,
+      reply_to: null, reactions: [],
+    });
+    nearBottomRef.current = true;
+    try {
+      const fields = await bodyFields(text);
+      const res = await realSend(id, { ...fields, client_id: clientId });
+      if (res.message.enc) setDecrypted((prev) => ({ ...prev, [res.message.id]: text }));
+      handleSendResult(res);
+    } catch (err) {
+      setMessages((prev) => prev.filter((m) => m.client_id !== clientId));
+      setError(errorText(err, "Message could not be sent."));
+    }
+  };
+
   const finishVoice = async (cancelIn: boolean) => {
     const cancel = cancelIn || peerKeyChangeBlocksSend();
     const recorder = recorderRef.current;
@@ -4108,6 +4134,7 @@ export function RealThread({
         onClose={() => setAttachOpen(false)}
         onSendImages={(files, caption) => void routeAttachImages(files, caption)}
         onSendFiles={(files) => void routeAttachFiles(files)}
+        onSendText={(text) => void sendAttachText(text)}
       />
 
       <ForwardPicker
