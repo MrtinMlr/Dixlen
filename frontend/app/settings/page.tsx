@@ -1,6 +1,9 @@
 "use client";
 
-// Settings and activity, Instagram pattern (Martin, 2026-12-12):
+// Settings and privacy, best-of pattern (Martin, 2026-12-19):
+// Instagram/TikTok grouped sections with plain outline icons and
+// value labels, X-style search on top, YouTube-style playback and
+// data controls. Earlier Instagram pattern (2026-12-12):
 // back + title, a search field that filters rows, grouped sections
 // of icon rows with chevrons and value labels. Every row either
 // works or says plainly that it is not connected yet; there are no
@@ -72,6 +75,8 @@ import {
   IconLock,
   IconLogout,
   IconMoon,
+  IconPlayCircle,
+  IconEye,
   IconSearch,
   IconSendInvites,
   IconTranslate,
@@ -124,6 +129,12 @@ import {
 } from "../../lib/posts-api";
 import { setTheme, useTheme } from "../../lib/theme";
 import { setLocalPrefs, useLocalPrefs } from "../../lib/local-prefs";
+import {
+  QUALITY_OPTIONS,
+  loadQualityPref,
+  saveQualityPref,
+  type QualityPref,
+} from "../../lib/adaptive-quality";
 
 const PREFS_KEY = "dixlen_notif_prefs";
 const CHAT_PREFS_KEY = "dixlen-chat-prefs-v1";
@@ -228,6 +239,8 @@ type Row = {
 
 type Category = {
   id: string;
+  /** Root-list section heading (Instagram/TikTok grouping). */
+  group: string;
   label: string;
   sub: string;
   icon: React.ReactNode;
@@ -324,6 +337,7 @@ const HASH_SECTIONS: Record<string, string> = {
   "chat-folders": "chat-folders",
   devices: "devices", "device-activity": "device-activity",
   "power-saving": "power-saving", language: "language",
+  playback: "playback", accessibility: "accessibility",
   help: "help", about: "about", "delete-account": "delete-account",
 };
 
@@ -361,6 +375,7 @@ function SettingsInner() {
   };
   const localPrefs = useLocalPrefs();
   const [reduceAnimations, setReduceAnimations] = useState(false);
+  const [qualityPref, setQualityPref] = useState<QualityPref>("auto");
   const [folders, setFolders] = useState<string[]>([]);
   const [folderName, setFolderName] = useState("");
   const [storageUsage, setStorageUsage] = useState<{
@@ -471,6 +486,7 @@ function SettingsInner() {
     setReduceAnimations(reduce);
     applyReduceAnimations(reduce);
     setFolders(loadFolders());
+    setQualityPref(loadQualityPref());
     if (navigator.storage?.estimate) {
       navigator.storage
         .estimate()
@@ -1004,7 +1020,7 @@ function SettingsInner() {
     extraSections: { title: string; rows: Row[] }[];
   } => {
     if (!user) return { categories: [], extraSections: [] };
-    const iconCls = "h-5 w-5";
+    const iconCls = "h-6 w-6";
     const mutedCount = realUser
       ? (mutedChats?.length ?? 0)
       : chatLists.muted.length;
@@ -1013,6 +1029,7 @@ function SettingsInner() {
     const categories: Category[] = [
       {
         id: "account",
+        group: "Your account",
         label: "Account",
         sub: `@${user.username}${realUser && isPrivate !== null ? ` · ${isPrivate ? "Private" : "Public"} account` : ""}`,
         icon: <IconUser className={iconCls} />,
@@ -1066,7 +1083,8 @@ function SettingsInner() {
       },
       {
         id: "chat-settings",
-        label: "Chat Settings",
+        group: "Content and display",
+        label: "Content preferences",
         sub: `${theme === "dark" ? "Dark" : "Light"} theme${mutedCount > 0 ? ` · ${mutedCount} muted chat${mutedCount === 1 ? "" : "s"}` : ""}`,
         icon: <IconChat className={iconCls} />,
         tile: "#2f7de1",
@@ -1079,7 +1097,7 @@ function SettingsInner() {
             keywords: "appearance theme dark light mode", panel: "appearance",
           },
           {
-            id: "content-privacy", label: "Chat and content controls",
+            id: "content-privacy", label: "Messages and content controls",
             sub: "Read receipts, online status, autoplay, muted words",
             icon: <IconEyeOff className={iconCls} />, tile: "#2f7de1",
             keywords: "read receipts presence online autoplay sensitive blur muted words keywords filter",
@@ -1096,6 +1114,7 @@ function SettingsInner() {
       },
       {
         id: "privacy-security",
+        group: "Who can see and reach you",
         label: "Privacy & Security",
         sub: realUser
           ? `${isPrivate === null ? "Profile privacy" : isPrivate ? "Private account" : "Public account"}${blocked && blocked.length > 0 ? ` · ${blocked.length} blocked` : ""}`
@@ -1158,6 +1177,7 @@ function SettingsInner() {
       },
       {
         id: "notifications",
+        group: "Your account",
         label: "Notifications",
         sub: !realUser
           ? "Likes, comments, follows and messages"
@@ -1173,6 +1193,7 @@ function SettingsInner() {
       },
       {
         id: "data-storage",
+        group: "Data and storage",
         label: "Data and Storage",
         sub: storageUsage
           ? `${formatBytes(storageUsage.usage)} used by Dixlen on this device`
@@ -1196,6 +1217,7 @@ function SettingsInner() {
       },
       {
         id: "chat-folders",
+        group: "Data and storage",
         label: "Chat Folders",
         sub: folders.length > 0
           ? `${folders.length} folder${folders.length === 1 ? "" : "s"} on this device`
@@ -1207,6 +1229,7 @@ function SettingsInner() {
       },
       {
         id: "devices",
+        group: "Your account",
         label: "Devices",
         sub: "This device · account activity",
         icon: <IconMonitor className={iconCls} />,
@@ -1237,6 +1260,7 @@ function SettingsInner() {
       },
       {
         id: "power-saving",
+        group: "Data and storage",
         label: "Power Saving",
         sub: powerOn
           ? `On${reduceAnimations ? " · fewer animations" : ""}${!localPrefs.autoplayVideos ? " · autoplay off" : ""}`
@@ -1247,7 +1271,28 @@ function SettingsInner() {
         panel: "power-saving",
       },
       {
+        id: "playback",
+        group: "Content and display",
+        label: "Playback and data",
+        sub: `Autoplay ${localPrefs.autoplayVideos ? "on" : "off"} · quality ${QUALITY_OPTIONS.find((o) => o.value === qualityPref)?.label ?? "Auto"}`,
+        icon: <IconPlayCircle className={iconCls} />,
+        tile: "#5b6472",
+        keywords: "playback quality autoplay data saver video reels download speed",
+        panel: "playback",
+      },
+      {
+        id: "accessibility",
+        group: "Content and display",
+        label: "Accessibility",
+        sub: "Motion, text size and contrast on this device",
+        icon: <IconEye className={iconCls} />,
+        tile: "#5b6472",
+        keywords: "accessibility reduce motion larger text contrast captions",
+        panel: "accessibility",
+      },
+      {
         id: "language",
+        group: "Content and display",
         label: "Language",
         sub: "English · Persian coming soon",
         icon: <IconTranslate className={iconCls} />,
@@ -1304,7 +1349,7 @@ function SettingsInner() {
     // doLogoutEverywhere is re-created each render; the confirm
     // dialog it opens is the behaviour that matters here.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [user, realUser, theme, chatLists, isPrivate, blocked, closeFriends, mutedChats, invites, prefs, prefsState, folders, reduceAnimations, localPrefs.autoplayVideos, storageUsage, logout, router]);
+  }, [user, realUser, theme, chatLists, isPrivate, blocked, closeFriends, mutedChats, invites, prefs, prefsState, folders, reduceAnimations, localPrefs.autoplayVideos, storageUsage, qualityPref, logout, router]);
 
   const q = query.trim().toLowerCase();
   // Search flattens categories: every sub-row (and every direct
@@ -1700,7 +1745,69 @@ function SettingsInner() {
           </p>
         );
       case "content-privacy":
-        return (<><ContentPrivacyPanel /><AccessibilityPanel /></>);
+        return <ContentPrivacyPanel />;
+      case "accessibility":
+        return <AccessibilityPanel />;
+      case "playback":
+        return (
+          <div>
+            <div className="divide-y divide-vk-divider dark:divide-vk-dark-border">
+              <label className="flex min-h-14 cursor-pointer items-center justify-between gap-4 py-3">
+                <span>
+                  <span className="block text-sm font-semibold text-vk-text dark:text-vk-dark-text">Autoplay videos</span>
+                  <span className="block text-[13px] leading-5 text-vk-text-alt dark:text-vk-dark-muted">
+                    Play muted videos automatically in the feed, reels
+                    and stories on this device.
+                  </span>
+                </span>
+                <input type="checkbox" role="switch" checked={localPrefs.autoplayVideos}
+                  onChange={(e) => setLocalPrefs({ autoplayVideos: e.target.checked })}
+                  className="dx-switch shrink-0" aria-label="Autoplay videos" />
+              </label>
+              <label className="flex min-h-14 cursor-pointer items-center justify-between gap-4 py-3">
+                <span>
+                  <span className="block text-sm font-semibold text-vk-text dark:text-vk-dark-text">Data saver</span>
+                  <span className="block text-[13px] leading-5 text-vk-text-alt dark:text-vk-dark-muted">
+                    Stops autoplay so media loads only when you tap.
+                    The same switch as Power Saving.
+                  </span>
+                </span>
+                <input type="checkbox" role="switch" checked={!localPrefs.autoplayVideos}
+                  onChange={(e) => setLocalPrefs({ autoplayVideos: !e.target.checked })}
+                  className="dx-switch shrink-0" aria-label="Data saver" />
+              </label>
+            </div>
+            <h3 className="mt-4 text-sm font-bold text-vk-text dark:text-vk-dark-text">
+              Default reel quality
+            </h3>
+            <p className="mt-1 text-[13px] leading-5 text-vk-text-alt dark:text-vk-dark-muted">
+              Auto adapts to your connection. A fixed quality applies
+              to new reels that have that rendition; older reels play
+              their original. Saved on this device.
+            </p>
+            <div className="mt-3 flex flex-wrap gap-2" role="radiogroup" aria-label="Default reel quality">
+              {QUALITY_OPTIONS.map((option) => (
+                <button
+                  key={option.value}
+                  type="button"
+                  role="radio"
+                  aria-checked={qualityPref === option.value}
+                  onClick={() => {
+                    setQualityPref(option.value);
+                    saveQualityPref(option.value);
+                  }}
+                  className={`min-h-11 rounded-full px-4 text-sm font-semibold transition-colors ${
+                    qualityPref === option.value
+                      ? "bg-vk-violet text-white"
+                      : "bg-vk-highlight text-vk-text hover:bg-vk-divider dark:bg-vk-dark-alt dark:text-vk-dark-text"
+                  }`}
+                >
+                  {option.label}
+                </button>
+              ))}
+            </div>
+          </div>
+        );
       case "invite":
         return realUser ? (
           <div className="space-y-3">
@@ -2533,11 +2640,11 @@ function SettingsInner() {
       <>
         <span
           aria-hidden="true"
-          className="flex h-8 w-8 shrink-0 items-center justify-center rounded-[9px]"
-          style={{
-            backgroundColor: `${row.tile}${theme === "dark" ? "33" : "1f"}`,
-            color: row.tile,
-          }}
+          className={`flex h-9 w-9 shrink-0 items-center justify-center ${
+            row.danger
+              ? "text-vk-red dark:text-vk-error-light"
+              : "text-vk-text dark:text-vk-dark-text"
+          }`}
         >
           {row.icon}
         </span>
@@ -2557,7 +2664,7 @@ function SettingsInner() {
         )}
       </>
     );
-    const cls = `flex min-h-14 w-full items-center gap-3 px-3.5 py-2 text-left transition-colors hover:bg-vk-highlight focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-vk-violet dark:hover:bg-vk-dark-alt ${index > 0 ? "border-t border-vk-divider dark:border-vk-dark-border" : ""}`;
+    const cls = `flex min-h-[58px] w-full items-center gap-2.5 px-3 py-2 text-left transition-colors hover:bg-vk-highlight focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-vk-violet dark:hover:bg-vk-dark-alt ${index > 0 ? "border-t border-vk-divider dark:border-vk-dark-border" : ""}`;
     if (row.panel || row.href) {
       return (
         <Link
@@ -2757,15 +2864,18 @@ function SettingsInner() {
 
   return (
     <div className="mx-auto w-full min-w-0 max-w-[640px] pb-4">
-      {/* Desktop header; mobile gets back + title from MobileHeader. */}
+      {/* Big title like TikTok/Instagram; mobile also gets back +
+          title from MobileHeader, so this is desktop-only there. */}
       <div className="hidden items-center gap-2 pb-4 lg:flex">
         <button type="button" onClick={() => router.back()} aria-label="Back" className="dx-icon-btn -ml-2">
           <IconChevronLeft className="h-6 w-6" />
         </button>
-        <h1 className="text-[22px] font-bold leading-tight text-vk-text dark:text-vk-dark-text">Settings</h1>
+        <h1 className="text-[28px] font-bold leading-tight tracking-tight text-vk-text dark:text-vk-dark-text">
+          Settings and privacy
+        </h1>
       </div>
 
-      <div className="flex h-11 items-center gap-2 rounded-full bg-vk-highlight pl-3.5 pr-2 focus-within:bg-white focus-within:ring-2 focus-within:ring-vk-violet dark:bg-vk-dark-alt dark:focus-within:bg-vk-dark-card">
+      <div className="flex h-12 items-center gap-2.5 rounded-full bg-vk-highlight pl-4 pr-2 focus-within:bg-white focus-within:ring-2 focus-within:ring-vk-violet dark:bg-vk-dark-alt dark:focus-within:bg-vk-dark-card">
         <IconSearch className="h-5 w-5 shrink-0 text-vk-text-alt2 dark:text-vk-dark-muted" />
         <input
           type="search" value={query} onChange={(e) => setQuery(e.target.value)}
@@ -2822,29 +2932,38 @@ function SettingsInner() {
         )
       ) : (
         <>
-          <div className="mt-4 overflow-hidden rounded-[16px] border border-vk-divider bg-white dark:border-vk-dark-border dark:bg-vk-dark-card">
-            {categories.map((cat, index) => (
-              <Link
-                key={cat.id}
-                href={sectionHref(cat.id)}
-                className={`flex min-h-[60px] w-full items-center gap-3 px-3.5 py-2.5 text-left transition-colors hover:bg-vk-highlight focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-vk-violet dark:hover:bg-vk-dark-alt ${index > 0 ? "border-t border-vk-divider dark:border-vk-dark-border" : ""}`}
-              >
-                <span aria-hidden="true" className="flex h-9 w-9 shrink-0 items-center justify-center rounded-[10px] text-white" style={{ backgroundColor: cat.tile }}>
-                  {cat.icon}
-                </span>
-                <span className="min-w-0 flex-1">
-                  <span className="block truncate text-[15px] font-semibold text-vk-text dark:text-vk-dark-text">{cat.label}</span>
-                  <span className="block truncate text-[13px] text-vk-text-alt dark:text-vk-dark-muted">{cat.sub}</span>
-                </span>
-                <IconChevronRight className="h-5 w-5 shrink-0 text-vk-text-alt2 dark:text-vk-dark-muted2" />
-              </Link>
-            ))}
-          </div>
+          {[...new Set(categories.map((cat) => cat.group))].map((group) => (
+            <section key={group} className="mt-6 first:mt-5">
+              <h2 className="px-1.5 pb-2 text-[15px] font-bold text-vk-text-alt dark:text-vk-dark-muted">
+                {group}
+              </h2>
+              <div className="overflow-hidden rounded-[18px] border border-vk-divider bg-white dark:border-vk-dark-border dark:bg-vk-dark-card">
+                {categories
+                  .filter((cat) => cat.group === group)
+                  .map((cat, index) => (
+                    <Link
+                      key={cat.id}
+                      href={sectionHref(cat.id)}
+                      className={`flex min-h-[62px] w-full items-center gap-2.5 px-3 py-2.5 text-left transition-colors hover:bg-vk-highlight focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-vk-violet dark:hover:bg-vk-dark-alt ${index > 0 ? "border-t border-vk-divider dark:border-vk-dark-border" : ""}`}
+                    >
+                      <span aria-hidden="true" className="flex h-9 w-9 shrink-0 items-center justify-center text-vk-text dark:text-vk-dark-text">
+                        {cat.icon}
+                      </span>
+                      <span className="min-w-0 flex-1">
+                        <span className="block truncate text-[16px] font-medium text-vk-text dark:text-vk-dark-text">{cat.label}</span>
+                        <span className="block truncate text-[13px] text-vk-text-alt dark:text-vk-dark-muted">{cat.sub}</span>
+                      </span>
+                      <IconChevronRight className="h-5 w-5 shrink-0 text-vk-text-alt2 dark:text-vk-dark-muted2" />
+                    </Link>
+                  ))}
+              </div>
+            </section>
+          ))}
 
           {extraSections.map((extra) => (
-            <section key={extra.title || "session"} className="mt-5">
+            <section key={extra.title || "session"} className="mt-6">
               {extra.title && (
-                <h2 className="px-1.5 pb-1.5 text-[13px] font-bold uppercase tracking-wide text-vk-text-alt2 dark:text-vk-dark-muted2">
+                <h2 className="px-1.5 pb-2 text-[15px] font-bold text-vk-text-alt dark:text-vk-dark-muted">
                   {extra.title}
                 </h2>
               )}
