@@ -36,6 +36,7 @@ export interface RealProfile extends RealUser {
   reposts_count?: number;
   followers_count?: number;
   following_count?: number;
+  likes_count?: number;
   // Raw backend (Cloudflare) spellings, normalized away below:
   // post_count is posts + reels, follower_count the follower total.
   post_count?: number;

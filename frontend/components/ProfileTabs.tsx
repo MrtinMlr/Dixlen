@@ -17,6 +17,7 @@ import {
   IconGrid,
   IconIgEye,
   IconIgRepost,
+  IconPin,
   IconReels,
 } from "./icons";
 import {
@@ -439,6 +440,12 @@ export function RealPostTile({
       )}
       {/* Instagram Explore grammar: eye + real view count bottom-left,
           never a username/id label on the tile (Martin, 2026-12-12). */}
+      {typeof window !== "undefined" &&
+        localStorage.getItem("dixlen-pinned-post") === post.id && (
+          <span className="pointer-events-none absolute right-1.5 top-1.5 flex items-center gap-1 rounded-md bg-black/55 px-1.5 py-0.5 text-[11px] font-bold text-white">
+            <IconPin className="h-3 w-3" /> Pinned
+          </span>
+        )}
       <span className="pointer-events-none absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/55 to-transparent px-2 pb-1.5 pt-6 text-[13px] font-semibold text-white">
         <span className="flex items-center gap-1 drop-shadow-[0_1px_2px_rgba(0,0,0,0.6)]">
           <IconIgEye className="h-4 w-4" />

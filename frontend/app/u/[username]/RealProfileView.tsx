@@ -26,7 +26,8 @@ import {
   ShopPanel,
   type ProfileTabKey,
 } from "../../../components/ProfileTabs";
-import { IconMessage } from "../../../components/icons";
+import { IconCalendar, IconLink, IconMessage } from "../../../components/icons";
+import { fmtK } from "../../../lib/api";
 import { useAuth } from "../../../lib/auth";
 import { loginHref } from "../../../lib/login-href";
 import { AiBadge, BotAvatar } from "../../../lib/bot-avatar";
@@ -217,73 +218,76 @@ export default function RealProfileView({
     }
   };
 
+  const joined = profile.created_at
+    ? new Date(profile.created_at).toLocaleDateString(undefined, {
+        month: "long",
+        year: "numeric",
+      })
+    : "";
+  const bioLinks = (profile.bio_links ?? []).filter(Boolean).slice(0, 4);
+  const likesTotal =
+    profile.likes_count ??
+    [...bundle.posts, ...bundle.reels].reduce(
+      (sum, post) => sum + (post.like_count ?? 0),
+      0,
+    );
+
   return (
     <div className="mx-auto w-full min-w-0 max-w-2xl">
-      <div className="flex items-center gap-5 px-1 sm:gap-8">
-        <ProfileNoteWrap
-          username={username}
-          displayName={displayName}
-          avatarUrl={profile.avatar_url}
-          isOwn={isOwn}
-          initialNote={bundle.note ?? profile.note ?? null}
-        >
-        <ProfileStoryAvatar
-          username={username}
-          displayName={displayName}
-          isOwn={isOwn}
-          initialStories={bundle.stories}
-        >
-          {isBot ? (
-            <BotAvatar username={username} size={88} />
-          ) : (
-            <Avatar
+      {/* Best-of profile header (Martin, 2026-12-19): YouTube/X
+          banner with overlapping avatar, Instagram story ring and
+          highlights, TikTok compact stats incl. likes, LinkedIn
+          bio links, X joined date. Real data only. */}
+      <div className="relative h-28 overflow-hidden rounded-3xl bg-gradient-to-br from-vk-violet via-[#8b7bff] to-[#3b2fb8] sm:h-36">
+        {profile.cover_url && (
+          // eslint-disable-next-line @next/next/no-img-element
+          <img
+            src={profile.cover_url}
+            alt=""
+            className="absolute inset-0 h-full w-full object-cover"
+            loading="eager"
+            decoding="async"
+          />
+        )}
+      </div>
+      <div className="px-1">
+        <div className="-mt-10 flex items-end justify-between gap-3">
+          <div className="rounded-full ring-4 ring-vk-bg dark:ring-vk-dark-bg">
+            <ProfileNoteWrap
               username={username}
               displayName={displayName}
               avatarUrl={profile.avatar_url}
-              size="lg"
-              ring={false}
-            />
-          )}
-        </ProfileStoryAvatar>
-        </ProfileNoteWrap>
-        <dl className="grid min-w-0 flex-1 grid-cols-3 text-center">
-          <div className="min-w-0">
-            <dd className="text-[17px] font-bold text-vk-text dark:text-vk-dark-text">
-              {postsTotal}
-            </dd>
-            <dt className="block truncate text-sm text-vk-text-alt dark:text-vk-dark-muted">
-              posts + reels
-            </dt>
+              isOwn={isOwn}
+              initialNote={bundle.note ?? profile.note ?? null}
+            >
+              <ProfileStoryAvatar
+                username={username}
+                displayName={displayName}
+                isOwn={isOwn}
+                initialStories={bundle.stories}
+              >
+                {isBot ? (
+                  <BotAvatar username={username} size={88} />
+                ) : (
+                  <Avatar
+                    username={username}
+                    displayName={displayName}
+                    avatarUrl={profile.avatar_url}
+                    size="lg"
+                    ring={false}
+                  />
+                )}
+              </ProfileStoryAvatar>
+            </ProfileNoteWrap>
           </div>
-          {(
-            [
-              [followers === null ? "0" : String(followers), "followers"],
-              [String(followingCount), "following"],
-            ] as const
-          ).map(([value, label]) => (
-            <div key={label} className="min-w-0">
-              <dd>
-                <button
-                  type="button"
-                  onClick={() => setFollowList(label)}
-                  aria-label={`See ${label} of @${username}, ${value}`}
-                  className="min-h-11 min-w-11 rounded-xl px-1 transition-colors hover:bg-vk-highlight dark:hover:bg-vk-dark-alt"
-                >
-                  <span className="block text-[17px] font-bold leading-tight text-vk-text dark:text-vk-dark-text">
-                    {value}
-                  </span>
-                  <span className="block truncate text-sm leading-tight text-vk-text-alt dark:text-vk-dark-muted">
-                    {label}
-                  </span>
-                </button>
-              </dd>
-            </div>
-          ))}
-        </dl>
-      </div>
+          {profile.is_private && !isOwn && (
+            <span className="mb-1 rounded-full bg-vk-highlight px-2.5 py-1 text-[11px] font-bold text-vk-text-alt dark:bg-vk-dark-alt dark:text-vk-dark-muted">
+              Private
+            </span>
+          )}
+        </div>
 
-      <div className="px-1 pt-3">
-        <h1 className="flex min-w-0 items-center gap-2 text-[15px] font-bold text-vk-text dark:text-vk-dark-text">
+        <h1 className="mt-2 flex min-w-0 items-center gap-1.5 text-xl font-extrabold leading-7 text-vk-text dark:text-vk-dark-text">
           <span className="truncate">{displayName}</span>
           {isBot && <AiBadge username={username} />}
           <FounderBadge username={username} />
@@ -298,12 +302,36 @@ export default function RealProfileView({
           {bot?.tagline ? ` · ${bot.tagline}` : isBot ? " · AI chat" : ""}
         </p>
         {bio ? (
-          <p className="mt-1 whitespace-pre-wrap break-words text-sm leading-6 text-vk-text dark:text-vk-dark-text">
+          <p className="mt-1.5 whitespace-pre-wrap break-words text-sm leading-6 text-vk-text dark:text-vk-dark-text">
             <RichText text={bio} />
           </p>
         ) : (
-          <p className="mt-1 text-sm text-vk-text-alt dark:text-vk-dark-muted">
+          <p className="mt-1.5 text-sm text-vk-text-alt dark:text-vk-dark-muted">
             No bio yet.
+          </p>
+        )}
+        {bioLinks.length > 0 && (
+          <ul className="mt-1.5 flex flex-wrap gap-x-4 gap-y-1">
+            {bioLinks.map((link) => (
+              <li key={link} className="min-w-0">
+                <a
+                  href={link.startsWith("http") ? link : `https://${link}`}
+                  target="_blank"
+                  rel="noreferrer noopener"
+                  className="flex min-h-6 items-center gap-1 truncate text-sm font-semibold text-vk-violet-ink hover:underline dark:text-vk-violet-light"
+                >
+                  <IconLink className="h-3.5 w-3.5 shrink-0" />
+                  <span className="truncate">
+                    {link.replace(/^https?:\/\//, "")}
+                  </span>
+                </a>
+              </li>
+            ))}
+          </ul>
+        )}
+        {joined && (
+          <p className="mt-1.5 flex items-center gap-1.5 text-[13px] text-vk-text-alt dark:text-vk-dark-muted">
+            <IconCalendar className="h-4 w-4" /> Joined {joined}
           </p>
         )}
         {isPrivateLocked && (
@@ -318,6 +346,49 @@ export default function RealProfileView({
             replies are not connected yet, so it cannot answer for now.
           </p>
         )}
+
+        <dl className="mt-3 grid grid-cols-4 border-y border-vk-divider py-1 text-center dark:border-vk-dark-border">
+          <div className="min-w-0 py-1.5">
+            <dd className="text-[17px] font-extrabold leading-tight text-vk-text dark:text-vk-dark-text">
+              {fmtK(postsTotal)}
+            </dd>
+            <dt className="truncate text-[13px] text-vk-text-alt dark:text-vk-dark-muted">
+              posts
+            </dt>
+          </div>
+          {(
+            [
+              [followers === null ? "0" : fmtK(followers), "followers"],
+              [fmtK(followingCount), "following"],
+            ] as const
+          ).map(([value, label]) => (
+            <div key={label} className="min-w-0">
+              <dd>
+                <button
+                  type="button"
+                  onClick={() => setFollowList(label)}
+                  aria-label={`See ${label} of @${username}, ${value}`}
+                  className="min-h-11 w-full rounded-xl px-1 py-1.5 transition-colors hover:bg-vk-highlight dark:hover:bg-vk-dark-alt"
+                >
+                  <span className="block text-[17px] font-extrabold leading-tight text-vk-text dark:text-vk-dark-text">
+                    {value}
+                  </span>
+                  <span className="block truncate text-[13px] leading-tight text-vk-text-alt dark:text-vk-dark-muted">
+                    {label}
+                  </span>
+                </button>
+              </dd>
+            </div>
+          ))}
+          <div className="min-w-0 py-1.5">
+            <dd className="text-[17px] font-extrabold leading-tight text-vk-text dark:text-vk-dark-text">
+              {fmtK(likesTotal)}
+            </dd>
+            <dt className="truncate text-[13px] text-vk-text-alt dark:text-vk-dark-muted">
+              likes
+            </dt>
+          </div>
+        </dl>
       </div>
 
       <div className="flex flex-wrap gap-2 px-1 pt-3">

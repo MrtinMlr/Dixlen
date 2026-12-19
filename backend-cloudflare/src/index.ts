@@ -812,10 +812,12 @@ async function userCounts(env: Env, userId: string) {
          WHERE r.user_id = ? AND ${publishedSql("rp")}) AS reposts,
        (SELECT COUNT(*) FROM follows WHERE followee_id = ?) AS followers,
        (SELECT COUNT(*) FROM follows WHERE follower_id = ?) AS following,
-       (SELECT COUNT(*) FROM highlights WHERE user_id = ?) AS highlights`,
-  ).bind(userId, userId, userId, storyCutoff(), userId, userId, userId, userId).first<{
+       (SELECT COUNT(*) FROM highlights WHERE user_id = ?) AS highlights,
+       (SELECT COUNT(*) FROM post_reactions pr JOIN posts lp ON lp.id = pr.post_id
+         WHERE lp.author_id = ? AND lp.kind IN ('post', 'reel')) AS likes`,
+  ).bind(userId, userId, userId, storyCutoff(), userId, userId, userId, userId, userId).first<{
     posts: number; reels: number; stories: number; reposts: number;
-    followers: number; following: number; highlights: number;
+    followers: number; following: number; highlights: number; likes: number;
   }>();
   const posts = row?.posts ?? 0;
   const reels = row?.reels ?? 0;
@@ -826,6 +828,7 @@ async function userCounts(env: Env, userId: string) {
     repost_count: row?.reposts ?? 0,
     follower_count: row?.followers ?? 0, following_count: row?.following ?? 0,
     highlights: row?.highlights ?? 0,
+    likes_count: row?.likes ?? 0,
   };
 }
 
@@ -1083,7 +1086,7 @@ async function profilePayload(
     user: {
       ...publicUser(row, origin, me),
       post_count: counts.post_count, reel_count: counts.reel_count,
-      repost_count: counts.repost_count, follower_count: counts.follower_count, following_count: counts.following_count,
+      repost_count: counts.repost_count, follower_count: counts.follower_count, following_count: counts.following_count, likes_count: counts.likes_count,
       blocked_by_me: blockedByMe,
       is_following: isFollowing,
       can_view_content: canView,
