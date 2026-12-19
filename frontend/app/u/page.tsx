@@ -48,13 +48,7 @@ function ProfileFromQuery() {
 
 export default function ProfileQueryPage() {
   return (
-    <Suspense
-      fallback={
-        <p className="py-10 text-center text-sm text-vk-text-alt dark:text-vk-dark-muted">
-          Loading profile…
-        </p>
-      }
-    >
+    <Suspense fallback={null}>
       <ProfileFromQuery />
     </Suspense>
   );

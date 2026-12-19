@@ -76,8 +76,6 @@ export default function RealProfileView({
     "followers" | "following" | null
   >(null);
   const followBusyRef = useRef(false);
-  const [postsGridCount, setPostsGridCount] = useState<number | null>(null);
-  const [reelsGridCount, setReelsGridCount] = useState<number | null>(null);
   // Avatar/name refresh when this is my own profile and I edit it.
   useEffect(() => {
     if (!isOwnProfile(bundle, realUser?.username)) return;
@@ -238,7 +236,7 @@ export default function RealProfileView({
           banner with overlapping avatar, Instagram story ring and
           highlights, TikTok compact stats incl. likes, LinkedIn
           bio links, X joined date. Real data only. */}
-      <div className="relative h-28 overflow-hidden rounded-3xl bg-gradient-to-br from-vk-violet via-[#8b7bff] to-[#3b2fb8] sm:h-36">
+      <div className="relative h-24 overflow-hidden rounded-3xl sm:h-32 bg-gradient-to-br from-vk-violet via-[#8b7bff] to-[#3b2fb8] sm:h-36">
         {profile.cover_url && (
           // eslint-disable-next-line @next/next/no-img-element
           <img
@@ -251,7 +249,7 @@ export default function RealProfileView({
         )}
       </div>
       <div className="px-1">
-        <div className="-mt-10 flex items-end justify-between gap-3">
+        <div className="-mt-9 flex items-end justify-between gap-3">
           <div className="rounded-full ring-4 ring-vk-bg dark:ring-vk-dark-bg">
             <ProfileNoteWrap
               username={username}
@@ -287,7 +285,7 @@ export default function RealProfileView({
           )}
         </div>
 
-        <h1 className="mt-2 flex min-w-0 items-center gap-1.5 text-xl font-extrabold leading-7 text-vk-text dark:text-vk-dark-text">
+        <h1 className="mt-1.5 flex min-w-0 items-center gap-1.5 text-xl font-extrabold leading-7 text-vk-text dark:text-vk-dark-text">
           <span className="truncate">{displayName}</span>
           {isBot && <AiBadge username={username} />}
           <FounderBadge username={username} />
@@ -347,7 +345,7 @@ export default function RealProfileView({
           </p>
         )}
 
-        <dl className="mt-3 grid grid-cols-4 border-y border-vk-divider py-1 text-center dark:border-vk-dark-border">
+        <dl className="mt-3 grid grid-cols-4 rounded-2xl bg-vk-highlight/60 py-1 text-center dark:bg-vk-dark-alt/60">
           <div className="min-w-0 py-1.5">
             <dd className="text-[17px] font-extrabold leading-tight text-vk-text dark:text-vk-dark-text">
               {fmtK(postsTotal)}
@@ -506,15 +504,7 @@ export default function RealProfileView({
       />
 
       <div className="mt-3">
-        <ProfileTabBar
-          tab={tab}
-          onChange={setTab}
-          counts={{
-            posts: postsGridCount ?? bundle.posts.length,
-            reels: reelsGridCount ?? bundle.reels.length,
-            reposts: bundle.reposts.length,
-          }}
-        />
+        <ProfileTabBar tab={tab} onChange={setTab} />
       </div>
 
       {tab === "posts" && (
@@ -522,7 +512,6 @@ export default function RealProfileView({
           username={username}
           kind="post"
           onDeleted={noteDeleted}
-          onCount={setPostsGridCount}
           posts={bundle.posts.filter((post) => !deletedIds.has(post.id))}
           hideCreateAction={!isOwn}
           emptyTitle={isPrivateLocked ? "This account is private" : "No posts yet"}
@@ -540,7 +529,6 @@ export default function RealProfileView({
           username={username}
           kind="reel"
           onDeleted={noteDeleted}
-          onCount={setReelsGridCount}
           posts={bundle.reels.filter((post) => !deletedIds.has(post.id))}
           hideCreateAction={!isOwn}
           emptyTitle="No reels yet"

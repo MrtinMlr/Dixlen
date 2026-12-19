@@ -49,12 +49,9 @@ const TABS: { key: ProfileTabKey; label: string; icon: React.ReactNode }[] = [
 export function ProfileTabBar({
   tab,
   onChange,
-  counts,
 }: {
   tab: ProfileTabKey;
   onChange: (t: ProfileTabKey) => void;
-  /** Grid counts per tab, shown next to the label when known. */
-  counts?: Partial<Record<ProfileTabKey, number>>;
 }) {
   return (
     <div
@@ -68,11 +65,7 @@ export function ProfileTabBar({
           type="button"
           role="tab"
           aria-selected={tab === t.key}
-          aria-label={
-            counts?.[t.key] !== undefined
-              ? `${t.label}, ${counts[t.key]}`
-              : t.label
-          }
+          aria-label={t.label}
           title={t.label}
           onClick={() => onChange(t.key)}
           className={`flex min-h-14 flex-col items-center justify-center gap-0.5 border-t-2 py-1.5 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-vk-violet ${
@@ -84,11 +77,6 @@ export function ProfileTabBar({
           {t.icon}
           <span className="text-[13px] font-semibold leading-4">
             {t.label}
-            {counts?.[t.key] !== undefined && (
-              <span className="ml-1 font-medium text-vk-text-alt2 dark:text-vk-dark-muted2">
-                {counts[t.key]}
-              </span>
-            )}
           </span>
         </button>
       ))}

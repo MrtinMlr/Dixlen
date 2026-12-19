@@ -1527,7 +1527,9 @@ export function getCachedProfileBundle(username: string): ProfileBundle | null {
   const mem = bundleMemory.get(key);
   if (mem) return mem.bundle;
   try {
-    const raw = sessionStorage.getItem(bundleCacheKey(username));
+    const raw =
+      sessionStorage.getItem(bundleCacheKey(username)) ??
+      localStorage.getItem(bundleCacheKey(username));
     if (!raw) return null;
     const parsed = JSON.parse(raw) as { at?: number; bundle?: ProfileBundle } | ProfileBundle;
     const bundle = (parsed as { bundle?: ProfileBundle }).bundle ?? (parsed as ProfileBundle);
@@ -1590,12 +1592,21 @@ async function fetchProfileBundle(
   };
   bundleMemory.set(username.trim().toLowerCase(), { at: Date.now(), bundle });
   try {
-    sessionStorage.setItem(
-      bundleCacheKey(username),
-      JSON.stringify({ at: Date.now(), bundle }),
-    );
+    const raw = JSON.stringify({ at: Date.now(), bundle });
+    sessionStorage.setItem(bundleCacheKey(username), raw);
+    // localStorage copy survives reload/PWA restart so the profile
+    // paints instantly even on a cold start; fresh data replaces it.
+    localStorage.setItem(bundleCacheKey(username), raw);
   } catch {}
   return bundle;
+}
+
+/** Warm the profile bundle cache ahead of navigation (nav hover /
+ * touch / idle), so tapping Profile paints from cache with no
+ * skeleton. Fire-and-forget; failures are silent. */
+export function prefetchProfileBundle(username: string): void {
+  if (!username) return;
+  void getProfileBundle(username).catch(() => {});
 }
 
 export function isVideoPost(post: RealPost): boolean {

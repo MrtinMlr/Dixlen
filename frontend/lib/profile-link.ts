@@ -36,9 +36,17 @@ export function stripBasePath(pathname: string): string {
   return path;
 }
 
-/** In-app href for a profile: /@username (Next adds the basePath). */
+/** In-app href for a profile: the real prerendered route
+ * /u/?username=name, NOT /@username. /@name is not a route in the
+ * static export, so a Next <Link> to it fell out to the 404 page,
+ * full-reloaded, then redirected back — the 1-2s profile loading
+ * flash (Martin, 2026-12-19). The /u page rewrites the address
+ * bar to canonical /@username on mount; shareProfileUrl() still
+ * produces /@username for copying. */
 export function profileHref(username: string): string {
-  return `/@${encodeURIComponent(username.trim().replace(/^@/, ""))}`;
+  return `/u/?username=${encodeURIComponent(
+    username.trim().replace(/^@/, "").toLowerCase(),
+  )}`;
 }
 
 /**
@@ -54,7 +62,7 @@ export function shareProfileUrl(
     loc.pathname === "/Dixlen" || loc.pathname.startsWith("/Dixlen/")
       ? "/Dixlen"
       : "";
-  return `${loc.origin}${base}${profileHref(username)}`;
+  return `${loc.origin}${base}/@${encodeURIComponent(username.trim().replace(/^@/, ""))}`;
 }
 
 /**

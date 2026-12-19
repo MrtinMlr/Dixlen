@@ -6,6 +6,7 @@ import { useEffect, useRef, useState } from "react";
 import { useAuth } from "../lib/auth";
 import { useTheme } from "../lib/theme";
 import { profileHref } from "../lib/profile-link";
+import { prefetchProfileBundle } from "../lib/posts-api";
 import { normalizePathname } from "../lib/pathname";
 import { useUnread } from "../lib/useUnread";
 import { Avatar } from "./Avatar";
@@ -102,6 +103,28 @@ export function SideRail() {
       new URLSearchParams(window.location.search).get("username"),
     );
   }, [pathname]);
+
+  // Warm own profile bundle at idle so tapping Profile paints
+  // from cache instantly — no skeleton, no loading flash.
+  const ownUsername = user?.username;
+  useEffect(() => {
+    if (!ownUsername) return;
+    const warm = () => prefetchProfileBundle(ownUsername);
+    const idle = (
+      window as Window & {
+        requestIdleCallback?: (cb: () => void, o?: { timeout: number }) => number;
+        cancelIdleCallback?: (id: number) => void;
+      }
+    ).requestIdleCallback;
+    if (idle) {
+      const id = idle(warm, { timeout: 3000 });
+      return () =>
+        (window as Window & { cancelIdleCallback?: (id: number) => void })
+          .cancelIdleCallback?.(id);
+    }
+    const t = window.setTimeout(warm, 1200);
+    return () => window.clearTimeout(t);
+  }, [ownUsername]);
 
   // Reels top-left + opens the same create sheet (no second composer).
   useEffect(() => {
@@ -386,6 +409,9 @@ export function SideRail() {
         {user ? (
           <Link
             href={profileHref(user.username)}
+            prefetch
+            onPointerDown={() => prefetchProfileBundle(user.username)}
+            onMouseEnter={() => prefetchProfileBundle(user.username)}
             aria-label="Profile"
             aria-current={isProfileActive ? "page" : undefined}
             className="flex h-11 min-w-0 flex-1 items-center justify-center rounded-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-vk-violet"
