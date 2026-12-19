@@ -647,6 +647,7 @@ async function uploadPrepared<T>(
   file: File,
   onProgress?: (fraction: number) => void,
   maxDimension?: number,
+  squareCrop = false,
 ): Promise<T> {
   if (file.size === 0) {
     throw new RealApiError(
@@ -655,7 +656,7 @@ async function uploadPrepared<T>(
       "empty_file",
     );
   }
-  const prepared = await prepareUploadFile(file, { maxDimension });
+  const prepared = await prepareUploadFile(file, { maxDimension, squareCrop });
   if (prepared.type.startsWith("video/") && prepared.size > MAX_MEDIA_BYTES) {
     throw new RealApiError(
       `That video is ${formatBytes(prepared.size)}. The limit is ${formatBytes(MAX_MEDIA_BYTES)} — trim it or choose a shorter clip.`,
@@ -1246,7 +1247,8 @@ export async function uploadAvatar(
     "/me/avatar",
     file,
     onProgress,
-    800,
+    512,
+    true,
   );
   updateStoredRealUser({
     username: res.user.username,

@@ -148,6 +148,18 @@ label[for],
 select {
   cursor: pointer;
 }
+/* App chrome/media must not summon the browser long-press sheet. */
+img,
+video,
+a,
+button {
+  -webkit-touch-callout: none;
+}
+img,
+video {
+  -webkit-user-drag: none;
+  user-select: none;
+}
 button:disabled {
   cursor: not-allowed;
 }

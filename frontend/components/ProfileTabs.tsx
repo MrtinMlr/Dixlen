@@ -368,7 +368,7 @@ export function RealPostTile({
 }) {
   const [hoverPlay, setHoverPlay] = useState(false);
   const video = isVideoPost(post);
-  const priority = index < 9;
+  const priority = index < 3;
   // Tapping any post/reel tile opens it in the Reels viewer at that
   // item (Martin, 2026-12-12) — photo posts included; the viewer
   // constructs an entry for posts that are not reels. Your own

@@ -59,11 +59,11 @@ async function decodeImage(
  */
 export async function prepareUploadFile(
   file: File,
-  options: { maxDimension?: number } = {},
+  options: { maxDimension?: number; squareCrop?: boolean } = {},
 ): Promise<File> {
   const type = file.type.toLowerCase();
   if (!type.startsWith("image/")) return file;
-  if (type === "image/gif" || type === "image/svg+xml") return file;
+  if (!options.squareCrop && (type === "image/gif" || type === "image/svg+xml")) return file;
   if (typeof document === "undefined") return file;
   // Formats browsers cannot reliably display (HEIC/HEIF from iPhone
   // cameras, TIFF, BMP): always re-encode to JPEG below, even when
@@ -98,6 +98,7 @@ export async function prepareUploadFile(
     // Keep small PNGs exactly as they are: transparency survives and
     // the file is already a reliable upload size.
     if (
+      !options.squareCrop &&
       !needsReencode &&
       type === "image/png" &&
       withinCap &&
@@ -107,12 +108,14 @@ export async function prepareUploadFile(
     }
     // Already a modest JPEG/WebP within the cap: re-encoding would
     // only lose quality.
-    if (!needsReencode && withinCap && file.size <= SMALL_PNG_BYTES)
+    if (!options.squareCrop && !needsReencode && withinCap && file.size <= SMALL_PNG_BYTES)
       return file;
 
     const scale = withinCap ? 1 : maxDimension / longest;
-    const targetWidth = Math.max(1, Math.round(width * scale));
-    const targetHeight = Math.max(1, Math.round(height * scale));
+    const targetWidth = options.squareCrop
+      ? Math.min(maxDimension, Math.min(width, height))
+      : Math.max(1, Math.round(width * scale));
+    const targetHeight = options.squareCrop ? targetWidth : Math.max(1, Math.round(height * scale));
     const canvas = document.createElement("canvas");
     canvas.width = targetWidth;
     canvas.height = targetHeight;
@@ -121,7 +124,22 @@ export async function prepareUploadFile(
     // JPEG has no alpha: composite onto white instead of black.
     ctx.fillStyle = "#ffffff";
     ctx.fillRect(0, 0, targetWidth, targetHeight);
-    ctx.drawImage(decoded.source, 0, 0, targetWidth, targetHeight);
+    if (options.squareCrop) {
+      const side = Math.min(width, height);
+      ctx.drawImage(
+        decoded.source,
+        Math.round((width - side) / 2),
+        Math.round((height - side) / 2),
+        side,
+        side,
+        0,
+        0,
+        targetWidth,
+        targetHeight,
+      );
+    } else {
+      ctx.drawImage(decoded.source, 0, 0, targetWidth, targetHeight);
+    }
 
     const blob = await new Promise<Blob | null>((resolve) =>
       canvas.toBlob(resolve, "image/jpeg", JPEG_QUALITY),
@@ -129,7 +147,7 @@ export async function prepareUploadFile(
     if (!blob) return file;
     // Never make the upload bigger than the original (unless the
     // original format itself is the problem).
-    if (!needsReencode && blob.size >= file.size && withinCap) return file;
+    if (!options.squareCrop && !needsReencode && blob.size >= file.size && withinCap) return file;
 
     const baseName = file.name.replace(/\.[^.]+$/, "") || "photo";
     return new File([blob], `${baseName}.jpg`, {

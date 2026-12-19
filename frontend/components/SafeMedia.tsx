@@ -209,13 +209,18 @@ export function SafeImage({
       draggable={false}
       onLoad={() => setLoaded(true)}
       onError={() => {
-        if (attempt === 0) {
+        // Grid posters are decoration: transient media failures
+        // retry quietly with backoff and never replace a healthy
+        // tile with the big error/Retry card Martin saw in Explore.
+        if (compact || tiny) {
+          if (attempt < 4) window.setTimeout(() => setAttempt(attempt + 1), 900 * (attempt + 1));
+        } else if (attempt === 0) {
           window.setTimeout(() => setAttempt(1), 700);
         } else {
           setFailed(true);
         }
       }}
-      className={`${className} bg-gradient-to-br from-vk-violet-soft to-vk-highlight transition-opacity dark:from-vk-dark-alt dark:to-vk-dark-card ${loaded ? "opacity-100" : "opacity-60"}`}
+      className={`${className} select-none [-webkit-touch-callout:none] bg-gradient-to-br from-vk-violet-soft to-vk-highlight transition-opacity dark:from-vk-dark-alt dark:to-vk-dark-card ${loaded ? "opacity-100" : "opacity-60"}`}
     />
     }
     </SensitiveGate>
@@ -272,7 +277,7 @@ export function SafeVideo({
     if (!el || typeof IntersectionObserver === "undefined") { setNearViewport(true); return; }
     const observer = new IntersectionObserver((entries) => {
       if (entries.some((e) => e.isIntersecting)) { setNearViewport(true); observer.disconnect(); }
-    }, { rootMargin: "700px 0px" });
+    }, { rootMargin: "260px 0px" });
     observer.observe(el);
     return () => observer.disconnect();
   }, [lazy, nearViewport]);
@@ -281,7 +286,10 @@ export function SafeVideo({
   // caller-managed videoRef (profile viewer) keeps its own control.
   useEffect(() => {
     const video = ownRef.current;
-    if (!video || videoRef || tiny) return;
+    // Compact grid tiles are thumbnails, not players. Autoplaying
+    // every visible Explore tile made them compete for the same
+    // slow media connection and intermittently fail together.
+    if (!video || videoRef || tiny || compact) return;
     if (!prefs.autoplayVideos) {
       video.pause();
       return;
@@ -304,7 +312,7 @@ export function SafeVideo({
     );
     observer.observe(video);
     return () => observer.disconnect();
-  }, [prefs.autoplayVideos, tiny, videoRef, attempt]);
+  }, [prefs.autoplayVideos, tiny, compact, videoRef, attempt]);
   const srcRef = useRef(src);
   useEffect(() => {
     if (srcRef.current === src) return;
@@ -313,17 +321,21 @@ export function SafeVideo({
     setLoaded(Boolean(poster));
     setAttempt(0);
   }, [src, poster]);
-  // Metadata stall timeout: moov-at-end / slow Range fetches used
-  // to leave blank gray tiles forever (no error ever fires on a
-  // stall). Retry once after 5s, then fall back to the error tile.
+  // Metadata stall timeout. Full-size media retries once, then
+  // shows its honest error. Compact Explore/profile thumbnails
+  // keep the quiet placeholder and retry with backoff instead:
+  // a slow first frame is not a broken video, and the old 5s
+  // cutoff made healthy tiles flip to Retry at random.
   useEffect(() => {
     if (loaded || failed || poster || (lazy && !nearViewport)) return;
     const timer = window.setTimeout(() => {
-      if (attempt === 0) setAttempt(1);
+      if (compact || tiny) {
+        if (attempt < 4) setAttempt(attempt + 1);
+      } else if (attempt === 0) setAttempt(1);
       else setFailed(true);
-    }, 5_000);
+    }, compact || tiny ? 12_000 : 5_000);
     return () => window.clearTimeout(timer);
-  }, [loaded, failed, poster, attempt, src, lazy, nearViewport]);
+  }, [loaded, failed, poster, attempt, src, lazy, nearViewport, compact, tiny]);
   if (lazy && !nearViewport) {
     return <span ref={wrapRef} aria-hidden="true" className={`${className} block bg-gradient-to-br from-vk-violet-soft to-vk-highlight dark:from-vk-dark-alt dark:to-vk-dark-card`} />;
   }
@@ -386,13 +398,19 @@ export function SafeVideo({
       onCanPlay={() => setLoaded(true)}
       onSeeked={() => setLoaded(true)}
       onError={() => {
-        if (attempt === 0) {
+        // Grid posters are decoration: transient media failures
+        // retry quietly with backoff and never replace a healthy
+        // tile with the big error/Retry card Martin saw in Explore.
+        if (compact || tiny) {
+          if (attempt < 4) window.setTimeout(() => setAttempt(attempt + 1), 900 * (attempt + 1));
+        } else if (attempt === 0) {
           window.setTimeout(() => setAttempt(1), 700);
         } else {
           setFailed(true);
         }
       }}
-      className={`${className} bg-gradient-to-br from-vk-violet-soft to-vk-highlight transition-opacity dark:from-vk-dark-alt dark:to-vk-dark-card ${loaded ? "opacity-100" : "opacity-60"}`}
+      draggable={false}
+      className={`${className} select-none [-webkit-touch-callout:none] bg-gradient-to-br from-vk-violet-soft to-vk-highlight transition-opacity dark:from-vk-dark-alt dark:to-vk-dark-card ${loaded ? "opacity-100" : "opacity-60"}`}
     />
     </SensitiveGate>
   );

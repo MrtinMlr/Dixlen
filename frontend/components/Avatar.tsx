@@ -147,7 +147,7 @@ export function Avatar({
                 alt={`${displayName ?? username}'s profile photo`}
                 fill
                 sizes={`${px}px`}
-                className="object-cover"
+                className="object-cover object-center select-none [-webkit-touch-callout:none]" draggable={false}
                 unoptimized
                 onError={() => setFailedSrc(photoSrc)}
               />

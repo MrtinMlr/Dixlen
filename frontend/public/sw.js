@@ -18,7 +18,7 @@
  * the page posts SKIP_WAITING (see components/ServiceWorkerRegister)
  * and activation deletes every older dixlen-* cache. No forced reload.
  */
-const VERSION = "v9-20261219";
+const VERSION = "v10-20261219";
 const SHELL_CACHE = `dixlen-shell-${VERSION}`;
 const STATIC_CACHE = `dixlen-static-${VERSION}`;
 const KEEP = [SHELL_CACHE, STATIC_CACHE];

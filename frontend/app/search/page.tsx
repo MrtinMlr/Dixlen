@@ -208,7 +208,7 @@ function SearchInner() {
   // Warm the first poster images the moment the list lands, so
   // the grid paints instantly instead of tile by tile.
   useEffect(() => {
-    for (const post of exploreRealPosts.slice(0, 12)) {
+    for (const post of exploreRealPosts.slice(0, 6)) {
       if (!post.poster_url) continue;
       const img = new Image();
       img.fetchPriority = "high";

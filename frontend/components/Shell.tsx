@@ -71,6 +71,20 @@ export function Shell({ children }: { children: React.ReactNode }) {
   const immersive = pathname === "/reels";
   const [slideDir, setSlideDir] = useState<"next" | "prev" | null>(null);
 
+  // Native long-press menus (copy/download/share image or link)
+  // do not belong inside the app; Dixlen has its own long-press
+  // actions. Text fields keep their native editing menu.
+  useEffect(() => {
+    const onContextMenu = (event: MouseEvent) => {
+      const target = event.target as HTMLElement | null;
+      if (!target) return;
+      if (target.closest("input, textarea, select, [contenteditable='true']")) return;
+      if (target.closest("img, video, a, button, [role='button']")) event.preventDefault();
+    };
+    document.addEventListener("contextmenu", onContextMenu);
+    return () => document.removeEventListener("contextmenu", onContextMenu);
+  }, []);
+
   // Swipe between the five bottom-nav pages (Martin, 2026-12-16):
   // Home -> Reels -> Messages -> Search -> Profile, in nav order.
   // Horizontal scrollers (stories, chips, carousels), inputs and

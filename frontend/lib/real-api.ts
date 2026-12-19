@@ -1249,7 +1249,7 @@ export async function uploadConversationAvatar(
   if (!file.type.startsWith("image/")) {
     throw new RealApiError("Choose an image file for the photo.", 400, "bad_file");
   }
-  const prepared = await prepareUploadFile(file, { maxDimension: 800 });
+  const prepared = await prepareUploadFile(file, { maxDimension: 512, squareCrop: true });
   const MAX_BYTES = 5 * 1024 * 1024;
   if (prepared.size > MAX_BYTES) {
     throw new RealApiError(
