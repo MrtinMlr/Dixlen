@@ -615,7 +615,7 @@ export function FeedClient({ q }: FeedClientProps) {
         kind: "post",
         limit: FEED_PAGE_SIZE,
         scope: "following",
-        sort: feedSortRef.current,
+        sort: "newest",
       });
       const fresh = nonStoryPosts(
         filterVisiblePosts(page.posts, meUsernameRef.current),
@@ -786,7 +786,7 @@ export function FeedClient({ q }: FeedClientProps) {
           : forFavorites
             ? "favorites"
             : undefined,
-        sort: feedSortRef.current,
+        sort: forFollowing ? "newest" : feedSortRef.current,
         before: activeNextBefore,
         beforeId: activeNextBeforeId,
       });

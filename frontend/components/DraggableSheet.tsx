@@ -96,7 +96,7 @@ export function useDraggableSheet(
       const dt = last.t - first.t;
       if (dt > 0) velocity = (last.y - first.y) / dt;
     }
-    if (offset > 110 || (velocity > 0.55 && offset > 28)) {
+    if (offset > 110 || (velocity > 0.5 && offset > 28)) {
       // Slide the rest of the way out, then actually close.
       setOffset(Math.round(window.innerHeight * 0.75));
       setExtra(0);
@@ -158,7 +158,7 @@ export function SheetHandle(props: {
       aria-hidden="true"
       className={`flex shrink-0 cursor-grab touch-none select-none justify-center pb-1.5 pt-2.5 active:cursor-grabbing ${className ?? ""}`}
     >
-      <span className="h-1.5 w-12 rounded-full bg-neutral-400/70" />
+      <span className="h-[5px] w-9 rounded-full bg-neutral-400/70" />
     </div>
   );
 }

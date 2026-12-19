@@ -18,14 +18,14 @@
 
 **Language: English-first, LTR.** Other languages (including Persian) come later, not at launch.
 
-**Login-gated, intentionally:** the site entry is the sign-in page; guests are redirected to `/login` and the feed appears only after sign-in. There are no demo personas and no one-tap demo entry — the only way in is a real account. (Public profile and post links render logged-out; everything else needs an account.)
+**Login-gated, intentionally:** the site entry is the sign-in page; guests are redirected to `/login` and the feed appears only after sign-in. A "Continue as guest" entry creates a separate real sample account each time (no password or recovery code; it cannot change its password, delete itself, or enable two-factor authentication, and creation is rate-limited), so reviewers can see the whole site without a personal account. Public profile and post links also render logged-out; everything else needs an account.
 
-**Status:** in active development, small real user base, no releases yet. Direct-message text is end-to-end encrypted (see below). Google/Apple sign-in is not connected — there is no OAuth and no email on file; accounts are username + password with a one-time recovery code.
+**Status:** in active development, no releases yet. Direct-message text is end-to-end encrypted (see below). Google/Apple sign-in is not connected — there is no OAuth and no email on file; accounts are username + password with a one-time recovery code.
 
 ## What is built
 
-- **Accounts:** register/login (PBKDF2-SHA256 password hashing, HS256 JWT, 30 days, revocable via token version), recovery codes instead of email reset, private accounts, Close Friends, invite links (`/register/?ref=<username>`, attribution only), data export (`GET /me/export`, JSON), and password-confirmed account deletion (`DELETE /me`) that removes your posts and messages and invalidates every session.
-- **Feed:** posts, reels and 24-hour stories, likes, post reactions, one-level comments, reposts, shares, scheduled posts, view counts, highlights, notes, search (people + posts).
+- **Accounts:** register/login (PBKDF2-SHA256 password hashing, HS256 JWT access tokens valid 15 minutes with rotating refresh tokens and token-family revocation on replay, optional TOTP two-factor authentication), recovery codes instead of email reset, private accounts, Close Friends, invite links (`/register/?ref=<username>`, attribution only), data export (`GET /me/export`, JSON), and password-confirmed account deletion (`DELETE /me`) that removes your posts and messages and invalidates every session.
+- **Feed:** posts, reels and 24-hour stories, likes, post reactions, nested comments, reposts, shares, scheduled posts, polls, quote posts, saved collections, trending hashtags, view counts, highlights, notes, search (people + posts).
 - **Chat:** 1:1 DMs, groups and channels over REST + WebSocket, reactions, pins, replies, forwards, voice notes, GIFs and saved GIFs, disappearing messages, nicknames, mute/archive, read receipts, typing and presence.
 - **End-to-end encrypted DM text:** clients generate an EC P-256 keypair on-device, publish only the public key, and derive a shared key per peer (ECDH + AES-GCM). The server stores ciphertext and cannot read, search or forward those messages. Honest limits: media bytes (images, voice, files) are **not** end-to-end encrypted, metadata (who messaged whom, when) is visible to the server, and group/channel key distribution is not solved by the key directory alone.
 - **Safety:** block and report, blocked/muted management in Settings, and D1-backed rate limiting on auth and write endpoints (register, login, reset, messages, likes, follows, comments, export, account deletion, …).
@@ -122,8 +122,8 @@ Dixlen is licensed under the GNU Affero General Public License v3 — see [LICEN
 ## Decided
 
 - Production stack: Cloudflare Workers + D1 + Durable Objects API, Next.js static-export frontend on GitHub Pages (CI via GitHub Actions)
-- Login gate: site entry is the login page; feed only after sign-in; no demo personas
-- Auth: username + password (PBKDF2-SHA256), JWT (HS256, 30 days, revocable), recovery code instead of email reset; no email collected, no OAuth yet
+- Login gate: site entry is the login page; feed only after sign-in; guest sample-account entry and public profiles are the exceptions
+- Auth: username + password (PBKDF2-SHA256), 15-minute JWT access tokens with rotating refresh, optional TOTP two-factor authentication, recovery code instead of email reset; no email collected, no OAuth yet
 - DM text end-to-end encrypted (ECDH P-256 + AES-GCM, keys on-device); media not E2E yet
 - Language of the API and site: English-first, LTR
 - Eventual home: dixlen.com

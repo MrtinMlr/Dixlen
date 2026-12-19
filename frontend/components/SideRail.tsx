@@ -176,7 +176,7 @@ export function SideRail() {
       href: "/reels",
       label: "Reels",
       active: reelsActive,
-      icon: <IconReels filled={reelsActive} className="h-6 w-6" />,
+      icon: <IconReels filled={reelsActive} className="h-[26px] w-[26px]" />,
     },
     {
       href: "/messages",
@@ -200,7 +200,7 @@ export function SideRail() {
       />
     </span>
   ) : (
-    <IconUser className="h-6 w-6" />
+    <IconUser className="h-[26px] w-[26px]" />
   );
 
   return (
@@ -345,7 +345,7 @@ export function SideRail() {
           On Reels the bar follows the theme too (light in light
           mode, black with white icons in dark). */}
       <nav
-        className={`fixed inset-x-0 bottom-0 z-[80] h-[calc(4rem+env(safe-area-inset-bottom))] transform-gpu items-center justify-around px-2 pb-[env(safe-area-inset-bottom)] lg:hidden ${
+        className={`fixed inset-x-0 bottom-0 z-[80] h-[calc(3.5rem+env(safe-area-inset-bottom))] transform-gpu items-center justify-around px-2 pb-[env(safe-area-inset-bottom)] lg:hidden ${
           isThread ? "hidden" : "flex"
         } ${
           reelsDark
@@ -355,10 +355,10 @@ export function SideRail() {
         aria-label="Sections"
       >
         <IgNavItem href="/" label="Home" active={homeActive} dark={reelsDark}>
-          <IconXHome filled={homeActive} className="h-6 w-6" />
+          <IconXHome filled={homeActive} className="h-[26px] w-[26px]" />
         </IgNavItem>
         <IgNavItem href="/reels" label="Reels" active={reelsActive} dark={reelsDark}>
-          <IconReels filled={reelsActive} className="h-6 w-6" />
+          <IconReels filled={reelsActive} className="h-[26px] w-[26px]" />
         </IgNavItem>
         <IgNavItem
           href="/messages"
@@ -367,7 +367,7 @@ export function SideRail() {
           badge={messages}
           dark={reelsDark}
         >
-          <IconXChat filled={isActive("/messages")} className="h-6 w-6" />
+          <IconXChat filled={isActive("/messages")} className="h-[26px] w-[26px]" />
         </IgNavItem>
         <IgNavItem
           href="/search"
@@ -381,24 +381,27 @@ export function SideRail() {
               : undefined
           }
         >
-          <IconXSearch filled={searchActive} className="h-6 w-6" />
+          <IconXSearch filled={searchActive} className="h-[26px] w-[26px]" />
         </IgNavItem>
         {user ? (
           <Link
             href={profileHref(user.username)}
             aria-label="Profile"
             aria-current={isProfileActive ? "page" : undefined}
-            className={`flex h-11 min-w-0 flex-1 items-center justify-center rounded-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-vk-violet ${
-              isProfileActive
-                ? reelsActive
-                  ? "dx-nav-pill bg-white/20"
-                  : "dx-nav-pill bg-vk-highlight dark:bg-white/15"
-                : ""
-            }`}
+            className="flex h-11 min-w-0 flex-1 items-center justify-center rounded-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-vk-violet"
           >
             <span
-              className={`block rounded-full ${isProfileActive ? "ring-2 ring-vk-violet" : ""}`}
+              className={`flex h-8 w-14 items-center justify-center rounded-full ${
+                isProfileActive
+                  ? reelsActive
+                    ? "dx-nav-pill bg-white/20"
+                    : "dx-nav-pill bg-vk-highlight dark:bg-white/15"
+                  : ""
+              }`}
             >
+              <span
+                className={`block rounded-full ${isProfileActive ? "ring-2 ring-vk-violet" : ""}`}
+              >
               <Avatar
                 username={user.username}
                 displayName={user.display_name}
@@ -406,11 +409,12 @@ export function SideRail() {
                 pixelSize={28}
                 ring={false}
               />
+              </span>
             </span>
           </Link>
         ) : (
           <IgNavItem href="/login" label="Sign in" active={pathname === "/login"} dark={reelsDark}>
-            <IconUser className="h-6 w-6" />
+            <IconUser className="h-[26px] w-[26px]" />
           </IgNavItem>
         )}
       </nav>
@@ -486,14 +490,22 @@ function IgNavItem({
       className={`relative flex h-11 min-w-0 flex-1 items-center justify-center rounded-full transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-vk-violet ${
         active
           ? dark
-            ? "dx-nav-pill bg-white/20 text-white"
-            : "dx-nav-pill bg-vk-highlight text-vk-text dark:bg-white/15 dark:text-white"
+            ? "text-white"
+            : "text-vk-text dark:text-white"
           : dark
             ? "text-white"
             : "text-vk-text-alt2 dark:text-vk-dark-muted"
       }`}
     >
-      <span className="relative flex h-6 w-6 items-center justify-center">
+      <span
+        className={`relative flex h-8 w-14 items-center justify-center rounded-full ${
+          active
+            ? dark
+              ? "dx-nav-pill bg-white/20"
+              : "dx-nav-pill bg-vk-highlight dark:bg-white/15"
+            : ""
+        }`}
+      >
         {children}
         {badge ? <Badge count={badge} /> : null}
       </span>

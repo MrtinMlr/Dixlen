@@ -3252,7 +3252,7 @@ const ReelStage = memo(function ReelStage(props: {
             the share sheet. */}
         <div
           style={{ opacity: props.commentsOpen ? 0 : 1, pointerEvents: props.commentsOpen ? "none" : undefined, transition: "opacity .3s ease" }}
-          className={`absolute bottom-9 right-2 z-10 flex-col items-center gap-3.5 ${
+          className={`absolute bottom-9 right-2 z-10 w-12 flex-col items-center gap-[18px] ${
             props.clearDisplay ? "hidden" : "flex"
           }`}
         >
@@ -3365,7 +3365,7 @@ const ReelStage = memo(function ReelStage(props: {
                   </span>
                 ) : (
                   <IconTkHeart
-                    className={"h-9 w-9 " + (goldLike ? (goldBurst > 0 ? "dx-gold-heart " : "") + "text-[#f5b301] drop-shadow-[0_0_10px_rgba(245,179,1,0.75)]" : props.liked ? "text-[#fe2c55]" : "text-white")}
+                    className={"h-7 w-7 " + (goldLike ? (goldBurst > 0 ? "dx-gold-heart " : "") + "text-[#f5b301] drop-shadow-[0_0_10px_rgba(245,179,1,0.75)]" : props.liked ? "text-[#fe2c55]" : "text-white")}
                   />
                 )}
               </span>
@@ -3376,14 +3376,14 @@ const ReelStage = memo(function ReelStage(props: {
             count={fmt(props.commentCount)}
             onClick={props.onComment}
           >
-            <IconTkComment className="h-9 w-9 text-white" />
+            <IconTkComment className="h-7 w-7 text-white" />
           </RailAction>
           <RailAction
             label={`Save, ${countNoun(reel.saves + (props.saved ? 1 : 0), "save")}`}
             count={fmt(reel.saves + (props.saved ? 1 : 0))}
             onClick={props.onSave}
           >
-            <IconTkBookmark className={`h-9 w-9 ${props.saved ? "text-[#face15]" : "text-white"}`} />
+            <IconTkBookmark className={`h-7 w-7 ${props.saved ? "text-[#face15]" : "text-white"}`} />
           </RailAction>
           <div className="relative">
           {quickShareOpen && (
@@ -3395,11 +3395,11 @@ const ReelStage = memo(function ReelStage(props: {
                 const selected = quickShareSelected === person.username;
                 return (
                   <span key={person.id} data-quick-share-username={person.username}
-                    className={`relative shrink-0 transition-transform duration-150 ${selected ? "-translate-y-2 scale-125" : "scale-100"}`}>
+                    className={`relative shrink-0 transition-transform duration-150 ${selected ? "-translate-y-2 scale-[1.15]" : "scale-100"}`}>
                     {realAvatarUrl(person.avatar_url) ? (
-                      <img src={realAvatarUrl(person.avatar_url) as string} alt="" className={`h-11 w-11 rounded-full object-cover ${selected ? "ring-[3px] ring-vk-violet" : "ring-2 ring-white/70"}`} />
+                      <img src={realAvatarUrl(person.avatar_url) as string} alt="" className={`h-14 w-14 rounded-full object-cover ${selected ? "ring-[3px] ring-vk-violet" : "ring-2 ring-white/70"}`} />
                     ) : (
-                      <span className={`flex h-11 w-11 items-center justify-center rounded-full bg-vk-violet font-bold text-white ${selected ? "ring-[3px] ring-vk-violet" : "ring-2 ring-white/70"}`}>{person.username.charAt(0).toUpperCase()}</span>
+                      <span className={`flex h-14 w-14 items-center justify-center rounded-full bg-vk-violet font-bold text-white ${selected ? "ring-[3px] ring-vk-violet" : "ring-2 ring-white/70"}`}>{person.username.charAt(0).toUpperCase()}</span>
                     )}
                     {selected && (
                       <span className="absolute -top-7 left-1/2 -translate-x-1/2 whitespace-nowrap rounded-full bg-white px-2 py-0.5 text-[11px] font-bold text-black shadow-lg">
@@ -3468,7 +3468,7 @@ const ReelStage = memo(function ReelStage(props: {
               if (person) void sendQuickShare(person);
             }}
           >
-            <IconTkShare className="h-[38px] w-[38px] text-white" />
+            <IconTkShare className="h-7 w-7 text-white" />
           </RailAction>
           </div>
           {reel.audio && (
@@ -4034,11 +4034,11 @@ function RailAction(props: {
           props.onKeyboardOpen();
         }
       }}
-      className={`flex min-h-11 min-w-11 select-none flex-col items-center justify-center gap-1 text-white drop-shadow-[0_1px_6px_rgba(0,0,0,0.65)] transition-transform [-webkit-touch-callout:none] active:scale-90 ${props.dragLongPress ? "touch-none" : "touch-manipulation"}`}
+      className={`flex min-h-11 min-w-12 select-none flex-col items-center justify-center gap-1 text-white drop-shadow-[0_1px_6px_rgba(0,0,0,0.65)] transition-transform [-webkit-touch-callout:none] active:scale-90 ${props.dragLongPress ? "touch-none" : "touch-manipulation"}`}
     >
       {props.children}
       {props.count && (
-        <span className="text-[13px] font-semibold leading-none">
+        <span className="text-xs font-semibold leading-none">
           {props.count}
         </span>
       )}
@@ -4066,7 +4066,7 @@ function SheetShell(props: {
   // -- no second copy of the video is mounted here any more.
   const drag = useDraggableSheet(props.onClose, {
     expandableVh:
-      props.kind === "comments" ? [60, 92] : tall ? [68, 94] : undefined,
+      tall ? [45, 92] : undefined,
   });
   const { onDragChange } = props;
   const [entered, setEntered] = useState(false);

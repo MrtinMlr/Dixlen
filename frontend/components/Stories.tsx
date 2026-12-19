@@ -441,12 +441,22 @@ export function StoryViewer({
   };
 
   // Press-and-hold pauses (Instagram); a quick tap still navigates.
+  const dragStartYRef = useRef<number | null>(null);
   const holdProps = (dir: 1 | -1) => ({
-    onPointerDown: () => {
+    onPointerDown: (e: React.PointerEvent) => {
       holdStartRef.current = Date.now();
+      dragStartYRef.current = e.clientY;
       setHolding(true);
     },
-    onPointerUp: () => setHolding(false),
+    onPointerMove: (e: React.PointerEvent) => {
+      // Drag down to exit (Instagram).
+      if (dragStartYRef.current !== null && e.clientY - dragStartYRef.current > 90) {
+        dragStartYRef.current = null;
+        setHolding(false);
+        onClose();
+      }
+    },
+    onPointerUp: () => { dragStartYRef.current = null; setHolding(false); },
     onPointerLeave: () => setHolding(false),
     onPointerCancel: () => setHolding(false),
     onClick: () => {
@@ -620,13 +630,13 @@ export function StoryViewer({
           type="button"
           {...holdProps(-1)}
           aria-label="Previous story"
-          className="absolute inset-y-0 left-0 w-1/3 cursor-pointer"
+          className="absolute inset-y-0 left-0 w-[30%] cursor-pointer"
         />
         <button
           type="button"
           {...holdProps(1)}
           aria-label="Next story"
-          className="absolute inset-y-0 right-0 w-1/3 cursor-pointer"
+          className="absolute inset-y-0 left-[30%] right-0 cursor-pointer"
         />
       </div>
 
