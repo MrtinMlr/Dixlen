@@ -1,4 +1,4 @@
-/* GENERATED from design/tokens.json (6a4e26b81d03). Do not edit. */
+/* GENERATED from design/tokens.json (f1176fdea3fe). Do not edit. */
 :root {
   --dixlen-color-accent: #615dfa;
   --dixlen-color-accent-dark: #45437f;
@@ -71,10 +71,12 @@
   --dixlen-component-icon-stroke: 1.9;
   --dixlen-component-quick-share-avatar: 56px;
   --dixlen-component-quick-share-scale: 1.15;
-  --dixlen-component-reels-rail-count: 12px;
-  --dixlen-component-reels-rail-gap: 18px;
-  --dixlen-component-reels-rail-icon: 28px;
-  --dixlen-component-reels-rail-target: 48px;
+  --dixlen-component-reels-rail-count: 13px;
+  --dixlen-component-reels-rail-disc: 44px;
+  --dixlen-component-reels-rail-gap: 14px;
+  --dixlen-component-reels-rail-icon: 36px;
+  --dixlen-component-reels-rail-share-icon: 38px;
+  --dixlen-component-reels-rail-target: 44px;
   --dixlen-component-sheet-handle-height: 5px;
   --dixlen-component-sheet-handle-width: 36px;
   --dixlen-component-sheet-snap-full: 0.92;

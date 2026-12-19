@@ -3252,7 +3252,7 @@ const ReelStage = memo(function ReelStage(props: {
             the share sheet. */}
         <div
           style={{ opacity: props.commentsOpen ? 0 : 1, pointerEvents: props.commentsOpen ? "none" : undefined, transition: "opacity .3s ease" }}
-          className={`absolute bottom-9 right-2 z-10 w-12 flex-col items-center gap-[18px] ${
+          className={`absolute bottom-9 right-2 z-10 flex-col items-center gap-[var(--dixlen-component-reels-rail-gap)] ${
             props.clearDisplay ? "hidden" : "flex"
           }`}
         >
@@ -3360,12 +3360,12 @@ const ReelStage = memo(function ReelStage(props: {
                   </span>
                 )}
                 {myReactionMeta && myReactionMeta.key !== "like" && !goldLike ? (
-                  <span aria-hidden="true" className="flex h-8 w-8 items-center justify-center text-[28px] leading-none">
+                  <span aria-hidden="true" className="flex h-[var(--dixlen-component-reels-rail-icon)] w-[var(--dixlen-component-reels-rail-icon)] items-center justify-center text-[var(--dixlen-component-reels-rail-icon)] leading-none">
                     {myReactionMeta.emoji}
                   </span>
                 ) : (
                   <IconTkHeart
-                    className={"h-7 w-7 " + (goldLike ? (goldBurst > 0 ? "dx-gold-heart " : "") + "text-[#f5b301] drop-shadow-[0_0_10px_rgba(245,179,1,0.75)]" : props.liked ? "text-[#fe2c55]" : "text-white")}
+                    className={"h-[var(--dixlen-component-reels-rail-icon)] w-[var(--dixlen-component-reels-rail-icon)] " + (goldLike ? (goldBurst > 0 ? "dx-gold-heart " : "") + "text-[#f5b301] drop-shadow-[0_0_10px_rgba(245,179,1,0.75)]" : props.liked ? "text-[#fe2c55]" : "text-white")}
                   />
                 )}
               </span>
@@ -3376,14 +3376,14 @@ const ReelStage = memo(function ReelStage(props: {
             count={fmt(props.commentCount)}
             onClick={props.onComment}
           >
-            <IconTkComment className="h-7 w-7 text-white" />
+            <IconTkComment className="h-[var(--dixlen-component-reels-rail-icon)] w-[var(--dixlen-component-reels-rail-icon)] text-white" />
           </RailAction>
           <RailAction
             label={`Save, ${countNoun(reel.saves + (props.saved ? 1 : 0), "save")}`}
             count={fmt(reel.saves + (props.saved ? 1 : 0))}
             onClick={props.onSave}
           >
-            <IconTkBookmark className={`h-7 w-7 ${props.saved ? "text-[#face15]" : "text-white"}`} />
+            <IconTkBookmark className={`h-[var(--dixlen-component-reels-rail-icon)] w-[var(--dixlen-component-reels-rail-icon)] ${props.saved ? "text-[#face15]" : "text-white"}`} />
           </RailAction>
           <div className="relative">
           {quickShareOpen && (
@@ -3468,23 +3468,36 @@ const ReelStage = memo(function ReelStage(props: {
               if (person) void sendQuickShare(person);
             }}
           >
-            <IconTkShare className="h-7 w-7 text-white" />
+            <IconTkShare className="h-[var(--dixlen-component-reels-rail-share-icon)] w-[var(--dixlen-component-reels-rail-share-icon)] text-white" />
           </RailAction>
           </div>
-          {reel.audio && (
-            <Link href={`/audio/?id=${encodeURIComponent(reel.audio.id)}`} aria-label={`Audio: ${reel.audio.title}`}
-              className="mt-1 block shrink-0">
-              <span className="relative block h-11 w-11 overflow-hidden rounded-full border-[3px] border-neutral-800 bg-neutral-900 shadow-lg"
+          {(() => {
+            // The spinning disc is part of the rail on every reel.
+            // Older/legacy payloads may not carry an audio entity;
+            // those still have the reel's original sound, so show
+            // the author's disc instead of dropping the music.
+            const disc = (
+              <span className="relative block h-[var(--dixlen-component-reels-rail-disc)] w-[var(--dixlen-component-reels-rail-disc)] overflow-hidden rounded-full border-[3px] border-neutral-800 bg-neutral-900 shadow-lg"
                 style={{ animation: "dx-disc-spin 6s linear infinite", animationPlayState: props.playing && props.isActive ? "running" : "paused" }}>
                 {reel.author.avatar_url ? (
                   <img src={assetUrl(reel.author.avatar_url)} alt="" className="h-full w-full rounded-full object-cover" />
                 ) : (
-                  <span className="flex h-full w-full items-center justify-center rounded-full bg-vk-violet text-sm font-bold text-white">{reel.audio.owner_username.charAt(0).toUpperCase()}</span>
+                  <span className="flex h-full w-full items-center justify-center rounded-full bg-vk-violet text-sm font-bold text-white">{(reel.audio?.owner_username ?? reel.author.username).charAt(0).toUpperCase()}</span>
                 )}
                 <span className="absolute left-1/2 top-1/2 h-2.5 w-2.5 -translate-x-1/2 -translate-y-1/2 rounded-full bg-black ring-2 ring-white/40" />
               </span>
-            </Link>
-          )}
+            );
+            return reel.audio ? (
+              <Link href={`/audio/?id=${encodeURIComponent(reel.audio.id)}`} aria-label={`Audio: ${reel.audio.title}`}
+                className="mt-1 block shrink-0">
+                {disc}
+              </Link>
+            ) : (
+              <span role="img" aria-label={`Original audio by @${reel.author.username}`} className="mt-1 block shrink-0">
+                {disc}
+              </span>
+            );
+          })()}
         </div>
 
         {/* Author + caption: @handle with the follow pill beside
@@ -4034,11 +4047,11 @@ function RailAction(props: {
           props.onKeyboardOpen();
         }
       }}
-      className={`flex min-h-11 min-w-12 select-none flex-col items-center justify-center gap-1 text-white drop-shadow-[0_1px_6px_rgba(0,0,0,0.65)] transition-transform [-webkit-touch-callout:none] active:scale-90 ${props.dragLongPress ? "touch-none" : "touch-manipulation"}`}
+      className={`flex min-h-[var(--dixlen-component-reels-rail-target)] min-w-[var(--dixlen-component-reels-rail-target)] select-none flex-col items-center justify-center gap-1 text-white drop-shadow-[0_1px_6px_rgba(0,0,0,0.65)] transition-transform [-webkit-touch-callout:none] active:scale-90 ${props.dragLongPress ? "touch-none" : "touch-manipulation"}`}
     >
       {props.children}
       {props.count && (
-        <span className="text-xs font-semibold leading-none">
+        <span className="text-[var(--dixlen-component-reels-rail-count)] font-semibold leading-none">
           {props.count}
         </span>
       )}
