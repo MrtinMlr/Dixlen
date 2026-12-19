@@ -297,8 +297,23 @@ export default function RealProfileView({
         </h1>
         <p className="text-sm text-vk-text-alt dark:text-vk-dark-muted">
           @{username}
+          {profile.pronouns ? ` · ${profile.pronouns}` : ""}
           {bot?.tagline ? ` · ${bot.tagline}` : isBot ? " · AI chat" : ""}
         </p>
+        {(profile.is_professional || profile.ai_generated_label) && (
+          <p className="mt-1.5 flex flex-wrap gap-1.5">
+            {profile.is_professional && (
+              <span className="rounded-full bg-vk-violet-soft px-2.5 py-1 text-[11px] font-bold text-vk-violet-ink dark:bg-vk-dark-alt dark:text-vk-violet-light">
+                Professional
+              </span>
+            )}
+            {profile.ai_generated_label && (
+              <span className="rounded-full bg-vk-highlight px-2.5 py-1 text-[11px] font-bold text-vk-text-alt dark:bg-vk-dark-alt dark:text-vk-dark-muted">
+                AI-generated profile
+              </span>
+            )}
+          </p>
+        )}
         {bio ? (
           <p className="mt-1.5 whitespace-pre-wrap break-words text-sm leading-6 text-vk-text dark:text-vk-dark-text">
             <RichText text={bio} />

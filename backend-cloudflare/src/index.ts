@@ -171,6 +171,10 @@ interface UserRow {
   is_guest?: number;
   bio_links?: string;
   cover_key?: string | null;
+  pronouns?: string;
+  gender?: string;
+  ai_generated_label?: number;
+  is_professional?: number;
   guest_expires_at?: number | null;
   // Private account (migration 0016); optional, not every select fetches it.
   is_private?: number;
@@ -641,6 +645,10 @@ function publicUser(row: UserRow, origin: string, viewerId = "") {
     bio_links: (()=>{try{return JSON.parse(row.bio_links||'[]')}catch{return[]}})(),
     cover_key: row.cover_key ?? null,
     cover_url: mediaUrl(origin, row.cover_key ?? null),
+    pronouns: row.pronouns ?? "",
+    gender: row.gender ?? "",
+    ai_generated_label: row.ai_generated_label === 1,
+    is_professional: row.is_professional === 1,
     is_founder: row.username === 'mart1n',
     ...(isOwner && row.username_changed_at !== undefined ? { username_changed_at: row.username_changed_at, next_username_change_at: row.username_changed_at ? row.username_changed_at + 15*24*60*60*1000 : null } : {}),
     public_key: parsePublicKey(row.public_key),
@@ -3099,7 +3107,7 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
       const maybeAuth = await authenticate(request, env);
       const meOpt = maybeAuth?.sub ?? "";
       const row = await env.DB.prepare(
-        "SELECT id, username, display_name, bio, avatar_key, is_bot, is_guest, guest_expires_at, is_private, public_key, created_at FROM users WHERE username = ?",
+        "SELECT id, username, display_name, bio, avatar_key, is_bot, is_guest, guest_expires_at, is_private, public_key, created_at, bio_links, cover_key, pronouns, gender, ai_generated_label, is_professional FROM users WHERE username = ?",
       ).bind(username).first<UserRow>();
       if (!row) return error(request, env, 404, "not_found", "No such user.");
       const limit = Math.min(Math.max(parseInt(url.searchParams.get("limit") ?? "30", 10) || 30, 1), 50);
@@ -3287,7 +3295,7 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
     }
 
     const myRow = async (): Promise<UserRow | null> => env.DB.prepare(
-      "SELECT id, username, display_name, bio, avatar_key, is_bot, is_guest, guest_expires_at, is_private, public_key, created_at, username_changed_at FROM users WHERE id = ?",
+      "SELECT id, username, display_name, bio, avatar_key, is_bot, is_guest, guest_expires_at, is_private, public_key, created_at, username_changed_at, bio_links, cover_key, pronouns, gender, ai_generated_label, is_professional FROM users WHERE id = ?",
     ).bind(me).first<UserRow>();
 
     // Rotate the recovery code while logged in: issues a fresh
@@ -3958,6 +3966,31 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
       if (avatarField !== undefined && avatarField !== null) {
         return error(request, env, 400, "bad_avatar",
           "Send avatar_key: null to remove the photo, or POST /me/avatar to upload one.");
+      }
+      if (body.pronouns !== undefined) {
+        if (typeof body.pronouns !== "string" || body.pronouns.trim().length > 40) {
+          return error(request, env, 400, "bad_pronouns", "Pronouns must be at most 40 characters.");
+        }
+        sets.push("pronouns = ?"); binds.push(body.pronouns.trim());
+      }
+      if (body.gender !== undefined) {
+        const allowedGenders = ["", "female", "male", "nonbinary", "prefer_not_to_say", "custom"];
+        if (typeof body.gender !== "string" || !allowedGenders.includes(body.gender)) {
+          return error(request, env, 400, "bad_gender", "Choose a valid gender option.");
+        }
+        sets.push("gender = ?"); binds.push(body.gender);
+      }
+      if (body.ai_generated_label !== undefined) {
+        if (typeof body.ai_generated_label !== "boolean") {
+          return error(request, env, 400, "bad_ai_generated_label", "ai_generated_label must be true or false.");
+        }
+        sets.push("ai_generated_label = ?"); binds.push(body.ai_generated_label ? 1 : 0);
+      }
+      if (body.is_professional !== undefined) {
+        if (typeof body.is_professional !== "boolean") {
+          return error(request, env, 400, "bad_is_professional", "is_professional must be true or false.");
+        }
+        sets.push("is_professional = ?"); binds.push(body.is_professional ? 1 : 0);
       }
       if (body.bio_links !== undefined) {
         if (!Array.isArray(body.bio_links) || body.bio_links.length > 5 || body.bio_links.some((x:any)=>typeof x!=="string" || !/^https:\/\//.test(x) || x.length>300)) return error(request, env, 400, "bad_bio_links", "bio_links must be up to 5 https URLs.");
@@ -5237,7 +5270,7 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
       const suggestionsLimit = await checkRateLimit(env.DB, `suggestions:${me}`, 60);
       if (!suggestionsLimit.allowed) return rateLimited(request, env, suggestionsLimit);
       const {results:users} = await env.DB.prepare(
-        `SELECT id,username,display_name,bio,avatar_key,is_bot,is_private,public_key,created_at,bio_links,cover_key
+        `SELECT id,username,display_name,bio,avatar_key,is_bot,is_private,public_key,created_at,bio_links,cover_key,pronouns,gender,ai_generated_label,is_professional
          FROM users
          WHERE id != ? AND COALESCE(is_guest,0) = 0
            AND (is_bot = 1 OR NOT ${testUsernameSql("username")})

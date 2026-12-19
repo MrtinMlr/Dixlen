@@ -62,7 +62,9 @@ export interface RealUser {
   is_guest?: boolean;
   /** Guest accounts only: epoch ms when the session expires. */
   guest_expires_at?: number | null;
-  bio_links?: string[]; cover_url?: string|null; is_founder?: boolean;
+  bio_links?: string[]; cover_url?: string|null; cover_key?: string|null; is_founder?: boolean;
+  pronouns?: string; gender?: string;
+  ai_generated_label?: boolean; is_professional?: boolean;
   created_at: number;
 }
 

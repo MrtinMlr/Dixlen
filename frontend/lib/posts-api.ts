@@ -1225,6 +1225,12 @@ export async function patchMe(input: {
   display_name?: string;
   bio?: string;
   username?: string;
+  pronouns?: string;
+  gender?: string;
+  bio_links?: string[];
+  cover_key?: string | null;
+  ai_generated_label?: boolean;
+  is_professional?: boolean;
 }): Promise<RealProfile> {
   const res = await request<{ user: RealProfile }>("/me", {
     method: "PATCH",
@@ -1235,8 +1241,15 @@ export async function patchMe(input: {
     display_name: res.user.display_name,
     bio: res.user.bio ?? "",
     avatar_url: res.user.avatar_url ?? null,
+    bio_links: res.user.bio_links ?? [],
+    cover_url: res.user.cover_url ?? null,
+    cover_key: res.user.cover_key ?? null,
+    pronouns: res.user.pronouns ?? "",
+    gender: res.user.gender ?? "",
+    ai_generated_label: res.user.ai_generated_label ?? false,
+    is_professional: res.user.is_professional ?? false,
   });
-  return res.user;
+  return normalizeRealProfile(res.user);
 }
 
 export async function uploadAvatar(

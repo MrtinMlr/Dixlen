@@ -2,12 +2,12 @@
 
 // Instagram Create sheet (Martin, 2026-12-12): every + in the app
 // (mobile home/profile header, Reels, desktop rail) opens this.
-// Handle, "Create" title, icon rows: Reel, Post, Story, Highlights,
-// Live. Reel/Post/Story open a real composer in real mode: pick
-// from the device (or camera), preview, caption, publish through
-// POST /media then POST /posts. Highlights are real: the row goes
-// to your profile, where the New circle saves a live story into a
-// highlight (also from the story viewer's own menu). Live is
+// Handle, "Create" title, icon rows: Reel, Post, Story, Live
+// (Poll and Highlights were removed from Add by Martin,
+// 2026-12-19; highlights still live on the profile/story viewer).
+// Reel/Post/Story open a real composer in real mode: pick from
+// the in-app media library (or camera), crop/edit photos, preview,
+// caption, publish through POST /media then POST /posts. Live is
 // honestly labelled not connected yet; tapping it shows that note,
 // never a fake flow. Without a real account every row says plainly that
 // publishing needs one, with the sign-in path right there — there
@@ -37,15 +37,14 @@ import { RealApiError } from "../lib/real-api";
 import { useOverlayFocus } from "../lib/use-overlay-focus";
 import { SheetHandle, useDraggableSheet } from "./DraggableSheet";
 import { StoryViewer, realToViewerStory } from "./Stories";
+import { ImageEditorSheet, MediaPickerSheet, POST_ASPECTS } from "./MediaPicker";
 import {
   IconBroadcast,
   IconCamera,
   IconCheckCircle,
   IconChevronLeft,
   IconGrid,
-  IconHighlights,
   IconImage,
-  IconPoll,
   IconReels,
   IconStoryPlus,
   IconX,
@@ -70,7 +69,6 @@ export function CreateSheet({
   onClose: () => void;
 }) {
   const { realUser } = useAuth();
-  const router = useRouter();
   const [view, setView] = useState<View>({ name: "menu" });
   const [note, setNote] = useState("");
   // While a publish is in flight the sheet cannot be closed or
@@ -167,33 +165,6 @@ export function CreateSheet({
       label: "Story",
       icon: <IconStoryPlus className="h-6 w-6" />,
       onClick: () => pick("story"),
-    },
-    {
-      key: "highlights",
-      label: "Highlights",
-      hint: "Save a story to your profile",
-      icon: <IconHighlights className="h-6 w-6" />,
-      onClick: () => {
-        if (!realUser) {
-          setNote(
-            "Highlights need a real account. Log in to save your stories to your profile.",
-          );
-          return;
-        }
-        onClose();
-        router.push("/profile");
-      },
-    },
-    {
-      // No poll endpoint on the backend yet (no poll table, votes
-      // would be local-only and lost), so this row is honest about
-      // it instead of publishing a plain text post dressed as a poll.
-      key: "poll",
-      label: "Poll",
-      hint: "Ask a question with options",
-      icon: <IconPoll className="h-6 w-6" />,
-      onClick: () =>
-        pick("post"),
     },
     {
       key: "live",
@@ -453,8 +424,8 @@ function RealComposer({
   const [preparing, setPreparing] = useState(false);
   // Realtime 360p/720p transcode pass before a reel uploads.
   const [transcoding, setTranscoding] = useState(false);
-  const libraryRef = useRef<HTMLInputElement>(null);
-  const cameraRef = useRef<HTMLInputElement>(null);
+  const [pickerOpen, setPickerOpen] = useState(false);
+  const [editorOpen, setEditorOpen] = useState(false);
   // Draft identity for idempotent publish: one client_id per draft,
   // generated on the first attempt and reused on every retry of the
   // same draft (same kind/caption/media/schedule). Editing the
@@ -564,8 +535,6 @@ function RealComposer({
     setPosterUrl(null);
     setError("");
     setPreviewUrl(null);
-    if (libraryRef.current) libraryRef.current.value = "";
-    if (cameraRef.current) cameraRef.current.value = "";
   };
 
   const publish = async () => {
@@ -780,23 +749,26 @@ function RealComposer({
 
   return (
     <div className="px-1 pb-1">
-      <input
-        ref={libraryRef}
-        type="file"
+      <MediaPickerSheet
+        open={pickerOpen}
+        title={kind === "reel" ? "Choose reel video" : kind === "story" ? "Choose story media" : "Choose photo or video"}
         accept={kind === "reel" ? "video/*" : "image/*,video/*"}
-        className="sr-only"
-        aria-label={`Choose media for your ${KIND_LABEL[kind].toLowerCase()}`}
-        onChange={(e) => choose(e.target.files?.[0])}
+        editor={kind !== "reel"}
+        aspects={kind === "story" ? [{ label: "9:16", value: 9 / 16 }, { label: "1:1", value: 1 }, { label: "4:5", value: 4 / 5 }, { label: "Original", value: null }] : POST_ASPECTS}
+        initialAspect={kind === "story" ? 9 / 16 : null}
+        confirmLabel="Next"
+        onClose={() => setPickerOpen(false)}
+        onPick={(files) => { setPickerOpen(false); choose(files[0]); }}
       />
-      <input
-        ref={cameraRef}
-        type="file"
-        accept={kind === "reel" ? "video/*" : "image/*,video/*"}
-        capture="environment"
-        className="sr-only"
-        aria-label="Take a photo or record a video"
-        onChange={(e) => choose(e.target.files?.[0])}
-      />
+      {editorOpen && file && fileMime.startsWith("image/") && (
+        <ImageEditorSheet
+          file={file}
+          aspects={kind === "story" ? [{ label: "9:16", value: 9 / 16 }, { label: "1:1", value: 1 }, { label: "4:5", value: 4 / 5 }, { label: "Original", value: null }] : POST_ASPECTS}
+          initialAspect={kind === "story" ? 9 / 16 : null}
+          onCancel={() => setEditorOpen(false)}
+          onDone={(edited) => { setEditorOpen(false); choose(edited); }}
+        />
+      )}
 
       {previewUrl ? (
         <div className="relative overflow-hidden rounded-[14px] bg-black">
@@ -847,12 +819,12 @@ function RealComposer({
         <div className="grid grid-cols-2 gap-2">
           <button
             type="button"
-            onClick={() => libraryRef.current?.click()}
+            onClick={() => setPickerOpen(true)}
             className="flex min-h-28 flex-col items-center justify-center gap-2 rounded-[14px] border border-dashed border-vk-border px-3 py-4 text-center transition-colors hover:bg-vk-highlight focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-vk-violet dark:border-vk-dark-border dark:hover:bg-vk-dark-alt"
           >
             <IconImage className="h-7 w-7 text-vk-violet-ink dark:text-vk-violet-light" />
             <span className="text-sm font-semibold text-vk-text dark:text-vk-dark-text">
-              Choose from device
+              Media library
             </span>
             <span className="text-xs leading-5 text-vk-text-alt dark:text-vk-dark-muted">
               {kind === "reel" ? "Video up to 25 MB" : "Photo (any size) or video up to 25 MB"}
@@ -860,7 +832,7 @@ function RealComposer({
           </button>
           <button
             type="button"
-            onClick={() => cameraRef.current?.click()}
+            onClick={() => setPickerOpen(true)}
             className="flex min-h-28 flex-col items-center justify-center gap-2 rounded-[14px] border border-dashed border-vk-border px-3 py-4 text-center transition-colors hover:bg-vk-highlight focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-vk-violet dark:border-vk-dark-border dark:hover:bg-vk-dark-alt"
           >
             <IconCamera className="h-7 w-7 text-vk-violet-ink dark:text-vk-violet-light" />
@@ -868,21 +840,25 @@ function RealComposer({
               Camera
             </span>
             <span className="text-xs leading-5 text-vk-text-alt dark:text-vk-dark-muted">
-              Take a photo or record
+              Camera is inside the picker
             </span>
           </button>
         </div>
       )}
 
       {previewUrl && (
-        <button
-          type="button"
-          onClick={() => libraryRef.current?.click()}
-          disabled={publishing}
-          className="dx-btn dx-btn-outline mt-2 min-h-11 w-full"
-        >
-          Choose different media
-        </button>
+        <div className="mt-2 flex gap-2">
+          <button type="button" onClick={() => setPickerOpen(true)} disabled={publishing}
+            className="dx-btn dx-btn-outline min-h-11 flex-1">
+            Choose different media
+          </button>
+          {fileMime.startsWith("image/") && fileMime !== "image/gif" && (
+            <button type="button" onClick={() => setEditorOpen(true)} disabled={publishing}
+              className="dx-btn dx-btn-outline min-h-11 flex-1">
+              Crop / edit
+            </button>
+          )}
+        </div>
       )}
 
       {(kind === "reel" || kind === "story") && attachedAudio && (

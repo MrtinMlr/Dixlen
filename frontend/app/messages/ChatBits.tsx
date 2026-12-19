@@ -60,6 +60,12 @@ import { useOverlayFocus } from "../../lib/use-overlay-focus";
 import { SheetHandle, useDraggableSheet } from "../../components/DraggableSheet";
 import { listRealPosts } from "../../lib/posts-api";
 import {
+  ImageEditorSheet,
+  MediaLibraryGrid,
+  POST_ASPECTS,
+  type PickedMedia,
+} from "../../components/MediaPicker";
+import {
   REAL_API_URL,
   deleteSavedGif,
   fetchWithRealAuth,
@@ -1186,10 +1192,12 @@ export function SwipeToReply({
 }
 
 // --- Attach sheet --------------------------------------------------------
-// Telegram's attach sheet: Gallery / File / Location / Contact tabs.
-// Gallery and File really pick from the device; Location and Contact
-// are honestly labelled not connected. Selected images preview with
-// a caption before sending.
+// Telegram's attach sheet (Martin, 2026-12-19): Gallery is the
+// in-app media library grid — camera tile, Recents, photos AND
+// videos, multi-select with order badges, crop/edit per photo,
+// caption + send — with Gallery / File / Location / Contact tabs
+// pinned at the bottom. Location and Contact are honestly
+// labelled not connected.
 
 type AttachTab = "gallery" | "file" | "location" | "contact";
 
@@ -1210,41 +1218,25 @@ export function AttachSheet({
   onSendFiles: (files: File[]) => void;
 }) {
   const [tab, setTab] = useState<AttachTab>("gallery");
-  const [images, setImages] = useState<{ file: File; url: string }[]>([]);
+  const [selected, setSelected] = useState<PickedMedia[]>([]);
+  const [editing, setEditing] = useState<PickedMedia | null>(null);
   const [files, setFiles] = useState<File[]>([]);
   const [caption, setCaption] = useState("");
-  const galleryInput = useRef<HTMLInputElement>(null);
-  const cameraInput = useRef<HTMLInputElement>(null);
   const fileInput = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     if (open) {
       setTab("gallery");
-      setImages([]);
+      setSelected([]);
+      setEditing(null);
       setFiles([]);
       setCaption("");
     }
   }, [open ]);
 
-  useEffect(
-    () => () => {
-      images.forEach((i) => URL.revokeObjectURL(i.url));
-    },
-    // Revoke only on unmount; removal revokes individually.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [],
-  );
 
   if (!open) return null;
 
-  const addImages = (list: FileList | null) => {
-    if (!list) return;
-    const picked = Array.from(list).filter((f) => f.type.startsWith("image/"));
-    setImages((prev) => [
-      ...prev,
-      ...picked.map((file) => ({ file, url: URL.createObjectURL(file) })),
-    ]);
-  };
 
   const tabs: { key: AttachTab; label: string; icon: ReactNode }[] = [
     { key: "gallery", label: "Gallery", icon: <IconGallery className="h-5 w-5 shrink-0" /> },
@@ -1273,100 +1265,52 @@ export function AttachSheet({
       )}
 
       {tab === "gallery" && (
-        <div className="mt-3">
-          {images.length === 0 ? (
-            <div className="grid grid-cols-2 gap-2">
+        <div className="mt-2">
+          <MediaLibraryGrid
+            accept="image/*,video/*"
+            multiple
+            maxSelection={10}
+            selected={selected}
+            onSelectedChange={setSelected}
+            onEdit={setEditing}
+          />
+          {selected.length > 0 && (
+            <div className="sticky bottom-[68px] z-10 mt-3 flex items-center gap-2 bg-white py-1 dark:bg-vk-dark-card">
+              <input
+                type="text"
+                value={caption}
+                onChange={(e) => setCaption(e.target.value)}
+                placeholder="Add a caption…"
+                aria-label="Media caption"
+                maxLength={1000}
+                className="h-12 min-w-0 flex-1 rounded-full bg-vk-highlight px-4 text-base text-vk-text outline-none placeholder:text-vk-text-alt2 dark:bg-vk-dark-alt dark:text-vk-dark-text dark:placeholder:text-vk-dark-muted2"
+              />
               <button
                 type="button"
-                onClick={() => galleryInput.current?.click()}
-                className="dx-press flex min-h-28 flex-col items-center justify-center gap-2 rounded-[20px] bg-vk-highlight px-4 py-5 text-sm font-semibold text-vk-text dark:bg-vk-dark-alt dark:text-vk-dark-text"
+                disabled={busy}
+                onClick={() => onSendImages(selected.map((i) => i.file), caption.trim())}
+                aria-label={`Send ${selected.length} item${selected.length === 1 ? "" : "s"}`}
+                className="dx-press flex h-12 w-12 shrink-0 items-center justify-center rounded-full bg-vk-violet text-white disabled:opacity-60"
               >
-                <IconImage className="h-7 w-7 text-vk-violet-ink dark:text-vk-cyan-light" />
-                Choose photos
-              </button>
-              <button
-                type="button"
-                onClick={() => cameraInput.current?.click()}
-                className="dx-press flex min-h-28 flex-col items-center justify-center gap-2 rounded-[20px] bg-vk-highlight px-4 py-5 text-sm font-semibold text-vk-text dark:bg-vk-dark-alt dark:text-vk-dark-text"
-              >
-                <IconCamera className="h-7 w-7 text-vk-violet-ink dark:text-vk-cyan-light" />
-                Take photo
+                <IconSend className="h-5 w-5" />
               </button>
             </div>
-          ) : (
-            <>
-              <div className="grid grid-cols-3 gap-1.5">
-                {images.map((img, i) => (
-                  <span key={img.url} className="relative overflow-hidden rounded-2xl">
-                    <img src={img.url} alt={img.file.name} className="aspect-square w-full object-cover" />
-                    <button
-                      type="button"
-                      aria-label={`Remove ${img.file.name}`}
-                      onClick={() => {
-                        URL.revokeObjectURL(img.url);
-                        setImages((prev) => prev.filter((_, j) => j !== i));
-                      }}
-                      className="dx-hit dx-press absolute right-1.5 top-1.5 flex h-8 w-8 items-center justify-center rounded-full bg-black/60 text-white"
-                    >
-                      <IconX className="h-4 w-4" />
-                    </button>
-                  </span>
-                ))}
-                <button
-                  type="button"
-                  onClick={() => galleryInput.current?.click()}
-                  aria-label="Add more photos"
-                  className="dx-press flex aspect-square items-center justify-center rounded-2xl bg-vk-highlight text-2xl font-light text-vk-text-alt dark:bg-vk-dark-alt dark:text-vk-dark-muted"
-                >
-                  +
-                </button>
-              </div>
-              <div className="mt-3 flex items-center gap-2">
-                <input
-                  type="text"
-                  value={caption}
-                  onChange={(e) => setCaption(e.target.value)}
-                  placeholder="Add a caption…"
-                  aria-label="Photo caption"
-                  maxLength={1000}
-                  className="h-12 min-w-0 flex-1 rounded-full bg-vk-highlight px-4 text-base text-vk-text outline-none placeholder:text-vk-text-alt2 dark:bg-vk-dark-alt dark:text-vk-dark-text dark:placeholder:text-vk-dark-muted2"
-                />
-                <button
-                  type="button"
-                  disabled={busy}
-                  onClick={() => onSendImages(images.map((i) => i.file), caption.trim())}
-                  aria-label={`Send ${images.length} photo${images.length === 1 ? "" : "s"}`}
-                  className="dx-press flex h-12 w-12 shrink-0 items-center justify-center rounded-full bg-vk-violet text-white disabled:opacity-60"
-                >
-                  <IconSend className="h-5 w-5" />
-                </button>
-              </div>
-            </>
           )}
-          <input
-            ref={galleryInput}
-            type="file"
-            accept="image/*"
-            multiple
-            hidden
-            aria-label="Choose photos from your device"
-            onChange={(e) => {
-              addImages(e.target.files);
-              e.target.value = "";
-            }}
-          />
-          <input
-            ref={cameraInput}
-            type="file"
-            accept="image/*"
-            capture="environment"
-            hidden
-            aria-label="Take a photo"
-            onChange={(e) => {
-              addImages(e.target.files);
-              e.target.value = "";
-            }}
-          />
+          {editing && (
+            <ImageEditorSheet
+              file={editing.file}
+              aspects={POST_ASPECTS}
+              initialAspect={null}
+              onCancel={() => setEditing(null)}
+              onDone={(file) => {
+                setSelected((prev) => prev.map((item) =>
+                  item.id === editing.id
+                    ? { ...item, file, url: URL.createObjectURL(file) }
+                    : item));
+                setEditing(null);
+              }}
+            />
+          )}
         </div>
       )}
 
@@ -1439,7 +1383,7 @@ export function AttachSheet({
         </p>
       )}
 
-      <div className="mt-4 flex gap-1 rounded-full bg-vk-highlight p-1 dark:bg-vk-dark-alt" role="tablist" aria-label="Attach type">
+      <div className="sticky bottom-0 z-10 mt-4 flex gap-1 rounded-full bg-vk-highlight p-1 shadow-[0_-8px_20px_rgba(0,0,0,0.08)] dark:bg-vk-dark-alt" role="tablist" aria-label="Attach type">
         {tabs.map((t) => (
           <button
             key={t.key}

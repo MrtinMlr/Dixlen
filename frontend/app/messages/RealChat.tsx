@@ -232,6 +232,7 @@ function messagePreview(
     case "image":
       return body && !m.enc ? `Photo · ${body}` : m.enc && decrypted?.[m.id] ? `Photo · ${body}` : "Photo";
     case "file":
+      if (m.media_mime?.startsWith("video/")) return body ? `Video · ${body}` : "Video";
       return m.media_name || "File";
     case "gif":
       return gifLabel(m.media_url);
@@ -2177,10 +2178,12 @@ export function RealThread({
     try {
       for (let i = 0; i < files.length; i++) {
         const up = await realUploadMedia(files[i]);
-        const captionFields =
-          i === 0 && caption ? await bodyFields(caption) : {};
+        // Media itself is server-readable (not E2E), so its caption
+        // travels plain like the file name; encrypted fields are
+        // text-message only on the backend.
+        const captionFields = i === 0 && caption ? { body: caption } : {};
         const res = await realSend(id, {
-          kind: "image",
+          kind: up.content_type.startsWith("video/") ? "file" : "image",
           media_key: up.key,
           media_name: up.name,
           media_mime: up.content_type,
@@ -2197,7 +2200,7 @@ export function RealThread({
       setReplyTo(null);
       setAttachOpen(false);
     } catch (err) {
-      setError(errorText(err, "Photo could not be sent."));
+      setError(errorText(err, "Media could not be sent."));
     } finally {
       setUploading(false);
     }
@@ -2415,7 +2418,12 @@ export function RealThread({
     if (rest.length > 0) await sendFiles(rest);
   };
   const routeAttachImages = async (files: File[], caption: string) => {
-    if (isStickerBot) { for (const f of files) await handleStickerPhoto(f); setAttachOpen(false); return; }
+    if (isStickerBot) {
+      for (const f of files.filter((x) => x.type.startsWith("image/"))) await handleStickerPhoto(f);
+      const rest = files.filter((x) => !x.type.startsWith("image/"));
+      if (rest.length) await sendFiles(rest); else setAttachOpen(false);
+      return;
+    }
     if (!isGifBot) return sendImages(files, caption);
     const videos = files.filter(isVideoFile);
     const rest = files.filter((f) => !isVideoFile(f));
@@ -2803,11 +2811,11 @@ export function RealThread({
   // Shared media / links / reposts for the profile sheet, derived
   // from the messages already loaded in this conversation.
   const sharedMedia: ChatSharedMedia[] = visibleMessages
-    .filter((m) => (m.kind === "image" || m.kind === "gif") && (realMediaUrl(m) || resolveGifUrl(m.media_url)))
+    .filter((m) => (m.kind === "image" || m.kind === "gif" || (m.kind === "file" && m.media_mime?.startsWith("video/"))) && (realMediaUrl(m) || resolveGifUrl(m.media_url)))
     .map((m) => ({
       id: m.id,
       url: (resolveGifUrl(m.media_url) || realMediaUrl(m)) as string,
-      label: displayBody(m) || m.media_name || (m.kind === "gif" ? "GIF" : "Photo"),
+      label: displayBody(m) || m.media_name || (m.kind === "gif" ? "GIF" : m.media_mime?.startsWith("video/") ? "Video" : "Photo"),
     }))
     .reverse();
   const sharedLinks: ChatSharedLink[] = visibleMessages.flatMap((m) =>
@@ -3222,6 +3230,22 @@ export function RealThread({
               )}
             </div>
           )}
+        </div>
+      );
+    } else if (m.kind === "file" && m.media_mime?.startsWith("video/") && mediaUrl) {
+      content = (
+        <div className={`overflow-hidden rounded-[16px] shadow-sm ${mine ? "rounded-br-[5px] bg-vk-violet text-white" : "rounded-bl-[5px] bg-white text-vk-text dark:bg-vk-dark-alt dark:text-vk-dark-text"}`}>
+          <video src={mediaUrl} controls playsInline preload="metadata"
+            aria-label={`Video from ${mine ? "you" : senderName}`}
+            className="max-h-80 w-full min-w-52 bg-black object-contain" />
+          <div className="px-[11px] py-[6px]">
+            {displayBody(m) && displayBody(m) !== UNDECRYPTABLE && (
+              <p dir="auto" className="whitespace-pre-wrap break-words text-[15px] leading-5">
+                <LinkifiedText text={displayBody(m) ?? ""} mine={mine} />
+              </p>
+            )}
+            <span className="mt-0.5 flex justify-end" dir="ltr">{timeRow}</span>
+          </div>
         </div>
       );
     } else if (m.kind === "file") {
